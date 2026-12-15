@@ -168,23 +168,33 @@ internal fun PostDetailScreen(
             }
             if (player != null) item { DetailCard { PlaybackActions(player) } }
             item {
-                Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
-                    Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
-                        pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DetailCard {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
+                        Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
+                            pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!preferences.hideComments) Button({ discussion = true }) { Text(stringResource(R.string.comments_title)) }
                         DownloadButton(post)
                         if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({ zoom = true }) { Text(stringResource(R.string.view_original)) }
                     }
-                    if (post.description.isNotBlank()) {
-                        var expanded by rememberSaveable(post.id) { mutableStateOf(!preferences.collapseDescription) }
-                        TextButton({ expanded = !expanded }) {
-                            Text(stringResource(if (expanded) R.string.hide_description else R.string.show_description))
-                        }
-                        if (expanded) Text(post.description)
+                }
+            }
+            if (post.description.isNotBlank()) item(key = "description") {
+                DetailCard {
+                    var expanded by rememberSaveable(post.id) { mutableStateOf(!preferences.collapseDescription) }
+                    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Text(stringResource(R.string.description_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Text(stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand),
+                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (expanded) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                        RichText(post.description)
                     }
                 }
             }

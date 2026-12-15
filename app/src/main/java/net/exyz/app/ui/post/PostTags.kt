@@ -5,7 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -75,8 +75,7 @@ internal fun LazyListScope.postTags(
     if (total == 0) return
     item(key = "tags") {
         var settings by rememberSaveable { mutableStateOf(false) }
-        Column(Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
-            HorizontalDivider()
+        DetailCard {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 FoldHeader(stringResource(R.string.tags), total, state.expanded.value, Modifier.weight(1f)) {
                     state.expanded.value = !state.expanded.value
@@ -88,17 +87,24 @@ internal fun LazyListScope.postTags(
     }
     if (!state.expanded.value) return
     for ((category, tags) in state.sections) {
-        if (display.grouped && category.isNotBlank()) {
+        val grouped = display.grouped && category.isNotBlank()
+        if (grouped) {
             val folded = category in state.folded.value
             item(key = "group:$category") {
-                FoldHeader(categoryLabel(category), tags.size, !folded, Modifier.widthIn(max = 800.dp).fillMaxWidth()) {
-                    state.folded.value = if (folded) state.folded.value - category else state.folded.value + category
+                DetailCard(bottom = folded) {
+                    FoldHeader(categoryLabel(category), tags.size, !folded, Modifier.fillMaxWidth()) {
+                        state.folded.value = if (folded) state.folded.value - category else state.folded.value + category
+                    }
                 }
             }
             if (folded) continue
         }
-        items(tags, contentType = { "tag" }) { tag ->
-            TagRow(tag, category, display, if (display.counts) state.counts[tag] else null, query, search)
+        itemsIndexed(tags, contentType = { _, _ -> "tag" }) { index, tag ->
+            val top = !grouped && index == 0 && category == state.sections.first().category
+            val bottom = index == tags.lastIndex && (grouped || category == state.sections.last().category)
+            DetailCard(top = top, bottom = bottom) {
+                TagRow(tag, category, display, if (display.counts) state.counts[tag] else null, query, search)
+            }
         }
     }
 }
