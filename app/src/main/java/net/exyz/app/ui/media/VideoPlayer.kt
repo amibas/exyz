@@ -9,6 +9,7 @@ import androidx.compose.material.icons.filled.Check
 import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -20,8 +21,11 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -211,9 +215,9 @@ internal fun PlaybackActions(
 }
 
 @Composable
-private fun QualityMenu(sources: List<VideoSource>, selected: VideoSource?, onSelect: (VideoSource) -> Unit) {
+private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSource?, onSelect: (VideoSource) -> Unit) {
     if (sources.isEmpty()) return
-    val current = selected ?: sources.first()
+    val current = currentSelection ?: sources.first()
     val label = videoSourceLabel(current)
     var open by remember { mutableStateOf(false) }
     if (sources.size <= 1) {
@@ -221,35 +225,92 @@ private fun QualityMenu(sources: List<VideoSource>, selected: VideoSource?, onSe
             stringResource(R.string.quality_menu_label, label),
             Modifier.padding(horizontal = 8.dp),
             style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         return
     }
     Box {
-        TextButton(onClick = { open = true }) {
-            Text(stringResource(R.string.quality_menu_label, label), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.quality_video),
-                modifier = Modifier.size(18.dp))
+        FilledTonalButton(
+            onClick = { open = true },
+            contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
+            modifier = Modifier.height(40.dp),
+        ) {
+            Text(
+                stringResource(R.string.quality_menu_label, label),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(2.dp))
+            Icon(
+                Icons.Default.ArrowDropDown,
+                contentDescription = stringResource(R.string.quality_video),
+                modifier = Modifier.size(18.dp),
+            )
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            sources.forEach { source ->
-                val active = source.url == current.url
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(videoSourceLabel(source))
-                            if (source.width > 0 && source.height > 0) {
-                                Text("${source.width} × ${source.height}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            offset = DpOffset(0.dp, 6.dp),
+            shape = MaterialTheme.shapes.medium,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 2.dp,
+            shadowElevation = 4.dp,
+        ) {
+            Column(
+                Modifier.widthIn(min = 248.dp).padding(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                sources.forEach { source ->
+                    val active = source.url == current.url
+                    val container = if (active) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
+                    val content = if (active) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface
+                    DropdownMenuItem(
+                        text = {
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    videoSourceLabel(source),
+                                    Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                )
+                                if (source.width > 0 && source.height > 0) {
+                                    Text(
+                                        "${source.width} × ${source.height}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) content.copy(alpha = 0.78f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
-                        }
-                    },
-                    leadingIcon = { if (active) Icon(Icons.Default.Check, null) },
-                    onClick = {
-                        open = false
-                        if (!active) onSelect(source)
-                    },
-                )
+                        },
+                        trailingIcon = {
+                            if (active) {
+                                Icon(Icons.Default.Check, null, Modifier.size(18.dp))
+                            } else {
+                                Spacer(Modifier.size(18.dp))
+                            }
+                        },
+                        colors = MenuDefaults.itemColors(
+                            textColor = content,
+                            trailingIconColor = content,
+                        ),
+                        onClick = {
+                            open = false
+                            if (!active) onSelect(source)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .background(container, RoundedCornerShape(8.dp))
+                            .semantics { selected = active },
+                    )
+                }
             }
         }
     }
