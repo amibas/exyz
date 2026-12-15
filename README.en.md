@@ -60,3 +60,18 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
 - [ ] Add an Android site selector. Isolate credentials, filters and caches by site and account; migrate existing e621 bookmarks.
 - [ ] Add regression coverage for cancelling requests during site switches, account changes and posts with identical IDs on different sites.
+
+## Licensing
+
+Licenses apply by module. They are not alternatives for the entire project.
+
+- The Android client (`app/`), JNI bridge (`android-bridge/`) and other original project files without a separate license are licensed under [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`).
+- The standalone Rust libraries [e621-api](e621-api/LICENSE) and [blep-api](blep-api/LICENSE) are each licensed under Apache License 2.0 (`Apache-2.0`). Using either library independently does not subject your project to the app’s GPL terms.
+
+Third-party dependencies and tools retain their own licenses. These licenses do not cover artwork hosted on the sites.
+
+## Acknowledgments
+
+Thank you to the maintainers and communities of [e621](https://e621.net/) and [Blep](https://blep.art/). Their public APIs and documentation made our standalone Rust clients possible. We also thank the artists who share their work and the contributors who add tags and source information.
+
+Exyz is an independent, unofficial project and does not represent e621 or Blep. Copyright in the artwork remains with the respective rights holders.

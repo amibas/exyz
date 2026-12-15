@@ -3,7 +3,7 @@ name = "e621-api"
 version = "0.1.0"
 edition = "2021"
 description = "Blocking client for the e621 API"
-license = "MIT"
+license = "Apache-2.0"
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }

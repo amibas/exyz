@@ -60,3 +60,18 @@ cargo test --locked -p blep-api --test client -- --ignored
 - [ ] 提取统一的站点适配层，声明每个站点支持的榜单、认证方式和可编辑偏好。
 - [ ] 接入 Android 站点选择器；按站点和账号隔离凭据、过滤规则与缓存，迁移既有 e621 书签。
 - [ ] 补充切站期间的并发请求取消、账号切换和跨站同 ID 作品的回归测试。
+
+## 许可证
+
+Exyz 按模块授权，不是整个项目任选一种许可证。
+
+- Android 客户端（`app/`）、JNI 桥接层（`android-bridge/`）及仓库中未另行标明的项目原创文件采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。
+- 两个独立的 Rust 库 [e621-api](e621-api/LICENSE) 和 [blep-api](blep-api/LICENSE) 均采用 Apache License 2.0（`Apache-2.0`）。单独使用这些库无需遵循客户端的 GPL 条款。
+
+第三方依赖和工具保留各自的许可证。上述许可不涵盖站点上的作品。
+
+## 致谢
+
+感谢 [e621](https://e621.net/) 和 [Blep](https://blep.art/) 的维护者与社区。两个项目提供的公开 API 和文档，让我们能够开发独立的 Rust 客户端库。也感谢创作者分享作品，以及为作品补充标签和来源的贡献者。
+
+Exyz 是独立开发的非官方项目，不代表 e621 或 Blep。作品的版权归各自的权利人所有。
