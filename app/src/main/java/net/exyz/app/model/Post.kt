@@ -6,6 +6,7 @@ data class Post(
     val sample: String,
     val original: String,
     val video: String,
+    val videoSources: List<VideoSource> = emptyList(),
     val ext: String,
     val width: Int,
     val height: Int,

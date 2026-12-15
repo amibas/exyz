@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
@@ -43,6 +44,8 @@ internal fun AccountScreen(
     setActions: (CardActions) -> Unit,
     tagDisplay: TagDisplay,
     updateTags: (TagDisplay) -> Unit,
+    mediaPreferences: MediaPreferences,
+    updateMediaPreferences: (MediaPreferences) -> Unit,
     preferences: PreferenceController,
     about: () -> Unit,
 ) {
@@ -65,6 +68,8 @@ internal fun AccountScreen(
                 Text(stringResource(R.string.appearance), Modifier.padding(start = 16.dp, top = 16.dp),
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 ThemeSetting()
+                HorizontalDivider()
+                MediaQualitySettings(mediaPreferences, updateMediaPreferences)
                 HorizontalDivider()
                 ShortcutSettings(actions, setActions)
                 TagDisplaySettings(tagDisplay, updateTags)

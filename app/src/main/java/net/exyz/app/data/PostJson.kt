@@ -1,6 +1,7 @@
 package net.exyz.app.data
 
 import net.exyz.app.model.Post
+import net.exyz.app.model.VideoSource
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -14,6 +15,20 @@ internal object PostJson {
         sample = obj.string("sample"),
         original = obj.string("original"),
         video = obj.string("video"),
+        videoSources = obj.optJSONArray("video_sources")?.let { sources ->
+            (0 until sources.length()).mapNotNull { index ->
+                sources.optJSONObject(index)?.let { source ->
+                    VideoSource(
+                        kind = source.string("kind"),
+                        url = source.string("url"),
+                        width = source.optInt("width", 0),
+                        height = source.optInt("height", 0),
+                        codec = source.string("codec"),
+                        size = source.optLong("size", 0L),
+                    ).takeIf { it.url.isNotBlank() }
+                }
+            }
+        }.orEmpty(),
         ext = obj.string("ext"),
         width = obj.optInt("width", 0),
         height = obj.optInt("height", 0),
@@ -42,6 +57,17 @@ internal object PostJson {
         put("sample", post.sample)
         put("original", post.original)
         put("video", post.video)
+        put("video_sources", JSONArray().apply {
+            post.videoSources.forEach { source ->
+                put(JSONObject()
+                    .put("kind", source.kind)
+                    .put("url", source.url)
+                    .put("width", source.width)
+                    .put("height", source.height)
+                    .put("codec", source.codec)
+                    .put("size", source.size))
+            }
+        })
         put("ext", post.ext)
         put("width", post.width)
         put("height", post.height)

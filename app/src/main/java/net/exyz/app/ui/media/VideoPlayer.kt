@@ -3,6 +3,10 @@ package net.exyz.app.ui.media
 import androidx.activity.compose.LocalActivity
 import android.content.Context
 import coil.compose.AsyncImage
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -21,6 +25,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -41,16 +46,27 @@ private const val PREF_LAST_VOLUME = "last_volume"
 
 // Owned by the detail screen, not by the recyclable LazyColumn item.
 @Composable
-internal fun rememberVideoPlayer(url: String, visible: Boolean): ExoPlayer {
+internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoPlayer {
     val context = LocalContext.current.applicationContext
     val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
-    var position by rememberSaveable(url) { mutableLongStateOf(0L) }
-    val player = remember(url) {
+    var position by rememberSaveable(key) { mutableLongStateOf(0L) }
+    val player = remember(key) {
         ExoPlayer.Builder(context).build().apply {
             volume = prefs.getFloat(PREF_VOLUME, 1f).coerceIn(0f, 1f)
             repeatMode = if (prefs.getBoolean(PREF_LOOP, false)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             setMediaItem(MediaItem.fromUri(url), position)
             prepare()
+        }
+    }
+    var currentUrl by remember(key) { mutableStateOf(url) }
+    LaunchedEffect(player, url) {
+        if (url != currentUrl) {
+            val resumeAt = if (player.playbackState == Player.STATE_ENDED) 0L else player.currentPosition
+            val shouldResume = player.playWhenReady && player.playbackState != Player.STATE_ENDED
+            currentUrl = url
+            player.setMediaItem(MediaItem.fromUri(url), resumeAt)
+            player.prepare()
+            player.playWhenReady = shouldResume
         }
     }
     DisposableEffect(player) { onDispose { player.release() } }
@@ -74,6 +90,12 @@ internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Bool
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { failed = true }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_BUFFERING) {
+                    awaitingFrame = true
+                    failed = false
+                }
+            }
             override fun onRenderedFirstFrame() { awaitingFrame = false }
         }
         player.addListener(listener)
@@ -115,7 +137,12 @@ private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: 
 }
 
 @Composable
-internal fun PlaybackActions(player: ExoPlayer) {
+internal fun PlaybackActions(
+    player: ExoPlayer,
+    sources: List<VideoSource>,
+    selected: VideoSource?,
+    onSelect: (VideoSource) -> Unit,
+) {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     var loop by remember(player) { mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE) }
@@ -128,56 +155,118 @@ internal fun PlaybackActions(player: ExoPlayer) {
     LaunchedEffect(player) { player.volume = volume }
     val muted = volume == 0f
     val volumeLabel = stringResource(R.string.video_volume)
-    Row(
+    Column(
         Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(
-            Modifier.clip(RoundedCornerShape(50)).toggleable(loop, role = Role.Switch) { enabled ->
-                loop = enabled
-                player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
-                if (enabled && player.playbackState == Player.STATE_ENDED) {
-                    player.seekTo(0)
-                    player.play()
-                }
-            }.heightIn(min = 48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Switch(loop, onCheckedChange = null)
-            Text(stringResource(R.string.video_loop), Modifier.padding(start = 8.dp))
-        }
-        IconButton(onClick = {
-            val next = if (volume > 0f) {
-                lastVolume = volume
-                prefs.edit().putFloat(PREF_LAST_VOLUME, lastVolume).apply()
-                0f
-            } else {
-                lastVolume
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                QualityMenu(sources, selected, onSelect)
             }
-            volume = next
-            player.volume = next
-            prefs.edit().putFloat(PREF_VOLUME, next).apply()
-        }) {
-            Icon(
-                painterResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up),
-                contentDescription = stringResource(if (muted) R.string.video_unmute else R.string.video_mute),
+            Row(
+                Modifier.clip(RoundedCornerShape(50)).toggleable(loop, role = Role.Switch) { enabled ->
+                    loop = enabled
+                    player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
+                    if (enabled && player.playbackState == Player.STATE_ENDED) {
+                        player.seekTo(0)
+                        player.play()
+                    }
+                }.heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Switch(loop, onCheckedChange = null)
+                Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp), maxLines = 1)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = {
+                val next = if (volume > 0f) {
+                    lastVolume = volume
+                    prefs.edit().putFloat(PREF_LAST_VOLUME, lastVolume).apply()
+                    0f
+                } else {
+                    lastVolume
+                }
+                volume = next
+                player.volume = next
+                prefs.edit().putFloat(PREF_VOLUME, next).apply()
+            }) {
+                Icon(
+                    painterResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up),
+                    contentDescription = stringResource(if (muted) R.string.video_unmute else R.string.video_mute),
+                )
+            }
+            Slider(
+                value = volume,
+                onValueChange = { next ->
+                    volume = next
+                    if (next > 0f) lastVolume = next
+                    player.volume = next
+                },
+                onValueChangeFinished = {
+                    prefs.edit().putFloat(PREF_VOLUME, volume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
+                },
+                modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },
+                valueRange = 0f..1f,
             )
         }
-        Slider(
-            value = volume,
-            onValueChange = { next ->
-                volume = next
-                if (next > 0f) lastVolume = next
-                player.volume = next
-            },
-            onValueChangeFinished = {
-                prefs.edit().putFloat(PREF_VOLUME, volume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
-            },
-            modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },
-            valueRange = 0f..1f,
-        )
     }
+}
+
+@Composable
+private fun QualityMenu(sources: List<VideoSource>, selected: VideoSource?, onSelect: (VideoSource) -> Unit) {
+    if (sources.isEmpty()) return
+    val current = selected ?: sources.first()
+    val label = videoSourceLabel(current)
+    var open by remember { mutableStateOf(false) }
+    if (sources.size <= 1) {
+        Text(
+            stringResource(R.string.quality_menu_label, label),
+            Modifier.padding(horizontal = 8.dp),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        return
+    }
+    Box {
+        TextButton(onClick = { open = true }) {
+            Text(stringResource(R.string.quality_menu_label, label), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.Default.ArrowDropDown, contentDescription = stringResource(R.string.quality_video),
+                modifier = Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            sources.forEach { source ->
+                val active = source.url == current.url
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(videoSourceLabel(source))
+                            if (source.width > 0 && source.height > 0) {
+                                Text("${source.width} × ${source.height}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    },
+                    leadingIcon = { if (active) Icon(Icons.Default.Check, null) },
+                    onClick = {
+                        open = false
+                        if (!active) onSelect(source)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun videoSourceLabel(source: VideoSource): String = when (source.kind.lowercase()) {
+    "original" -> stringResource(R.string.quality_video_original)
+    "mp4" -> stringResource(R.string.quality_video_mp4)
+    "720p" -> stringResource(R.string.quality_video_720p)
+    "480p" -> stringResource(R.string.quality_video_480p)
+    "video", "" -> stringResource(R.string.quality_video_fallback)
+    else -> source.kind
 }
 
 @Composable

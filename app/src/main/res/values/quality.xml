@@ -1,0 +1,17 @@
+<resources>
+    <string name="quality_section">Media quality</string>
+    <string name="quality_image">Default image quality</string>
+    <string name="quality_image_hint">Used for the artwork detail and image viewer. Grid thumbnails stay lightweight.</string>
+    <string name="quality_video">Default video quality</string>
+    <string name="quality_video_hint">Starting quality for videos. Falls back if that stream is unavailable.</string>
+    <string name="quality_image_original">Original</string>
+    <string name="quality_image_sample">Sample</string>
+    <string name="quality_image_preview">Preview</string>
+    <string name="quality_video_auto">Auto</string>
+    <string name="quality_video_original">Original</string>
+    <string name="quality_video_mp4">MP4</string>
+    <string name="quality_video_720p">720p</string>
+    <string name="quality_video_480p">480p</string>
+    <string name="quality_menu_label">Quality · %1$s</string>
+    <string name="quality_video_fallback">Video</string>
+</resources>

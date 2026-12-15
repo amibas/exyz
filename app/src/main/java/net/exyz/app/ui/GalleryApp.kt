@@ -50,6 +50,7 @@ internal fun GalleryApp(model: GalleryViewModel) {
     val feed by model.uiState.collectAsStateWithLifecycle()
     val actions by model.cardActions.collectAsStateWithLifecycle()
     val tagDisplay by model.tagDisplay.collectAsStateWithLifecycle()
+    val mediaPreferences by model.mediaPreferences.collectAsStateWithLifecycle()
     val board by model.popular.state.collectAsStateWithLifecycle()
     val popularGrid = rememberLazyStaggeredGridState()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
@@ -194,6 +195,7 @@ internal fun GalleryApp(model: GalleryViewModel) {
                                 account, feed.safeOnly, remote || login, model::login, model::logout, model::setSafeOnly,
                                 actions, model::setCardActions,
                                 tagDisplay, model::setTagDisplay,
+                                mediaPreferences, model::setMediaPreferences,
                                 model.preferences,
                                 about = { about = true },
                             )
@@ -273,6 +275,7 @@ internal fun GalleryApp(model: GalleryViewModel) {
                         search = ::search,
                         query = if (browse) feed.query else "",
                         tagDisplay = tagDisplay,
+                        mediaPreferences = mediaPreferences,
                         preferences = prefs,
                         rules = rules,
                         updateTags = model::setTagDisplay,

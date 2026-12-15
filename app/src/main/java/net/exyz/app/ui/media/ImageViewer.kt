@@ -31,10 +31,12 @@ import androidx.compose.ui.res.stringResource
 import coil.imageLoader
 import coil.memory.MemoryCache
 import net.exyz.app.R
+import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Post
+import net.exyz.app.model.resolveImage
 
 @Composable
-internal fun ImageViewer(post: Post, close: () -> Unit) {
+internal fun ImageViewer(post: Post, quality: ImageQuality = ImageQuality.ORIGINAL, close: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var showTip by remember { mutableStateOf(true) }
@@ -48,11 +50,14 @@ internal fun ImageViewer(post: Post, close: () -> Unit) {
             val y = height * (scale - 1) / 2
             pan = Offset((pan.x + offset.x).coerceIn(-x, x), (pan.y + offset.y).coerceIn(-y, y))
         }
-        val target = post.original.ifBlank { post.sample.ifBlank { post.preview } }
+        val target = post.resolveImage(quality)
         val context = LocalContext.current
-        val preview = remember(context, post.original, post.sample, post.preview) {
+        val preview = remember(context, post, target) {
             when {
-                post.original.isNotBlank() -> {
+                target == post.preview -> ""
+                target == post.sample ->
+                    post.preview.takeIf { it.isNotBlank() && it != target }.orEmpty()
+                else -> {
                     val sampleCached = post.sample.isNotBlank() && post.sample != target &&
                         context.imageLoader.memoryCache?.keys?.contains(MemoryCache.Key(post.sample)) == true
                     when {
@@ -62,8 +67,6 @@ internal fun ImageViewer(post: Post, close: () -> Unit) {
                         else -> ""
                     }
                 }
-                post.sample.isNotBlank() && post.preview.isNotBlank() && post.preview != target -> post.preview
-                else -> ""
             }
         }
         ArtworkImage(target, post.id,

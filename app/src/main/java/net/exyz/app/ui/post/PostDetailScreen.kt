@@ -25,6 +25,12 @@ import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.Post
+import net.exyz.app.model.ImageQuality
+import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.VideoSource
+import net.exyz.app.model.displayVideoSources
+import net.exyz.app.model.resolveImage
+import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.TagDisplay
@@ -58,6 +64,7 @@ internal fun PostDetailScreen(
     search: (String) -> Unit,
     query: String,
     tagDisplay: TagDisplay,
+    mediaPreferences: MediaPreferences,
     preferences: SitePreferences,
     rules: Blacklist,
     updateTags: (TagDisplay) -> Unit,
@@ -69,6 +76,7 @@ internal fun PostDetailScreen(
     var menuOpen by remember(post.id) { mutableStateOf(false) }
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
     var zoom by rememberSaveable(post.id) { mutableStateOf(false) }
+    var zoomOriginal by rememberSaveable(post.id) { mutableStateOf(false) }
     var discussion by rememberSaveable(post.id) { mutableStateOf(false) }
     if (discussion && !preferences.hideComments) {
         val state by thread.state.collectAsStateWithLifecycle()
@@ -91,7 +99,10 @@ internal fun PostDetailScreen(
     }
     if (zoom) {
         PredictivePage(enabled = true, back = { zoom = false }) {
-            ImageViewer(post) { zoom = false }
+            ImageViewer(
+                post,
+                quality = if (zoomOriginal) ImageQuality.ORIGINAL else mediaPreferences.image,
+            ) { zoom = false }
         }
         return
     }
@@ -99,7 +110,19 @@ internal fun PostDetailScreen(
     val scope = rememberCoroutineScope()
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     var fullscreen by rememberSaveable(post.id) { mutableStateOf(false) }
-    val player = if (post.video.isNotBlank()) rememberVideoPlayer(post.video, fullscreen || !pastMedia) else null
+    var selectedVideo by remember(post.id) { mutableStateOf<VideoSource?>(null) }
+    val videoSources = remember(post.id, post.video, post.videoSources) { post.displayVideoSources() }
+    val defaultVideoSource = remember(post.id, post.video, post.videoSources, mediaPreferences.video) {
+        post.resolveVideoSource(mediaPreferences.video)?.let { resolved ->
+            videoSources.firstOrNull { it.url == resolved.url } ?: resolved
+        }
+    }
+    val videoSource = selectedVideo?.takeIf { selected ->
+        videoSources.any { it.kind == selected.kind && it.url == selected.url }
+    } ?: defaultVideoSource
+    val player = if (post.video.isNotBlank() && videoSource != null) {
+        rememberVideoPlayer(post.id, videoSource.url, fullscreen || !pastMedia)
+    } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {
             FullscreenVideo(player) { fullscreen = false }
@@ -161,12 +184,18 @@ internal fun PostDetailScreen(
                 if (player != null) {
                     VideoPlayer(player, frame, fullscreen = false, preview = post.preview) { fullscreen = it }
                 } else {
-                    val url = if (post.ext == "gif") post.original else post.sample.ifBlank { post.original.ifBlank { post.preview } }
-                    ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) { zoom = true },
-                        preview = post.preview)
+                    val url = remember(post, mediaPreferences.image) { post.resolveImage(mediaPreferences.image) }
+                    ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) {
+                        zoomOriginal = false
+                        zoom = true
+                    }, preview = post.preview)
                 }
             }
-            if (player != null) item { DetailCard { PlaybackActions(player) } }
+            if (player != null) item {
+                DetailCard {
+                    PlaybackActions(player, videoSources, videoSource, onSelect = { selectedVideo = it })
+                }
+            }
             item {
                 DetailCard {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -180,7 +209,10 @@ internal fun PostDetailScreen(
                     FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!preferences.hideComments) Button({ discussion = true }) { Text(stringResource(R.string.comments_title)) }
                         DownloadButton(post)
-                        if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({ zoom = true }) { Text(stringResource(R.string.view_original)) }
+                        if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
+                            zoomOriginal = true
+                            zoom = true
+                        }) { Text(stringResource(R.string.view_original)) }
                     }
                 }
             }

@@ -18,6 +18,7 @@ import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.LocalStore
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.Post
 import net.exyz.app.model.PopularPeriod
@@ -46,8 +47,15 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _cardActions = MutableStateFlow(localStore.loadCardActions())
     internal val cardActions = _cardActions.asStateFlow()
     private val _tagDisplay = MutableStateFlow(localStore.loadTagDisplay())
+    private val _mediaPreferences = MutableStateFlow(localStore.loadMediaPreferences())
+    internal val mediaPreferences = _mediaPreferences.asStateFlow()
     internal val tagDisplay = _tagDisplay.asStateFlow()
     private val counts = android.util.LruCache<String, Long>(1500)
+
+    internal fun setMediaPreferences(preferences: MediaPreferences) {
+        _mediaPreferences.value = preferences
+        localStore.saveMediaPreferences(preferences)
+    }
 
     internal fun setTagDisplay(display: TagDisplay) {
         _tagDisplay.value = display

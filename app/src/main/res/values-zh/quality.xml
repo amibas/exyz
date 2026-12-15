@@ -1,0 +1,17 @@
+<resources>
+    <string name="quality_section">媒体清晰度</string>
+    <string name="quality_image">图片默认清晰度</string>
+    <string name="quality_image_hint">用于作品详情及图片查看，列表仍使用轻量缩略图。</string>
+    <string name="quality_video">视频默认清晰度</string>
+    <string name="quality_video_hint">作为视频的初始画质，缺失时自动回退到可用版本。</string>
+    <string name="quality_image_original">原图</string>
+    <string name="quality_image_sample">大图（Sample）</string>
+    <string name="quality_image_preview">缩略图</string>
+    <string name="quality_video_auto">自动</string>
+    <string name="quality_video_original">原画</string>
+    <string name="quality_video_mp4">MP4</string>
+    <string name="quality_video_720p">720p</string>
+    <string name="quality_video_480p">480p</string>
+    <string name="quality_menu_label">画质 · %1$s</string>
+    <string name="quality_video_fallback">视频</string>
+</resources>

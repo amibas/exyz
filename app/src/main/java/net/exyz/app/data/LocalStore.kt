@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.ImageQuality
+import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.VideoQuality
 import net.exyz.app.model.Post
 import net.exyz.app.model.TagDisplay
 import org.json.JSONArray
@@ -60,6 +63,22 @@ class LocalStore(context: Context) {
             .putBoolean("tag_colors", display.colors).apply()
     }
 
+    fun loadMediaPreferences(): MediaPreferences = MediaPreferences(
+        image = prefs.getString(KEY_IMAGE_QUALITY, null)
+            ?.let { stored -> ImageQuality.entries.firstOrNull { it.name == stored } }
+            ?: ImageQuality.SAMPLE,
+        video = prefs.getString(KEY_VIDEO_QUALITY, null)
+            ?.let { stored -> VideoQuality.entries.firstOrNull { it.name == stored } }
+            ?: VideoQuality.AUTO,
+    )
+
+    fun saveMediaPreferences(preferences: MediaPreferences) {
+        prefs.edit()
+            .putString(KEY_IMAGE_QUALITY, preferences.image.name)
+            .putString(KEY_VIDEO_QUALITY, preferences.video.name)
+            .apply()
+    }
+
     fun themeMode(): Int = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 
     fun setThemeMode(mode: Int) {
@@ -80,5 +99,7 @@ class LocalStore(context: Context) {
         const val KEY_SAFE_ONLY = "safe_only"
         const val KEY_BOOKMARK_ACTION = "card_bookmark"
         const val KEY_FAVORITE_ACTION = "card_favorite"
+        const val KEY_IMAGE_QUALITY = "image_quality"
+        const val KEY_VIDEO_QUALITY = "video_quality"
     }
 }
