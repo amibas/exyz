@@ -2,6 +2,8 @@ package net.exyz.app.ui.media
 
 import androidx.activity.compose.LocalActivity
 import android.content.Context
+import android.content.SharedPreferences
+import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
@@ -23,7 +25,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
@@ -136,6 +140,7 @@ private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: 
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun PlaybackActions(
     player: ExoPlayer,
@@ -146,72 +151,103 @@ internal fun PlaybackActions(
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     var loop by remember(player) { mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE) }
-    var lastVolume by remember(player) {
-        mutableFloatStateOf(prefs.getFloat(PREF_LAST_VOLUME, 1f).coerceIn(0f, 1f).coerceAtLeast(0.01f))
-    }
-    var volume by remember(player) {
-        mutableFloatStateOf(prefs.getFloat(PREF_VOLUME, 1f).coerceIn(0f, 1f))
-    }
-    LaunchedEffect(player) { player.volume = volume }
-    val muted = volume == 0f
-    val volumeLabel = stringResource(R.string.video_volume)
-    Column(
+    FlowRow(
         Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
-                QualityMenu(sources, selected, onSelect)
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(
-                    checked = loop,
-                    onCheckedChange = { enabled ->
-                        loop = enabled
-                        player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                        prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
-                        if (enabled && player.playbackState == Player.STATE_ENDED) {
-                            player.seekTo(0)
-                            player.play()
-                        }
-                    },
-                )
-                Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp), maxLines = 1)
-            }
+        Box(Modifier.align(Alignment.CenterVertically)) {
+            QualityMenu(sources, selected, onSelect)
         }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = {
-                val next = if (volume > 0f) {
-                    lastVolume = volume
-                    prefs.edit().putFloat(PREF_LAST_VOLUME, lastVolume).apply()
-                    0f
-                } else {
-                    lastVolume
-                }
-                volume = next
-                player.volume = next
-                prefs.edit().putFloat(PREF_VOLUME, next).apply()
-            }) {
-                Icon(
-                    painterResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up),
-                    contentDescription = stringResource(if (muted) R.string.video_unmute else R.string.video_mute),
-                )
-            }
-            Slider(
-                value = volume,
-                onValueChange = { next ->
-                    volume = next
-                    if (next > 0f) lastVolume = next
-                    player.volume = next
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(
+                checked = loop,
+                onCheckedChange = { enabled ->
+                    loop = enabled
+                    player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                    prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
+                    if (enabled && player.playbackState == Player.STATE_ENDED) {
+                        player.seekTo(0)
+                        player.play()
+                    }
                 },
-                onValueChangeFinished = {
-                    prefs.edit().putFloat(PREF_VOLUME, volume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
-                },
-                modifier = Modifier.weight(1f).semantics { contentDescription = volumeLabel },
-                valueRange = 0f..1f,
             )
+            Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp, end = 12.dp), maxLines = 1)
+            VolumeMenu(player, prefs)
         }
     }
+}
+
+@Composable
+private fun VolumeMenu(player: ExoPlayer, prefs: SharedPreferences) {
+    var open by remember(player) { mutableStateOf(false) }
+    var volume by remember(player) { mutableFloatStateOf(player.volume) }
+    var lastVolume by remember(player) {
+        mutableFloatStateOf(prefs.getFloat(PREF_LAST_VOLUME, 1f).coerceIn(0.01f, 1f))
+    }
+    val muted = volume == 0f
+    val icon = painterResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up)
+    val label = stringResource(R.string.video_volume)
+    val percent = "${(volume * 100).roundToInt()}%"
+
+    fun setVolume(value: Float) {
+        volume = value
+        player.volume = value
+    }
+
+    fun saveVolume() {
+        if (volume > 0f) lastVolume = volume
+        prefs.edit().putFloat(PREF_VOLUME, volume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
+    }
+
+    Box {
+        FilledTonalIconButton(
+            onClick = { open = true },
+            modifier = Modifier.semantics { stateDescription = percent },
+        ) {
+            Icon(icon, contentDescription = label)
+        }
+        PlaybackMenu(open, onDismiss = { open = false }) {
+            Row(
+                Modifier.width(288.dp).padding(start = 4.dp, end = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = {
+                    if (!muted) lastVolume = volume
+                    setVolume(if (muted) lastVolume else 0f)
+                    saveVolume()
+                }) {
+                    Icon(icon, stringResource(if (muted) R.string.video_unmute else R.string.video_mute))
+                }
+                Slider(
+                    value = volume,
+                    onValueChange = { setVolume(it) },
+                    onValueChangeFinished = { saveVolume() },
+                    modifier = Modifier.weight(1f).semantics { contentDescription = label },
+                )
+                Text(
+                    percent,
+                    modifier = Modifier.widthIn(min = 52.dp),
+                    textAlign = TextAlign.End,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackMenu(open: Boolean, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    DropdownMenu(
+        expanded = open,
+        onDismissRequest = onDismiss,
+        offset = DpOffset(0.dp, 6.dp),
+        shape = MaterialTheme.shapes.medium,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation = 2.dp,
+        shadowElevation = 4.dp,
+        content = content,
+    )
 }
 
 @Composable
@@ -247,15 +283,7 @@ private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSourc
                 modifier = Modifier.size(18.dp),
             )
         }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            offset = DpOffset(0.dp, 6.dp),
-            shape = MaterialTheme.shapes.medium,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 2.dp,
-            shadowElevation = 4.dp,
-        ) {
+        PlaybackMenu(open, onDismiss = { open = false }) {
             Column(
                 Modifier.widthIn(min = 248.dp).padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
