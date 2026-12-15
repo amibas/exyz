@@ -1,0 +1,23 @@
+<resources>
+    <string name="about">关于</string>
+    <string name="about_hint">应用信息与开源地址</string>
+    <string name="about_summary">使用 Jetpack Compose 与 Rust 开发的非官方 e621 安卓客户端。Exyz 不代表 e621 或 Blep。</string>
+    <string name="app_version">版本 %1$s · 构建 %2$d</string>
+    <string name="source_code">开源地址</string>
+    <string name="update_check">检查更新</string>
+    <string name="update_unavailable">检查更新暂未实现</string>
+    <string name="site_policies">站点协议</string>
+    <string name="visit_blep">访问 Blep</string>
+    <string name="in_browser">在浏览器中打开</string>
+    <string name="consent_title">访问 %1$s 前</string>
+    <string name="consent_body">本站仅限成年人访问，可能包含成人内容。继续前，请阅读本站的服务条款和隐私政策。</string>
+    <string name="consent_age">我已年满 18 周岁。</string>
+    <string name="consent_terms">我已阅读并同意 %1$s 的服务条款。</string>
+    <string name="consent_accept">同意并继续</string>
+    <string name="consent_exit">不同意，退出应用</string>
+    <string name="consent_back">不同意，返回</string>
+    <string name="terms_link">%1$s 服务条款</string>
+    <string name="privacy_link">%1$s 隐私政策</string>
+    <string name="consent_local">同意记录仅保存在本机。浏览器访问官网时可能需要再次确认。</string>
+    <string name="no_browser">未找到可打开此链接的浏览器。</string>
+</resources>

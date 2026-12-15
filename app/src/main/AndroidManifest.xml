@@ -1,8 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
-    <application android:name=".ExyzApp" android:label="Exyz" android:allowBackup="false"
-        android:icon="@drawable/mark" android:usesCleartextTraffic="false"
+    <application android:name=".ExyzApp" android:label="@string/exyz_name" android:allowBackup="false"
+        android:icon="@drawable/mark" android:usesCleartextTraffic="false" android:enableOnBackInvokedCallback="true"
         android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" android:localeConfig="@xml/locales_config">
         <service android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
             android:enabled="false" android:exported="false">

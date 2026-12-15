@@ -1,4 +1,5 @@
 <resources>
+    <string name="exyz_name" translatable="false">Exyz</string>
     <string name="browse">Discover</string>
     <string name="bookmarks">Bookmarks</string>
     <string name="favorites">Favorites</string>
