@@ -26,7 +26,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import coil.imageLoader
+import coil.memory.MemoryCache
 import net.exyz.app.R
 import net.exyz.app.model.Post
 
@@ -45,10 +48,29 @@ internal fun ImageViewer(post: Post, close: () -> Unit) {
             val y = height * (scale - 1) / 2
             pan = Offset((pan.x + offset.x).coerceIn(-x, x), (pan.y + offset.y).coerceIn(-y, y))
         }
-        ArtworkImage(post.original.ifBlank { post.sample.ifBlank { post.preview } }, post.id,
+        val target = post.original.ifBlank { post.sample.ifBlank { post.preview } }
+        val context = LocalContext.current
+        val preview = remember(context, post.original, post.sample, post.preview) {
+            when {
+                post.original.isNotBlank() -> {
+                    val sampleCached = post.sample.isNotBlank() && post.sample != target &&
+                        context.imageLoader.memoryCache?.keys?.contains(MemoryCache.Key(post.sample)) == true
+                    when {
+                        sampleCached -> post.sample
+                        post.preview.isNotBlank() && post.preview != target -> post.preview
+                        post.sample.isNotBlank() && post.sample != target -> post.sample
+                        else -> ""
+                    }
+                }
+                post.sample.isNotBlank() && post.preview.isNotBlank() && post.preview != target -> post.preview
+                else -> ""
+            }
+        }
+        ArtworkImage(target, post.id,
             Modifier.fillMaxSize().transformable(transform).pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; pan = Offset.Zero })
-            }.graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y })
+            }.graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y },
+            preview = preview)
         AnimatedVisibility(showTip && scale == 1f, Modifier.align(Alignment.BottomCenter).padding(16.dp), exit = fadeOut()) {
             Text(stringResource(R.string.hint_zoom), color = Color.White, style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.background(Color.Black.copy(alpha = .7f), MaterialTheme.shapes.large).padding(12.dp))

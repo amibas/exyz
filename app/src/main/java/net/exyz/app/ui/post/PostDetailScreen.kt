@@ -135,7 +135,8 @@ internal fun PostDetailScreen(
                 if (post.video.isNotBlank()) VideoPlayer(post.video, frame)
                 else {
                     val url = if (post.ext == "gif") post.original else post.sample.ifBlank { post.original.ifBlank { post.preview } }
-                    ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) { zoom = true })
+                    ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) { zoom = true },
+                        preview = post.preview)
                 }
             }
             item {
