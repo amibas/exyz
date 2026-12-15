@@ -92,6 +92,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
         "sample",
         "original",
         "video",
+        "video_sources",
         "ext",
         "width",
         "height",
@@ -111,6 +112,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
     assert!(object["id"].is_u64());
     assert!(object["preview"].is_string());
     assert!(object["video"].is_string());
+    assert_eq!(object["video_sources"], serde_json::json!([]));
     assert!(object["artists"].is_array());
     assert!(object["tags"].is_array());
     assert!(object["favorited"].is_boolean());
@@ -200,6 +202,22 @@ fn prefers_mp4_variant_and_falls_back_for_video() {
     )
     .unwrap();
     assert_eq!(with_variant.video, "https://example.invalid/alt.mp4");
+    assert_eq!(
+        with_variant
+            .video_sources
+            .iter()
+            .map(|s| s.kind.as_str())
+            .collect::<Vec<_>>(),
+        vec!["original", "mp4", "webm", "720p", "480p"]
+    );
+    assert_eq!(
+        with_variant.video_sources[0].url,
+        "https://example.invalid/orig.webm"
+    );
+    assert_eq!(
+        with_variant.video_sources[1].url,
+        "https://example.invalid/alt.mp4"
+    );
     assert_eq!(with_variant.preview, "https://example.invalid/p.jpg");
     assert_eq!(with_variant.sample, "https://example.invalid/s.jpg");
     assert_eq!(with_variant.width, 1920);
@@ -259,6 +277,12 @@ fn prefers_mp4_variant_and_falls_back_for_video() {
     )
     .unwrap();
     assert_eq!(ext_fallback.video, "https://example.invalid/orig.webm");
+    assert_eq!(ext_fallback.video_sources.len(), 1);
+    assert_eq!(ext_fallback.video_sources[0].kind, "original");
+    assert_eq!(
+        ext_fallback.video_sources[0].url,
+        "https://example.invalid/orig.webm"
+    );
 
     let still_with_video_object = parse_post(
         r#"{
@@ -272,6 +296,7 @@ fn prefers_mp4_variant_and_falls_back_for_video() {
     )
     .unwrap();
     assert_eq!(still_with_video_object.video, "");
+    assert!(still_with_video_object.video_sources.is_empty());
 }
 
 #[test]

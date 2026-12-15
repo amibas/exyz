@@ -15,6 +15,16 @@ const TAG_ORDER: [&str; 9] = [
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VideoSource {
+    pub kind: String,
+    pub url: String,
+    pub width: i32,
+    pub height: i32,
+    pub codec: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Post {
     pub id: u64,
     pub uploader_id: u64,
@@ -23,6 +33,7 @@ pub struct Post {
     pub sample: String,
     pub original: String,
     pub video: String,
+    pub video_sources: Vec<VideoSource>,
     pub ext: String,
     pub width: i32,
     pub height: i32,
@@ -68,6 +79,7 @@ impl Post {
                 .unwrap_or("")
                 .to_owned(),
             video: video_url(files.as_ref()),
+            video_sources: video_sources(files.as_ref()),
             ext: files
                 .as_ref()
                 .and_then(|f| f.meta.as_ref())
@@ -169,6 +181,124 @@ fn is_video_ext(ext: &str) -> bool {
     )
 }
 
+fn video_source(
+    kind: &str,
+    url: &str,
+    width: Option<u64>,
+    height: Option<u64>,
+    codec: Option<&str>,
+    size: Option<u64>,
+) -> VideoSource {
+    VideoSource {
+        kind: kind.to_owned(),
+        url: url.to_owned(),
+        width: dimension(width),
+        height: dimension(height),
+        codec: codec.unwrap_or_default().to_owned(),
+        size: size.unwrap_or(0),
+    }
+}
+
+fn sample_height(key: &str) -> u64 {
+    key.trim_end_matches(|c: char| !c.is_ascii_digit())
+        .parse::<u64>()
+        .ok()
+        .unwrap_or(0)
+}
+
+fn video_sources(files: Option<&RawFiles>) -> Vec<VideoSource> {
+    let Some(files) = files else {
+        return Vec::new();
+    };
+    let meta_ext = files
+        .meta
+        .as_ref()
+        .and_then(|m| m.ext.as_deref())
+        .unwrap_or("");
+    let is_video = is_video_ext(meta_ext);
+    let video = files.video.as_ref();
+    let original_variant = video.and_then(|v| v.original.as_ref());
+    let original_file = files.original.as_ref();
+    let mut result = Vec::new();
+
+    let original_url = original_variant
+        .and_then(|v| non_empty(v.url.as_deref()))
+        .or_else(|| {
+            if is_video {
+                original_file.and_then(|o| non_empty(o.url.as_deref()))
+            } else {
+                None
+            }
+        });
+    if let Some(url) = original_url {
+        let width = original_variant
+            .and_then(|v| v.width)
+            .or_else(|| original_file.and_then(|o| o.width));
+        let height = original_variant
+            .and_then(|v| v.height)
+            .or_else(|| original_file.and_then(|o| o.height));
+        let codec = original_variant
+            .and_then(|v| v.codec.as_deref())
+            .or_else(|| (!meta_ext.is_empty()).then_some(meta_ext));
+        let size = original_variant
+            .and_then(|v| v.size)
+            .or_else(|| original_file.and_then(|o| o.size));
+        result.push(video_source("original", url, width, height, codec, size));
+    }
+
+    if let Some(video) = video {
+        if let Some(variants) = &video.variants {
+            for (kind, variant) in variants {
+                let Some(variant) = variant.as_ref() else {
+                    continue;
+                };
+                let Some(url) = non_empty(variant.url.as_deref()) else {
+                    continue;
+                };
+                result.push(video_source(
+                    kind,
+                    url,
+                    variant.width,
+                    variant.height,
+                    variant.codec.as_deref(),
+                    variant.size,
+                ));
+            }
+        }
+        if let Some(samples) = &video.samples {
+            let mut samples: Vec<_> = samples.iter().collect();
+            samples.sort_by(|(a_key, a), (b_key, b)| {
+                let a_height = a
+                    .as_ref()
+                    .and_then(|v| v.height)
+                    .unwrap_or_else(|| sample_height(a_key));
+                let b_height = b
+                    .as_ref()
+                    .and_then(|v| v.height)
+                    .unwrap_or_else(|| sample_height(b_key));
+                b_height.cmp(&a_height).then_with(|| a_key.cmp(b_key))
+            });
+            for (kind, sample) in samples {
+                let Some(sample) = sample.as_ref() else {
+                    continue;
+                };
+                let Some(url) = non_empty(sample.url.as_deref()) else {
+                    continue;
+                };
+                result.push(video_source(
+                    kind,
+                    url,
+                    sample.width.or_else(|| Some(sample_height(kind))),
+                    sample.height.or_else(|| Some(sample_height(kind))),
+                    sample.codec.as_deref(),
+                    sample.size,
+                ));
+            }
+        }
+    }
+    result
+}
+
 fn dimension(value: Option<u64>) -> i32 {
     match value {
         Some(value) if value > i32::MAX as u64 => i32::MAX,
@@ -258,6 +388,8 @@ struct RawOriginal {
     width: Option<u64>,
     #[serde(default)]
     height: Option<u64>,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -282,6 +414,14 @@ struct RawVideo {
 struct RawVideoVariant {
     #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
+    width: Option<u64>,
+    #[serde(default)]
+    height: Option<u64>,
+    #[serde(default)]
+    codec: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
 }
 
 #[derive(Deserialize)]

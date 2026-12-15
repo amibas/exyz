@@ -13,5 +13,5 @@ mod tests;
 pub use client::{Client, PopularScale};
 pub use comment::Comment;
 pub use error::Error;
-pub use post::Post;
+pub use post::{Post, VideoSource};
 pub use settings::AccountSettings;
