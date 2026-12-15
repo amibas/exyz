@@ -1,5 +1,10 @@
 <resources>
-    <string name="quality_section">媒体清晰度</string>
+    <string name="quality_section">媒体</string>
+    <string name="fullscreen_orientation">全屏默认方向</string>
+    <string name="fullscreen_orientation_hint">仅在全屏播放视频时生效。</string>
+    <string name="orientation_landscape">横屏</string>
+    <string name="orientation_portrait">竖屏</string>
+    <string name="orientation_system">跟随系统</string>
     <string name="quality_image">图片默认清晰度</string>
     <string name="quality_image_hint">用于作品详情及图片查看，列表仍使用轻量缩略图。</string>
     <string name="quality_video">视频默认清晰度</string>

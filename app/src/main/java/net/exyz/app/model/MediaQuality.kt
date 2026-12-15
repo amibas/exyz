@@ -4,9 +4,12 @@ enum class ImageQuality { ORIGINAL, SAMPLE, PREVIEW }
 
 enum class VideoQuality { AUTO, ORIGINAL, MP4, P720, P480 }
 
+enum class FullscreenOrientation { LANDSCAPE, PORTRAIT, SYSTEM }
+
 data class MediaPreferences(
     val image: ImageQuality = ImageQuality.SAMPLE,
     val video: VideoQuality = VideoQuality.AUTO,
+    val fullscreenOrientation: FullscreenOrientation = FullscreenOrientation.LANDSCAPE,
 )
 
 internal fun Post.resolveImage(quality: ImageQuality): String = when (quality) {

@@ -3,11 +3,14 @@ package net.exyz.app.ui.media
 import androidx.activity.compose.LocalActivity
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
+import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -355,17 +358,28 @@ private fun videoSourceLabel(source: VideoSource): String = when (source.kind.lo
 }
 
 @Composable
-internal fun FullscreenVideo(player: ExoPlayer, exit: () -> Unit) {
+internal fun FullscreenVideo(player: ExoPlayer, orientation: FullscreenOrientation, exit: () -> Unit) {
     val view = LocalView.current
-    val window = requireNotNull(LocalActivity.current).window
-    DisposableEffect(view, window) {
-        val bars = WindowCompat.getInsetsController(window, view)
+    val activity = requireNotNull(LocalActivity.current)
+    DisposableEffect(view, activity, orientation) {
+        val previousOrientation = activity.requestedOrientation
+        val features = activity.packageManager
+        val requested = if (activity.isInMultiWindowMode) null else when (orientation) {
+            FullscreenOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                .takeIf { features.hasSystemFeature(PackageManager.FEATURE_SCREEN_LANDSCAPE) }
+            FullscreenOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                .takeIf { features.hasSystemFeature(PackageManager.FEATURE_SCREEN_PORTRAIT) }
+            FullscreenOrientation.SYSTEM -> null
+        }
+        if (requested != null) activity.requestedOrientation = requested
+        val bars = WindowCompat.getInsetsController(activity.window, view)
         val previous = bars.systemBarsBehavior
         bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         bars.hide(WindowInsetsCompat.Type.systemBars())
         onDispose {
             bars.show(WindowInsetsCompat.Type.systemBars())
             bars.systemBarsBehavior = previous
+            if (requested != null) activity.requestedOrientation = previousOrientation
         }
     }
     VideoPlayer(player, Modifier.fillMaxSize().background(Color.Black), fullscreen = true) { active ->

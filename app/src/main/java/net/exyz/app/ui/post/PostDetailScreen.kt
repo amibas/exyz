@@ -125,7 +125,7 @@ internal fun PostDetailScreen(
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {
-            FullscreenVideo(player) { fullscreen = false }
+            FullscreenVideo(player, mediaPreferences.fullscreenOrientation) { fullscreen = false }
         }
         return
     }

@@ -1,5 +1,10 @@
 <resources>
-    <string name="quality_section">Media quality</string>
+    <string name="quality_section">Media</string>
+    <string name="fullscreen_orientation">Default fullscreen orientation</string>
+    <string name="fullscreen_orientation_hint">Applies only to fullscreen videos.</string>
+    <string name="orientation_landscape">Landscape</string>
+    <string name="orientation_portrait">Portrait</string>
+    <string name="orientation_system">System default</string>
     <string name="quality_image">Default image quality</string>
     <string name="quality_image_hint">Used for the artwork detail and image viewer. Grid thumbnails stay lightweight.</string>
     <string name="quality_video">Default video quality</string>

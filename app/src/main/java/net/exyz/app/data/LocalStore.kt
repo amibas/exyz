@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.VideoQuality
@@ -70,12 +71,16 @@ class LocalStore(context: Context) {
         video = prefs.getString(KEY_VIDEO_QUALITY, null)
             ?.let { stored -> VideoQuality.entries.firstOrNull { it.name == stored } }
             ?: VideoQuality.AUTO,
+        fullscreenOrientation = prefs.getString(KEY_FULLSCREEN_ORIENTATION, null)
+            ?.let { stored -> FullscreenOrientation.entries.firstOrNull { it.name == stored } }
+            ?: FullscreenOrientation.LANDSCAPE,
     )
 
     fun saveMediaPreferences(preferences: MediaPreferences) {
         prefs.edit()
             .putString(KEY_IMAGE_QUALITY, preferences.image.name)
             .putString(KEY_VIDEO_QUALITY, preferences.video.name)
+            .putString(KEY_FULLSCREEN_ORIENTATION, preferences.fullscreenOrientation.name)
             .apply()
     }
 
@@ -101,5 +106,6 @@ class LocalStore(context: Context) {
         const val KEY_FAVORITE_ACTION = "card_favorite"
         const val KEY_IMAGE_QUALITY = "image_quality"
         const val KEY_VIDEO_QUALITY = "video_quality"
+        const val KEY_FULLSCREEN_ORIENTATION = "fullscreen_orientation"
     }
 }
