@@ -26,8 +26,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
-      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
       - name: Prepare Rust
@@ -35,13 +35,16 @@ jobs:
           rustup default stable
           rustup component add rustfmt
           rustup target add aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Check Rust workspace
         run: |
           cargo fmt --all --check
           cargo test --locked --workspace
       - name: Build Android and lint
         run: |
-          bash gradlew --no-daemon :app:assembleDebug :app:lintDebug
+          bash .github/gradle-ci.sh :app:assembleDebug :app:lintDebug
           tools="$ANDROID_HOME/build-tools/35.0.0"
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify "$apk"
@@ -60,7 +63,7 @@ jobs:
         if: github.event_name == 'push' && github.ref_type == 'tag'
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected vMAJOR.MINOR.PATCH'; exit 1; }
-          bash gradlew --no-daemon :app:assembleRelease -PappVersion="${GITHUB_REF_NAME#v}" -PappVersionCode="$GITHUB_RUN_NUMBER"
+          bash .github/gradle-ci.sh :app:assembleRelease -PappVersion="${GITHUB_REF_NAME#v}" -PappVersionCode="$GITHUB_RUN_NUMBER"
       - uses: actions/upload-artifact@v6
         if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
@@ -85,7 +88,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
           packages: 'build-tools;35.0.0'
       - name: Sign and verify release APK
