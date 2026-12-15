@@ -89,5 +89,9 @@
     <string name="close">关闭</string>
     <string name="open_image">放大图片</string>
     <string name="playback_failed">无法播放该视频。</string>
+    <string name="video_loop">循环播放</string>
+    <string name="back_to_top">返回顶部</string>
+    <string name="description_title">作品介绍</string>
+    <string name="description_section">详情</string>
     <string name="rating">分级 %1$s</string>
 </resources>

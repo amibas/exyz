@@ -91,5 +91,9 @@
     <string name="close">Close</string>
     <string name="open_image">Zoom image</string>
     <string name="playback_failed">Cannot play this video.</string>
+    <string name="video_loop">Loop video</string>
+    <string name="back_to_top">Back to top</string>
+    <string name="description_title">Description</string>
+    <string name="description_section">Section</string>
     <string name="rating">Rating %1$s</string>
 </resources>

@@ -4,6 +4,10 @@ import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.MoreVert
@@ -34,6 +38,9 @@ import net.exyz.app.ui.gallery.SavedStarColor
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.VideoPlayer
+import net.exyz.app.ui.media.rememberVideoPlayer
+import net.exyz.app.ui.media.PlaybackActions
+import net.exyz.app.ui.media.FullscreenVideo
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -88,7 +95,25 @@ internal fun PostDetailScreen(
         }
         return
     }
-    Scaffold(snackbarHost = { SnackbarHost(snacks) }, topBar = {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
+    var fullscreen by rememberSaveable(post.id) { mutableStateOf(false) }
+    val player = if (post.video.isNotBlank()) rememberVideoPlayer(post.video, fullscreen || !pastMedia) else null
+    if (fullscreen && player != null) {
+        PredictivePage(enabled = true, back = { fullscreen = false }) {
+            FullscreenVideo(player) { fullscreen = false }
+        }
+        return
+    }
+    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        snackbarHost = { SnackbarHost(snacks) }, floatingActionButton = {
+        AnimatedVisibility(visible = pastMedia) {
+            FloatingActionButton(onClick = { scope.launch { list.animateScrollToItem(0) } }) {
+                Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.back_to_top))
+            }
+        }
+    }, topBar = {
         TopAppBar(title = { PageTitle("#${post.id}", R.string.hint_post) }, navigationIcon = {
             IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
         }, actions = {
@@ -128,17 +153,20 @@ internal fun PostDetailScreen(
             }
         })
     }) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+        LazyColumn(Modifier.padding(padding).fillMaxSize(), state = list,
+            contentPadding = PaddingValues(bottom = 88.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             item {
                 val ratio = if (post.height > 0) post.width.toFloat() / post.height else 1f
                 val frame = Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(ratio.coerceIn(.65f, 2f))
-                if (post.video.isNotBlank()) VideoPlayer(post.video, frame)
-                else {
+                if (player != null) {
+                    VideoPlayer(player, frame, fullscreen = false, preview = post.preview) { fullscreen = it }
+                } else {
                     val url = if (post.ext == "gif") post.original else post.sample.ifBlank { post.original.ifBlank { post.preview } }
                     ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) { zoom = true },
                         preview = post.preview)
                 }
             }
+            if (player != null) item { DetailCard { PlaybackActions(player) } }
             item {
                 Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)

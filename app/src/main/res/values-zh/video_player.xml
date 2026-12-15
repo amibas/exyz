@@ -1,0 +1,5 @@
+<resources>
+    <string name="video_volume">音量</string>
+    <string name="video_mute">视频静音</string>
+    <string name="video_unmute">取消静音</string>
+</resources>
