@@ -6,12 +6,18 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 
 **Current scope:** The Android app connects to e621. A standalone [blep-api](blep-api/) library is available in this repository, but the app does not yet offer a site switcher.
 
+## Screenshots
+
+| Artwork details | Media and fullscreen settings | Default fullscreen orientation |
+|---|---|---|
+| <img src="assets/screenshots/artwork-en.png" width="240" alt="Artwork details with original media, description and tags"> | <img src="assets/screenshots/settings-en.png" width="240" alt="Default media quality and fullscreen orientation settings"> | <img src="assets/screenshots/orientation-en.png" width="240" alt="Fullscreen orientation choices: landscape, portrait and system default"> |
+
 ## Using the app
 
 - **Discover and Popular**: Combine tags and sort by heat, score or favorite count in Discover. Popular shows the official daily, weekly and monthly charts, including previous dates.
 - **Post details**: View full-size images, GIFs and videos. Collapse tag groups, open tag definitions or refine your search. Downloads use the original file and go to `Downloads/Exyz/`.
 - **Bookmarks and favorites**: Stars are local to your device. Hearts sync with e621. Tap the avatar in the drawer to sign in with your e621 username and API key. Do not enter your password or a key from another site.
-- **Settings**: Choose English or Simplified Chinese, theme, card shortcuts and tag layout. Guest filters stay on the device. Signed-in users can edit their profile, blacklist, post and comment preferences. Saving account changes updates e621.
+- **Settings**: Choose English or Simplified Chinese, theme, card shortcuts, tag layout, default image and video quality, and the default fullscreen orientation. Guest filters stay on the device. Signed-in users can edit their profile, blacklist, post and comment preferences. Saving account changes updates e621.
 
 Safe-only browsing is enabled by default. If either the device or account requires safe mode, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
 
@@ -57,6 +63,9 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 
 - [x] Native e621 browsing, search, media playback, bookmarks, favorites and comments.
 - [x] Standalone Rust clients for e621 and Blep.
+- [ ] Improve search.
+- [ ] Add tag translations.
+- [ ] Complete the in-app update feature.
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
 - [ ] Add an Android site selector. Isolate credentials, filters and caches by site and account; migrate existing e621 bookmarks.
 - [ ] Add regression coverage for cancelling requests during site switches, account changes and posts with identical IDs on different sites.
