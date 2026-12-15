@@ -1,0 +1,172 @@
+package net.exyz.app.ui.account
+
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.clickable
+import net.exyz.app.data.LocalStore
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.core.os.LocaleListCompat
+import net.exyz.app.R
+import net.exyz.app.model.CardActions
+import net.exyz.app.model.TagDisplay
+import net.exyz.app.state.AccountUiState
+import net.exyz.app.state.PreferenceController
+
+@Composable
+internal fun AccountScreen(
+    account: AccountUiState,
+    safeOnly: Boolean,
+    loginOnly: Boolean,
+    login: (String, String) -> Unit,
+    logout: () -> Unit,
+    setSafeOnly: (Boolean) -> Unit,
+    actions: CardActions,
+    setActions: (CardActions) -> Unit,
+    tagDisplay: TagDisplay,
+    updateTags: (TagDisplay) -> Unit,
+    preferences: PreferenceController,
+) {
+    var confirm by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 12.dp)) {
+            if (!loginOnly) Text(stringResource(R.string.profile), Modifier.padding(horizontal = 16.dp),
+                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            if (account.signedIn) {
+                ListItem(headlineContent = { Text(account.username) }, trailingContent = {
+                    OutlinedButton(logout) { Text(stringResource(R.string.sign_out)) }
+                })
+            } else {
+                SignInForm(account, login)
+            }
+            if (!loginOnly) {
+                HorizontalDivider()
+                PreferenceSections(preferences, account.signedIn)
+                HorizontalDivider()
+                Text(stringResource(R.string.appearance), Modifier.padding(start = 16.dp, top = 16.dp),
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                ThemeSetting()
+                HorizontalDivider()
+                ShortcutSettings(actions, setActions)
+                TagDisplaySettings(tagDisplay, updateTags)
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.safe)) },
+                    supportingContent = { Text(stringResource(R.string.safe_hint)) },
+                    trailingContent = { Switch(safeOnly, onCheckedChange = null) },
+                    modifier = Modifier.toggleable(safeOnly, role = Role.Switch) {
+                        if (it) setSafeOnly(true) else confirm = true
+                    },
+                )
+                HorizontalDivider()
+                Text(stringResource(R.string.language), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                LanguageOptions()
+            }
+        }
+    }
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(stringResource(R.string.confirm_title)) },
+        text = { Text(stringResource(R.string.confirm_text)) },
+        confirmButton = {
+            TextButton({ confirm = false; setSafeOnly(false) }) { Text(stringResource(R.string.confirm)) }
+        },
+        dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
+private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit) {
+    var name by rememberSaveable { mutableStateOf("") }
+    var secret by remember { mutableStateOf("") }
+    val uri = LocalUriHandler.current
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.account_help), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !account.busy,
+            label = { Text(stringResource(R.string.username)) }, singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false))
+        OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(), enabled = !account.busy,
+            label = { Text(stringResource(R.string.api_key)) }, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { if (!account.busy) login(name, secret) }))
+        account.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        Button({ login(name, secret) }, Modifier.fillMaxWidth(), enabled = !account.busy) {
+            if (account.busy) CircularProgressIndicator(Modifier.size(20.dp)) else Text(stringResource(R.string.sign_in))
+        }
+        TextButton({ uri.openUri("https://e621.net/users/home") }) { Text(stringResource(R.string.key_help)) }
+    }
+}
+
+@Composable
+private fun ThemeSetting() {
+    val context = LocalContext.current
+    val store = remember(context) { LocalStore(context) }
+    var show by remember { mutableStateOf(false) }
+    var mode by remember { mutableIntStateOf(store.themeMode()) }
+    val options = mapOf(
+        AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to R.string.system,
+        AppCompatDelegate.MODE_NIGHT_NO to R.string.theme_light,
+        AppCompatDelegate.MODE_NIGHT_YES to R.string.theme_dark,
+    )
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.theme)) },
+        trailingContent = { Text(stringResource(options.getValue(mode)), color = MaterialTheme.colorScheme.primary) },
+        modifier = Modifier.clickable { show = true },
+    )
+    if (show) AlertDialog(
+        onDismissRequest = { show = false },
+        title = { Text(stringResource(R.string.theme)) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                for ((value, label) in options) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(mode == value, role = Role.RadioButton) {
+                        show = false
+                        mode = value
+                        store.setThemeMode(value)
+                    }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(mode == value, onClick = null)
+                        Text(stringResource(label), Modifier.padding(start = 12.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ show = false }) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
+private fun LanguageOptions() {
+    val current = AppCompatDelegate.getApplicationLocales()[0]?.language.orEmpty()
+    Column(Modifier.selectableGroup()) {
+        for ((tag, label) in listOf("" to stringResource(R.string.system), "zh-Hans" to "简体中文", "en" to "English")) {
+            val selected = tag.substringBefore('-') == current
+            ListItem(
+                headlineContent = { Text(label) },
+                leadingContent = { RadioButton(selected, onClick = null) },
+                modifier = Modifier.selectable(selected, role = Role.RadioButton) {
+                    AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+                },
+            )
+        }
+    }
+}

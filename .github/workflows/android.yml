@@ -1,0 +1,117 @@
+name: Android CI and release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: exyz-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
+      - name: Prepare Rust
+        run: |
+          rustup default stable
+          rustup component add rustfmt
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Check Rust workspace
+        run: |
+          cargo fmt --all --check
+          cargo test --locked --workspace
+      - name: Build Android and lint
+        run: |
+          bash gradlew --no-daemon :app:assembleDebug :app:lintDebug
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk=app/build/outputs/apk/debug/app-debug.apk
+          "$tools/apksigner" verify "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          for abi in arm64-v8a x86_64; do
+            unzip -tq "$apk" "lib/$abi/libexyz_bridge.so"
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Exyz-debug
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Build unsigned release
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected vMAJOR.MINOR.PATCH'; exit 1; }
+          bash gradlew --no-daemon :app:assembleRelease -PappVersion="${GITHUB_REF_NAME#v}" -PappVersionCode="$GITHUB_RUN_NUMBER"
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: release-input
+          path: app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-input
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Sign and verify release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          : "${KEYSTORE_B64:?Configure Android signing secrets before pushing a release tag}"
+          : "${STORE_PASS:?}" "${KEY_ALIAS:?}" "${KEY_PASS:?}"
+          store="$RUNNER_TEMP/release.jks"
+          trap 'rm -f "$store"' EXIT
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$store"
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          apk="Exyz-$GITHUB_REF_NAME.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$apk" app-release-unsigned.apk
+          "$tools/apksigner" verify "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          sha256sum "$apk" > "$apk.sha256"
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk="Exyz-$GITHUB_REF_NAME.apk"
+          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Exyz $GITHUB_REF_NAME"

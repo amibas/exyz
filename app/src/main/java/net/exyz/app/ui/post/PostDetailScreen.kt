@@ -1,0 +1,163 @@
+package net.exyz.app.ui.post
+
+import android.content.Intent
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import net.exyz.app.ui.navigation.PageTitle
+import androidx.compose.ui.unit.dp
+import net.exyz.app.R
+import net.exyz.app.model.Post
+import net.exyz.app.model.SitePreferences
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.TagDisplay
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.exyz.app.state.CommentThread
+import net.exyz.app.ui.gallery.BookmarkIcon
+import net.exyz.app.ui.gallery.FavoriteHeartColor
+import net.exyz.app.ui.gallery.FavoriteIcon
+import net.exyz.app.ui.gallery.IconActionToggle
+import net.exyz.app.ui.gallery.SavedStarColor
+import net.exyz.app.ui.media.ArtworkImage
+import net.exyz.app.ui.media.ImageViewer
+import net.exyz.app.ui.media.VideoPlayer
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+internal fun PostDetailScreen(
+    post: Post,
+    saved: Boolean,
+    favoritePending: Boolean,
+    thread: CommentThread,
+    signedIn: Boolean,
+    login: () -> Unit,
+    snacks: SnackbarHostState,
+    back: () -> Unit,
+    bookmark: () -> Unit,
+    favorite: () -> Unit,
+    search: (String) -> Unit,
+    query: String,
+    tagDisplay: TagDisplay,
+    preferences: SitePreferences,
+    rules: Blacklist,
+    updateTags: (TagDisplay) -> Unit,
+    loadCounts: suspend (List<String>) -> Map<String, Long>,
+) {
+    val context = LocalContext.current
+    val uri = LocalUriHandler.current
+    val link = "https://e621.net/posts/${post.id}"
+    var menuOpen by remember(post.id) { mutableStateOf(false) }
+    val tags = rememberPostTags(post, tagDisplay, loadCounts)
+    var zoom by rememberSaveable(post.id) { mutableStateOf(false) }
+    var discussion by rememberSaveable(post.id) { mutableStateOf(false) }
+    if (discussion && !preferences.hideComments) {
+        val state by thread.state.collectAsStateWithLifecycle()
+        val visible = remember(state.comments, preferences, rules) {
+            state.comments.filter { comment ->
+                comment.score >= preferences.threshold &&
+                    (!preferences.blockAuthors || !rules.hidesAuthor(comment.authorId, comment.author))
+            }
+        }
+        LaunchedEffect(post.id) { thread.open(post.id) }
+        if (state.postId == post.id) CommentSheet(
+            state = state.copy(comments = visible),
+            signedIn = signedIn,
+            close = { discussion = false },
+            login = { discussion = false; login() },
+            reload = { thread.load(reset = true) },
+            more = { thread.load(reset = false) },
+            send = thread::send,
+        )
+    }
+    if (zoom) {
+        ImageViewer(post) { zoom = false }
+        return
+    }
+    Scaffold(snackbarHost = { SnackbarHost(snacks) }, topBar = {
+        TopAppBar(title = { PageTitle("#${post.id}", R.string.hint_post) }, navigationIcon = {
+            IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
+        }, actions = {
+            IconActionToggle(
+                checked = saved,
+                onCheckedChange = { bookmark() },
+                activeColor = SavedStarColor,
+                visualSize = 34.dp,
+                iconSize = 20.dp,
+            ) { checked, tint, modifier -> BookmarkIcon(checked, modifier, tint) }
+            IconActionToggle(
+                checked = post.favorited,
+                onCheckedChange = { favorite() },
+                activeColor = FavoriteHeartColor,
+                pending = favoritePending,
+                visualSize = 34.dp,
+                iconSize = 20.dp,
+            ) { checked, tint, modifier -> FavoriteIcon(checked, modifier, tint) }
+            Box {
+                IconButton({ menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, stringResource(R.string.more_actions))
+                }
+                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.view_web)) }, onClick = {
+                        menuOpen = false
+                        uri.openUri(link)
+                    })
+                    DropdownMenuItem(text = { Text(stringResource(R.string.share)) }, onClick = {
+                        menuOpen = false
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, link)
+                        }
+                        context.startActivity(Intent.createChooser(share, null))
+                    })
+                }
+            }
+        })
+    }) { padding ->
+        LazyColumn(Modifier.padding(padding).fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+            item {
+                val ratio = if (post.height > 0) post.width.toFloat() / post.height else 1f
+                val frame = Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(ratio.coerceIn(.65f, 2f))
+                if (post.video.isNotBlank()) VideoPlayer(post.video, frame)
+                else {
+                    val url = if (post.ext == "gif") post.original else post.sample.ifBlank { post.original.ifBlank { post.preview } }
+                    ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) { zoom = true })
+                }
+            }
+            item {
+                Column(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
+                    Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
+                        pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!preferences.hideComments) Button({ discussion = true }) { Text(stringResource(R.string.comments_title)) }
+                        DownloadButton(post)
+                        if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({ zoom = true }) { Text(stringResource(R.string.view_original)) }
+                    }
+                    if (post.description.isNotBlank()) {
+                        var expanded by rememberSaveable(post.id) { mutableStateOf(!preferences.collapseDescription) }
+                        TextButton({ expanded = !expanded }) {
+                            Text(stringResource(if (expanded) R.string.hide_description else R.string.show_description))
+                        }
+                        if (expanded) Text(post.description)
+                    }
+                }
+            }
+            postTags(tags, query, tagDisplay, updateTags, search)
+        }
+    }
+}
+

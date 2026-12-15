@@ -1,0 +1,62 @@
+# Exyz
+
+[简体中文](README.md) · **English**
+
+Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render the native interface, while Rust handles API requests. You can browse, search by tag and bookmark posts without signing in.
+
+**Current scope:** The Android app connects to e621. A standalone [blep-api](blep-api/) library is available in this repository, but the app does not yet offer a site switcher.
+
+## Using the app
+
+- **Discover and Popular**: Combine tags and sort by heat, score or favorite count in Discover. Popular shows the official daily, weekly and monthly charts, including previous dates.
+- **Post details**: View full-size images, GIFs and videos. Collapse tag groups, open tag definitions or refine your search. Downloads use the original file and go to `Downloads/Exyz/`.
+- **Bookmarks and favorites**: Stars are local to your device. Hearts sync with e621. Tap the avatar in the drawer to sign in with your e621 username and API key. Do not enter your password or a key from another site.
+- **Settings**: Choose English or Simplified Chinese, theme, card shortcuts and tag layout. Guest filters stay on the device. Signed-in users can edit their profile, blacklist, post and comment preferences. Saving account changes updates e621.
+
+Safe-only browsing is enabled by default. If either the device or account requires safe mode, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
+
+## Modules and projects used
+
+| Module | Responsibilities and dependencies |
+| --- | --- |
+| [app](app/) | Native UI using [Kotlin](https://kotlinlang.org/), [Jetpack Compose](https://developer.android.com/compose) and [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3). [Coil](https://coil-kt.github.io/coil/) loads images and GIFs; [Media3](https://developer.android.com/media/media3) plays videos. |
+| [android-bridge](android-bridge/) | Uses [jni-rs](https://github.com/jni-rs/jni-rs) to pass Android requests to Rust and return JSON. |
+| [e621-api](e621-api/) | Standalone Rust client for [e621](https://e621.net/help/api) posts, comments, favorites, tags, charts and account settings. |
+| [blep-api](blep-api/) | Standalone Rust client for [Blep](https://blep.art/help/api) posts, calendar charts, tag suggestions, comments and favorites. |
+
+Both clients use [reqwest](https://github.com/seanmonstar/reqwest) and [rustls](https://github.com/rustls/rustls) for HTTPS, [Serde](https://serde.rs/) for JSON and [thiserror](https://github.com/dtolnay/thiserror) for errors. Both are blocking clients; run them on a worker thread.
+
+## Build locally
+
+Install JDK 17, Android SDK Platform 35, NDK 27.2.12479018, stable Rust and rustup. Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+./gradlew :app:assembleDebug
+```
+
+On Windows replace `./gradlew` with `.\gradlew.bat`. Gradle builds the Rust shared libraries automatically. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+
+### Verification
+
+The second command calls public Blep endpoints without modifying any account. The Rust libraries alone do not require an Android SDK.
+
+```sh
+cargo test --locked -p e621-api -p blep-api
+cargo test --locked -p blep-api --test client -- --ignored
+./gradlew :app:lintDebug
+```
+
+## GitHub Actions
+
+Branch pushes, pull requests and manual [Android CI](.github/workflows/android.yml) runs check Rust formatting and tests, run Android lint, and build and verify a dual-ABI APK. Download `Exyz-debug` from the run page for 14 days. Debug signing keys may differ between runs.
+
+Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to sign the release APK in a separate job and publish it with its SHA-256 checksum to GitHub Releases. Missing signing credentials stop publication.
+
+## Roadmap
+
+- [x] Native e621 browsing, search, media playback, bookmarks, favorites and comments.
+- [x] Standalone Rust clients for e621 and Blep.
+- [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
+- [ ] Add an Android site selector. Isolate credentials, filters and caches by site and account; migrate existing e621 bookmarks.
+- [ ] Add regression coverage for cancelling requests during site switches, account changes and posts with identical IDs on different sites.

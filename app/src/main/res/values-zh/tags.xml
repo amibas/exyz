@@ -1,0 +1,22 @@
+<resources>
+    <string name="tag_settings">标签显示</string>
+    <string name="tag_grouped">按分类分组</string>
+    <string name="tag_expanded">默认展开标签</string>
+    <string name="tag_colors">按分类着色</string>
+    <string name="tag_counts">全站作品数</string>
+    <string name="tag_actions">显示说明和加减搜索按钮</string>
+    <string name="tag_wiki">查看 %1$s 的说明</string>
+    <string name="tag_plus">加入搜索：%1$s</string>
+    <string name="tag_minus">排除标签：%1$s</string>
+    <string name="tag_collapse">收起</string>
+    <string name="tag_expand">展开</string>
+    <string name="tag_artist">画师</string>
+    <string name="tag_copyright">版权</string>
+    <string name="tag_character">角色</string>
+    <string name="tag_species">物种</string>
+    <string name="tag_general">通用</string>
+    <string name="tag_meta">元信息（Meta）</string>
+    <string name="tag_lore">设定</string>
+    <string name="tag_contributor">贡献者</string>
+    <string name="tag_invalid">无效标签</string>
+</resources>

@@ -1,0 +1,30 @@
+<resources>
+    <string name="pref_profile">个人档案</string>
+    <string name="pref_profile_hint">头像、个人简介和创作信息</string>
+    <string name="pref_filters">内容过滤</string>
+    <string name="pref_filter_hint">屏蔽标签和用户</string>
+    <string name="pref_posts">作品与评论</string>
+    <string name="pref_posts_hint">统计、作品说明和评论可见性</string>
+    <string name="pref_remote">修改将同步到你的 e621 账号。</string>
+    <string name="pref_device">访客设置仅保存在本机，登录后使用账号设置。</string>
+    <string name="pref_avatar">头像作品 ID</string>
+    <string name="pref_about">个人简介</string>
+    <string name="pref_art">创作信息</string>
+    <string name="pref_save">保存更改</string>
+    <string name="pref_blocked">标签黑名单</string>
+    <string name="pref_rules">每行一条规则，空格表示同时匹配。用 -标签 排除例外，~标签 表示任选其一，username:用户名 屏蔽上传者。</string>
+    <string name="pref_unknown">含有不支持的条件，相关行在 Exyz 中不会生效。</string>
+    <string name="pref_block_users">同时隐藏被屏蔽用户的评论</string>
+    <string name="pref_site_safe">账号安全模式</string>
+    <string name="pref_safe_help">账号和本机任一开启安全模式，均仅显示安全作品。</string>
+    <string name="pref_hide">隐藏评论</string>
+    <string name="pref_score">评论最低评分</string>
+    <string name="pref_collapse">默认收起作品说明</string>
+    <string name="pref_stats">显示评分和收藏数</string>
+    <string name="pref_saved">已保存更改</string>
+    <string name="pref_invalid">请输入有效整数。</string>
+    <string name="filtered_page">本页作品均已被过滤。</string>
+    <string name="filtered_more">加载下一页</string>
+    <string name="hide_description">收起作品说明</string>
+    <string name="show_description">展开作品说明</string>
+</resources>

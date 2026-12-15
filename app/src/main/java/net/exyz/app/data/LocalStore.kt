@@ -1,0 +1,84 @@
+package net.exyz.app.data
+
+import android.content.Context
+import androidx.appcompat.app.AppCompatDelegate
+import net.exyz.app.model.ActionPlacement
+import net.exyz.app.model.CardActions
+import net.exyz.app.model.Post
+import net.exyz.app.model.TagDisplay
+import org.json.JSONArray
+
+class LocalStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    fun loadBookmarks(): List<Post> = PostJson.decodeList(prefs.getString(KEY_BOOKMARKS, null))
+
+    fun saveBookmarks(posts: List<Post>) {
+        prefs.edit().putString(KEY_BOOKMARKS, PostJson.encodeList(posts)).apply()
+    }
+
+    fun loadRecentSearches(): List<String> {
+        val raw = prefs.getString(KEY_RECENT_SEARCHES, null)
+        if (raw.isNullOrEmpty()) return emptyList()
+        return try {
+            PostJson.parseStrings(raw)
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveRecentSearches(queries: List<String>) {
+        prefs.edit().putString(KEY_RECENT_SEARCHES, JSONArray(queries).toString()).apply()
+    }
+
+    internal fun loadCardActions(): CardActions {
+        fun placement(key: String): ActionPlacement {
+            val value = prefs.getString(key, null)
+            return ActionPlacement.entries.firstOrNull { it.name == value } ?: ActionPlacement.TITLE
+        }
+        return CardActions(placement(KEY_BOOKMARK_ACTION), placement(KEY_FAVORITE_ACTION))
+    }
+
+    internal fun saveCardActions(actions: CardActions) {
+        prefs.edit().putString(KEY_BOOKMARK_ACTION, actions.bookmark.name)
+            .putString(KEY_FAVORITE_ACTION, actions.favorite.name).apply()
+    }
+
+    internal fun loadTagDisplay() = TagDisplay(
+        grouped = prefs.getBoolean("group_tags", true),
+        expanded = prefs.getBoolean("expand_tags", true),
+        counts = prefs.getBoolean("tag_counts", true),
+        actions = prefs.getBoolean("tag_actions", true),
+        colors = prefs.getBoolean("tag_colors", true),
+    )
+
+    internal fun saveTagDisplay(display: TagDisplay) {
+        prefs.edit().putBoolean("group_tags", display.grouped)
+            .putBoolean("expand_tags", display.expanded)
+            .putBoolean("tag_counts", display.counts)
+            .putBoolean("tag_actions", display.actions)
+            .putBoolean("tag_colors", display.colors).apply()
+    }
+
+    fun themeMode(): Int = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+
+    fun setThemeMode(mode: Int) {
+        prefs.edit().putInt("theme_mode", mode).apply()
+        AppCompatDelegate.setDefaultNightMode(mode)
+    }
+
+    fun loadSafeOnly(): Boolean = prefs.getBoolean(KEY_SAFE_ONLY, true)
+
+    fun saveSafeOnly(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SAFE_ONLY, enabled).apply()
+    }
+
+    private companion object {
+        const val PREFS_NAME = "e621_local"
+        const val KEY_BOOKMARKS = "bookmarks"
+        const val KEY_RECENT_SEARCHES = "recent_searches"
+        const val KEY_SAFE_ONLY = "safe_only"
+        const val KEY_BOOKMARK_ACTION = "card_bookmark"
+        const val KEY_FAVORITE_ACTION = "card_favorite"
+    }
+}

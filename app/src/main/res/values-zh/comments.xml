@@ -1,0 +1,13 @@
+<resources>
+    <string name="comments_title">评论</string>
+    <string name="comment_rejected">评论被拒绝，请检查内容或权限。</string>
+    <string name="comment_hidden">此评论已隐藏。</string>
+    <string name="comment_empty">暂无评论，来发表第一条吧。</string>
+    <string name="comment_load_more">加载更多评论</string>
+    <string name="comment_sign_in">登录</string>
+    <string name="comment_sign_in_prompt">登录后参与评论。</string>
+    <string name="comment_hint">写下评论</string>
+    <string name="comment_send">发送</string>
+    <string name="comment_score">分数 %1$d</string>
+    <string name="comment_unknown_author">未知用户</string>
+</resources>

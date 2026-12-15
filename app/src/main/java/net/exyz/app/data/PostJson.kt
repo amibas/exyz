@@ -1,0 +1,119 @@
+package net.exyz.app.data
+
+import net.exyz.app.model.Post
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
+
+internal object PostJson {
+    fun fromJson(obj: JSONObject): Post = Post(
+        id = obj.optLong("id", 0L),
+        uploaderId = obj.optLong("uploader_id", 0L),
+        uploaderName = obj.string("uploader_name"),
+        preview = obj.string("preview"),
+        sample = obj.string("sample"),
+        original = obj.string("original"),
+        video = obj.string("video"),
+        ext = obj.string("ext"),
+        width = obj.optInt("width", 0),
+        height = obj.optInt("height", 0),
+        score = obj.optInt("score", 0),
+        favorites = obj.optInt("favorites", 0),
+        rating = obj.string("rating"),
+        artists = obj.stringList("artists"),
+        tags = obj.stringList("tags"),
+        tagGroups = obj.optJSONArray("tag_groups")?.let { groups ->
+            buildMap {
+                for (index in 0 until groups.length()) {
+                    val pair = groups.getJSONArray(index)
+                    put(pair.getString(0), pair.getInt(1))
+                }
+            }
+        }.orEmpty(),
+        description = obj.string("description"),
+        favorited = obj.optBoolean("favorited", false),
+    )
+
+    fun toJson(post: Post): JSONObject = JSONObject().apply {
+        put("id", post.id)
+        put("uploader_id", post.uploaderId)
+        put("uploader_name", post.uploaderName)
+        put("preview", post.preview)
+        put("sample", post.sample)
+        put("original", post.original)
+        put("video", post.video)
+        put("ext", post.ext)
+        put("width", post.width)
+        put("height", post.height)
+        put("score", post.score)
+        put("favorites", post.favorites)
+        put("rating", post.rating)
+        put("artists", JSONArray(post.artists))
+        put("tags", JSONArray(post.tags))
+        put("tag_groups", JSONArray().apply {
+            post.tagGroups.forEach { (name, count) -> put(JSONArray().put(name).put(count)) }
+        })
+        put("description", post.description)
+        put("favorited", post.favorited)
+    }
+
+    fun parseList(raw: String): List<Post> {
+        val array = JSONArray(raw)
+        val result = ArrayList<Post>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            result += fromJson(item)
+        }
+        return result
+    }
+
+    fun encodeList(posts: List<Post>): String {
+        val array = JSONArray()
+        posts.forEach { array.put(toJson(it)) }
+        return array.toString()
+    }
+
+    fun decodeList(raw: String?): List<Post> {
+        if (raw.isNullOrEmpty()) return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            val result = ArrayList<Post>(array.length())
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                try {
+                    result += fromJson(item)
+                } catch (_: JSONException) {
+                    // Skip a corrupt stored entry rather than losing all bookmarks.
+                }
+            }
+            result
+        } catch (_: JSONException) {
+            emptyList()
+        }
+    }
+
+    fun parseStrings(raw: String): List<String> {
+        val array = JSONArray(raw)
+        val result = ArrayList<String>(array.length())
+        for (i in 0 until array.length()) {
+            val value = array.opt(i)
+            if (value != null && value !== JSONObject.NULL) result += value.toString()
+        }
+        return result
+    }
+}
+
+private fun JSONObject.string(key: String): String {
+    val value = opt(key)
+    return if (value == null || value === JSONObject.NULL) "" else value.toString()
+}
+
+private fun JSONObject.stringList(key: String): List<String> {
+    val array = optJSONArray(key) ?: return emptyList()
+    val result = ArrayList<String>(array.length())
+    for (i in 0 until array.length()) {
+        val value = array.opt(i)
+        if (value != null && value !== JSONObject.NULL) result += value.toString()
+    }
+    return result
+}

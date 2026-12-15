@@ -1,0 +1,10 @@
+<resources>
+    <string name="download">下载</string>
+    <string name="downloading">正在下载…</string>
+    <string name="downloading_percent">正在下载 %1$d%%</string>
+    <string name="downloaded">已下载</string>
+    <string name="download_saved">已保存到 %1$s</string>
+    <string name="download_failed">下载失败，请重试。</string>
+    <string name="download_permission">请允许存储权限以下载。</string>
+    <string name="download_retry">重试下载</string>
+</resources>

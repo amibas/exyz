@@ -1,0 +1,22 @@
+<resources>
+    <string name="tag_settings">Tag display</string>
+    <string name="tag_grouped">Group by category</string>
+    <string name="tag_expanded">Expand tags by default</string>
+    <string name="tag_colors">Category colors</string>
+    <string name="tag_counts">Site-wide post counts</string>
+    <string name="tag_actions">Show wiki and search controls</string>
+    <string name="tag_wiki">About %1$s</string>
+    <string name="tag_plus">Include %1$s</string>
+    <string name="tag_minus">Exclude %1$s</string>
+    <string name="tag_collapse">Collapse</string>
+    <string name="tag_expand">Expand</string>
+    <string name="tag_artist">Artists</string>
+    <string name="tag_copyright">Copyrights</string>
+    <string name="tag_character">Characters</string>
+    <string name="tag_species">Species</string>
+    <string name="tag_general">General</string>
+    <string name="tag_meta">Meta</string>
+    <string name="tag_lore">Lore</string>
+    <string name="tag_contributor">Contributors</string>
+    <string name="tag_invalid">Invalid</string>
+</resources>

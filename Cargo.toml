@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["e621-api", "blep-api", "android-bridge"]
+default-members = ["e621-api", "blep-api"]
+
+[profile.release]
+strip = true
+lto = "thin"

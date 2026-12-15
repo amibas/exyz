@@ -1,0 +1,449 @@
+use std::time::{Duration, Instant};
+
+use crate::client::{check_identity, ensure_not_rejected, parse_json, parse_suggestions};
+use crate::limiter::plan_slot;
+use crate::post::{Post, RawPost};
+use crate::{Client, Error};
+
+fn parse_post(json: &str) -> Result<Post, Error> {
+    let raw: RawPost = parse_json(json.as_bytes())?;
+    Ok(Post::from_raw(raw))
+}
+
+fn parse_posts(json: &str) -> Result<Vec<Post>, Error> {
+    let raw: Vec<RawPost> = parse_json(json.as_bytes())?;
+    Ok(raw.into_iter().map(Post::from_raw).collect())
+}
+
+#[test]
+fn still_fixture_maps_contract_and_serializes_flat() {
+    let fixture = r#"[
+        {
+            "id": 6930554,
+            "files": {
+                "meta": {"md5": "809c05038948c20545e8dc41aff21b80", "ext": "png", "size": 4666905, "duration": null, "has_sample": true},
+                "original": {"width": 3000, "height": 2000, "url": "https://static1.e621.net/data/80/9c/809c05038948c20545e8dc41aff21b80.png"},
+                "preview": {"width": 384, "height": 256, "jpg": "https://static1.e621.net/data/preview/80/9c/809c05038948c20545e8dc41aff21b80.jpg", "webp": "https://static1.e621.net/data/preview/80/9c/809c05038948c20545e8dc41aff21b80.webp"},
+                "sample": {"width": 1275, "height": 850, "jpg": "https://static1.e621.net/data/sample/80/9c/809c05038948c20545e8dc41aff21b80.jpg", "webp": "https://static1.e621.net/data/sample/80/9c/809c05038948c20545e8dc41aff21b80.webp"}
+            },
+            "stats": {"score": {"up": 7, "down": 0, "total": 7}, "fav_count": 7, "is_favorited": false},
+            "rating": "s",
+            "description": "",
+            "tags": {
+                "general": ["ambiguous_gender", "brown_body"],
+                "artist": ["t72b"],
+                "contributor": [],
+                "copyright": ["hasbro", "my_little_pony"],
+                "character": [],
+                "species": ["earth_pony"],
+                "invalid": [],
+                "meta": ["hi_res"],
+                "lore": []
+            }
+        }
+    ]"#;
+
+    let posts = parse_posts(fixture).unwrap();
+    assert_eq!(posts.len(), 1);
+    let post = &posts[0];
+    assert_eq!(post.id, 6930554);
+    assert_eq!(
+        post.preview,
+        "https://static1.e621.net/data/preview/80/9c/809c05038948c20545e8dc41aff21b80.jpg"
+    );
+    assert_eq!(
+        post.sample,
+        "https://static1.e621.net/data/sample/80/9c/809c05038948c20545e8dc41aff21b80.jpg"
+    );
+    assert_eq!(
+        post.original,
+        "https://static1.e621.net/data/80/9c/809c05038948c20545e8dc41aff21b80.png"
+    );
+    assert_eq!(post.video, "");
+    assert_eq!(post.ext, "png");
+    assert_eq!(post.width, 3000);
+    assert_eq!(post.height, 2000);
+    assert_eq!(post.score, 7);
+    assert_eq!(post.favorites, 7);
+    assert_eq!(post.rating, "s");
+    assert_eq!(post.artists, vec!["t72b"]);
+    assert_eq!(
+        post.tags,
+        vec![
+            "ambiguous_gender",
+            "brown_body",
+            "t72b",
+            "hasbro",
+            "my_little_pony",
+            "earth_pony",
+            "hi_res"
+        ]
+    );
+    assert_eq!(post.description, "");
+    assert!(!post.favorited);
+
+    let value = serde_json::to_value(post).unwrap();
+    let object = value.as_object().unwrap();
+    let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    let mut expected = vec![
+        "id",
+        "preview",
+        "sample",
+        "original",
+        "video",
+        "ext",
+        "width",
+        "height",
+        "score",
+        "favorites",
+        "rating",
+        "artists",
+        "tags",
+        "tag_groups",
+        "uploader_id",
+        "uploader_name",
+        "description",
+        "favorited",
+    ];
+    expected.sort_unstable();
+    assert_eq!(keys, expected);
+    assert!(object["id"].is_u64());
+    assert!(object["preview"].is_string());
+    assert!(object["video"].is_string());
+    assert!(object["artists"].is_array());
+    assert!(object["tags"].is_array());
+    assert!(object["favorited"].is_boolean());
+    assert_eq!(object["id"], 6930554);
+}
+
+#[test]
+fn handles_null_and_missing_files_fields() {
+    let sparse = parse_post(
+        r#"{
+            "id": 42,
+            "files": {
+                "meta": null,
+                "original": null,
+                "preview": {"jpg": null, "webp": "https://example.invalid/p.webp"},
+                "sample": {"jpg": null, "webp": null},
+                "video": {"has": false, "variants": null, "samples": {"720p": null}, "original": null}
+            },
+            "tags": {"artist": null, "general": ["solo", ""], "unknown_cat": ["extra"]},
+            "stats": {"score": null, "fav_count": null, "is_favorited": null},
+            "is_favorited": true
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(sparse.id, 42);
+    assert_eq!(sparse.preview, "https://example.invalid/p.webp");
+    assert_eq!(sparse.sample, "");
+    assert_eq!(sparse.original, "");
+    assert_eq!(sparse.video, "");
+    assert_eq!(sparse.ext, "");
+    assert_eq!(sparse.width, 0);
+    assert_eq!(sparse.height, 0);
+    assert_eq!(sparse.score, 0);
+    assert_eq!(sparse.favorites, 0);
+    assert_eq!(sparse.rating, "");
+    assert_eq!(sparse.description, "");
+    assert!(sparse.artists.is_empty());
+    assert_eq!(sparse.tags, vec!["solo", "extra"]);
+    assert!(sparse.favorited);
+
+    let minimal = parse_post(r#"{"id": 7, "files": null, "tags": null, "stats": null}"#).unwrap();
+    assert_eq!(minimal.id, 7);
+    assert_eq!(minimal.preview, "");
+    assert_eq!(minimal.sample, "");
+    assert_eq!(minimal.original, "");
+    assert_eq!(minimal.video, "");
+    assert_eq!(minimal.ext, "");
+    assert_eq!(minimal.width, 0);
+    assert_eq!(minimal.height, 0);
+    assert_eq!(minimal.score, 0);
+    assert_eq!(minimal.favorites, 0);
+    assert_eq!(minimal.rating, "");
+    assert_eq!(minimal.artists, Vec::<String>::new());
+    assert_eq!(minimal.tags, Vec::<String>::new());
+    assert_eq!(minimal.description, "");
+    assert!(!minimal.favorited);
+
+    let value = serde_json::to_value(&minimal).unwrap();
+    assert_eq!(value["tag_groups"], serde_json::json!([]));
+}
+
+#[test]
+fn prefers_mp4_variant_and_falls_back_for_video() {
+    let with_variant = parse_post(
+        r#"{
+            "id": 9,
+            "files": {
+                "meta": {"ext": "webm"},
+                "original": {"width": 1920, "height": 1080, "url": "https://example.invalid/orig.webm"},
+                "preview": {"jpg": "https://example.invalid/p.jpg", "webp": "https://example.invalid/p.webp"},
+                "sample": {"jpg": "https://example.invalid/s.jpg", "webp": "https://example.invalid/s.webp"},
+                "video": {
+                    "has": true,
+                    "original": {"url": "https://example.invalid/orig.webm"},
+                    "variants": {
+                        "webm": {"url": "https://example.invalid/alt.webm"},
+                        "mp4": {"url": "https://example.invalid/alt.mp4"}
+                    },
+                    "samples": {
+                        "480p": {"url": "https://example.invalid/480p.mp4"},
+                        "720p": {"url": "https://example.invalid/720p.mp4"}
+                    }
+                }
+            },
+            "stats": {"score": {"up": 1, "down": 3, "total": -2}, "fav_count": 1, "is_favorited": true}
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(with_variant.video, "https://example.invalid/alt.mp4");
+    assert_eq!(with_variant.preview, "https://example.invalid/p.jpg");
+    assert_eq!(with_variant.sample, "https://example.invalid/s.jpg");
+    assert_eq!(with_variant.width, 1920);
+    assert_eq!(with_variant.height, 1080);
+    assert_eq!(with_variant.score, -2);
+    assert_eq!(with_variant.favorites, 1);
+    assert!(with_variant.favorited);
+
+    let sample_fallback = parse_post(
+        r#"{
+            "id": 10,
+            "files": {
+                "meta": {"ext": "webm"},
+                "original": {"url": "https://example.invalid/orig.webm"},
+                "video": {
+                    "variants": {"webm": {"url": "https://example.invalid/alt.webm"}, "mp4": null},
+                    "samples": {
+                        "720p": {"url": "https://example.invalid/720p.mp4"},
+                        "480p": {"url": "https://example.invalid/480p.mp4"}
+                    }
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(sample_fallback.video, "https://example.invalid/720p.mp4");
+
+    let original_fallback = parse_post(
+        r#"{
+            "id": 11,
+            "files": {
+                "meta": {"ext": "webm"},
+                "original": {"url": "https://example.invalid/orig.webm"},
+                "video": {
+                    "variants": {},
+                    "samples": {},
+                    "original": {"url": "https://example.invalid/video-original.webm"}
+                }
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        original_fallback.video,
+        "https://example.invalid/video-original.webm"
+    );
+
+    let ext_fallback = parse_post(
+        r#"{
+            "id": 12,
+            "files": {
+                "meta": {"ext": "webm"},
+                "original": {"url": "https://example.invalid/orig.webm"},
+                "video": null
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(ext_fallback.video, "https://example.invalid/orig.webm");
+
+    let still_with_video_object = parse_post(
+        r#"{
+            "id": 13,
+            "files": {
+                "meta": {"ext": "jpg"},
+                "original": {"url": "https://example.invalid/img.jpg"},
+                "video": {"variants": null, "samples": null, "original": null}
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(still_with_video_object.video, "");
+}
+
+#[test]
+fn flattens_tags_in_category_order_with_unknown_categories() {
+    let post = parse_post(
+        r#"{
+            "id": 5,
+            "tags": {
+                "z_cat": ["z"],
+                "meta": ["hi_res"],
+                "general": ["solo", ""],
+                "artist": ["alice"],
+                "a_cat": ["a"],
+                "species": ["canine"],
+                "character": null
+            }
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(post.artists, vec!["alice"]);
+    assert_eq!(
+        serde_json::to_value(&post.tag_groups).unwrap(),
+        serde_json::json!([
+            ["general", 1],
+            ["artist", 1],
+            ["species", 1],
+            ["meta", 1],
+            ["a_cat", 1],
+            ["z_cat", 1]
+        ])
+    );
+    assert_eq!(
+        post.tags,
+        vec!["solo", "alice", "canine", "hi_res", "a", "z"]
+    );
+}
+
+#[test]
+fn parses_suggestion_shapes_and_orders_by_count() {
+    let list = parse_suggestions(
+        br#"[
+            {"name": "low", "post_count": 1},
+            {"name": "tie_b", "post_count": 5},
+            {"name": "", "post_count": 100},
+            {"name": "tie_a", "post_count": 5},
+            {"name": "high", "post_count": 9},
+            {"name": null, "post_count": 50}
+        ]"#,
+    )
+    .unwrap();
+    assert_eq!(list, vec!["high", "tie_b", "tie_a", "low"]);
+
+    let legacy = parse_suggestions(br#"[{"name": "legacy", "count": 3}]"#).unwrap();
+    assert_eq!(legacy, vec!["legacy"]);
+
+    let wrapped =
+        parse_suggestions(br#"{"tags": [{"name": "wrapped", "post_count": 2}]}"#).unwrap();
+    assert_eq!(wrapped, vec!["wrapped"]);
+
+    let empty_wrapped = parse_suggestions(br#"{"tags": []}"#).unwrap();
+    assert!(empty_wrapped.is_empty());
+}
+
+#[test]
+fn verifies_identity_payload() {
+    assert!(matches!(
+        check_identity(br#"{"id": null, "name": "Anonymous"}"#),
+        Err(Error::AuthenticationFailed)
+    ));
+    assert!(matches!(
+        check_identity(br#"{"id": 12, "name": "anonymous"}"#),
+        Err(Error::AuthenticationFailed)
+    ));
+    assert!(matches!(check_identity(br#"{"id": 123}"#), Ok(())));
+    assert!(matches!(
+        check_identity(br#"{"id": 12, "name": "someone"}"#),
+        Ok(())
+    ));
+    assert!(matches!(
+        check_identity(b"not json"),
+        Err(Error::Json { .. })
+    ));
+    assert!(matches!(
+        check_identity(br#"{"name": "someone"}"#),
+        Err(Error::AuthenticationFailed)
+    ));
+}
+
+#[test]
+fn mutation_body_checks_success_flag() {
+    assert!(matches!(ensure_not_rejected(b""), Ok(())));
+    assert!(matches!(ensure_not_rejected(b"  \n"), Ok(())));
+    assert!(matches!(
+        ensure_not_rejected(br#"{"post": {"id": 1}}"#),
+        Ok(())
+    ));
+    assert!(matches!(
+        ensure_not_rejected(br#"{"success": false, "reason": "duplicate"}"#),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        ensure_not_rejected(br#"{"success": true}"#),
+        Ok(())
+    ));
+}
+
+#[test]
+fn errors_are_safe_english_and_expose_status() {
+    let status = Error::Status { status: 401 };
+    assert_eq!(status.to_string(), "server returned HTTP status 401");
+    assert_eq!(status.status(), Some(401));
+
+    let http = Error::Http { kind: "timeout" };
+    assert_eq!(http.to_string(), "HTTP request failed: timeout");
+    assert_eq!(http.status(), None);
+
+    let json = Error::Json {
+        kind: "syntax error",
+    };
+    assert_eq!(
+        json.to_string(),
+        "failed to parse server response: syntax error"
+    );
+    assert_eq!(json.status(), None);
+
+    assert_eq!(
+        Error::AuthenticationFailed.to_string(),
+        "authentication failed"
+    );
+    assert_eq!(Error::AuthenticationFailed.status(), Some(401));
+    assert_eq!(
+        Error::RequestRejected.to_string(),
+        "server rejected the request"
+    );
+    assert_eq!(Error::RequestRejected.status(), None);
+    assert_eq!(Error::InvalidUserAgent.status(), None);
+
+    let err = parse_posts("not json").unwrap_err();
+    assert!(matches!(err, Error::Json { .. }));
+    assert_eq!(err.status(), None);
+    assert!(!err.to_string().contains("secret"));
+    assert!(!err.to_string().contains('?'));
+
+    let missing_id = parse_post(r#"{"files": null}"#).unwrap_err();
+    assert!(matches!(missing_id, Error::Json { .. }));
+    assert_eq!(missing_id.status(), None);
+}
+
+#[test]
+fn rate_limiter_schedule_is_one_per_second() {
+    let base = Instant::now();
+    let interval = Duration::from_secs(1);
+    let (initial_wait, next) = plan_slot(base, base, interval);
+    assert_eq!(initial_wait, Duration::ZERO);
+    assert_eq!(next, base + interval);
+    let (wait, following) = plan_slot(next, base + Duration::from_millis(250), interval);
+    assert_eq!(wait, Duration::from_millis(750));
+    assert_eq!(following, base + 2 * interval);
+    let late = following + Duration::from_millis(500);
+    assert_eq!(
+        plan_slot(following, late, interval),
+        (Duration::ZERO, late + interval)
+    );
+}
+
+#[test]
+fn client_rejects_bad_user_agent() {
+    assert!(matches!(Client::new(""), Err(Error::InvalidUserAgent)));
+    assert!(matches!(Client::new("   "), Err(Error::InvalidUserAgent)));
+    assert!(matches!(
+        Client::new("bad\nagent"),
+        Err(Error::InvalidUserAgent)
+    ));
+    assert!(Client::new("exyz-e621-tests/1.0 (offline unit test)").is_ok());
+}

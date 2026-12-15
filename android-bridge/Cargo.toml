@@ -1,0 +1,13 @@
+[package]
+name = "exyz-bridge"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+e621-api = { path = "../e621-api" }
+jni = "0.21"
+serde_json = "1"

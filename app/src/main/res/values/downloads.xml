@@ -1,0 +1,10 @@
+<resources>
+    <string name="download">Download</string>
+    <string name="downloading">Downloading…</string>
+    <string name="downloading_percent">Downloading %1$d%%</string>
+    <string name="downloaded">Downloaded</string>
+    <string name="download_saved">Saved to %1$s</string>
+    <string name="download_failed">Download failed. Try again.</string>
+    <string name="download_permission">Allow storage access to download.</string>
+    <string name="download_retry">Retry download</string>
+</resources>

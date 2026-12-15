@@ -1,0 +1,13 @@
+<resources>
+    <string name="comments_title">Comments</string>
+    <string name="comment_rejected">Comment rejected. Check its content or your permissions.</string>
+    <string name="comment_hidden">This comment is hidden.</string>
+    <string name="comment_empty">No comments yet. Start the conversation.</string>
+    <string name="comment_load_more">Load more comments</string>
+    <string name="comment_sign_in">Sign in</string>
+    <string name="comment_sign_in_prompt">Sign in to join the conversation.</string>
+    <string name="comment_hint">Write a comment</string>
+    <string name="comment_send">Send</string>
+    <string name="comment_score">Score %1$d</string>
+    <string name="comment_unknown_author">Unknown user</string>
+</resources>

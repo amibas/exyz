@@ -1,0 +1,30 @@
+<resources>
+    <string name="pref_profile">Profile</string>
+    <string name="pref_profile_hint">Avatar, bio and artist information</string>
+    <string name="pref_filters">Filtering</string>
+    <string name="pref_filter_hint">Block tags and users</string>
+    <string name="pref_posts">Posts and comments</string>
+    <string name="pref_posts_hint">Statistics, descriptions and comment visibility</string>
+    <string name="pref_remote">Changes are saved to your e621 account.</string>
+    <string name="pref_device">Guest settings are saved on this device only.</string>
+    <string name="pref_avatar">Avatar post ID</string>
+    <string name="pref_about">About me</string>
+    <string name="pref_art">Artist information</string>
+    <string name="pref_save">Save changes</string>
+    <string name="pref_blocked">Blacklisted tags</string>
+    <string name="pref_rules">One rule per line. Spaces mean AND. Use -tag for exceptions, ~tag for alternatives, or username:name to block an uploader.</string>
+    <string name="pref_unknown">Some rules are unsupported and will not be applied in Exyz.</string>
+    <string name="pref_block_users">Also hide comments by blocked users</string>
+    <string name="pref_site_safe">Account safe mode</string>
+    <string name="pref_safe_help">The stricter of the account and device filters applies.</string>
+    <string name="pref_hide">Hide comments</string>
+    <string name="pref_score">Minimum comment score</string>
+    <string name="pref_collapse">Collapse descriptions by default</string>
+    <string name="pref_stats">Show scores and favorite counts</string>
+    <string name="pref_saved">Changes saved</string>
+    <string name="pref_invalid">Enter a valid whole number.</string>
+    <string name="filtered_page">All posts on this page were filtered.</string>
+    <string name="filtered_more">Load next page</string>
+    <string name="hide_description">Hide description</string>
+    <string name="show_description">Show description</string>
+</resources>

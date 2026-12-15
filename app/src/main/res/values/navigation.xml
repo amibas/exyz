@@ -1,0 +1,21 @@
+<resources>
+    <string name="open_menu">Open menu</string>
+    <string name="visitor">Not signed in</string>
+    <string name="visitor_action">Sign in to sync favorites</string>
+    <string name="manage_account">Manage account</string>
+    <string name="hint_latest">Newest uploads first</string>
+    <string name="hint_trending">Trending right now</string>
+    <string name="hint_rank">Top scores in the selected period</string>
+    <string name="hint_most_saved">Most favorites first</string>
+    <string name="hint_daily">Daily chart · Tap date to jump</string>
+    <string name="hint_weekly">Weekly chart · Starts Monday</string>
+    <string name="hint_monthly">Calendar month · Tap date to jump</string>
+    <string name="hint_local">Saved only on this device</string>
+    <string name="hint_remote">Synced with your e621 account</string>
+    <string name="hint_settings">Account, shortcuts and language</string>
+    <string name="hint_login">Use your e621 API key</string>
+    <string name="hint_post">Tap a tag to search</string>
+    <string name="hint_comments">Newest comments first</string>
+    <string name="hint_zoom">Pinch or double-tap to zoom</string>
+    <string name="loading_art">Loading artwork</string>
+</resources>

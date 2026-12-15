@@ -1,0 +1,13 @@
+.tools/
+.gradle/
+.kotlin/
+.idea/
+local.properties
+*.iml
+**/build/
+/target/
+*.jks
+*.keystore
+*.p12
+key.properties
+.env

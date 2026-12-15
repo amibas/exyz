@@ -1,0 +1,62 @@
+# Exyz
+
+**简体中文** · [English](README.en.md)
+
+Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
+
+**当前支持范围：** Android 端连接 e621。仓库也提供独立的 [blep-api](blep-api/) 库，但应用内还不能切换到 Blep。
+
+## 使用指南
+
+- **发现与热门**：发现页可以组合标签并按热度、评分或收藏数排序；热门页展示官方日榜、周榜、月榜，可按日期回看。
+- **作品详情**：查看大图、GIF 和视频，按类别收起标签、查看标签释义或调整搜索条件。原文件下载至 `Downloads/Exyz/`。
+- **书签与收藏**：星标仅存于设备，爱心同步至 e621。打开侧栏，点击头像即可用 e621 用户名和 API Key 登录。不要使用账号密码或其他站点的密钥。
+- **设置**：支持中英文、浅色和深色主题、卡片快捷操作和标签布局。访客过滤规则仅保存在本机；登录后可编辑账号档案、黑名单、作品及评论偏好。保存账号设置会同步到 e621。
+
+应用默认仅显示安全分级作品。本机和账号任一启用安全模式，应用就只显示安全分级。分级由站点提供，请遵守站点条款和当地法律。不要在日志、截图或问题报告中公开 API Key。
+
+## 工程结构与使用的项目
+
+| 模块 | 职责与依赖 |
+| --- | --- |
+| [app](app/) | [Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose) 与 [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3) 构建界面；[Coil](https://coil-kt.github.io/coil/) 加载图片和 GIF，[Media3](https://developer.android.com/media/media3) 播放视频。 |
+| [android-bridge](android-bridge/) | 通过 [jni-rs](https://github.com/jni-rs/jni-rs) 将 Android 请求交给 Rust，返回 JSON。 |
+| [e621-api](e621-api/) | 独立 Rust 库，封装 [e621 API](https://e621.net/help/api) 的作品、评论、收藏、标签、榜单和账号设置。 |
+| [blep-api](blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品、日历榜单、标签建议、评论和收藏。 |
+
+两个 Rust 库都使用 [reqwest](https://github.com/seanmonstar/reqwest) 和 [rustls](https://github.com/rustls/rustls) 发送 HTTPS 请求，用 [Serde](https://serde.rs/) 解析 JSON，用 [thiserror](https://github.com/dtolnay/thiserror) 定义错误。两者均为阻塞客户端，请在后台线程调用。
+
+## 本地构建
+
+需要 JDK 17、Android SDK Platform 35、NDK 27.2.12479018、Rust stable 和 rustup。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+./gradlew :app:assembleDebug
+```
+
+Windows 使用 `./gradlew.bat` 替代 `./gradlew`。Gradle 自动编译 Rust 动态库。调试包输出到 `app/build/outputs/apk/debug/app-debug.apk`。
+
+### 验证
+
+第二条命令会访问 Blep 的公开接口，不会修改账号。仅使用 Rust 库时无需 Android SDK。
+
+```sh
+cargo test --locked -p e621-api -p blep-api
+cargo test --locked -p blep-api --test client -- --ignored
+./gradlew :app:lintDebug
+```
+
+## GitHub Actions
+
+推送分支、提交 PR 或手动运行 [Android CI](.github/workflows/android.yml) 时，工作流执行 Rust 格式检查和测试、Android Lint、双架构 APK 构建与验证。调试包在运行页面的 `Exyz-debug` 中保留 14 天。调试签名不保证跨运行一致。
+
+正式发布前，在仓库 **Settings → Secrets and variables → Actions** 配置 `ANDROID_KEYSTORE_BASE64`（签名库的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。请单独备份签名库，切勿提交。推送 `v1.2.3` 格式的版本标签后，独立发布任务签名并上传正式 APK 和 SHA-256 校验文件至 GitHub Releases。缺少签名配置时不会发布。
+
+## 开发计划
+
+- [x] e621 原生浏览、搜索、媒体播放、书签、收藏与评论。
+- [x] 独立的 e621 和 Blep Rust 客户端。
+- [ ] 提取统一的站点适配层，声明每个站点支持的榜单、认证方式和可编辑偏好。
+- [ ] 接入 Android 站点选择器；按站点和账号隔离凭据、过滤规则与缓存，迁移既有 e621 书签。
+- [ ] 补充切站期间的并发请求取消、账号切换和跨站同 ID 作品的回归测试。

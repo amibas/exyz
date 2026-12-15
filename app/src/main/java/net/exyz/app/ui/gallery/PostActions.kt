@@ -1,0 +1,115 @@
+package net.exyz.app.ui.gallery
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Star
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import net.exyz.app.R
+
+internal val SavedStarColor = Color(0xFFFFD400)
+internal val FavoriteHeartColor = Color(0xFFFF4D7D)
+
+/**
+ * Shared bookmark/favorite toggle for cards and details.
+ *
+ * [onMedia] keeps the dark translucent backplate used by the star overlay on artwork thumbnails;
+ * otherwise an inactive icon stays transparent and a selected icon gets a dark backplate so the
+ * bright yellow/pink tints keep contrast on light surfaces.
+ */
+@Composable
+internal fun IconActionToggle(
+    checked: Boolean,
+    onCheckedChange: () -> Unit,
+    activeColor: Color,
+    modifier: Modifier = Modifier,
+    pending: Boolean = false,
+    onMedia: Boolean = false,
+    visualSize: Dp = if (onMedia) 29.dp else 32.dp,
+    iconSize: Dp = if (onMedia) 18.dp else 19.dp,
+    icon: @Composable (checked: Boolean, tint: Color, modifier: Modifier) -> Unit,
+) {
+    val scale = animateFloatAsState(
+        if (checked) 1f else 0.87f,
+        spring(dampingRatio = 0.72f),
+        label = "action scale",
+    )
+    val background = animateColorAsState(
+        when {
+            onMedia -> Color.Black.copy(alpha = if (checked) 0.68f else 0.5f)
+            checked -> Color.Black.copy(alpha = 0.72f)
+            else -> Color.Transparent
+        },
+        label = "action tone",
+    )
+    val inactive = if (onMedia) Color.White else LocalContentColor.current
+    val tint = when {
+        checked -> activeColor
+        pending -> inactive.copy(alpha = 0.45f)
+        else -> inactive
+    }
+    IconToggleButton(
+        checked = checked,
+        onCheckedChange = { onCheckedChange() },
+        enabled = !pending,
+        modifier = modifier.size(48.dp),
+    ) {
+        Box(
+            Modifier.size(visualSize).background(background.value, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            icon(
+                checked,
+                tint,
+                Modifier.size(iconSize).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+            )
+            if (pending) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(iconSize),
+                    strokeWidth = 2.dp,
+                    color = inactive,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BookmarkIcon(saved: Boolean, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+    Icon(
+        if (saved) Icons.Filled.Star else Icons.Outlined.Star,
+        stringResource(if (saved) R.string.unsave else R.string.save),
+        modifier = modifier,
+        tint = tint,
+    )
+}
+
+@Composable
+internal fun FavoriteIcon(favorited: Boolean, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+    Icon(
+        if (favorited) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+        stringResource(if (favorited) R.string.unfavorite else R.string.favorite),
+        modifier = modifier,
+        tint = tint,
+    )
+}
