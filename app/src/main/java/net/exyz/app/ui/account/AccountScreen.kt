@@ -44,6 +44,7 @@ internal fun AccountScreen(
     tagDisplay: TagDisplay,
     updateTags: (TagDisplay) -> Unit,
     preferences: PreferenceController,
+    about: () -> Unit,
 ) {
     var confirm by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -80,6 +81,12 @@ internal fun AccountScreen(
                 Text(stringResource(R.string.language), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 LanguageOptions()
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.about)) },
+                    supportingContent = { Text(stringResource(R.string.about_hint)) },
+                    modifier = Modifier.clickable(onClick = about),
+                )
             }
         }
     }

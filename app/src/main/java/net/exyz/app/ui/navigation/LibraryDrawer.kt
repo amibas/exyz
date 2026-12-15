@@ -8,6 +8,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -27,6 +28,7 @@ internal fun LibraryDrawer(
     selected: Destination,
     account: AccountUiState,
     bookmarks: Int,
+    about: () -> Unit,
     navigate: (Destination) -> Unit,
 ) {
     ModalDrawerSheet(drawerState = drawer) {
@@ -65,6 +67,12 @@ internal fun LibraryDrawer(
                     badge = if (item == Destination.Bookmarks) ({ Text(bookmarks.toString()) }) else null,
                 )
             }
+            NavigationDrawerItem(
+                selected = false,
+                onClick = about,
+                label = { Text(stringResource(R.string.about)) },
+                icon = { Icon(Icons.Default.Info, null) },
+            )
         }
     }
 }

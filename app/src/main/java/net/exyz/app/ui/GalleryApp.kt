@@ -1,6 +1,6 @@
 package net.exyz.app.ui
 
-import androidx.activity.compose.BackHandler
+import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.graphicsLayer
@@ -33,6 +33,7 @@ import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
+import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.navigation.AppNavigationBar
@@ -65,6 +66,7 @@ internal fun GalleryApp(model: GalleryViewModel) {
     LaunchedEffect(drawer.isOpen, account.username, safe, waiting) {
         if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
     }
+    var about by rememberSaveable { mutableStateOf(false) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
     val feedGrid = rememberLazyStaggeredGridState()
@@ -115,9 +117,9 @@ internal fun GalleryApp(model: GalleryViewModel) {
         searching = false
         model.dismissSuggestions()
     }
-    BackHandler(drawer.isOpen || searching || post != null || !browse || feed.query.isNotBlank()) {
+    fun goBack() {
         when {
-            drawer.isOpen -> scope.launch { drawer.close() }
+            about -> about = false
             searching -> closeSearch()
             post != null -> opened = null
             destination != primary -> navigate(primary)
@@ -135,40 +137,36 @@ internal fun GalleryApp(model: GalleryViewModel) {
     LaunchedEffect(feed.loading) { if (feed.loading) feedGrid.scrollToItem(0) }
     LaunchedEffect(account.favoritesLoading) { if (account.favoritesLoading) favoritesGrid.scrollToItem(0) }
 
-    when {
-        searching -> PageEntrance(destination) { SearchScreen(model, feed.query, ::closeSearch, ::search) }
-        post != null -> PageEntrance(destination) {
-            PostDetailScreen(
-                post = post,
-                saved = post.id in savedIds,
-                favoritePending = post.id in account.pendingFavoriteIds,
-                thread = model.comments,
-                signedIn = account.signedIn,
-                login = { navigate(Destination.Login) },
-                snacks = snacks,
-                back = { opened = null },
-                bookmark = { model.toggleBookmark(post) },
-                favorite = { if (account.signedIn) model.toggleFavorite(post) else navigate(Destination.Login) },
-                search = ::search,
-                query = if (browse) feed.query else "",
-                tagDisplay = tagDisplay,
-                preferences = prefs,
-                rules = rules,
-                updateTags = model::setTagDisplay,
-                loadCounts = model::tagCounts,
-            )
+    val overlay = about || searching || post != null
+    val previous = when {
+        overlay -> destination
+        destination != primary -> primary
+        else -> Destination.Browse
+    }
+    val shell: @Composable (Destination, Boolean) -> Unit = { destination, preview ->
+        val browse = destination == Destination.Browse
+        val popular = destination == Destination.Popular
+        val remote = destination == Destination.Favorites
+        val visiblePosts = when {
+            !preview || overlay -> posts
+            waiting -> emptyList()
+            else -> remember(destination, feed.posts, board.posts, safe, rules) {
+                (if (popular) board.posts else feed.posts).filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            }
         }
-        else -> ModalNavigationDrawer(
+        ModalNavigationDrawer(
             drawerState = drawer,
             drawerContent = {
-                LibraryDrawer(drawer, destination, account, saved.size, ::navigate)
+                LibraryDrawer(drawer, destination, account, saved.size, about = {
+                    scope.launch { drawer.close(); about = true }
+                }, navigate = ::navigate)
             },
         ) {
             val useRail = LocalConfiguration.current.screenWidthDp >= 600
             Row {
                 if (useRail) AppNavigationRail(destination, ::navigate)
                 Scaffold(
-                    snackbarHost = { SnackbarHost(snacks) },
+                    snackbarHost = { if (!preview) SnackbarHost(snacks) },
                     topBar = {
                         GalleryTopBar(
                             destination = destination,
@@ -188,15 +186,16 @@ internal fun GalleryApp(model: GalleryViewModel) {
                     },
                     bottomBar = { if (!useRail) AppNavigationBar(destination, ::navigate) },
                 ) { padding ->
-                    PageEntrance(destination, Modifier.padding(padding).consumeWindowInsets(padding)) {
+                    PageEntrance(destination, Modifier.padding(padding).consumeWindowInsets(padding), animate = !preview) {
                         if (browse) DiscoveryFilters(feed.sort, feed.rankingPeriod, model::setSort, model::setRankingPeriod)
                         if (popular) PopularCalendar(board.period, model::loadPopular)
-                        if (showAccount) {
+                        if (showAccount && (!preview || overlay)) {
                             AccountScreen(
                                 account, feed.safeOnly, remote || login, model::login, model::logout, model::setSafeOnly,
                                 actions, model::setCardActions,
                                 tagDisplay, model::setTagDisplay,
                                 model.preferences,
+                                about = { about = true },
                             )
                         } else if (waiting) {
                             if (prefState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -212,7 +211,7 @@ internal fun GalleryApp(model: GalleryViewModel) {
                                 else -> favoritesGrid
                             }
                             PostGrid(
-                                posts = posts, saved = savedIds, state = grid,
+                                posts = visiblePosts, saved = savedIds, state = grid,
                                 loading = when {
                                     popular -> board.needsLoad || board.loading
                                     browse -> feed.loading
@@ -229,7 +228,7 @@ internal fun GalleryApp(model: GalleryViewModel) {
                                     remote -> R.string.empty_favorites
                                     else -> R.string.empty_bookmarks
                                 },
-                                more = { if (browse) model.loadMore() else model.loadMoreFavorites() },
+                                more = { if (!preview) { if (browse) model.loadMore() else model.loadMoreFavorites() } },
                                 retry = {
                                     when {
                                         popular -> model.loadPopular(board.period)
@@ -250,11 +249,45 @@ internal fun GalleryApp(model: GalleryViewModel) {
             }
         }
     }
+    key(destination, about, searching, post?.id) {
+        PredictivePage(
+            enabled = !drawer.isOpen && (overlay || !browse || feed.query.isNotBlank()),
+            back = ::goBack,
+            preview = { if (overlay || destination != previous) shell(previous, true) },
+        ) {
+            when {
+                about -> PageEntrance(destination) { AboutScreen { about = false } }
+                searching -> PageEntrance(destination) { SearchScreen(model, feed.query, ::closeSearch, ::search) }
+                post != null -> PageEntrance(destination) {
+                    PostDetailScreen(
+                        post = post,
+                        saved = post.id in savedIds,
+                        favoritePending = post.id in account.pendingFavoriteIds,
+                        thread = model.comments,
+                        signedIn = account.signedIn,
+                        login = { navigate(Destination.Login) },
+                        snacks = snacks,
+                        back = { opened = null },
+                        bookmark = { model.toggleBookmark(post) },
+                        favorite = { if (account.signedIn) model.toggleFavorite(post) else navigate(Destination.Login) },
+                        search = ::search,
+                        query = if (browse) feed.query else "",
+                        tagDisplay = tagDisplay,
+                        preferences = prefs,
+                        rules = rules,
+                        updateTags = model::setTagDisplay,
+                        loadCounts = model::tagCounts,
+                    )
+                }
+                else -> shell(destination, false)
+            }
+        }
+    }
 }
 
 @Composable
-private fun PageEntrance(page: Destination, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val progress = remember(page) { Animatable(0f) }
+private fun PageEntrance(page: Destination, modifier: Modifier = Modifier, animate: Boolean = true, content: @Composable () -> Unit) {
+    val progress = remember(page) { Animatable(if (animate) 0f else 1f) }
     LaunchedEffect(page) { progress.animateTo(1f, tween(190)) }
     Column(modifier.fillMaxSize().graphicsLayer {
         alpha = progress.value

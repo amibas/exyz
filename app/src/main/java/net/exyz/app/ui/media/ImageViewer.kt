@@ -1,6 +1,5 @@
 package net.exyz.app.ui.media
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.padding
@@ -37,7 +36,6 @@ internal fun ImageViewer(post: Post, close: () -> Unit) {
     var pan by remember { mutableStateOf(Offset.Zero) }
     var showTip by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(3000); showTip = false }
-    BackHandler(onBack = close)
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().clipToBounds()) {
         val width = constraints.maxWidth
         val height = constraints.maxHeight

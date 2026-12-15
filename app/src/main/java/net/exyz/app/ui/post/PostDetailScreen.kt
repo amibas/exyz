@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import net.exyz.app.ui.navigation.PageTitle
+import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.Post
@@ -82,7 +83,9 @@ internal fun PostDetailScreen(
         )
     }
     if (zoom) {
-        ImageViewer(post) { zoom = false }
+        PredictivePage(enabled = true, back = { zoom = false }) {
+            ImageViewer(post) { zoom = false }
+        }
         return
     }
     Scaffold(snackbarHost = { SnackbarHost(snacks) }, topBar = {
