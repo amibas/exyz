@@ -9,20 +9,16 @@ import androidx.compose.material.icons.filled.Check
 import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -163,19 +159,19 @@ internal fun PlaybackActions(
             Box(Modifier.weight(1f)) {
                 QualityMenu(sources, selected, onSelect)
             }
-            Row(
-                Modifier.clip(RoundedCornerShape(50)).toggleable(loop, role = Role.Switch) { enabled ->
-                    loop = enabled
-                    player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
-                    if (enabled && player.playbackState == Player.STATE_ENDED) {
-                        player.seekTo(0)
-                        player.play()
-                    }
-                }.heightIn(min = 48.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Switch(loop, onCheckedChange = null)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = loop,
+                    onCheckedChange = { enabled ->
+                        loop = enabled
+                        player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                        prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
+                        if (enabled && player.playbackState == Player.STATE_ENDED) {
+                            player.seekTo(0)
+                            player.play()
+                        }
+                    },
+                )
                 Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp), maxLines = 1)
             }
         }
