@@ -6,8 +6,8 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -30,9 +30,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -58,17 +55,35 @@ internal fun SearchScreen(
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val query = searchState.query
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var draft by rememberSaveable(query, stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(query, TextRange(query.length)))
-    }
+    val textFieldState = rememberTextFieldState(query)
+    val searchBarState = rememberSearchBarState(SearchBarValue.Collapsed)
     var editing by rememberSaveable(query) { mutableStateOf(false) }
+    var lastObservedText by remember { mutableStateOf(query) }
     val focus = LocalFocusManager.current
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val direction = LocalLayoutDirection.current
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val currentQuery = remember(draft.text) { normalizeSearchQuery(draft.text) }
+    val draftText = textFieldState.text.toString()
+    val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }
+
+    LaunchedEffect(query) {
+        val synced = normalizeSearchQuery(query)
+        if (textFieldState.text.toString() != synced) {
+            lastObservedText = synced
+            textFieldState.setTextAndPlaceCursorAtEnd(synced)
+        }
+    }
+    LaunchedEffect(textFieldState) {
+        snapshotFlow { textFieldState.text.toString() }.collect { text ->
+            if (text != lastObservedText) {
+                lastObservedText = text
+                editing = true
+                model.onQueryChange(text)
+            }
+        }
+    }
 
     fun closeDrawer() {
         scope.launch { drawer.close() }
@@ -76,8 +91,12 @@ internal fun SearchScreen(
 
     fun finishEditing(text: String) {
         focus.clearFocus()
-        draft = TextFieldValue(text, TextRange(text.length))
+        if (textFieldState.text.toString() != text) {
+            lastObservedText = text
+            textFieldState.setTextAndPlaceCursorAtEnd(text)
+        }
         editing = false
+        scope.launch { searchBarState.animateToCollapsed() }
     }
 
     fun search(text: String) {
@@ -87,12 +106,13 @@ internal fun SearchScreen(
     }
 
     fun complete(tag: String) {
-        val text = draft.text
+        val text = textFieldState.text.toString()
         val start = text.indexOfLast { it.isWhitespace() } + 1
         val operator = text.drop(start).takeWhile { it == '-' || it == '~' }
         val completed = text.take(start) + operator + tag
         if (isMetatagPrefix(tag)) {
-            draft = TextFieldValue(completed, TextRange(completed.length))
+            lastObservedText = completed
+            textFieldState.setTextAndPlaceCursorAtEnd(completed)
             editing = true
             model.onQueryChange(completed)
             inputFocus.requestFocus()
@@ -161,31 +181,32 @@ internal fun SearchScreen(
                         end = padding.calculateEndPadding(direction),
                     )
                     Column(contentModifier.consumeWindowInsets(padding).imePadding()) {
-                            OutlinedTextField(
-                                value = draft,
-                                onValueChange = {
-                                    if (it.text != draft.text) {
-                                        editing = true
-                                        model.onQueryChange(it.text)
-                                    }
-                                    draft = it
-                                },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                                    .focusRequester(inputFocus),
-                                shape = MaterialTheme.shapes.large,
-                                label = { Text(stringResource(R.string.search)) },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { search(draft.text) }),
-                                leadingIcon = {
-                                    IconButton({ search(draft.text) }, enabled = currentQuery.isNotEmpty()) {
-                                        Icon(Icons.Default.Search, stringResource(R.string.search))
-                                    }
-                                },
-                                trailingIcon = {
-                                    if (draft.text.isNotEmpty()) IconButton({ search("") }) {
-                                        Icon(Icons.Default.Close, stringResource(R.string.clear_search))
-                                    }
+                            SearchBar(
+                                state = searchBarState,
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                                inputField = {
+                                    SearchBarDefaults.InputField(
+                                        textFieldState = textFieldState,
+                                        searchBarState = searchBarState,
+                                        onSearch = { search(it) },
+                                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+                                        placeholder = { Text(stringResource(R.string.search)) },
+                                        leadingIcon = {
+                                            IconButton(
+                                                onClick = { search(textFieldState.text.toString()) },
+                                                enabled = currentQuery.isNotEmpty(),
+                                            ) {
+                                                Icon(Icons.Default.Search, stringResource(R.string.search))
+                                            }
+                                        },
+                                        trailingIcon = {
+                                            if (textFieldState.text.isNotEmpty()) {
+                                                IconButton({ search("") }) {
+                                                    Icon(Icons.Default.Close, stringResource(R.string.clear_search))
+                                                }
+                                            }
+                                        },
+                                    )
                                 },
                             )
                             TextButton(
