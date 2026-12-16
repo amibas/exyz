@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -146,6 +147,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     val context = LocalContext.current
+    val resources = LocalResources.current
     val bottomBarBlur = remember(context) { LocalStore(context).bottomBarBlur() } && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
     val downloadLabel = stringResource(R.string.update_download)
@@ -160,7 +162,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     LaunchedEffect(account.error, showAccount, remote, post?.id) {
         if (!showAccount && (!remote || post != null)) account.error?.let {
-            snacks.showSnackbar(context.getString(it))
+            snacks.showSnackbar(resources.getString(it))
             model.clearAccountError()
         }
     }
