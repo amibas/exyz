@@ -1,9 +1,14 @@
 use std::time::{Duration, Instant};
 
-use crate::client::{check_identity, ensure_not_rejected, parse_json, parse_suggestions};
+use crate::client::{
+    check_identity, ensure_not_rejected, parse_json, parse_list, parse_suggestions,
+};
 use crate::limiter::plan_slot;
 use crate::post::{Post, RawPost};
-use crate::{Client, Error};
+use crate::{
+    Client, Error, NoteEdit, NoteQuery, Page, PoolDraft, PoolQuery, PoolUpdate, PostFlagDraft,
+    PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
+};
 
 fn parse_post(json: &str) -> Result<Post, Error> {
     let raw: RawPost = parse_json(json.as_bytes())?;
@@ -484,6 +489,255 @@ fn rate_limiter_schedule_is_one_per_second() {
         plan_slot(following, late, interval),
         (Duration::ZERO, late + interval)
     );
+}
+
+#[test]
+fn parses_list_envelopes_and_metadata_models() {
+    let tags: Vec<crate::Tag> = parse_list(
+        br#"[{"id":1,"name":"anthro","category":5,"post_count":3}]"#,
+        "tags",
+    )
+    .unwrap();
+    assert_eq!(tags[0].name, "anthro");
+    let empty: Vec<crate::Tag> = parse_list(br#"{"tags":[]}"#, "tags").unwrap();
+    assert!(empty.is_empty());
+
+    let pool: crate::Pool = parse_json(br#"{"id":1,"name":"Series","post_ids":[2,3]}"#).unwrap();
+    assert_eq!(pool.post_ids, vec![2, 3]);
+    let flag: crate::PostFlag =
+        parse_json(br#"{"id":1,"post_id":2,"reason":"x","is_resolved":false,"is_deletion":false}"#)
+            .unwrap();
+    assert_eq!(flag.post_id, 2);
+    let note: crate::Note =
+        parse_json(br#"{"id":1,"post_id":2,"x":3,"y":4,"width":5,"height":6,"body":"note"}"#)
+            .unwrap();
+    assert_eq!(note.body, "note");
+    let relation: crate::TagRelation =
+        parse_json(br#"{"id":1,"status":"active","antecedent_name":"a","consequent_name":"b"}"#)
+            .unwrap();
+    assert_eq!(relation.consequent_name, "b");
+    let user: crate::User = parse_json(br#"{"id":1,"name":"test"}"#).unwrap();
+    assert_eq!(user.name, "test");
+    let vote: crate::CommentVoteResult = parse_json(br#"{"score":3,"our_score":1}"#).unwrap();
+    assert_eq!(vote.score, 3);
+}
+
+#[test]
+fn validates_new_request_parameters_before_sending() {
+    let client = Client::new("exyz-e621-tests/1.0 (offline unit test)").unwrap();
+    let auth = ("", "");
+    assert!(matches!(
+        client.search_page("rating:s", Page::Before(0), 1, None),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.tags(
+            &TagQuery {
+                page: Page::After(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.tag_aliases(
+            &TagRelationQuery {
+                antecedent_categories: Some(vec![]),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.notes(
+            &NoteQuery {
+                post_id: Some(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    let bad_note = NoteEdit {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 1,
+        body: "note".into(),
+    };
+    assert!(matches!(
+        client.create_note(1, &bad_note, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.update_note(1, &bad_note, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.delete_note(0, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.revert_note(1, 0, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.pools(
+            &PoolQuery {
+                ids: Some(vec![]),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.create_pool(
+            &PoolDraft {
+                name: " ".into(),
+                description: String::new(),
+                category: None,
+                is_locked: None,
+            },
+            auth
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.update_pool(1, &PoolUpdate::default(), auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.post_flags(
+            &PostFlagQuery {
+                post_id: Some(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.create_post_flag(
+            &PostFlagDraft {
+                post_id: 1,
+                reason_name: " ".into(),
+                parent_id: None,
+                note: None,
+            },
+            auth
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.vote(1, 0, false, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.delete_vote(0, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.comment(0, None),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.update_comment(1, " ", auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.delete_comment(0, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.vote_comment(1, 0, false, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.delete_comment_vote(0, auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.user(" ", None),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.favorites(None, 1, 1, None),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.favorites(Some(0), 1, 1, None),
+        Err(Error::RequestRejected)
+    ));
+
+    let mut upload = UploadDraft {
+        tags: "fluffy".into(),
+        source: String::new(),
+        rating: "s".into(),
+        description: None,
+        parent_id: None,
+        referer_url: None,
+        md5_confirmation: None,
+        as_pending: None,
+    };
+    assert!(matches!(
+        client.upload_from_url(&upload, " ", auth),
+        Err(Error::RequestRejected)
+    ));
+    upload.tags = " ".into();
+    assert!(matches!(
+        client.upload_from_url(&upload, "https://example.com/a.png", auth),
+        Err(Error::RequestRejected)
+    ));
+    upload.tags = "fluffy".into();
+    upload.rating = "x".into();
+    assert!(matches!(
+        client.upload_from_url(&upload, "https://example.com/a.png", auth),
+        Err(Error::RequestRejected)
+    ));
+    upload.rating = "s".into();
+    upload.parent_id = Some(0);
+    assert!(matches!(
+        client.upload_file(&upload, std::path::Path::new("missing.file"), auth),
+        Err(Error::RequestRejected)
+    ));
+    upload.parent_id = None;
+    assert!(matches!(
+        client.upload_file(
+            &upload,
+            std::path::Path::new("exyz-missing-upload-file.bin"),
+            auth
+        ),
+        Err(Error::Io(_))
+    ));
+    assert!(matches!(
+        client.update_post(1, &PostUpdate::default(), auth),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.update_post(
+            1,
+            &PostUpdate {
+                rating: Some("x".into()),
+                ..Default::default()
+            },
+            auth
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.update_post(
+            1,
+            &PostUpdate {
+                old_rating: Some("x".into()),
+                ..Default::default()
+            },
+            auth
+        ),
+        Err(Error::RequestRejected)
+    ));
 }
 
 #[test]

@@ -12,6 +12,14 @@ pub enum Error {
     AuthenticationFailed,
     #[error("server rejected the request")]
     RequestRejected,
+    #[error("file operation failed")]
+    Io(#[from] std::io::Error),
+    #[error("upload rejected: {reason}")]
+    UploadRejected {
+        reason: String,
+        location: Option<String>,
+        post_id: Option<u64>,
+    },
 }
 
 impl Error {
