@@ -1,5 +1,8 @@
-use crate::model::{Posts, Single};
-use crate::{Comment, PopularScale, Post, PostPage, Tag};
+use crate::model::{
+    Comment, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate, PopularScale, Post,
+    PostPage, PostUpdate, Posts, Single, Tag, TagOrder, TagQuery, TagRelation, TagRelationQuery,
+    VoteResult,
+};
 use reqwest::blocking::{Client as Http, RequestBuilder};
 use serde::de::DeserializeOwned;
 use std::sync::Mutex;
@@ -87,6 +90,72 @@ impl Client {
         )?)
     }
 
+    fn list<T: DeserializeOwned>(
+        &self,
+        req: RequestBuilder,
+        auth: Option<Auth<'_>>,
+        envelope: &str,
+    ) -> Result<Vec<T>, Error> {
+        let value: serde_json::Value = self.json(req, auth)?;
+        let list = match value {
+            serde_json::Value::Array(_) => value,
+            serde_json::Value::Object(mut object) => {
+                object.remove(envelope).unwrap_or(serde_json::Value::Null)
+            }
+            _ => serde_json::Value::Null,
+        };
+        Ok(serde_json::from_value(list)?)
+    }
+
+    fn expect_ok(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<(), Error> {
+        let body = self.send(req, auth)?.bytes().map_err(network)?;
+        if body.is_empty() {
+            return Ok(());
+        }
+        let value: serde_json::Value = serde_json::from_slice(&body)?;
+        if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+            return Err(Error::Rejected);
+        }
+        Ok(())
+    }
+
+    fn page_param(page: PostPage) -> Result<Option<String>, Error> {
+        Ok(match page {
+            PostPage::First => None,
+            PostPage::Number(number) => Some(number.max(1).to_string()),
+            PostPage::Before(0) | PostPage::After(0) => return Err(Error::Invalid),
+            PostPage::Before(id) => Some(format!("b{id}")),
+            PostPage::After(id) => Some(format!("a{id}")),
+        })
+    }
+
+    fn add_page(
+        mut params: Vec<(&'static str, String)>,
+        page: PostPage,
+    ) -> Result<Vec<(&'static str, String)>, Error> {
+        if let Some(value) = Self::page_param(page)? {
+            params.push(("page", value));
+        }
+        Ok(params)
+    }
+
+    fn validate_note_edit(edit: &NoteEdit) -> Result<(), Error> {
+        if edit.width == 0 || edit.height == 0 || edit.body.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
+    fn note_form(edit: &NoteEdit) -> Vec<(&'static str, String)> {
+        vec![
+            ("note[x]", edit.x.to_string()),
+            ("note[y]", edit.y.to_string()),
+            ("note[width]", edit.width.to_string()),
+            ("note[height]", edit.height.to_string()),
+            ("note[body]", edit.body.trim().to_string()),
+        ]
+    }
+
     pub fn search(
         &self,
         tags: &str,
@@ -110,12 +179,9 @@ impl Client {
             .get(format!("{SITE}/posts.json"))
             .query(&[("tags", tags)])
             .query(&[("limit", limit.clamp(1, 320))]);
-        let req = match page {
-            PostPage::First => req,
-            PostPage::Number(number) => req.query(&[("page", number.max(1))]),
-            PostPage::Before(0) | PostPage::After(0) => return Err(Error::Invalid),
-            PostPage::Before(id) => req.query(&[("page", format!("b{id}"))]),
-            PostPage::After(id) => req.query(&[("page", format!("a{id}"))]),
+        let req = match Self::page_param(page)? {
+            Some(page) => req.query(&[("page", page)]),
+            None => req,
         };
         Ok(self.json::<Posts>(req, auth)?.posts)
     }
@@ -175,12 +241,12 @@ impl Client {
         body: &str,
         auth: Auth<'_>,
     ) -> Result<Comment, Error> {
-        if body.trim().is_empty() {
+        if post_id == 0 || body.trim().is_empty() {
             return Err(Error::Invalid);
         }
         let req = self.http.post(format!("{SITE}/comments.json")).form(&[
-            ("comment[post_id]", post_id.to_string().as_str()),
-            ("comment[body]", body.trim()),
+            ("comment[post_id]", post_id.to_string()),
+            ("comment[body]", body.trim().to_string()),
         ]);
         self.json(req, Some(auth))
     }
@@ -208,6 +274,9 @@ impl Client {
     }
 
     pub fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
         let req = if enabled {
             self.http
                 .post(format!("{SITE}/favorites.json"))
@@ -221,6 +290,35 @@ impl Client {
         {
             return Err(Error::Rejected);
         }
-        Ok(())
+        if let Some(post_id) = query.post_id {
+            if post_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("search[post_id]", post_id.to_string()));
+        }
+        if let Some(value) = &query.post_tags_match {
+            if !value.trim().is_empty() {
+                params.push(("search[post_tags_match]", value.clone()));
+            }
+        }
+        if let Some(value) = &query.creator_name {
+            if !value.trim().is_empty() {
+                params.push(("search[creator_name]", value.clone()));
+            }
+        }
+        if let Some(creator_id) = query.creator_id {
+            if creator_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("search[creator_id]", creator_id.to_string()));
+        }
+        if let Some(is_active) = query.is_active {
+            params.push(("search[is_active]", is_active.to_string()));
+        }
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.clamp(1, 320).to_string()));
+        }
+        let req = self.http.get(format!("{SITE}/notes.json")).query(&params);
+        self.list(req, auth, "notes")
     }
 }

@@ -1,4 +1,7 @@
-use blep_api::{Auth, Client, Error, PopularScale, PostPage};
+use blep_api::{
+    Auth, Client, Error, NoteEdit, NoteQuery, PoolDraft, PoolQuery, PoolUpdate, PopularScale,
+    PostPage, PostUpdate, TagOrder, TagQuery, TagRelationQuery,
+};
 
 #[test]
 fn rejects_empty_identity_or_comment_before_sending() {
@@ -26,6 +29,26 @@ fn rejects_invalid_pagination_and_favorites_targets() {
             client.search_page("rating:s", page, 1, None),
             Err(Error::Invalid)
         ));
+        assert!(matches!(
+            client.tags(
+                &TagQuery {
+                    page,
+                    ..Default::default()
+                },
+                None
+            ),
+            Err(Error::Invalid)
+        ));
+        assert!(matches!(
+            client.tag_aliases(
+                &TagRelationQuery {
+                    page,
+                    ..Default::default()
+                },
+                None
+            ),
+            Err(Error::Invalid)
+        ));
     }
     for user_id in [None, Some(0)] {
         assert!(matches!(
@@ -44,9 +67,93 @@ fn rejects_invalid_pagination_and_favorites_targets() {
 }
 
 #[test]
+fn validates_metadata_and_write_parameters_before_sending() {
+    let client = Client::new("Exyz/0.3.0 (validation check)").unwrap();
+    let empty = Auth {
+        username: "",
+        api_key: "",
+    };
+    assert!(matches!(
+        client.notes(
+            &NoteQuery {
+                post_id: Some(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::Invalid)
+    ));
+    let bad_note = NoteEdit {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 1,
+        body: "note".into(),
+    };
+    assert!(matches!(
+        client.create_note(1, &bad_note, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.update_note(1, &bad_note, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(client.delete_note(0, empty), Err(Error::Invalid)));
+    assert!(matches!(
+        client.revert_note(1, 0, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.pools(
+            &PoolQuery {
+                ids: Some(vec![]),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.create_pool(
+            &PoolDraft {
+                name: " ".into(),
+                description: String::new(),
+                category: None,
+                is_locked: None,
+            },
+            empty
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.update_pool(1, &PoolUpdate::default(), empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.vote(1, 0, false, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.update_post(1, &PostUpdate::default(), empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.update_post(
+            1,
+            &PostUpdate {
+                rating: Some("x".into()),
+                ..Default::default()
+            },
+            empty
+        ),
+        Err(Error::Invalid)
+    ));
+}
+
+#[test]
 #[ignore = "requires live access to blep.art"]
 fn public_endpoints() -> Result<(), Error> {
-    let client = Client::new("Exyz/0.1.0 (public API integration check)")?;
+    let client = Client::new("Exyz/0.4.0 (public API integration check)")?;
     let posts = client.search("rating:s", 1, 5, None)?;
     assert!(!posts.is_empty() && posts.iter().all(|post| post.rating == "s"));
     let first = client.search_page("rating:s", PostPage::First, 2, None)?;
@@ -65,9 +172,50 @@ fn public_endpoints() -> Result<(), Error> {
     assert_eq!(detail.id, posts[0].id);
     assert_eq!(detail.tags, posts[0].tags);
     assert!(client
-        .suggestions("landsc", 10)?
-        .iter()
-        .any(|tag| tag.name == "landscape"));
+        .tags(
+            &TagQuery {
+                name_matches: Some("zzzzzznomatch*".into()),
+                ..Default::default()
+            },
+            None
+        )?
+        .is_empty());
+    assert!(!client
+        .tag_aliases(
+            &TagRelationQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+            None
+        )?
+        .is_empty());
+    assert!(!client
+        .tag_implications(
+            &TagRelationQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+            None
+        )?
+        .is_empty());
+    assert!(!client
+        .notes(
+            &NoteQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+            None
+        )?
+        .is_empty());
+    assert!(!client
+        .pools(
+            &PoolQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+            None
+        )?
+        .is_empty());
     let popular = client.popular("2026-12-12", PopularScale::Day, None)?;
     let post = popular
         .iter()
