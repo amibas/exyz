@@ -29,6 +29,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -170,26 +171,37 @@ internal fun PostGrid(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun GridActionToolbar(backToTop: () -> Unit, refresh: () -> Unit) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        tonalElevation = 2.dp,
-        shadowElevation = 6.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+    HorizontalFloatingToolbar(
+        expanded = true,
+        colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(onClick = backToTop) {
-                Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.back_to_top))
-            }
-            IconButton(onClick = refresh) {
-                Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
-            }
+        ToolbarIconButton(
+            label = stringResource(R.string.back_to_top),
+            icon = Icons.Default.KeyboardArrowUp,
+            onClick = backToTop,
+        )
+        ToolbarIconButton(
+            label = stringResource(R.string.refresh),
+            icon = Icons.Default.Refresh,
+            onClick = refresh,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ToolbarIconButton(label: String, icon: ImageVector, onClick: () -> Unit) {
+    val tooltipState = rememberTooltipState()
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = tooltipState,
+    ) {
+        IconButton(onClick = onClick) {
+            Icon(icon, contentDescription = label)
         }
     }
 }
