@@ -24,6 +24,7 @@ internal fun Destination.hint(sort: SortMode, scale: PopularScale): Int = when (
         PopularScale.WEEK -> R.string.hint_weekly
         PopularScale.MONTH -> R.string.hint_monthly
     }
+    Destination.Search -> R.string.hint
     Destination.Bookmarks -> R.string.hint_local
     Destination.Favorites -> R.string.hint_remote
     Destination.Account -> R.string.hint_settings

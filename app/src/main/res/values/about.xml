@@ -5,7 +5,14 @@
     <string name="app_version">Version %1$s · Build %2$d</string>
     <string name="source_code">Source code</string>
     <string name="update_check">Check for updates</string>
-    <string name="update_unavailable">Update checks are not implemented yet.</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_check_on_startup">Check for updates on startup</string>
+    <string name="update_check_on_startup_hint">Notify me when a new version is available on GitHub Releases.</string>
+    <string name="update_current">You’re up to date.</string>
+    <string name="update_no_release">No stable release is available on GitHub yet.</string>
+    <string name="update_failed">Couldn’t check for updates on GitHub. Try again.</string>
+    <string name="update_available">Version %1$s is available.</string>
+    <string name="update_download">Download update</string>
     <string name="site_policies">Site agreements</string>
     <string name="visit_blep">Visit Blep</string>
     <string name="in_browser">Opens in your browser</string>

@@ -16,20 +16,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.BuildConfig
 import net.exyz.app.R
+import net.exyz.app.data.PROJECT_URL
+import net.exyz.app.state.AppUpdateViewModel
+import net.exyz.app.state.UpdateStatus
 import net.exyz.app.ui.navigation.PageTitle
-
-private const val SOURCE = "https://github.com/amibas/exyz"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AboutScreen(back: () -> Unit) {
+internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
     val context = LocalContext.current
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
+    val updateStatus by updates.status.collectAsStateWithLifecycle()
     var confirmBlep by rememberSaveable { mutableStateOf(false) }
     if (confirmBlep) {
         SiteConsent(Site.Blep, decline = { confirmBlep = false }) {
@@ -39,7 +42,6 @@ internal fun AboutScreen(back: () -> Unit) {
         return
     }
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(title = { PageTitle(stringResource(R.string.about), R.string.about_hint) }, navigationIcon = {
                 IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
@@ -55,18 +57,10 @@ internal fun AboutScreen(back: () -> Unit) {
                 Text(stringResource(R.string.app_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Text(stringResource(R.string.about_summary), Modifier.padding(20.dp))
-                FilledTonalButton({
-                    if (snackbar.currentSnackbarData == null) scope.launch {
-                        snackbar.showSnackbar(context.getString(R.string.update_unavailable))
-                    }
-                }) {
-                    Icon(Icons.Default.Refresh, null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.update_check))
-                }
+                UpdateActions(updateStatus, check = updates::checkNow, openRelease = context::openWeb)
                 HorizontalDivider(Modifier.padding(top = 20.dp))
                 ListItem(headlineContent = { Text(stringResource(R.string.source_code)) },
-                    supportingContent = { Text(SOURCE) }, modifier = Modifier.clickable { context.openWeb(SOURCE) })
+                    supportingContent = { Text(PROJECT_URL) }, modifier = Modifier.clickable { context.openWeb(PROJECT_URL) })
                 ListItem(headlineContent = { Text(stringResource(R.string.visit_blep)) },
                     supportingContent = { Text(stringResource(R.string.in_browser)) }, modifier = Modifier.clickable {
                         if (Site.Blep.accepted(context)) context.openWeb(Site.Blep.origin) else confirmBlep = true
@@ -80,4 +74,33 @@ internal fun AboutScreen(back: () -> Unit) {
             }
         }
     }
+}
+
+@Composable
+private fun UpdateActions(status: UpdateStatus, check: () -> Unit, openRelease: (String) -> Unit) {
+    val announcement = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+        .semantics { liveRegion = LiveRegionMode.Polite }
+    if (status is UpdateStatus.Available) {
+        Text(stringResource(R.string.update_available, status.release.tag), announcement,
+            style = MaterialTheme.typography.titleMedium)
+        Button({ openRelease(status.release.pageUrl) }) { Text(stringResource(R.string.update_download)) }
+        TextButton(check) { Text(stringResource(R.string.update_check)) }
+        return
+    }
+    val checking = status == UpdateStatus.Checking
+    FilledTonalButton(check, enabled = !checking) {
+        if (checking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        else Icon(Icons.Default.Refresh, null)
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(if (checking) R.string.update_checking else R.string.update_check))
+    }
+    val message = when (status) {
+        UpdateStatus.Current -> R.string.update_current
+        UpdateStatus.NoRelease -> R.string.update_no_release
+        UpdateStatus.Failed -> R.string.update_failed
+        else -> null
+    }
+    if (message != null) Text(stringResource(message), announcement,
+        color = if (status == UpdateStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium)
 }

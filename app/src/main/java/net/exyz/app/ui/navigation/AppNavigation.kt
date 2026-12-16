@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -30,6 +31,7 @@ internal enum class Destination(
     val icon: ImageVector,
 ) {
     Browse(R.string.browse, Icons.Filled.Home, Icons.Outlined.Home),
+    Search(R.string.search_page, Icons.Filled.Search, Icons.Filled.Search),
     Popular(R.string.popular, Icons.Filled.DateRange, Icons.Outlined.DateRange),
     Bookmarks(R.string.bookmarks, Icons.Filled.Star, Icons.Outlined.Star),
     Favorites(R.string.favorites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
@@ -37,7 +39,7 @@ internal enum class Destination(
     Login(R.string.sign_in, Icons.Filled.Person, Icons.Filled.Person),
 }
 
-private val mainDestinations = listOf(Destination.Browse, Destination.Popular)
+internal val mainDestinations = listOf(Destination.Browse, Destination.Search, Destination.Popular)
 
 @Composable
 internal fun AppNavigationBar(selected: Destination, navigate: (Destination) -> Unit) {

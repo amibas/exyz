@@ -21,18 +21,26 @@ class LocalStore(context: Context) {
         prefs.edit().putString(KEY_BOOKMARKS, PostJson.encodeList(posts)).apply()
     }
 
-    fun loadRecentSearches(): List<String> {
-        val raw = prefs.getString(KEY_RECENT_SEARCHES, null)
+    fun loadRecentSearches(): List<String> = loadSearches(KEY_RECENT_SEARCHES)
+
+    fun saveRecentSearches(queries: List<String>) = saveSearches(KEY_RECENT_SEARCHES, queries)
+
+    internal fun loadSavedSearches(): List<String> = loadSearches(KEY_SAVED_SEARCHES)
+
+    internal fun saveSavedSearches(queries: List<String>) = saveSearches(KEY_SAVED_SEARCHES, queries)
+
+    private fun loadSearches(key: String): List<String> {
+        val raw = prefs.getString(key, null)
         if (raw.isNullOrEmpty()) return emptyList()
         return try {
             PostJson.parseStrings(raw)
-        } catch (_: Exception) {
+        } catch (_: org.json.JSONException) {
             emptyList()
         }
     }
 
-    fun saveRecentSearches(queries: List<String>) {
-        prefs.edit().putString(KEY_RECENT_SEARCHES, JSONArray(queries).toString()).apply()
+    private fun saveSearches(key: String, queries: List<String>) {
+        prefs.edit().putString(key, JSONArray(queries).toString()).apply()
     }
 
     internal fun loadCardActions(): CardActions {
@@ -84,6 +92,12 @@ class LocalStore(context: Context) {
             .apply()
     }
 
+    internal fun checkForUpdatesOnStartup(): Boolean = prefs.getBoolean(KEY_CHECK_UPDATES_ON_STARTUP, false)
+
+    internal fun setCheckForUpdatesOnStartup(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_CHECK_UPDATES_ON_STARTUP, enabled).apply()
+    }
+
     fun themeMode(): Int = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
 
     fun setThemeMode(mode: Int) {
@@ -101,7 +115,9 @@ class LocalStore(context: Context) {
         const val PREFS_NAME = "e621_local"
         const val KEY_BOOKMARKS = "bookmarks"
         const val KEY_RECENT_SEARCHES = "recent_searches"
+        const val KEY_SAVED_SEARCHES = "saved_searches"
         const val KEY_SAFE_ONLY = "safe_only"
+        const val KEY_CHECK_UPDATES_ON_STARTUP = "check_updates_on_startup"
         const val KEY_BOOKMARK_ACTION = "card_bookmark"
         const val KEY_FAVORITE_ACTION = "card_favorite"
         const val KEY_IMAGE_QUALITY = "image_quality"

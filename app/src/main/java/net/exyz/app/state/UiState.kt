@@ -8,7 +8,7 @@ enum class RankingPeriod(val days: Int?) { DAY(1), WEEK(7), MONTH(30), ALL_TIME(
 
 data class GalleryUiState(
     val query: String = "",
-    val safeOnly: Boolean = true,
+    val filters: Map<String, String> = emptyMap(),
     val sort: SortMode = SortMode.NEWEST,
     val rankingPeriod: RankingPeriod = RankingPeriod.DAY,
     val posts: List<Post> = emptyList(),
@@ -17,7 +17,9 @@ data class GalleryUiState(
     val page: Int = 0,
     val endReached: Boolean = false,
     val error: Int? = null,
-)
+) {
+    val hasSearch: Boolean get() = query.isNotEmpty() || filters.isNotEmpty()
+}
 
 data class AccountUiState(
     val username: String = "",
