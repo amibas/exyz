@@ -92,7 +92,7 @@ internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoP
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Boolean, preview: String = "", changeScreen: (Boolean) -> Unit) {
+internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Boolean, preview: String = "", changeScreen: ((Boolean) -> Unit)? = null) {
     var failed by remember(player) { mutableStateOf(player.playerError != null) }
     var awaitingFrame by remember(player) { mutableStateOf(player.playbackState != Player.STATE_READY) }
     DisposableEffect(player) {
@@ -126,7 +126,7 @@ internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Bool
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: (Boolean) -> Unit) {
+private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: ((Boolean) -> Unit)?) {
     AndroidView(
         factory = { context ->
             PlayerView(context).apply {
@@ -134,7 +134,7 @@ private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: 
                 setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
                 // Media3 also notifies its listener for programmatic state changes.
                 setFullscreenButtonState(fullscreen)
-                setFullscreenButtonClickListener { changeScreen(it) }
+                if (changeScreen != null) setFullscreenButtonClickListener { changeScreen(it) }
                 this.player = player
             }
         },

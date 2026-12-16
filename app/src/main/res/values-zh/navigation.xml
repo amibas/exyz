@@ -18,4 +18,15 @@
     <string name="hint_comments">按评论时间从新到旧</string>
     <string name="hint_zoom">双指缩放或双击放大</string>
     <string name="loading_art">正在加载作品</string>
+    <string name="artwork_pools">作品集</string>
+    <string name="artwork_pool_id">作品集 #%1$d</string>
+    <string name="artwork_related">相关作品</string>
+    <string name="artwork_same_artist">同画师作品</string>
+    <string name="artwork_parent">父作品</string>
+    <string name="artwork_previous_page">上一页</string>
+    <string name="artwork_next_page">下一页</string>
+    <string name="artwork_page_number">%1$d / %2$d</string>
+    <string name="artwork_connections_error">暂时无法加载作品。</string>
+    <string name="artwork_connections_empty">本页没有可显示的作品。</string>
+    <string name="artwork_view_artist">搜索该画师</string>
 </resources>

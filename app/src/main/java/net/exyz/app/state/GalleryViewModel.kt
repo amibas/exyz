@@ -205,16 +205,34 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _account.update { if (it.error == null) it else it.copy(error = null) }
     }
 
+    internal suspend fun artworkPool(id: Long) = gateway.pool(id, credentials.get())
+
+    internal suspend fun artworkSuggestions(query: String): List<Post> {
+        val auth = credentials.get()
+        val safe = effectiveSafe()
+        val tags = if (safe) "$query rating:s" else query
+        val posts = gateway.search(tags, 1, auth)
+        return if (credentials.get() === auth && safe == effectiveSafe()) posts else emptyList()
+    }
+
     internal suspend fun restoreTagGroups(id: Long) {
         val fresh = try {
             gateway.post(id, credentials.get())
         } catch (_: java.io.IOException) {
             return // Local tags remain searchable when the post is unavailable.
         }
-        if (fresh.tagGroups.isEmpty() || (_safeOnly.value && fresh.rating != "s")) return
+        if (effectiveSafe() && fresh.rating != "s") return
         updateBookmarks(_bookmarks.value.map {
-            if (it.id == id) it.copy(tags = fresh.tags, tagGroups = fresh.tagGroups,
-                uploaderId = fresh.uploaderId, uploaderName = fresh.uploaderName) else it
+            if (it.id != id) it else it.copy(
+                tags = if (fresh.tagGroups.isEmpty()) it.tags else fresh.tags,
+                tagGroups = fresh.tagGroups.ifEmpty { it.tagGroups },
+                uploaderId = fresh.uploaderId,
+                uploaderName = fresh.uploaderName,
+                poolIds = fresh.poolIds,
+                parentId = fresh.parentId,
+                childIds = fresh.childIds,
+                relationshipsKnown = fresh.relationshipsKnown,
+            )
         })
     }
 

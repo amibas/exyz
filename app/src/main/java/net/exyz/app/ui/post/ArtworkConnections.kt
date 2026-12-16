@@ -1,0 +1,210 @@
+package net.exyz.app.ui.post
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.Post
+import net.exyz.app.ui.media.ArtworkImage
+
+internal class ArtworkConnectionsCache(scope: CoroutineScope) {
+    val searches = ConnectionRequests<String, List<Post>>(scope)
+    val pools = ConnectionRequests<Long, ArtworkPool>(scope)
+}
+
+internal class ConnectionRequests<K, T>(private val scope: CoroutineScope) {
+    private val results = mutableStateMapOf<K, Result<T>?>()
+
+    operator fun get(request: K): Result<T>? = results[request]
+
+    fun load(request: K, fetch: suspend (K) -> T, retry: Boolean = false) {
+        if (request in results && !(retry && results[request]?.isFailure == true)) return
+        results[request] = null
+        scope.launch {
+            results[request] = try {
+                Result.success(fetch(request))
+            } catch (error: IOException) {
+                Result.failure(error)
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ArtworkConnections(
+    post: Post,
+    safe: Boolean,
+    rules: Blacklist,
+    showStats: Boolean,
+    loadRelated: suspend (String) -> List<Post>,
+    openPool: (Long) -> Unit,
+    open: (Post) -> Unit,
+    search: (String) -> Unit,
+    cache: ArtworkConnectionsCache,
+) {
+    val relatedIds = remember(post.parentId, post.childIds, post.id) {
+        (listOfNotNull(post.parentId) + post.childIds).distinct().filter { it != post.id }
+    }
+    val artist = post.artists.firstOrNull { it != "unknown_artist" && it != "anonymous_artist" }
+    val fromArtist = post.relationshipsKnown && post.poolIds.isEmpty() && relatedIds.isEmpty()
+    if (post.poolIds.isEmpty() && relatedIds.isEmpty() && (!fromArtist || artist == null)) return
+    val visible: (Post) -> Boolean = { (!safe || it.rating == "s") && !rules.hides(it) }
+
+    if (post.poolIds.isNotEmpty()) DetailCard {
+        ConnectionHeading(stringResource(R.string.artwork_pools))
+        Column(Modifier.padding(start = 8.dp, end = 8.dp, bottom = 12.dp)) {
+            for (id in post.poolIds.distinct()) {
+                TextButton({ openPool(id) }) { Text(stringResource(R.string.artwork_pool_id, id)) }
+            }
+        }
+    }
+    if (relatedIds.isNotEmpty()) DetailCard {
+        ConnectionHeading(stringResource(R.string.artwork_related))
+        PagedConnections(relatedIds, post.id, post.parentId, showStats, cache.searches, loadRelated, visible, open)
+    }
+    if (fromArtist && artist != null) {
+        val query = "$artist -id:${post.id}"
+        LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
+            DetailCard {
+                ConnectionHeading(stringResource(R.string.artwork_same_artist))
+                content()
+                TextButton({ search(artist) }, Modifier.padding(horizontal = 8.dp)) {
+                    Text(stringResource(R.string.artwork_view_artist))
+                }
+            }
+        }) { posts ->
+            val matches = posts.asSequence().filter(visible).filter { it.id != post.id }.take(8).toList()
+            if (matches.isEmpty()) ConnectionMessage(stringResource(R.string.artwork_connections_empty))
+            else ArtworkRow(matches, post.id, null, showStats, open)
+        }
+    }
+}
+
+@Composable
+private fun PagedConnections(
+    ids: List<Long>,
+    current: Long,
+    parent: Long?,
+    showStats: Boolean,
+    requests: ConnectionRequests<String, List<Post>>,
+    load: suspend (String) -> List<Post>,
+    visible: (Post) -> Boolean,
+    open: (Post) -> Unit,
+) {
+    if (ids.isEmpty()) {
+        ConnectionMessage(stringResource(R.string.artwork_connections_empty))
+        return
+    }
+    val pageSize = 12
+    val lastPage = (ids.size - 1) / pageSize
+    var selectedPage by rememberSaveable { mutableIntStateOf(0) }
+    val page = selectedPage.coerceIn(0, lastPage)
+    val start = page * pageSize
+    val batch = ids.subList(start, minOf(start + pageSize, ids.size))
+    LoadConnection(batch.joinToString(",", prefix = "id:"), requests, load) { posts ->
+        val byId = posts.filter(visible).associateBy(Post::id)
+        val ordered = batch.mapNotNull(byId::get)
+        if (ordered.isEmpty()) ConnectionMessage(stringResource(R.string.artwork_connections_empty))
+        else ArtworkRow(ordered, current, parent, showStats, open)
+    }
+    if (lastPage > 0) Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        TextButton({ selectedPage = page - 1 }, enabled = page > 0) {
+            Text(stringResource(R.string.artwork_previous_page))
+        }
+        Text(stringResource(R.string.artwork_page_number, page + 1, lastPage + 1), style = MaterialTheme.typography.labelMedium)
+        TextButton({ selectedPage = page + 1 }, enabled = page < lastPage) {
+            Text(stringResource(R.string.artwork_next_page))
+        }
+    }
+}
+
+@Composable
+internal fun <K, T> LoadConnection(
+    request: K,
+    requests: ConnectionRequests<K, T>,
+    load: suspend (K) -> T,
+    wrap: @Composable (@Composable () -> Unit) -> Unit = { it() },
+    render: @Composable (T) -> Unit,
+) = key(request) {
+    LaunchedEffect(requests, request) { requests.load(request, load) }
+    wrap {
+        val state = requests[request]
+        when {
+            state == null -> ConnectionMessage(stringResource(R.string.loading_art))
+            state.isFailure -> {
+                ConnectionMessage(stringResource(R.string.artwork_connections_error))
+                TextButton({ requests.load(request, load, retry = true) }, Modifier.padding(horizontal = 8.dp)) {
+                    Text(stringResource(R.string.retry))
+                }
+            }
+            else -> render(state.getOrThrow())
+        }
+    }
+}
+
+@Composable
+private fun ArtworkRow(
+    posts: List<Post>, current: Long, parent: Long?, showStats: Boolean, open: (Post) -> Unit,
+) {
+    LazyRow(
+        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(posts, key = Post::id) { post ->
+            val title = if (post.id == parent) stringResource(R.string.artwork_parent) else "#${post.id}"
+            val label = if (post.id == parent) "$title #${post.id}" else title
+            Surface(onClick = { open(post) }, enabled = post.id != current,
+                modifier = Modifier.width(132.dp)
+                    .semantics { contentDescription = label },
+                shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column {
+                    ArtworkImage(post.preview.ifBlank { post.sample }, post.id,
+                        Modifier.padding(6.dp).fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.small),
+                        ContentScale.Crop)
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                        Text("$title · ${post.ext.uppercase()} · ${post.rating.uppercase()}",
+                            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+                        if (showStats) Text(
+                            stringResource(R.string.score, post.score) + " · " +
+                                pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites),
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionHeading(title: String) {
+    Text(title, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleMedium)
+}
+
+@Composable
+private fun ConnectionMessage(message: String) {
+    Text(message, Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}

@@ -16,6 +16,27 @@ fn parse_posts(json: &str) -> Result<Vec<Post>, Error> {
 }
 
 #[test]
+fn post_preserves_pool_and_parent_child_ids() {
+    let post = parse_post(
+        r#"{"id":40,"pools":[14,9],"relationships":{"parent_id":21,"children":[52,41]}}"#,
+    )
+    .unwrap();
+    let json = serde_json::to_value(post).unwrap();
+    assert_eq!(json["pool_ids"], serde_json::json!([14, 9]));
+    assert_eq!(json["parent_id"], 21);
+    assert_eq!(json["child_ids"], serde_json::json!([52, 41]));
+
+    for response in [
+        r#"{"id":40}"#,
+        r#"{"id":40,"pools":null,"relationships":null}"#,
+    ] {
+        let post = parse_post(response).unwrap();
+        assert!(post.pool_ids.is_empty() && post.child_ids.is_empty());
+        assert_eq!(post.parent_id, None);
+    }
+}
+
+#[test]
 fn still_fixture_maps_contract_and_serializes_flat() {
     let fixture = r#"[
         {
@@ -106,6 +127,9 @@ fn still_fixture_maps_contract_and_serializes_flat() {
         "uploader_name",
         "description",
         "favorited",
+        "pool_ids",
+        "parent_id",
+        "child_ids",
     ];
     expected.sort_unstable();
     assert_eq!(keys, expected);

@@ -47,6 +47,10 @@ internal object PostJson {
         }.orEmpty(),
         description = obj.string("description"),
         favorited = obj.optBoolean("favorited", false),
+        poolIds = obj.idList("pool_ids"),
+        parentId = obj.optLong("parent_id").takeIf { it > 0 },
+        childIds = obj.idList("child_ids"),
+        relationshipsKnown = obj.has("pool_ids"),
     )
 
     fun toJson(post: Post): JSONObject = JSONObject().apply {
@@ -81,6 +85,11 @@ internal object PostJson {
         })
         put("description", post.description)
         put("favorited", post.favorited)
+        if (post.relationshipsKnown) {
+            put("pool_ids", JSONArray(post.poolIds))
+            put("parent_id", post.parentId)
+            put("child_ids", JSONArray(post.childIds))
+        }
     }
 
     fun parseList(raw: String): List<Post> {
@@ -127,6 +136,11 @@ internal object PostJson {
         }
         return result
     }
+}
+
+internal fun JSONObject.idList(key: String): List<Long> {
+    val array = optJSONArray(key) ?: return emptyList()
+    return (0 until array.length()).mapNotNull { array.optLong(it).takeIf { id -> id > 0 } }
 }
 
 private fun JSONObject.string(key: String): String {

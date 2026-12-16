@@ -73,12 +73,30 @@ internal fun PostDetailScreen(
     rules: Blacklist,
     updateTags: (TagDisplay) -> Unit,
     loadCounts: suspend (List<String>) -> Map<String, Long>,
+    safe: Boolean,
+    accountName: String,
+    loadRelated: suspend (String) -> List<Post>,
+    loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
+    openRelated: (Post) -> Unit,
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val link = "https://e621.net/posts/${post.id}"
     var menuOpen by remember(post.id) { mutableStateOf(false) }
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
+    val artworkConnectionsScope = rememberCoroutineScope()
+    val artworkConnectionsCache = remember(post.id, safe, accountName) {
+        ArtworkConnectionsCache(artworkConnectionsScope)
+    }
+    val list = rememberLazyListState()
+    var readingPool by rememberSaveable(post.id, safe, accountName) { mutableStateOf<Long?>(null) }
+    readingPool?.let { poolId ->
+        PredictivePage(enabled = true, back = { readingPool = null }) {
+            ArtworkPoolReader(poolId, post.id, safe, rules, mediaPreferences, artworkConnectionsCache,
+                loadPool, loadRelated, close = { readingPool = null })
+        }
+        return
+    }
     var zoom by rememberSaveable(post.id) { mutableStateOf(false) }
     var zoomOriginal by rememberSaveable(post.id) { mutableStateOf(false) }
     var discussion by rememberSaveable(post.id) { mutableStateOf(false) }
@@ -110,7 +128,6 @@ internal fun PostDetailScreen(
         }
         return
     }
-    val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     var fullscreen by rememberSaveable(post.id) { mutableStateOf(false) }
@@ -236,6 +253,14 @@ internal fun PostDetailScreen(
                     if (expanded) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
                         RichText(post.description)
                     }
+                }
+            }
+            item(key = "related") {
+                key(post.id, safe, accountName) {
+                    ArtworkConnections(
+                        post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
+                        artworkConnectionsCache,
+                    )
                 }
             }
             postTags(tags, query, tagDisplay, updateTags, search)

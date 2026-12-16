@@ -10,7 +10,7 @@ mod settings;
 #[cfg(test)]
 mod tests;
 
-pub use client::{Client, PopularScale};
+pub use client::{Client, Pool, PopularScale};
 pub use comment::Comment;
 pub use error::Error;
 pub use post::{Post, VideoSource};
