@@ -37,7 +37,7 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 | [app](app/) | [Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose) 与 [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3)（1.5）构建界面；[Coil](https://coil-kt.github.io/coil/) 加载图片和 GIF，[Media3](https://developer.android.com/media/media3) 播放视频。 |
 | [android-bridge](android-bridge/) | 通过 [jni-rs](https://github.com/jni-rs/jni-rs) 将 Android 请求交给 Rust，返回 JSON。 |
 | [e621-api](e621-api/) | 独立 Rust 库，封装 [e621 API](https://e621.net/help/api) 的作品、评论、收藏、标签、榜单和账号设置。 |
-| [blep-api](blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品与详情、日历榜单、标签与关系、备注、作品集、评论和收藏。 |
+| [blep-api](blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品与详情、日历榜单、标签与关系、备注、作品集、上传、举报、评论和收藏。 |
 
 两个 Rust 库都使用 [reqwest](https://github.com/seanmonstar/reqwest) 和 [rustls](https://github.com/rustls/rustls) 发送 HTTPS 请求，用 [Serde](https://serde.rs/) 解析 JSON，用 [thiserror](https://github.com/dtolnay/thiserror) 定义错误。两者均为阻塞客户端，请在后台线程调用。
 
