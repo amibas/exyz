@@ -31,7 +31,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
-import net.exyz.app.BuildConfig
 import net.exyz.app.model.CardActions
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
@@ -78,7 +77,7 @@ internal fun AccountScreen(
                 Text(stringResource(R.string.appearance), Modifier.padding(start = 16.dp, top = 16.dp),
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 ThemeSetting()
-                if (BuildConfig.DEBUG) DemoThemeSetting()
+                ThemePaletteSetting()
                 BottomBarBlurSetting()
                 HorizontalDivider()
                 MediaQualitySettings(mediaPreferences, updateMediaPreferences)
@@ -181,7 +180,7 @@ private fun ThemeSetting() {
 }
 
 @Composable
-private fun DemoThemeSetting() {
+private fun ThemePaletteSetting() {
     val context = LocalContext.current
     val store = remember(context) { LocalStore(context) }
     val dark = isSystemInDarkTheme()
