@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="assets/icon.svg" width="112" alt="Exyz 应用图标">
+</p>
+
 # Exyz
 
 **简体中文** · [English](README.en.md)
 
-Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
+Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，采用 Material 3 设计并默认使用 e621 Hexagon 深色方案；Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
 
 **当前支持范围：** Android 端连接 e621。仓库也提供独立的 [blep-api](blep-api/) 库，但应用内还不能切换到 Blep。
 
@@ -14,11 +18,14 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 ## 使用指南
 
+- **导航与界面**：左侧抽屉提供发现、搜索、热门、书签、收藏和设置。设置页和全屏视频中隐藏导航栏，瀑布流向下滚动时自动隐藏底栏。
+- **主题与外观**：默认深色模式并使用 e621 Hexagon 配色；浅色模式可在极光紫和暖桃珊瑚之间切换，不显示 e621 Hexagon。Android 12+ 可在设置中开启底栏背景模糊，默认不透明。
+- **刷新与快捷操作**：在列表顶部下拉即可刷新；向下滚动后右下角出现一个悬浮按钮，点开显示「回到顶部」和「刷新」。
 - **发现与热门**：发现页可按时间、热度、评分或收藏数浏览作品；热门页展示官方日榜、周榜、月榜，可按日期回看。
-- **搜索**：在独立的搜索页组合标签；用「高级搜索」设置排序、上传时间、文件类型等筛选。点右上角星标或向左滑开右侧抽屉，可将当前标签组合保存在本机。点已保存的条目即可再次搜索。
-- **作品详情**：查看大图、GIF 和视频，按类别收起标签、查看标签释义或调整搜索条件。原文件下载至 `Downloads/Exyz/`。
+- **搜索**：在独立的搜索页组合标签，搜索框支持标签建议以及 `order:`、`rating:` 等筛选补全；用「高级搜索」设置排序、上传时间、文件类型等筛选。点右上角星标或向左滑开右侧抽屉，可将当前标签组合保存在本机。点已保存的条目即可再次搜索。
+- **作品详情**：查看大图、GIF 和视频，按类别收起标签、查看标签释义或调整搜索条件。全屏播放视频时隐藏导航栏。原文件下载至 `Downloads/Exyz/`。
 - **书签与收藏**：星标仅存于设备，爱心同步至 e621。打开侧栏，点击头像即可用 e621 用户名和 API Key 登录。不要使用账号密码或其他站点的密钥。
-- **设置**：支持中英文、浅色和深色主题、卡片快捷操作、标签布局、图片和视频默认清晰度及全屏默认方向。访客过滤规则仅保存在本机；登录后可编辑账号档案、黑名单、作品及评论偏好。保存账号设置会同步到 e621。
+- **设置**：支持中英文、系统/浅色/深色主题、主题配色方案、底栏模糊、卡片快捷操作、标签布局、图片和视频默认清晰度及全屏默认方向。访客过滤规则仅保存在本机；登录后可编辑账号档案、黑名单、作品及评论偏好。保存账号设置会同步到 e621。
 - **应用更新**：在「关于」手动检查更新，也可在「设置」启用启动时检查。发现新版本后，点「下载更新」打开对应的 GitHub Release 页面。
 
 应用默认仅显示安全分级作品。本机和账号任一启用安全模式，应用就只显示安全分级。分级由站点提供，请遵守站点条款和当地法律。不要在日志、截图或问题报告中公开 API Key。
@@ -27,7 +34,7 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 | 模块 | 职责与依赖 |
 | --- | --- |
-| [app](app/) | [Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose) 与 [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3) 构建界面；[Coil](https://coil-kt.github.io/coil/) 加载图片和 GIF，[Media3](https://developer.android.com/media/media3) 播放视频。 |
+| [app](app/) | [Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose) 与 [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3)（1.5）构建界面；[Coil](https://coil-kt.github.io/coil/) 加载图片和 GIF，[Media3](https://developer.android.com/media/media3) 播放视频。 |
 | [android-bridge](android-bridge/) | 通过 [jni-rs](https://github.com/jni-rs/jni-rs) 将 Android 请求交给 Rust，返回 JSON。 |
 | [e621-api](e621-api/) | 独立 Rust 库，封装 [e621 API](https://e621.net/help/api) 的作品、评论、收藏、标签、榜单和账号设置。 |
 | [blep-api](blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品、日历榜单、标签建议、评论和收藏。 |
@@ -36,7 +43,7 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 ## 本地构建
 
-需要 JDK 17、Android SDK Platform 35、NDK 27.2.12479018、Rust stable 和 rustup。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
+需要 JDK 17、Android SDK Platform 37.0、Build Tools 36.0.0、NDK 27.2.12479018、Rust stable 和 rustup。项目使用 Gradle 9.3.1、Android Gradle Plugin 9.1.1 与内置 Kotlin 支持。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -65,7 +72,7 @@ cargo test --locked -p blep-api --test client -- --ignored
 
 - [x] e621 原生浏览、搜索、媒体播放、书签、收藏与评论。
 - [x] 独立的 e621 和 Blep Rust 客户端。
-- [ ] 优化搜索功能。
+- [x] 优化搜索功能。
 - [ ] 支持 Tag 翻译。
 - [x] 通过 GitHub Releases 检查更新并打开下载页面。
 - [ ] 提取统一的站点适配层，声明每个站点支持的榜单、认证方式和可编辑偏好。
