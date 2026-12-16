@@ -1,10 +1,12 @@
 use crate::model::{
     Comment, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate, PopularScale, Post,
-    PostPage, PostUpdate, Posts, Single, Tag, TagOrder, TagQuery, TagRelation, TagRelationQuery,
-    VoteResult,
+    PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts, Single, Tag, TagOrder,
+    TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult, VoteResult,
 };
+use reqwest::blocking::multipart::Form;
 use reqwest::blocking::{Client as Http, RequestBuilder};
 use serde::de::DeserializeOwned;
+use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -23,6 +25,14 @@ pub enum Error {
     Decode(#[from] serde_json::Error),
     #[error("Blep connection failed")]
     Network(#[source] reqwest::Error),
+    #[error("Blep file error")]
+    Io(#[from] std::io::Error),
+    #[error("Blep rejected upload: {reason}")]
+    UploadRejected {
+        reason: String,
+        location: Option<String>,
+        post_id: Option<u64>,
+    },
 }
 
 fn network(e: reqwest::Error) -> Error {
@@ -55,7 +65,7 @@ impl Client {
         Ok(Self { http })
     }
 
-    fn send(
+    fn send_raw(
         &self,
         mut req: RequestBuilder,
         auth: Option<Auth<'_>>,
@@ -73,7 +83,15 @@ impl Client {
             }
             *next = Some(Instant::now() + Duration::from_secs(1));
         }
-        let response = req.send().map_err(network)?;
+        req.send().map_err(network)
+    }
+
+    fn send(
+        &self,
+        req: RequestBuilder,
+        auth: Option<Auth<'_>>,
+    ) -> Result<reqwest::blocking::Response, Error> {
+        let response = self.send_raw(req, auth)?;
         if !response.status().is_success() {
             return Err(Error::Status(response.status().as_u16()));
         }
@@ -144,6 +162,66 @@ impl Client {
             return Err(Error::Invalid);
         }
         Ok(())
+    }
+
+    fn rating_param(value: &str) -> Result<String, Error> {
+        let rating = value.trim().to_ascii_lowercase();
+        if matches!(rating.as_str(), "s" | "q" | "e") {
+            Ok(rating)
+        } else {
+            Err(Error::Invalid)
+        }
+    }
+
+    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, Error> {
+        if draft.tags.trim().is_empty() || draft.parent_id == Some(0) {
+            return Err(Error::Invalid);
+        }
+        let rating = Self::rating_param(&draft.rating)?;
+        let mut fields = vec![
+            ("upload[tag_string]", draft.tags.trim().to_string()),
+            ("upload[source]", draft.source.clone()),
+            ("upload[rating]", rating),
+        ];
+        if let Some(description) = &draft.description {
+            fields.push(("upload[description]", description.clone()));
+        }
+        if let Some(parent_id) = draft.parent_id {
+            fields.push(("upload[parent_id]", parent_id.to_string()));
+        }
+        if let Some(referer_url) = &draft.referer_url {
+            fields.push(("upload[referer_url]", referer_url.clone()));
+        }
+        if let Some(md5) = &draft.md5_confirmation {
+            fields.push(("upload[md5_confirmation]", md5.clone()));
+        }
+        if let Some(as_pending) = draft.as_pending {
+            fields.push(("upload[as_pending]", as_pending.to_string()));
+        }
+        Ok(fields)
+    }
+
+    fn upload_result(&self, req: RequestBuilder, auth: Auth<'_>) -> Result<UploadResult, Error> {
+        let response = self.send_raw(req, Some(auth))?;
+        let status = response.status();
+        let body = response.bytes().map_err(network)?;
+        if body.is_empty() {
+            return Err(Error::Status(status.as_u16()));
+        }
+        let result: UploadResult = serde_json::from_slice(&body)?;
+        if status.is_success() && result.success {
+            return Ok(result);
+        }
+        if status.is_success() || status.as_u16() == 412 {
+            return Err(Error::UploadRejected {
+                reason: result
+                    .reason
+                    .unwrap_or_else(|| format!("Blep returned HTTP {}", status.as_u16())),
+                location: result.location,
+                post_id: result.post_id,
+            });
+        }
+        Err(Error::Status(status.as_u16()))
     }
 
     fn note_form(edit: &NoteEdit) -> Vec<(&'static str, String)> {
@@ -622,6 +700,102 @@ impl Client {
         self.json(req, Some(auth))
     }
 
+    /// Upload a post from a direct URL. Blep downloads the file from that URL.
+    pub fn upload_from_url(
+        &self,
+        draft: &UploadDraft,
+        direct_url: &str,
+        auth: Auth<'_>,
+    ) -> Result<UploadResult, Error> {
+        let direct_url = direct_url.trim();
+        if direct_url.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let mut fields = Self::upload_fields(draft)?;
+        fields.push(("upload[direct_url]", direct_url.to_string()));
+        let req = self.http.post(format!("{SITE}/uploads.json")).form(&fields);
+        self.upload_result(req, auth)
+    }
+
+    /// Upload a local file as multipart form data.
+    pub fn upload_file(
+        &self,
+        draft: &UploadDraft,
+        path: &Path,
+        auth: Auth<'_>,
+    ) -> Result<UploadResult, Error> {
+        let fields = Self::upload_fields(draft)?;
+        let mut form = Form::new();
+        for (name, value) in fields {
+            form = form.text(name, value);
+        }
+        form = form.file("upload[file]", path)?;
+        let req = self
+            .http
+            .post(format!("{SITE}/uploads.json"))
+            .multipart(form);
+        self.upload_result(req, auth)
+    }
+
+    pub fn post_flags(
+        &self,
+        query: &PostFlagQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<PostFlag>, Error> {
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(post_id) = query.post_id {
+            if post_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("search[post_id]", post_id.to_string()));
+        }
+        if let Some(creator_id) = query.creator_id {
+            if creator_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("search[creator_id]", creator_id.to_string()));
+        }
+        if let Some(creator_name) = &query.creator_name {
+            if !creator_name.trim().is_empty() {
+                params.push(("search[creator_name]", creator_name.trim().to_string()));
+            }
+        }
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.clamp(1, 320).to_string()));
+        }
+        params = Self::add_page(params, query.page)?;
+        let req = self
+            .http
+            .get(format!("{SITE}/post_flags.json"))
+            .query(&params);
+        self.list(req, auth, "post_flags")
+    }
+
+    pub fn create_post_flag(
+        &self,
+        draft: &PostFlagDraft,
+        auth: Auth<'_>,
+    ) -> Result<PostFlag, Error> {
+        if draft.post_id == 0 || draft.reason_name.trim().is_empty() || draft.parent_id == Some(0) {
+            return Err(Error::Invalid);
+        }
+        let mut params: Vec<(&'static str, String)> = vec![
+            ("post_flag[post_id]", draft.post_id.to_string()),
+            (
+                "post_flag[reason_name]",
+                draft.reason_name.trim().to_string(),
+            ),
+        ];
+        if let Some(parent_id) = draft.parent_id {
+            params.push(("post_flag[parent_id]", parent_id.to_string()));
+        }
+        let req = self
+            .http
+            .post(format!("{SITE}/post_flags.json"))
+            .form(&params);
+        self.json(req, Some(auth))
+    }
+
     pub fn update_post(&self, id: u64, update: &PostUpdate, auth: Auth<'_>) -> Result<(), Error> {
         if id == 0 {
             return Err(Error::Invalid);
@@ -630,8 +804,20 @@ impl Client {
         if let Some(value) = &update.tag_string_diff {
             params.push(("post[tag_string_diff]", value.clone()));
         }
+        if let Some(value) = &update.tag_string {
+            params.push(("post[tag_string]", value.clone()));
+        }
+        if let Some(value) = &update.old_tag_string {
+            params.push(("post[old_tag_string]", value.clone()));
+        }
         if let Some(value) = &update.source_diff {
             params.push(("post[source_diff]", value.clone()));
+        }
+        if let Some(value) = &update.source {
+            params.push(("post[source]", value.clone()));
+        }
+        if let Some(value) = &update.old_source {
+            params.push(("post[old_source]", value.clone()));
         }
         if let Some(parent_id) = update.parent_id {
             if parent_id == 0 {
@@ -639,15 +825,23 @@ impl Client {
             }
             params.push(("post[parent_id]", parent_id.to_string()));
         }
+        if let Some(parent_id) = update.old_parent_id {
+            if parent_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("post[old_parent_id]", parent_id.to_string()));
+        }
         if let Some(description) = &update.description {
             params.push(("post[description]", description.clone()));
         }
+        if let Some(description) = &update.old_description {
+            params.push(("post[old_description]", description.clone()));
+        }
         if let Some(rating) = &update.rating {
-            let rating = rating.trim().to_ascii_lowercase();
-            if !matches!(rating.as_str(), "s" | "q" | "e") {
-                return Err(Error::Invalid);
-            }
-            params.push(("post[rating]", rating));
+            params.push(("post[rating]", Self::rating_param(rating)?));
+        }
+        if let Some(rating) = &update.old_rating {
+            params.push(("post[old_rating]", Self::rating_param(rating)?));
         }
         if let Some(value) = update.is_rating_locked {
             params.push(("post[is_rating_locked]", value.to_string()));

@@ -1,6 +1,7 @@
 use blep_api::{
     Auth, Client, Error, NoteEdit, NoteQuery, PoolDraft, PoolQuery, PoolUpdate, PopularScale,
-    PostPage, PostUpdate, TagOrder, TagQuery, TagRelationQuery,
+    PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, TagOrder, TagQuery, TagRelationQuery,
+    UploadDraft,
 };
 
 #[test]
@@ -148,6 +149,99 @@ fn validates_metadata_and_write_parameters_before_sending() {
         ),
         Err(Error::Invalid)
     ));
+    assert!(matches!(
+        client.update_post(
+            1,
+            &PostUpdate {
+                old_rating: Some("x".into()),
+                ..Default::default()
+            },
+            empty
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.post_flags(
+            &PostFlagQuery {
+                post_id: Some(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.post_flags(
+            &PostFlagQuery {
+                page: PostPage::Before(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.create_post_flag(
+            &PostFlagDraft {
+                post_id: 1,
+                reason_name: " ".into(),
+                parent_id: None,
+            },
+            empty
+        ),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.create_post_flag(
+            &PostFlagDraft {
+                post_id: 1,
+                reason_name: "inferior".into(),
+                parent_id: Some(0),
+            },
+            empty
+        ),
+        Err(Error::Invalid)
+    ));
+    let mut upload = UploadDraft {
+        tags: "fluffy".into(),
+        source: String::new(),
+        rating: "s".into(),
+        description: None,
+        parent_id: None,
+        referer_url: None,
+        md5_confirmation: None,
+        as_pending: None,
+    };
+    assert!(matches!(
+        client.upload_from_url(&upload, " ", empty),
+        Err(Error::Invalid)
+    ));
+    upload.tags = " ".into();
+    assert!(matches!(
+        client.upload_from_url(&upload, "https://example.com/file.png", empty),
+        Err(Error::Invalid)
+    ));
+    upload.tags = "fluffy".into();
+    upload.rating = "x".into();
+    assert!(matches!(
+        client.upload_from_url(&upload, "https://example.com/file.png", empty),
+        Err(Error::Invalid)
+    ));
+    upload.rating = "s".into();
+    upload.parent_id = Some(0);
+    assert!(matches!(
+        client.upload_file(&upload, std::path::Path::new("missing.file"), empty),
+        Err(Error::Invalid)
+    ));
+    upload.parent_id = None;
+    assert!(matches!(
+        client.upload_file(
+            &upload,
+            std::path::Path::new("exyz-missing-upload-file.bin"),
+            empty
+        ),
+        Err(Error::Io(_))
+    ));
 }
 
 #[test]
@@ -224,6 +318,15 @@ fn public_endpoints() -> Result<(), Error> {
     assert!(!client
         .pools(
             &PoolQuery {
+                limit: Some(1),
+                ..Default::default()
+            },
+            None
+        )?
+        .is_empty());
+    assert!(!client
+        .post_flags(
+            &PostFlagQuery {
                 limit: Some(1),
                 ..Default::default()
             },

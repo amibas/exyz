@@ -111,6 +111,34 @@ pub struct TagRelationQuery {
 }
 
 #[derive(Debug, Clone, Default)]
+pub struct PostFlagQuery {
+    pub post_id: Option<u64>,
+    pub creator_id: Option<u64>,
+    pub creator_name: Option<String>,
+    pub page: PostPage,
+    pub limit: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PostFlagDraft {
+    pub post_id: u64,
+    pub reason_name: String,
+    pub parent_id: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct UploadDraft {
+    pub tags: String,
+    pub source: String,
+    pub rating: String,
+    pub description: Option<String>,
+    pub parent_id: Option<u64>,
+    pub referer_url: Option<String>,
+    pub md5_confirmation: Option<String>,
+    pub as_pending: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct NoteQuery {
     pub body_matches: Option<String>,
     pub post_id: Option<u64>,
@@ -199,10 +227,17 @@ pub struct PoolUpdate {
 #[derive(Debug, Clone, Default)]
 pub struct PostUpdate {
     pub tag_string_diff: Option<String>,
+    pub tag_string: Option<String>,
+    pub old_tag_string: Option<String>,
     pub source_diff: Option<String>,
+    pub source: Option<String>,
+    pub old_source: Option<String>,
     pub parent_id: Option<u64>,
+    pub old_parent_id: Option<u64>,
     pub description: Option<String>,
+    pub old_description: Option<String>,
     pub rating: Option<String>,
+    pub old_rating: Option<String>,
     pub is_rating_locked: Option<bool>,
     pub is_note_locked: Option<bool>,
     pub has_embedded_notes: Option<bool>,
@@ -390,6 +425,44 @@ pub struct Pool {
     pub creator_name: Option<String>,
     #[serde(default)]
     pub post_count: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct UploadResult {
+    #[serde(default)]
+    pub success: bool,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub post_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct PostFlag {
+    pub id: u64,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    pub post_id: u64,
+    #[serde(default)]
+    pub creator_id: Option<u64>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub is_resolved: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub is_deletion: bool,
+    #[serde(default)]
+    pub reason_name: Option<String>,
+    #[serde(default)]
+    pub needs_parent_id: bool,
+    #[serde(default)]
+    pub needs_staff_reason: bool,
+    #[serde(rename = "type", default)]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
