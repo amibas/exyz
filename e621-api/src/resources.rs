@@ -320,6 +320,8 @@ pub struct UploadDraft {
     pub referer_url: Option<String>,
     pub md5_confirmation: Option<String>,
     pub as_pending: Option<bool>,
+    pub locked_rating: Option<bool>,
+    pub locked_tags: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

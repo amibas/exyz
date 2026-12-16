@@ -681,6 +681,8 @@ fn validates_new_request_parameters_before_sending() {
         referer_url: None,
         md5_confirmation: None,
         as_pending: None,
+        locked_rating: None,
+        locked_tags: None,
     };
     assert!(matches!(
         client.upload_from_url(&upload, " ", auth),

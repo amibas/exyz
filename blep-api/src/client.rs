@@ -205,6 +205,9 @@ impl Client {
     fn upload_result(&self, req: RequestBuilder, auth: Auth<'_>) -> Result<UploadResult, Error> {
         let response = self.send_raw(req, Some(auth))?;
         let status = response.status();
+        if !status.is_success() && status.as_u16() != 412 {
+            return Err(Error::Status(status.as_u16()));
+        }
         let body = response.bytes().map_err(network)?;
         if body.is_empty() {
             return Err(Error::Status(status.as_u16()));

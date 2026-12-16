@@ -820,7 +820,7 @@ impl Client {
         }
         if let Some(order) = &query.order {
             if !order.trim().is_empty() {
-                params.push(("order", order.trim().to_string()));
+                params.push(("search[order]", order.trim().to_string()));
             }
         }
         if let Some(limit) = query.limit {
@@ -1168,6 +1168,12 @@ impl Client {
         if let Some(as_pending) = draft.as_pending {
             fields.push(("upload[as_pending]", as_pending.to_string()));
         }
+        if let Some(locked_rating) = draft.locked_rating {
+            fields.push(("upload[locked_rating]", locked_rating.to_string()));
+        }
+        if let Some(locked_tags) = &draft.locked_tags {
+            fields.push(("upload[locked_tags]", locked_tags.clone()));
+        }
         Ok(fields)
     }
 
@@ -1178,6 +1184,11 @@ impl Client {
     ) -> Result<UploadResult, Error> {
         let response = self.send_raw(with_auth(req, Some(auth)))?;
         let status = response.status();
+        if !status.is_success() && status.as_u16() != 412 {
+            return Err(Error::Status {
+                status: status.as_u16(),
+            });
+        }
         let body = response.bytes().map_err(map_reqwest_error)?;
         if body.iter().all(|byte| byte.is_ascii_whitespace()) {
             return Err(Error::Status {
