@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -43,6 +44,7 @@ internal fun Context.openWeb(url: String) {
 @Composable
 internal fun SiteConsent(site: Site, decline: () -> Unit, proceed: () -> Unit) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     var adult by rememberSaveable(site) { mutableStateOf(false) }
     var agreed by rememberSaveable(site) { mutableStateOf(false) }
     BackHandler(onBack = decline)
@@ -54,7 +56,7 @@ internal fun SiteConsent(site: Site, decline: () -> Unit, proceed: () -> Unit) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Image(painterResource(R.drawable.mark), null, Modifier.size(44.dp))
-                    Text(context.getString(R.string.exyz_name), style = MaterialTheme.typography.titleLarge)
+                    Text(resources.getString(R.string.exyz_name), style = MaterialTheme.typography.titleLarge)
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(stringResource(R.string.consent_title, site.title), style = MaterialTheme.typography.headlineMedium)

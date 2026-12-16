@@ -1,14 +1,13 @@
 plugins {
-    id("com.android.application") version "8.9.2"
-    id("org.jetbrains.kotlin.android") version "2.1.20"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.1.20"
+    id("com.android.application") version "9.1.1"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
 }
 
 val nativeLibs = layout.buildDirectory.dir("generated/rust")
 val targets = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
 android {
     namespace = "net.exyz.app"
-    compileSdk = 35
+    compileSdk = 37
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "net.exyz.app"
@@ -26,7 +25,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").jniLibs.srcDir(nativeLibs)
+    sourceSets.getByName("main").jniLibs.srcDir(nativeLibs.get().asFile)
 }
 
 // Drive the NDK compiler directly so a separate cargo-ndk install isn't needed.
@@ -48,15 +47,26 @@ val buildRust = tasks.register("buildRust") {
         for ((abi, triple) in targets) {
             val key = triple.replace('-', '_')
             val target = "--target=${triple}26"
-            project.exec {
-                workingDir(rootDir)
-                environment("CARGO_TARGET_DIR", rootDir.resolve("target"))
-                environment("CARGO_TARGET_${key.uppercase()}_LINKER", clang)
-                environment("CC_$key", clang)
-                environment("AR_$key", ar)
-                environment("CFLAGS_$key", target)
-                environment("RUSTFLAGS", "-C link-arg=$target -C link-arg=-Wl,-z,max-page-size=16384")
-                commandLine("cargo", "build", "--locked", "--release", "-p", "exyz-bridge", "--target", triple)
+            val process = ProcessBuilder(
+                "cargo", "build", "--locked", "--release", "-p", "exyz-bridge", "--target", triple
+            )
+                .directory(rootDir)
+                .redirectErrorStream(true)
+                .apply {
+                    environment().putAll(mapOf(
+                        "CARGO_TARGET_DIR" to rootDir.resolve("target").absolutePath,
+                        "CARGO_TARGET_${key.uppercase()}_LINKER" to clang,
+                        "CC_$key" to clang,
+                        "AR_$key" to ar,
+                        "CFLAGS_$key" to target,
+                        "RUSTFLAGS" to "-C link-arg=$target -C link-arg=-Wl,-z,max-page-size=16384",
+                    ))
+                }
+                .start()
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val exit = process.waitFor()
+            if (exit != 0) {
+                throw org.gradle.api.GradleException("cargo build failed for $triple (exit $exit):\n$output")
             }
             val lib = "libexyz_bridge.so"
             rootDir.resolve("target/$triple/release/$lib").copyTo(nativeLibs.get().file("$abi/$lib").asFile, overwrite = true)
@@ -66,10 +76,10 @@ val buildRust = tasks.register("buildRust") {
 tasks.named("preBuild").configure { dependsOn(buildRust) }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2025.10.00"))
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
