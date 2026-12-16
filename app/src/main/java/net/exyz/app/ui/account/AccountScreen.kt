@@ -150,37 +150,32 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
 private fun ThemeSetting() {
     val context = LocalContext.current
     val store = remember(context) { LocalStore(context) }
-    var show by remember { mutableStateOf(false) }
     var mode by remember { mutableIntStateOf(store.themeMode()) }
-    val options = mapOf(
+    val options = listOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to R.string.system,
         AppCompatDelegate.MODE_NIGHT_NO to R.string.theme_light,
         AppCompatDelegate.MODE_NIGHT_YES to R.string.theme_dark,
     )
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.theme)) },
-        trailingContent = { Text(stringResource(options.getValue(mode)), color = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.clickable { show = true },
-    )
-    if (show) AlertDialog(
-        onDismissRequest = { show = false },
-        title = { Text(stringResource(R.string.theme)) },
-        text = {
-            Column(Modifier.selectableGroup()) {
-                for ((value, label) in options) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(mode == value, role = Role.RadioButton) {
-                        show = false
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.theme),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, (value, label) ->
+                SegmentedButton(
+                    selected = mode == value,
+                    onClick = {
                         mode = value
                         store.setThemeMode(value)
-                    }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(mode == value, onClick = null)
-                        Text(stringResource(label), Modifier.padding(start = 12.dp))
-                    }
-                }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    label = { Text(stringResource(label), maxLines = 1) },
+                )
             }
-        },
-        confirmButton = { TextButton({ show = false }) { Text(stringResource(R.string.cancel)) } },
-    )
+        }
+    }
 }
 
 @Composable
