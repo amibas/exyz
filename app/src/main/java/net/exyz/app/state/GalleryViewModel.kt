@@ -39,11 +39,11 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private var suggestionsJob: Job? = null
 
-    private val feedPager = Paginator<Post>(viewModelScope, PAGE_SIZE) { it.id }
     private val favoritesPager = Paginator<Post>(viewModelScope, PAGE_SIZE) { it.id }
-
-    private val _uiState = MutableStateFlow(GalleryUiState(safeOnly = localStore.loadSafeOnly()))
-    val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
+    private val _safeOnly = MutableStateFlow(localStore.loadSafeOnly())
+    internal val safeOnly = _safeOnly.asStateFlow()
+    internal val discovery = createFeed(queryRequired = false)
+    internal val searchResults = createFeed(queryRequired = true)
     private val _cardActions = MutableStateFlow(localStore.loadCardActions())
     internal val cardActions = _cardActions.asStateFlow()
     private val _tagDisplay = MutableStateFlow(localStore.loadTagDisplay())
@@ -87,6 +87,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+    private val _savedSearches = MutableStateFlow(localStore.loadSavedSearches())
+    internal val savedSearches = _savedSearches.asStateFlow()
 
     private val _account = MutableStateFlow(AccountUiState())
     val account: StateFlow<AccountUiState> = _account.asStateFlow()
@@ -95,12 +97,28 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         comments.reset()
         popular.invalidate()
         if (credentials.get().isSignedIn) {
-            startSearch(reset = true)
+            refreshFeeds()
             loadFavorites(reset = true)
         }
     }
 
-    private fun effectiveSafe(): Boolean = _uiState.value.safeOnly || preferences.state.value.value.safe
+    private fun effectiveSafe(): Boolean = _safeOnly.value || preferences.state.value.value.safe
+
+    private fun createFeed(queryRequired: Boolean) = GalleryFeed(
+        scope = viewModelScope,
+        gateway = gateway,
+        credentials = credentials::get,
+        session = sessionEpoch::get,
+        safeOnly = ::effectiveSafe,
+        ready = { !credentials.get().isSignedIn || preferences.state.value.value.id > 0L },
+        onLoaded = { posts -> syncBookmarkFavorites(posts.associate { it.id to it.favorited }) },
+        queryRequired = queryRequired,
+    )
+
+    private fun refreshFeeds() {
+        discovery.refresh()
+        searchResults.refresh()
+    }
 
     init {
         _bookmarks.value = localStore.loadBookmarks()
@@ -110,29 +128,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             credentials.set(stored)
             _account.value = AccountUiState(username = stored.username, signedIn = true)
         }
-        if (stored != null && stored.isSignedIn) preferences.switchAccount() else startSearch(reset = true)
+        if (stored != null && stored.isSignedIn) preferences.switchAccount() else discovery.refresh()
     }
 
     fun onQueryChange(text: String) {
-        _suggestions.value = emptyList()
-        val prefix = currentTagPrefix(text)
+        val prefix = currentTagToken(text)
         suggestionsJob?.cancel()
         val epoch = suggestionEpoch.incrementAndGet()
-        if (prefix.isEmpty()) {
-            _suggestions.value = emptyList()
-            return
-        }
+        val local = metatagSuggestions(prefix, effectiveSafe())
+        _suggestions.value = local
+        if (prefix.isEmpty() || ':' in prefix) return
         suggestionsJob = viewModelScope.launch {
             delay(SUGGEST_DEBOUNCE_MS)
             try {
                 val tags = gateway.suggestions(prefix)
                 if (epoch == suggestionEpoch.get()) {
-                    _suggestions.value = tags
+                    _suggestions.value = if (local.isEmpty()) tags else local + tags.filterNot { it in local }
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (_: Exception) {
-                if (epoch == suggestionEpoch.get()) _suggestions.value = emptyList()
+            } catch (_: java.io.IOException) {
+                // Keep local completions when the tag endpoint is unavailable.
+            } catch (_: org.json.JSONException) {
+                // Keep local completions when the tag response cannot be read.
             }
         }
     }
@@ -143,48 +161,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _suggestions.value = emptyList()
     }
 
-    fun submitSearch(query: String = _uiState.value.query) {
-        val trimmed = query.trim()
-        _uiState.update { it.copy(query = query) }
+    internal fun submitSearch(query: String) {
+        val normalized = normalizeSearchQuery(query)
         dismissSuggestions()
-        if (trimmed.isNotEmpty()) addRecentSearch(trimmed)
-        startSearch(reset = true)
+        if (normalized.isNotEmpty()) addRecentSearch(normalized)
+        searchResults.submit(normalized)
     }
 
-    fun refresh() {
+    internal fun applySearchFilters(query: String, filters: Map<String, String>) {
+        val normalized = normalizeSearchQuery(query)
         dismissSuggestions()
-        startSearch(reset = true)
-    }
-
-    fun loadMore() {
-        val state = _uiState.value
-        if (state.loading || state.loadingMore || state.endReached || state.page <= 0) return
-        startSearch(reset = false)
-    }
-
-    fun setSort(sort: SortMode) {
-        if (_uiState.value.sort == sort) return
-        _uiState.update { it.copy(sort = sort) }
-        dismissSuggestions()
-        startSearch(reset = true)
-    }
-
-    fun setRankingPeriod(period: RankingPeriod) {
-        val state = _uiState.value
-        if (state.sort != SortMode.TOP_SCORE || state.rankingPeriod == period) return
-        _uiState.update { it.copy(rankingPeriod = period) }
-        startSearch(reset = true)
+        if (normalized.isNotEmpty()) addRecentSearch(normalized)
+        searchResults.submit(normalized, filters)
     }
 
     fun setSafeOnly(enabled: Boolean) {
-        if (_uiState.value.safeOnly == enabled) return
+        if (_safeOnly.value == enabled) return
         localStore.saveSafeOnly(enabled)
         _account.update { it.copy(avatarUrl = null) }
         comments.reset()
         popular.invalidate()
-        _uiState.update { it.copy(safeOnly = enabled) }
+        _safeOnly.value = enabled
         dismissSuggestions()
-        startSearch(reset = true)
+        refreshFeeds()
         if (_account.value.signedIn) loadFavorites(reset = true)
     }
 
@@ -212,7 +211,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         } catch (_: java.io.IOException) {
             return // Local tags remain searchable when the post is unavailable.
         }
-        if (fresh.tagGroups.isEmpty() || (_uiState.value.safeOnly && fresh.rating != "s")) return
+        if (fresh.tagGroups.isEmpty() || (_safeOnly.value && fresh.rating != "s")) return
         updateBookmarks(_bookmarks.value.map {
             if (it.id == id) it.copy(tags = fresh.tags, tagGroups = fresh.tagGroups,
                 uploaderId = fresh.uploaderId, uploaderName = fresh.uploaderName) else it
@@ -241,6 +240,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (_recentSearches.value.isEmpty()) return
         _recentSearches.value = emptyList()
         localStore.saveRecentSearches(emptyList())
+    }
+
+    internal fun saveSearch(query: String) {
+        val normalized = normalizeSearchQuery(query)
+        val current = _savedSearches.value
+        if (normalized.isEmpty() || current.any { it.equals(normalized, ignoreCase = true) }) return
+        updateSavedSearches(listOf(normalized) + current)
+    }
+
+    internal fun removeSavedSearch(query: String) {
+        val current = _savedSearches.value
+        val next = current.filterNot { it == query }
+        if (next.size != current.size) updateSavedSearches(next)
+    }
+
+    private fun updateSavedSearches(queries: List<String>) {
+        localStore.saveSavedSearches(queries)
+        _savedSearches.value = queries
     }
 
     fun login(rawUsername: String, rawKey: String) {
@@ -287,7 +304,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _account.value = AccountUiState()
         preferences.switchAccount()
         clearBookmarkedFavoriteFlags()
-        startSearch(reset = true)
+        refreshFeeds()
     }
 
     fun toggleFavorite(post: Post) {
@@ -336,61 +353,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun loadPopular(period: PopularPeriod) {
         popular.load(period, effectiveSafe(), credentials.get())
-    }
-
-    private fun startSearch(reset: Boolean) {
-        val state = _uiState.value
-        val page = if (reset) 1 else state.page + 1
-        val tags = buildSearchTags(state.query, effectiveSafe(), state.sort, state.rankingPeriod)
-        val creds = credentials.get()
-        val session = sessionEpoch.get()
-        feedPager.load(
-            reset = reset,
-            isCurrent = { session == sessionEpoch.get() },
-            onStart = {
-                _uiState.update {
-                    if (reset) {
-                        it.copy(
-                            posts = emptyList(),
-                            page = 0,
-                            endReached = false,
-                            loading = true,
-                            loadingMore = false,
-                            error = null,
-                        )
-                    } else {
-                        it.copy(loadingMore = true, error = null)
-                    }
-                }
-            },
-            fetch = { gateway.search(tags, page, creds) },
-            onSuccess = { loaded, endReached, wasReset ->
-                _uiState.update { current ->
-                    if (wasReset) {
-                        current.copy(
-                            posts = loaded,
-                            page = page,
-                            endReached = endReached,
-                            loading = false,
-                            loadingMore = false,
-                        )
-                    } else {
-                        current.copy(
-                            posts = feedPager.merge(current.posts, loaded),
-                            page = page,
-                            endReached = endReached,
-                            loadingMore = false,
-                        )
-                    }
-                }
-                syncBookmarkFavorites(loaded.associate { it.id to it.favorited })
-            },
-            onFailure = { e ->
-                _uiState.update {
-                    it.copy(loading = false, loadingMore = false, error = userMessage(e))
-                }
-            },
-        )
     }
 
     private fun loadFavorites(reset: Boolean) {
@@ -455,10 +417,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private fun applyFavorite(post: Post, favorited: Boolean) {
         val id = post.id
         popular.updateFavorite(id, favorited)
-        _uiState.update { state ->
-            if (state.posts.none { it.id == id }) state
-            else state.copy(posts = state.posts.map { if (it.id == id) it.copy(favorited = favorited) else it })
-        }
+        discovery.updateFavorite(id, favorited)
+        searchResults.updateFavorite(id, favorited)
         val marks = _bookmarks.value
         if (marks.any { it.id == id && it.favorited != favorited }) {
             updateBookmarks(marks.map { if (it.id == id) it.copy(favorited = favorited) else it })
@@ -508,7 +468,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun addRecentSearch(query: String) {
-        val next = (listOf(query) + _recentSearches.value.filterNot { it.equals(query, ignoreCase = true) })
+        val next = (listOf(query) + _recentSearches.value.filterNot {
+            normalizeSearchQuery(it).equals(query, ignoreCase = true)
+        })
             .take(MAX_RECENT_SEARCHES)
         _recentSearches.value = next
         localStore.saveRecentSearches(next)

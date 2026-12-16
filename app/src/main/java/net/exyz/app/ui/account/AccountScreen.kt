@@ -47,6 +47,8 @@ internal fun AccountScreen(
     mediaPreferences: MediaPreferences,
     updateMediaPreferences: (MediaPreferences) -> Unit,
     preferences: PreferenceController,
+    checkOnStartup: Boolean,
+    setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
 ) {
     var confirm by rememberSaveable { mutableStateOf(false) }
@@ -87,6 +89,12 @@ internal fun AccountScreen(
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 LanguageOptions()
                 HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text(stringResource(R.string.update_check_on_startup)) },
+                    supportingContent = { Text(stringResource(R.string.update_check_on_startup_hint)) },
+                    trailingContent = { Switch(checkOnStartup, onCheckedChange = null) },
+                    modifier = Modifier.toggleable(checkOnStartup, role = Role.Switch, onValueChange = setCheckOnStartup),
+                )
                 ListItem(
                     headlineContent = { Text(stringResource(R.string.about)) },
                     supportingContent = { Text(stringResource(R.string.about_hint)) },

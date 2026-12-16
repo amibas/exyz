@@ -14,10 +14,12 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 
 ## Using the app
 
-- **Discover and Popular**: Combine tags and sort by heat, score or favorite count in Discover. Popular shows the official daily, weekly and monthly charts, including previous dates.
+- **Discover and Popular**: Browse by date, heat, score or favorite count in Discover. Popular shows the official daily, weekly and monthly charts, including previous dates.
+- **Search**: Combine tags in the Search tab. Use Advanced search to set the sort order, upload date, file type, and other filters. Tap the star or swipe left to open the right-hand drawer and save the current query on your device. Tap a saved query to run it again.
 - **Post details**: View full-size images, GIFs and videos. Collapse tag groups, open tag definitions or refine your search. Downloads use the original file and go to `Downloads/Exyz/`.
 - **Bookmarks and favorites**: Stars are local to your device. Hearts sync with e621. Tap the avatar in the drawer to sign in with your e621 username and API key. Do not enter your password or a key from another site.
 - **Settings**: Choose English or Simplified Chinese, theme, card shortcuts, tag layout, default image and video quality, and the default fullscreen orientation. Guest filters stay on the device. Signed-in users can edit their profile, blacklist, post and comment preferences. Saving account changes updates e621.
+- **App updates**: Check for updates in About or enable startup checks in Settings. If a new version is available, tap Download update to open its GitHub Release page.
 
 Safe-only browsing is enabled by default. If either the device or account requires safe mode, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
 
@@ -65,7 +67,7 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 - [x] Standalone Rust clients for e621 and Blep.
 - [ ] Improve search.
 - [ ] Add tag translations.
-- [ ] Complete the in-app update feature.
+- [x] Check for updates and open the download page on GitHub Releases.
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
 - [ ] Add an Android site selector. Isolate credentials, filters and caches by site and account; migrate existing e621 bookmarks.
 - [ ] Add regression coverage for cancelling requests during site switches, account changes and posts with identical IDs on different sites.

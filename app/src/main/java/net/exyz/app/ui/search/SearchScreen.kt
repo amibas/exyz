@@ -4,10 +4,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -15,83 +21,270 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import net.exyz.app.R
+import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.state.isMetatagPrefix
+import net.exyz.app.state.normalizeSearchQuery
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SearchScreen(model: GalleryViewModel, initial: String, back: () -> Unit, search: (String) -> Unit) {
-    val recent by model.recentSearches.collectAsStateWithLifecycle()
-    val suggestions by model.suggestions.collectAsStateWithLifecycle()
-    var draft by rememberSaveable { mutableStateOf(initial) }
-    val focus = remember { FocusRequester() }
-    fun update(text: String) {
-        draft = text
-        model.onQueryChange(text)
+internal fun SearchScreen(
+    model: GalleryViewModel,
+    searchState: GalleryUiState,
+    safeOnly: Boolean,
+    openMenu: () -> Unit,
+    gesturesEnabled: Boolean,
+    navigationRail: @Composable () -> Unit,
+    bottomBar: @Composable () -> Unit,
+    snackbarHost: @Composable () -> Unit,
+    results: @Composable () -> Unit,
+) {
+    val searches by model.savedSearches.collectAsStateWithLifecycle()
+    val query = searchState.query
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var draft by rememberSaveable(query, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(query, TextRange(query.length)))
     }
-    SearchBar(
-        inputField = {
-            SearchBarDefaults.InputField(
-                query = draft,
-                onQueryChange = ::update,
-                onSearch = search,
-                expanded = true,
-                onExpandedChange = {},
-                modifier = Modifier.focusRequester(focus),
-                placeholder = { Text(stringResource(R.string.search)) },
-                leadingIcon = { IconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
-                trailingIcon = {
-                    Row {
-                        if (draft.isNotEmpty()) IconButton({ update("") }) {
-                            Icon(Icons.Default.Close, stringResource(R.string.clear_search))
-                        }
-                        IconButton({ search(draft) }) { Icon(Icons.Default.Search, stringResource(R.string.search)) }
-                    }
-                },
-            )
-        },
-        expanded = true,
-        onExpandedChange = { if (!it) back() },
-        // Let SearchBar measure its input at the intrinsic height before expanding.
-        modifier = Modifier.wrapContentHeight(Alignment.Top).imePadding(),
-    ) {
-        LazyColumn(Modifier.fillMaxSize().navigationBarsPadding()) {
-            item {
-                Text(stringResource(R.string.hint), Modifier.padding(16.dp), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            items(suggestions, key = { "tag:$it" }) { tag ->
-                ListItem(
-                    headlineContent = { Text(tag) },
-                    modifier = Modifier.clickable {
-                        val start = draft.indexOfLast { it.isWhitespace() } + 1
-                        val operator = draft.drop(start).takeWhile { it == '-' || it == '~' }
-                        search(draft.take(start) + operator + tag)
-                    },
-                    leadingContent = { Icon(Icons.Default.Search, null) },
-                )
-            }
-            if (recent.isNotEmpty()) {
-                item {
-                    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.recent), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        TextButton(model::clearRecentSearches) { Text(stringResource(R.string.clear_history)) }
+    var editing by rememberSaveable(query) { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    val inputFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val direction = LocalLayoutDirection.current
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val currentQuery = remember(draft.text) { normalizeSearchQuery(draft.text) }
+
+    fun closeDrawer() {
+        scope.launch { drawer.close() }
+    }
+
+    fun finishEditing(text: String) {
+        focus.clearFocus()
+        draft = TextFieldValue(text, TextRange(text.length))
+        editing = false
+    }
+
+    fun search(text: String) {
+        val submitted = normalizeSearchQuery(text)
+        finishEditing(submitted)
+        model.submitSearch(submitted)
+    }
+
+    fun complete(tag: String) {
+        val text = draft.text
+        val start = text.indexOfLast { it.isWhitespace() } + 1
+        val operator = text.drop(start).takeWhile { it == '-' || it == '~' }
+        val completed = text.take(start) + operator + tag
+        if (isMetatagPrefix(tag)) {
+            draft = TextFieldValue(completed, TextRange(completed.length))
+            editing = true
+            model.onQueryChange(completed)
+            inputFocus.requestFocus()
+            keyboard?.show()
+        } else search(completed)
+    }
+
+    LaunchedEffect(drawer.isOpen) {
+        if (drawer.isOpen) focus.clearFocus()
+    }
+    if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, dismiss = { showAdvanced = false }) { filters ->
+        showAdvanced = false
+        finishEditing(currentQuery)
+        model.applySearchFilters(currentQuery, filters)
+    }
+
+    // Material's drawer opens from Start. Mirror the drawer while keeping its content in the app direction.
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = gesturesEnabled,
+            drawerContent = {
+                ModalDrawerSheet(drawerState = drawer, modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(.94f)) {
+                    CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                        SavedSearches(
+                            searches = searches,
+                            currentQuery = currentQuery,
+                            save = { model.saveSearch(currentQuery) },
+                            remove = model::removeSavedSearch,
+                            close = ::closeDrawer,
+                            search = {
+                                search(it)
+                                closeDrawer()
+                            },
+                        )
                     }
                 }
-                items(recent, key = { "recent:$it" }) { query ->
-                    ListItem(
-                        headlineContent = { Text(query) },
-                        modifier = Modifier.clickable { search(query) },
-                        trailingContent = {
-                            IconButton({ model.removeRecentSearch(query) }) { Icon(Icons.Default.Close, stringResource(R.string.remove)) }
+            },
+        ) {
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                Row {
+                    navigationRail()
+                    Scaffold(
+                        topBar = {
+                            TopAppBar(
+                                title = { Text(stringResource(R.string.search_page)) },
+                                navigationIcon = {
+                                    IconButton(openMenu) { Icon(Icons.Default.Menu, stringResource(R.string.open_menu)) }
+                                },
+                                actions = {
+                                    IconButton({ scope.launch { drawer.open() } }) {
+                                        Icon(Icons.Outlined.Star, stringResource(R.string.open_saved_searches))
+                                    }
+                                },
+                            )
                         },
-                    )
+                        bottomBar = bottomBar,
+                        snackbarHost = snackbarHost,
+                    ) { padding ->
+                        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = {
+                                    if (it.text != draft.text) {
+                                        editing = true
+                                        model.onQueryChange(it.text)
+                                    }
+                                    draft = it
+                                },
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                                    .focusRequester(inputFocus),
+                                label = { Text(stringResource(R.string.search)) },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { search(draft.text) }),
+                                leadingIcon = {
+                                    IconButton({ search(draft.text) }, enabled = currentQuery.isNotEmpty()) {
+                                        Icon(Icons.Default.Search, stringResource(R.string.search))
+                                    }
+                                },
+                                trailingIcon = {
+                                    if (draft.text.isNotEmpty()) IconButton({ search("") }) {
+                                        Icon(Icons.Default.Close, stringResource(R.string.clear_search))
+                                    }
+                                },
+                            )
+                            TextButton(
+                                onClick = {
+                                    focus.clearFocus()
+                                    showAdvanced = true
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                            ) {
+                                Icon(Icons.Default.Settings, null, Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                val count = searchState.filters.size
+                                Text(if (count == 0) stringResource(R.string.advanced_search)
+                                    else stringResource(R.string.advanced_search_count, count))
+                            }
+                            if (editing || !searchState.hasSearch) SearchSuggestions(model, ::complete, ::search) else results()
+                        }
+                    }
                 }
             }
         }
     }
-    LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+@Composable
+private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Unit, search: (String) -> Unit) {
+    val recent by model.recentSearches.collectAsStateWithLifecycle()
+    val suggestions by model.suggestions.collectAsStateWithLifecycle()
+    LazyColumn(Modifier.fillMaxSize()) {
+        if (suggestions.isEmpty() && recent.isEmpty()) item {
+            Text(stringResource(R.string.hint), Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        items(suggestions, key = { "tag:$it" }) { tag ->
+            ListItem(
+                headlineContent = { Text(tag) },
+                supportingContent = if (isMetatagPrefix(tag)) {
+                    { Text(stringResource(R.string.search_enter_filter_value)) }
+                } else null,
+                modifier = Modifier.clickable { complete(tag) },
+                leadingContent = { Icon(Icons.Default.Search, null) },
+            )
+        }
+        if (recent.isNotEmpty()) {
+            item {
+                Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(stringResource(R.string.recent), Modifier.weight(1f).semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium)
+                    TextButton(model::clearRecentSearches) { Text(stringResource(R.string.clear_history)) }
+                }
+            }
+            items(recent, key = { "recent:$it" }) { query ->
+                ListItem(
+                    headlineContent = { Text(query) },
+                    modifier = Modifier.clickable { search(query) },
+                    trailingContent = {
+                        IconButton({ model.removeRecentSearch(query) }) {
+                            Icon(Icons.Default.Close, stringResource(R.string.remove))
+                        }
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SavedSearches(
+    searches: List<String>,
+    currentQuery: String,
+    save: () -> Unit,
+    remove: (String) -> Unit,
+    close: () -> Unit,
+    search: (String) -> Unit,
+) {
+    val saved = searches.any { it.equals(currentQuery, ignoreCase = true) }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.saved_searches), Modifier.weight(1f).semantics { heading() },
+                style = MaterialTheme.typography.titleLarge)
+            IconButton(close) { Icon(Icons.Default.Close, stringResource(R.string.close_saved_searches)) }
+        }
+        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+            if (currentQuery.isNotEmpty()) item {
+                FilledTonalButton(save, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), enabled = !saved) {
+                    Icon(if (saved) Icons.Default.Check else Icons.Outlined.Star, null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(if (saved) R.string.search_already_saved else R.string.save_current_search))
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+            }
+            if (searches.isEmpty()) item {
+                Text(stringResource(R.string.empty_saved_searches), Modifier.padding(20.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
+            items(searches, key = { it }) { query ->
+                ListItem(
+                    headlineContent = { Text(query) },
+                    colors = ListItemDefaults.colors(containerColor = Color.Transparent),
+                    modifier = Modifier.clickable { search(query) },
+                    leadingContent = { Icon(Icons.Default.Search, null) },
+                    trailingContent = {
+                        IconButton({ remove(query) }) {
+                            Icon(Icons.Default.Close, stringResource(R.string.remove_saved_search, query))
+                        }
+                    },
+                )
+            }
+        }
+    }
 }
