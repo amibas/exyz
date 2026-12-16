@@ -46,6 +46,9 @@ pub struct Post {
     pub tag_groups: Vec<(String, usize)>,
     pub description: String,
     pub favorited: bool,
+    pub pool_ids: Vec<u64>,
+    pub parent_id: Option<u64>,
+    pub child_ids: Vec<u64>,
 }
 
 impl Post {
@@ -60,7 +63,10 @@ impl Post {
             rating,
             stats,
             is_favorited,
+            pools,
+            relationships,
         } = raw;
+        let relationships = relationships.unwrap_or_default();
 
         let artists = artist_list(tags.as_ref());
         let (tags, tag_groups) = grouped_tags(tags.unwrap_or_default());
@@ -101,6 +107,9 @@ impl Post {
             tags,
             tag_groups,
             description: description.unwrap_or_default(),
+            pool_ids: pools.unwrap_or_default(),
+            parent_id: relationships.parent_id,
+            child_ids: relationships.children.unwrap_or_default(),
             favorited: stats
                 .as_ref()
                 .and_then(|s| s.is_favorited)
@@ -358,6 +367,14 @@ pub(crate) struct RawPost {
     stats: Option<RawStats>,
     #[serde(default)]
     is_favorited: Option<bool>,
+    pools: Option<Vec<u64>>,
+    relationships: Option<Relationships>,
+}
+
+#[derive(Default, Deserialize)]
+struct Relationships {
+    parent_id: Option<u64>,
+    children: Option<Vec<u64>>,
 }
 
 #[derive(Deserialize)]

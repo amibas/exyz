@@ -82,6 +82,10 @@ fn request(
             let id = arg.parse().map_err(|_| "bad_request")?;
             serde_json::to_string(&client.post(id, auth).map_err(translate)?)
         }
+        "pool" => {
+            let id = arg.parse().map_err(|_| "bad_request")?;
+            serde_json::to_string(&client.pool(id, auth).map_err(translate)?)
+        }
         "comments" => {
             let post_id = arg.parse().map_err(|_| "bad_request")?;
             let page = u32::try_from(page).map_err(|_| "bad_request")?;

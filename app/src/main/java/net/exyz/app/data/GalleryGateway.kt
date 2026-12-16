@@ -6,6 +6,8 @@ import net.exyz.app.Native
 import net.exyz.app.model.Post
 import net.exyz.app.model.PopularPeriod
 
+internal data class ArtworkPool(val name: String, val postIds: List<Long>)
+
 internal class GalleryGateway {
     suspend fun search(tags: String, page: Int, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
@@ -22,6 +24,11 @@ internal class GalleryGateway {
 
     suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
         PostJson.fromJson(org.json.JSONObject(Native.request("post", id.toString(), 0, auth.username, auth.key)))
+    }
+
+    suspend fun pool(id: Long, auth: Credentials): ArtworkPool = withContext(Dispatchers.IO) {
+        val json = org.json.JSONObject(Native.request("pool", id.toString(), 0, auth.username, auth.key))
+        ArtworkPool(json.getString("name"), json.idList("post_ids"))
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> = withContext(Dispatchers.IO) {

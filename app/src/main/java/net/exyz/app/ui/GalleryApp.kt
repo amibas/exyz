@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
 import net.exyz.app.data.LocalStore
 import net.exyz.app.model.PopularPeriod
+import net.exyz.app.model.Post
 import net.exyz.app.model.Blacklist
 import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
@@ -92,6 +93,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     var about by rememberSaveable { mutableStateOf(false) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
+    var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberLazyStaggeredGridState()
     val searchGrid = rememberLazyStaggeredGridState()
     val bookmarksGrid = rememberLazyStaggeredGridState()
@@ -117,10 +119,23 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (waiting) emptyList() else source.filter { (!safe || it.rating == "s") && !rules.hides(it) }
     }
     val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
-    val post = opened?.let { id -> posts.find { it.id == id } }
-    LaunchedEffect(post?.id) {
-        if (destination == Destination.Bookmarks && post != null && post.tagGroups.isEmpty() && post.tags.isNotEmpty()) {
-            model.restoreTagGroups(post.id)
+    val rootPost = opened?.let { id -> posts.find { it.id == id } }
+    val visibleRelated = remember(relatedStack, safe, rules, waiting) {
+        if (waiting) emptyList() else relatedStack.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+    }
+    val post = rootPost?.let { visibleRelated.lastOrNull() ?: it }
+    LaunchedEffect(rootPost?.id, account.username, safe) {
+        if (destination == Destination.Bookmarks && rootPost != null && !rootPost.relationshipsKnown) {
+            model.restoreTagGroups(rootPost.id)
+        }
+    }
+    fun closePost() {
+        val activeRelatedId = visibleRelated.lastOrNull()?.id
+        if (activeRelatedId == null) {
+            relatedStack = emptyList()
+            opened = null
+        } else {
+            relatedStack = relatedStack.takeWhile { it.id != activeRelatedId }
         }
     }
     val snacks = remember { SnackbarHostState() }
@@ -129,6 +144,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (target in mainDestinations) primary = target
         destination = target
         opened = null
+        relatedStack = emptyList()
         if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
     }
     LaunchedEffect(login, account.signedIn) {
@@ -141,7 +157,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     fun goBack() {
         when {
             about -> about = false
-            post != null -> opened = null
+            post != null -> closePost()
             destination != primary -> navigate(primary)
             else -> navigate(Destination.Browse)
         }
@@ -277,7 +293,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     },
                     more = { if (!preview) { if (hasGallery) gallery.loadMore() else model.loadMoreFavorites() } },
                     refresh = refresh,
-                    open = { opened = it.id }, bookmark = model::toggleBookmark,
+                    open = {
+                        relatedStack = emptyList()
+                        opened = it.id
+                    }, bookmark = model::toggleBookmark,
                     actions = actions,
                     pendingFavorites = account.pendingFavoriteIds,
                     showStats = prefs.showStats,
@@ -380,7 +399,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             when {
                 target.about -> AboutScreen(updates) { about = false }
                 target.postId != null -> {
-                    val targetPost = posts.find { it.id == target.postId } ?: post
+                    val targetPost = post?.takeIf { it.id == target.postId }
+                        ?: visibleRelated.find { it.id == target.postId }
+                        ?: posts.find { it.id == target.postId }
                     if (targetPost != null) {
                         PostDetailScreen(
                             post = targetPost,
@@ -390,7 +411,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             signedIn = account.signedIn,
                             login = { navigate(Destination.Login) },
                             snacks = snacks,
-                            back = { opened = null },
+                            back = ::closePost,
                             bookmark = { model.toggleBookmark(targetPost) },
                             favorite = {
                                 if (account.signedIn) model.toggleFavorite(targetPost) else navigate(Destination.Login)
@@ -403,6 +424,18 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             rules = rules,
                             updateTags = model::setTagDisplay,
                             loadCounts = model::tagCounts,
+                            safe = safe,
+                            accountName = account.username,
+                            loadRelated = model::artworkSuggestions,
+                            loadPool = model::artworkPool,
+                            openRelated = { related ->
+                                val index = relatedStack.indexOfFirst { it.id == related.id }
+                                relatedStack = when {
+                                    related.id == rootPost?.id -> emptyList()
+                                    index >= 0 -> relatedStack.take(index + 1)
+                                    else -> relatedStack + related
+                                }
+                            },
                         )
                     }
                 }
