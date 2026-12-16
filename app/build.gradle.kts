@@ -1,6 +1,7 @@
 plugins {
-    id("com.android.application") version "9.1.1"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+    id("com.android.application") version "9.5.3"
+    id("org.jetbrains.kotlin.android") version "2.5.0" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
 }
 
 val nativeLibs = layout.buildDirectory.dir("generated/rust")

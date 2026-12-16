@@ -43,7 +43,7 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 ## 本地构建
 
-需要 JDK 17、Android SDK Platform 37.0、Build Tools 36.0.0、NDK 27.2.12479018、Rust stable 和 rustup。项目使用 Gradle 9.3.1、Android Gradle Plugin 9.1.1 与内置 Kotlin 支持。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
+需要 JDK 17、Android SDK Platform 37.0、Build Tools 36.0.0、NDK 27.2.12479018、Rust stable 和 rustup。项目使用 Gradle 9.9.4、Android Gradle Plugin 9.5.3 与内置 Kotlin 支持。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
