@@ -172,6 +172,20 @@ fn public_endpoints() -> Result<(), Error> {
     assert_eq!(detail.id, posts[0].id);
     assert_eq!(detail.tags, posts[0].tags);
     assert!(client
+        .suggestions("landsc", 10)?
+        .iter()
+        .any(|tag| tag.name == "landscape"));
+    let tags = client.tags(
+        &TagQuery {
+            name_matches: Some("landsc*".into()),
+            order: Some(TagOrder::Count),
+            limit: Some(10),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(tags.iter().any(|tag| tag.name == "landscape"));
+    assert!(client
         .tags(
             &TagQuery {
                 name_matches: Some("zzzzzznomatch*".into()),

@@ -207,16 +207,119 @@ impl Client {
     }
 
     pub fn suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<Tag>, Error> {
-        let name = format!("{prefix}*");
+        let query = TagQuery {
+            name_matches: Some(format!("{prefix}*")),
+            order: Some(TagOrder::Count),
+            limit: Some(limit.clamp(1, 100)),
+            ..Default::default()
+        };
+        self.tags(&query, None)
+    }
+
+    pub fn tags(&self, query: &TagQuery, auth: Option<Auth<'_>>) -> Result<Vec<Tag>, Error> {
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(name) = &query.name_matches {
+            if !name.trim().is_empty() {
+                params.push(("search[name_matches]", name.clone()));
+            }
+        }
+        if let Some(category) = query.category {
+            params.push(("search[category]", category.value().to_string()));
+        }
+        if let Some(order) = query.order {
+            params.push(("search[order]", order.as_str().to_string()));
+        }
+        if let Some(hide_empty) = query.hide_empty {
+            params.push(("search[hide_empty]", hide_empty.to_string()));
+        }
+        if let Some(has_wiki) = query.has_wiki {
+            params.push(("search[has_wiki]", has_wiki.to_string()));
+        }
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.clamp(1, 320).to_string()));
+        }
+        params = Self::add_page(params, query.page)?;
+        let req = self.http.get(format!("{SITE}/tags.json")).query(&params);
+        self.list(req, auth, "tags")
+    }
+
+    pub fn tag_aliases(
+        &self,
+        query: &TagRelationQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<TagRelation>, Error> {
+        self.tag_relations("tag_aliases", query, auth)
+    }
+
+    pub fn tag_implications(
+        &self,
+        query: &TagRelationQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<TagRelation>, Error> {
+        self.tag_relations("tag_implications", query, auth)
+    }
+
+    fn tag_relations(
+        &self,
+        endpoint: &'static str,
+        query: &TagRelationQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<TagRelation>, Error> {
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(value) = &query.name_matches {
+            if !value.trim().is_empty() {
+                params.push(("search[name_matches]", value.clone()));
+            }
+        }
+        if let Some(value) = &query.antecedent_name {
+            if !value.trim().is_empty() {
+                params.push(("search[antecedent_name]", value.clone()));
+            }
+        }
+        if let Some(value) = &query.consequent_name {
+            if !value.trim().is_empty() {
+                params.push(("search[consequent_name]", value.clone()));
+            }
+        }
+        if let Some(category) = query.antecedent_category {
+            params.push((
+                "search[antecedent_tag_category]",
+                category.value().to_string(),
+            ));
+        }
+        if let Some(category) = query.consequent_category {
+            params.push((
+                "search[consequent_tag_category]",
+                category.value().to_string(),
+            ));
+        }
+        if let Some(value) = &query.creator_name {
+            if !value.trim().is_empty() {
+                params.push(("search[creator_name]", value.clone()));
+            }
+        }
+        if let Some(value) = &query.approver_name {
+            if !value.trim().is_empty() {
+                params.push(("search[approver_name]", value.clone()));
+            }
+        }
+        if let Some(value) = &query.status {
+            if !value.trim().is_empty() {
+                params.push(("search[status]", value.clone()));
+            }
+        }
+        if let Some(order) = query.order {
+            params.push(("search[order]", order.as_str().to_string()));
+        }
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.clamp(1, 320).to_string()));
+        }
+        params = Self::add_page(params, query.page)?;
         let req = self
             .http
-            .get(format!("{SITE}/tags.json"))
-            .query(&[
-                ("search[name_matches]", name.as_str()),
-                ("search[order]", "count"),
-            ])
-            .query(&[("limit", limit.clamp(1, 100))]);
-        self.json(req, None)
+            .get(format!("{SITE}/{endpoint}.json"))
+            .query(&params);
+        self.list(req, auth, endpoint)
     }
 
     pub fn comments(
@@ -284,11 +387,15 @@ impl Client {
         } else {
             self.http.delete(format!("{SITE}/favorites/{id}.json"))
         };
-        let body = self.send(req, Some(auth))?.bytes().map_err(network)?;
-        if !body.is_empty()
-            && serde_json::from_slice::<serde_json::Value>(&body)?["success"] == false
-        {
-            return Err(Error::Rejected);
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn notes(&self, query: &NoteQuery, auth: Option<Auth<'_>>) -> Result<Vec<Note>, Error> {
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(value) = &query.body_matches {
+            if !value.trim().is_empty() {
+                params.push(("search[body_matches]", value.clone()));
+            }
         }
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
@@ -320,5 +427,247 @@ impl Client {
         }
         let req = self.http.get(format!("{SITE}/notes.json")).query(&params);
         self.list(req, auth, "notes")
+    }
+
+    pub fn create_note(
+        &self,
+        post_id: u64,
+        edit: &NoteEdit,
+        auth: Auth<'_>,
+    ) -> Result<Note, Error> {
+        if post_id == 0 {
+            return Err(Error::Invalid);
+        }
+        Self::validate_note_edit(edit)?;
+        let params = Self::note_form(edit)
+            .into_iter()
+            .chain([("note[post_id]", post_id.to_string())])
+            .collect::<Vec<_>>();
+        let req = self.http.post(format!("{SITE}/notes.json")).form(&params);
+        self.json(req, Some(auth))
+    }
+
+    pub fn update_note(&self, id: u64, edit: &NoteEdit, auth: Auth<'_>) -> Result<Note, Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        Self::validate_note_edit(edit)?;
+        let req = self
+            .http
+            .put(format!("{SITE}/notes/{id}.json"))
+            .form(&Self::note_form(edit));
+        self.json(req, Some(auth))
+    }
+
+    pub fn delete_note(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self.http.delete(format!("{SITE}/notes/{id}.json"));
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn revert_note(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 || version_id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .put(format!("{SITE}/notes/{id}/revert.json"))
+            .form(&[("version_id", version_id.to_string())]);
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn pools(&self, query: &PoolQuery, auth: Option<Auth<'_>>) -> Result<Vec<Pool>, Error> {
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(value) = &query.name_matches {
+            if !value.trim().is_empty() {
+                params.push(("search[name_matches]", value.clone()));
+            }
+        }
+        if let Some(ids) = &query.ids {
+            if ids.is_empty() || ids.contains(&0) {
+                return Err(Error::Invalid);
+            }
+            let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+            params.push(("search[id]", ids));
+        }
+        if let Some(value) = &query.description_matches {
+            if !value.trim().is_empty() {
+                params.push(("search[description_matches]", value.clone()));
+            }
+        }
+        if let Some(value) = &query.creator_name {
+            if !value.trim().is_empty() {
+                params.push(("search[creator_name]", value.clone()));
+            }
+        }
+        if let Some(creator_id) = query.creator_id {
+            if creator_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("search[creator_id]", creator_id.to_string()));
+        }
+        if let Some(is_active) = query.is_active {
+            params.push(("search[is_active]", is_active.to_string()));
+        }
+        if let Some(category) = query.category {
+            params.push(("search[category]", category.as_str().to_string()));
+        }
+        if let Some(order) = query.order {
+            params.push(("search[order]", order.as_str().to_string()));
+        }
+        if let Some(limit) = query.limit {
+            params.push(("limit", limit.clamp(1, 320).to_string()));
+        }
+        let req = self.http.get(format!("{SITE}/pools.json")).query(&params);
+        self.list(req, auth, "pools")
+    }
+
+    pub fn create_pool(&self, draft: &PoolDraft, auth: Auth<'_>) -> Result<Pool, Error> {
+        let name = draft.name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let mut params: Vec<(&'static str, String)> = vec![
+            ("pool[name]", name.to_string()),
+            ("pool[description]", draft.description.clone()),
+        ];
+        if let Some(category) = draft.category {
+            params.push(("pool[category]", category.as_str().to_string()));
+        }
+        if let Some(is_locked) = draft.is_locked {
+            params.push((
+                "pool[is_locked]",
+                if is_locked { "1" } else { "0" }.to_string(),
+            ));
+        }
+        let req = self.http.post(format!("{SITE}/pools.json")).form(&params);
+        self.json(req, Some(auth))
+    }
+
+    pub fn update_pool(&self, id: u64, update: &PoolUpdate, auth: Auth<'_>) -> Result<Pool, Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(name) = &update.name {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(Error::Invalid);
+            }
+            params.push(("pool[name]", name.to_string()));
+        }
+        if let Some(description) = &update.description {
+            params.push(("pool[description]", description.clone()));
+        }
+        if let Some(post_ids) = &update.post_ids {
+            if post_ids.contains(&0) {
+                return Err(Error::Invalid);
+            }
+            let post_ids = post_ids
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(" ");
+            params.push(("pool[post_ids]", post_ids));
+        }
+        if let Some(is_active) = update.is_active {
+            params.push((
+                "pool[is_active]",
+                if is_active { "1" } else { "0" }.to_string(),
+            ));
+        }
+        if let Some(category) = update.category {
+            params.push(("pool[category]", category.as_str().to_string()));
+        }
+        if params.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .put(format!("{SITE}/pools/{id}.json"))
+            .form(&params);
+        self.json(req, Some(auth))
+    }
+
+    pub fn revert_pool(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 || version_id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .put(format!("{SITE}/pools/{id}/revert.json"))
+            .form(&[("version_id", version_id.to_string())]);
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn vote(
+        &self,
+        post_id: u64,
+        score: i8,
+        no_unvote: bool,
+        auth: Auth<'_>,
+    ) -> Result<VoteResult, Error> {
+        if post_id == 0 || !matches!(score, -1 | 1) {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{SITE}/posts/{post_id}/votes.json"))
+            .form(&[
+                ("score", score.to_string()),
+                ("no_unvote", no_unvote.to_string()),
+            ]);
+        self.json(req, Some(auth))
+    }
+
+    pub fn update_post(&self, id: u64, update: &PostUpdate, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let mut params: Vec<(&'static str, String)> = Vec::new();
+        if let Some(value) = &update.tag_string_diff {
+            params.push(("post[tag_string_diff]", value.clone()));
+        }
+        if let Some(value) = &update.source_diff {
+            params.push(("post[source_diff]", value.clone()));
+        }
+        if let Some(parent_id) = update.parent_id {
+            if parent_id == 0 {
+                return Err(Error::Invalid);
+            }
+            params.push(("post[parent_id]", parent_id.to_string()));
+        }
+        if let Some(description) = &update.description {
+            params.push(("post[description]", description.clone()));
+        }
+        if let Some(rating) = &update.rating {
+            let rating = rating.trim().to_ascii_lowercase();
+            if !matches!(rating.as_str(), "s" | "q" | "e") {
+                return Err(Error::Invalid);
+            }
+            params.push(("post[rating]", rating));
+        }
+        if let Some(value) = update.is_rating_locked {
+            params.push(("post[is_rating_locked]", value.to_string()));
+        }
+        if let Some(value) = update.is_note_locked {
+            params.push(("post[is_note_locked]", value.to_string()));
+        }
+        if let Some(value) = update.has_embedded_notes {
+            params.push(("post[has_embedded_notes]", value.to_string()));
+        }
+        if let Some(value) = &update.edit_reason {
+            params.push(("post[edit_reason]", value.clone()));
+        }
+        if params.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .patch(format!("{SITE}/posts/{id}.json"))
+            .form(&params);
+        self.expect_ok(req, Some(auth))
     }
 }
