@@ -157,6 +157,7 @@
     <string name="unfavorite">取消 e621 收藏</string>
     <string name="post">作品 #%1$d</string>
     <string name="unavailable">媒体暂不可用</string>
+    <string name="image_network_error">网络问题，图片加载失败。</string>
     <string name="unknown">未知作者</string>
     <string name="score">评分 %1$d</string>
     <plurals name="fav_count">

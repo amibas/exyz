@@ -22,16 +22,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
-import net.exyz.app.BuildConfig
 import net.exyz.app.R
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.ExyzMotion
@@ -55,7 +52,6 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
     val previewRequest = remember(context, preview, hasPreview) {
         if (hasPreview) ImageRequest.Builder(context).data(preview).crossfade(160).build() else null
     }
-    val demo = demoArtworkPainter(id)
     var state by remember(request) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     val loaded = state is AsyncImagePainter.State.Success
     val reveal by animateFloatAsState(
@@ -78,17 +74,14 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
             modifier = Modifier.fillMaxSize(),
             contentScale = scale,
             alpha = reveal,
-            placeholder = demo,
-            error = demo,
-            fallback = demo,
             onLoading = { state = it },
             onSuccess = { state = it },
             onError = { state = it },
         )
-        when {
-            state is AsyncImagePainter.State.Success -> Unit
-            state is AsyncImagePainter.State.Error && demo == null -> ArtworkError(onRetry = { attempt++ })
-            demo == null -> ArtworkLoadingIndicator()
+        when (state) {
+            is AsyncImagePainter.State.Success -> Unit
+            is AsyncImagePainter.State.Error -> ArtworkError(onRetry = { attempt++ })
+            else -> ArtworkLoadingIndicator()
         }
     }
 }
@@ -99,19 +92,6 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
     val request = remember(context, url) {
         ImageRequest.Builder(context).data(url).crossfade(160).build()
     }
-    val demo = demoArtworkPainter(id)
-    if (demo != null) {
-        AsyncImage(
-            model = request,
-            contentDescription = stringResource(R.string.post, id),
-            modifier = modifier,
-            contentScale = scale,
-            placeholder = demo,
-            error = demo,
-            fallback = demo,
-        )
-        return
-    }
     SubcomposeAsyncImage(
         model = request,
         contentDescription = stringResource(R.string.post, id),
@@ -119,21 +99,10 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
         contentScale = scale,
         error = {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.unavailable), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.image_network_error), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
     )
-}
-
-@Composable
-private fun demoArtworkPainter(id: Long): Painter? {
-    if (!BuildConfig.DEBUG) return null
-    val context = LocalContext.current
-    val name = "demo_art_${(id % 4).toInt() + 1}"
-    val res = remember(context, name) {
-        context.resources.getIdentifier(name, "drawable", context.packageName)
-    }
-    return if (res != 0) painterResource(res) else null
 }
 
 @Composable
@@ -167,7 +136,7 @@ private fun ArtworkError(onRetry: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = stringResource(R.string.unavailable),
+                text = stringResource(R.string.image_network_error),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
             )

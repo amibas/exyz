@@ -158,6 +158,7 @@
     <string name="unfavorite">Remove from e621 favorites</string>
     <string name="post">Post #%1$d</string>
     <string name="unavailable">Media unavailable</string>
+    <string name="image_network_error">Network error: couldn\'t load image.</string>
     <string name="unknown">Unknown artist</string>
     <string name="score">Score %1$d</string>
     <plurals name="fav_count">
