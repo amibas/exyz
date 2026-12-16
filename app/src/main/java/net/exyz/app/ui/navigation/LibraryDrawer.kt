@@ -28,6 +28,7 @@ internal fun LibraryDrawer(
     selected: Destination,
     account: AccountUiState,
     bookmarks: Int,
+    downloading: Int,
     about: () -> Unit,
     navigate: (Destination) -> Unit,
 ) {
@@ -67,13 +68,17 @@ internal fun LibraryDrawer(
                 )
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
-            for (item in listOf(Destination.Bookmarks, Destination.Favorites, Destination.Account)) {
+            for (item in listOf(Destination.Bookmarks, Destination.Favorites, Destination.Downloads, Destination.Account)) {
                 NavigationDrawerItem(
                     selected = selected == item,
                     onClick = { navigate(item) },
                     label = { Text(stringResource(item.label)) },
                     icon = { Icon(if (selected == item) item.selectedIcon else item.icon, null) },
-                    badge = if (item == Destination.Bookmarks) ({ Text(bookmarks.toString()) }) else null,
+                    badge = when (item) {
+                        Destination.Bookmarks -> ({ Text(bookmarks.toString()) })
+                        Destination.Downloads -> if (downloading > 0) ({ Text(downloading.toString()) }) else null
+                        else -> null
+                    },
                 )
             }
             NavigationDrawerItem(

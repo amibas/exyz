@@ -36,8 +36,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import net.exyz.app.R
+import net.exyz.app.data.DownloadState
+import net.exyz.app.data.Downloads
 import net.exyz.app.data.LocalStore
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
@@ -49,6 +56,7 @@ import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
+import net.exyz.app.ui.downloads.DownloadsScreen
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.navigation.AppNavigationBar
@@ -79,6 +87,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val popularGrid = rememberLazyStaggeredGridState()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
+    val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     val prefState by model.preferences.state.collectAsStateWithLifecycle()
     val prefs = prefState.value
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
@@ -88,6 +97,24 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     var primary by rememberSaveable { mutableStateOf(Destination.Browse) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { Downloads.initialize(context) }
+    }
+    val hasActiveDownloads = downloadRecords.values.any { it.state == DownloadState.DOWNLOADING }
+    LifecycleResumeEffect(hasActiveDownloads) {
+        val job = scope.launch(Dispatchers.IO) {
+            Downloads.sync(context)
+            if (hasActiveDownloads) {
+                while (isActive) {
+                    delay(450)
+                    Downloads.sync(context, activeOnly = true)
+                    if (Downloads.records.value.values.none { it.state == DownloadState.DOWNLOADING }) break
+                }
+            }
+        }
+        onPauseOrDispose { job.cancel() }
+    }
     LaunchedEffect(drawer.isOpen, account.username, safe, waiting) {
         if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
     }
@@ -112,7 +139,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
         Destination.Favorites -> account.favorites
-        Destination.Account, Destination.Login -> emptyList()
+        Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
     val source = sourceFor(destination)
     val posts = remember(source, safe, rules, waiting) {
@@ -162,7 +189,6 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             else -> navigate(Destination.Browse)
         }
     }
-    val context = LocalContext.current
     val resources = LocalResources.current
     val bottomBarBlur = remember(context) { LocalStore(context).bottomBarBlur() } && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
@@ -196,7 +222,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     var searchDrawerOpen by remember { mutableStateOf(false) }
     val openMenu: () -> Unit = { scope.launch { drawer.open() } }
     val barVisible = !useRail && !overlay && destination != Destination.Account &&
-        destination != Destination.Login && !searchDrawerOpen
+        destination != Destination.Downloads && destination != Destination.Login && !searchDrawerOpen
     var bottomBarHidden by remember { mutableStateOf(false) }
     val activeGridState = when (destination) {
         Destination.Browse -> feedGrid
@@ -204,7 +230,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         Destination.Popular -> popularGrid
         Destination.Bookmarks -> bookmarksGrid
         Destination.Favorites -> favoritesGrid
-        Destination.Account, Destination.Login -> null
+        Destination.Downloads, Destination.Account, Destination.Login -> null
     }
     LaunchedEffect(activeGridState) {
         val grid = activeGridState ?: return@LaunchedEffect
@@ -238,6 +264,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             hasGallery -> gallery::refresh
             popular -> { { model.loadPopular(board.period) } }
             remote && account.signedIn -> model::refreshFavorites
+            target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { Downloads.sync(context) } } }
             else -> null
         }
         val rawPosts = if (target == destination) source else sourceFor(target)
@@ -245,68 +272,72 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             if (waiting) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
         }
         val pageContent: @Composable () -> Unit = {
-            if (browse) DiscoveryFilters(feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod)
-            if (popular) PopularCalendar(board.period, model::loadPopular)
-            if (accountPage) {
-                AccountScreen(
-                    account, safeOnly, remote || loginPage, model::login, model::logout, model::setSafeOnly,
-                    actions, model::setCardActions,
-                    tagDisplay, model::setTagDisplay,
-                    mediaPreferences, model::setMediaPreferences,
-                    model.preferences,
-                    checkOnStartup = checkOnStartup,
-                    setCheckOnStartup = updates::setCheckOnStartup,
-                    about = { about = true },
-                )
-            } else if (waiting) {
-                if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                else {
-                    Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
-                    Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.retry)) }
-                }
+            if (target == Destination.Downloads) {
+                DownloadsScreen(snacks)
             } else {
-                val grid = when (target) {
-                    Destination.Browse -> feedGrid
-                    Destination.Search -> searchGrid
-                    Destination.Popular -> popularGrid
-                    Destination.Bookmarks -> bookmarksGrid
-                    else -> favoritesGrid
+                if (browse) DiscoveryFilters(feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod)
+                if (popular) PopularCalendar(board.period, model::loadPopular)
+                if (accountPage) {
+                    AccountScreen(
+                        account, safeOnly, remote || loginPage, model::login, model::logout, model::setSafeOnly,
+                        actions, model::setCardActions,
+                        tagDisplay, model::setTagDisplay,
+                        mediaPreferences, model::setMediaPreferences,
+                        model.preferences,
+                        checkOnStartup = checkOnStartup,
+                        setCheckOnStartup = updates::setCheckOnStartup,
+                        about = { about = true },
+                    )
+                } else if (waiting) {
+                    if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                    else {
+                        Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
+                        Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.retry)) }
+                    }
+                } else {
+                    val grid = when (target) {
+                        Destination.Browse -> feedGrid
+                        Destination.Search -> searchGrid
+                        Destination.Popular -> popularGrid
+                        Destination.Bookmarks -> bookmarksGrid
+                        else -> favoritesGrid
+                    }
+                    PostGrid(
+                        posts = visiblePosts, saved = savedIds, state = grid,
+                        loading = when {
+                            popular -> board.needsLoad || board.loading
+                            hasGallery -> galleryState.loading
+                            remote -> account.favoritesLoading
+                            else -> false
+                        },
+                        page = if (hasGallery) galleryState.page else account.favoritesPage,
+                        ranked = popular || browse && feed.sort == SortMode.TOP_SCORE,
+                        hasMore = when { hasGallery -> !galleryState.endReached; remote -> !account.favoritesEndReached; else -> false },
+                        error = when { popular -> board.error; hasGallery -> galleryState.error; remote -> account.error; else -> null },
+                        empty = when {
+                            popular -> R.string.popular_empty
+                            searchPage -> R.string.empty_search
+                            browse -> R.string.empty_discovery
+                            remote -> R.string.empty_favorites
+                            else -> R.string.empty_bookmarks
+                        },
+                        more = { if (!preview) { if (hasGallery) gallery.loadMore() else model.loadMoreFavorites() } },
+                        refresh = refresh,
+                        open = {
+                            relatedStack = emptyList()
+                            opened = it.id
+                        }, bookmark = model::toggleBookmark,
+                        actions = actions,
+                        pendingFavorites = account.pendingFavoriteIds,
+                        showStats = prefs.showStats,
+                        filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
+                        favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                        toolbarBottomPadding = if (showBottomBar) 108.dp else 24.dp,
+                    )
                 }
-                PostGrid(
-                    posts = visiblePosts, saved = savedIds, state = grid,
-                    loading = when {
-                        popular -> board.needsLoad || board.loading
-                        hasGallery -> galleryState.loading
-                        remote -> account.favoritesLoading
-                        else -> false
-                    },
-                    page = if (hasGallery) galleryState.page else account.favoritesPage,
-                    ranked = popular || browse && feed.sort == SortMode.TOP_SCORE,
-                    hasMore = when { hasGallery -> !galleryState.endReached; remote -> !account.favoritesEndReached; else -> false },
-                    error = when { popular -> board.error; hasGallery -> galleryState.error; remote -> account.error; else -> null },
-                    empty = when {
-                        popular -> R.string.popular_empty
-                        searchPage -> R.string.empty_search
-                        browse -> R.string.empty_discovery
-                        remote -> R.string.empty_favorites
-                        else -> R.string.empty_bookmarks
-                    },
-                    more = { if (!preview) { if (hasGallery) gallery.loadMore() else model.loadMoreFavorites() } },
-                    refresh = refresh,
-                    open = {
-                        relatedStack = emptyList()
-                        opened = it.id
-                    }, bookmark = model::toggleBookmark,
-                    actions = actions,
-                    pendingFavorites = account.pendingFavoriteIds,
-                    showStats = prefs.showStats,
-                    filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
-                    favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
-                    toolbarBottomPadding = if (showBottomBar) 108.dp else 24.dp,
-                )
             }
         }
-        val barOnPage = !useRail && target != Destination.Account && !loginPage
+        val barOnPage = !useRail && target != Destination.Account && target != Destination.Downloads && !loginPage
         val snackbar: @Composable () -> Unit = { if (!preview) SnackbarHost(snacks) }
         if (searchPage) {
             SearchScreen(
@@ -349,9 +380,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         drawerState = drawer,
         gesturesEnabled = !overlay,
         drawerContent = {
-            LibraryDrawer(drawer, destination, account, saved.size, about = {
-                scope.launch { drawer.close(); about = true }
-            }, navigate = ::navigate)
+            LibraryDrawer(drawer, destination, account, saved.size,
+                downloading = downloadRecords.values.count { it.state == DownloadState.DOWNLOADING },
+                about = {
+                    scope.launch { drawer.close(); about = true }
+                }, navigate = ::navigate)
         },
     ) {
         BackdropBlurBox(

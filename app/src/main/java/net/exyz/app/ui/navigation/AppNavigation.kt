@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.DateRange
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Icon
@@ -59,6 +61,7 @@ internal enum class Destination(
     Popular(R.string.popular, Icons.Filled.DateRange, Icons.Outlined.DateRange),
     Bookmarks(R.string.bookmarks, Icons.Filled.Star, Icons.Outlined.Star),
     Favorites(R.string.favorites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
+    Downloads(R.string.downloads, Icons.Filled.KeyboardArrowDown, Icons.Outlined.KeyboardArrowDown),
     Account(R.string.settings, Icons.Filled.Settings, Icons.Outlined.Settings),
     Login(R.string.sign_in, Icons.Filled.Person, Icons.Filled.Person),
 }

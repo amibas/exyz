@@ -39,7 +39,12 @@ import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.resolveImage
 
 @Composable
-internal fun ImageViewer(post: Post, quality: ImageQuality = ImageQuality.ORIGINAL, close: () -> Unit) {
+internal fun ImageViewer(
+    post: Post,
+    quality: ImageQuality = ImageQuality.ORIGINAL,
+    localUri: String? = null,
+    close: () -> Unit,
+) {
     var scale by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
     var showTip by remember { mutableStateOf(true) }
@@ -53,10 +58,11 @@ internal fun ImageViewer(post: Post, quality: ImageQuality = ImageQuality.ORIGIN
             val y = height * (scale - 1) / 2
             pan = Offset((pan.x + offset.x).coerceIn(-x, x), (pan.y + offset.y).coerceIn(-y, y))
         }
-        val target = post.resolveImage(quality)
+        val local = localUri?.takeIf { it.isNotBlank() }
+        val target = local ?: post.resolveImage(quality)
         val context = LocalContext.current
-        val preview = remember(context, post, target) {
-            when {
+        val preview = remember(context, post, target, local) {
+            if (local != null) "" else when {
                 target == post.preview -> ""
                 target == post.sample ->
                     post.preview.takeIf { it.isNotBlank() && it != target }.orEmpty()
