@@ -8,6 +8,14 @@
     <string name="theme">主题</string>
     <string name="theme_dark">深色</string>
     <string name="theme_light">浅色</string>
+    <string name="demo_theme">主题配色方案</string>
+    <string name="demo_theme_hint">预览 Material 3 Expressive 配色方向（调试版本）</string>
+    <string name="demo_theme_aurora">极光紫</string>
+    <string name="demo_theme_peach">暖桃珊瑚</string>
+    <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="bottom_bar_blur">底栏模糊</string>
+    <string name="bottom_bar_blur_hint">在支持的设备上为悬浮底栏启用背景模糊。</string>
+    <string name="bottom_bar_blur_unsupported">当前设备不支持底栏背景模糊。</string>
     <string name="card_shortcuts">作品快捷按钮</string>
     <string name="local_bookmark">本地书签</string>
     <string name="remote_favorite">e621 收藏</string>

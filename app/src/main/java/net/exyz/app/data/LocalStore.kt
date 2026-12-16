@@ -98,7 +98,19 @@ class LocalStore(context: Context) {
         prefs.edit().putBoolean(KEY_CHECK_UPDATES_ON_STARTUP, enabled).apply()
     }
 
-    fun themeMode(): Int = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
+    fun themeMode(): Int = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_YES)
+
+    fun demoTheme(): String = prefs.getString(KEY_DEMO_THEME, null) ?: "E621"
+
+    fun setDemoTheme(theme: String) {
+        prefs.edit().putString(KEY_DEMO_THEME, theme).apply()
+    }
+
+    fun bottomBarBlur(): Boolean = prefs.getBoolean(KEY_BOTTOM_BAR_BLUR, false)
+
+    fun setBottomBarBlur(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_BOTTOM_BAR_BLUR, enabled).apply()
+    }
 
     fun setThemeMode(mode: Int) {
         prefs.edit().putInt("theme_mode", mode).apply()
@@ -118,6 +130,8 @@ class LocalStore(context: Context) {
         const val KEY_SAVED_SEARCHES = "saved_searches"
         const val KEY_SAFE_ONLY = "safe_only"
         const val KEY_CHECK_UPDATES_ON_STARTUP = "check_updates_on_startup"
+        const val KEY_DEMO_THEME = "demo_theme"
+        const val KEY_BOTTOM_BAR_BLUR = "bottom_bar_blur"
         const val KEY_BOOKMARK_ACTION = "card_bookmark"
         const val KEY_FAVORITE_ACTION = "card_favorite"
         const val KEY_IMAGE_QUALITY = "image_quality"

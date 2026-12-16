@@ -9,6 +9,14 @@
     <string name="theme">Theme</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
+    <string name="demo_theme">Theme palette</string>
+    <string name="demo_theme_hint">Preview a Material 3 Expressive color direction (debug build)</string>
+    <string name="demo_theme_aurora">Aurora Iris</string>
+    <string name="demo_theme_peach">Peach Bloom</string>
+    <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="bottom_bar_blur">Blur bottom bar</string>
+    <string name="bottom_bar_blur_hint">Enable backdrop blur behind the floating bottom bar on supported devices.</string>
+    <string name="bottom_bar_blur_unsupported">Backdrop blur is not supported on this device.</string>
     <string name="card_shortcuts">Artwork shortcuts</string>
     <string name="local_bookmark">Local bookmark</string>
     <string name="remote_favorite">e621 favorite</string>
