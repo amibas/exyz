@@ -31,6 +31,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
@@ -179,6 +180,11 @@ private fun GridActionToolbar(backToTop: () -> Unit, refresh: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     HorizontalFloatingToolbar(
         expanded = expanded,
+        modifier = Modifier.graphicsLayer {
+            scaleX = 0.85f
+            scaleY = 0.85f
+            transformOrigin = TransformOrigin(1f, 1f)
+        },
         floatingActionButton = {
             FloatingToolbarDefaults.VibrantFloatingActionButton(
                 onClick = { expanded = !expanded },
