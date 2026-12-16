@@ -43,7 +43,7 @@ Both clients use [reqwest](https://github.com/seanmonstar/reqwest) and [rustls](
 
 ## Build locally
 
-Install JDK 17, Android SDK Platform 37.0, Build Tools 36.0.0, NDK 27.2.12479018, stable Rust and rustup. The project uses Gradle 9.3.1, Android Gradle Plugin 9.1.1 and built-in Kotlin support. Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
+Install JDK 17, Android SDK Platform 37.0, Build Tools 36.0.0, NDK 27.2.12479018, stable Rust and rustup. The project uses Gradle 9.9.4, Android Gradle Plugin 9.5.3 and built-in Kotlin support. Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android

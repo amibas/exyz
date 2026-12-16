@@ -22,7 +22,7 @@ import net.exyz.app.model.TagDisplay
 internal fun TagDisplaySettings(display: TagDisplay, update: (TagDisplay) -> Unit) {
     var show by rememberSaveable { mutableStateOf(false) }
     ListItem(
-        headlineContent = { Text(stringResource(R.string.tag_settings)) },
+        content = { Text(stringResource(R.string.tag_settings)) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
         modifier = Modifier.clickable { show = true },
     )

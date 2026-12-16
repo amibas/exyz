@@ -43,7 +43,7 @@ private fun <T> MediaOption(
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     ListItem(
-        headlineContent = { Text(stringResource(title)) },
+        content = { Text(stringResource(title)) },
         supportingContent = { Text(stringResource(hint)) },
         trailingContent = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {

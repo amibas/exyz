@@ -73,7 +73,7 @@ internal fun Modifier.glassBackdrop(
         .onGloballyPositioned { state.barCoordinates = it.positionInRoot() }
         .drawBehind {
             if (!active) return@drawBehind
-            val root = state?.rootCoordinates ?: return@drawBehind
+            val root = state.rootCoordinates ?: return@drawBehind
             if (!root.isAttached) return@drawBehind
             val delta = state.barCoordinates - root.positionInRoot()
             val blurPx = radius.toPx()

@@ -60,9 +60,9 @@ internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
                 Text(stringResource(R.string.about_summary), Modifier.padding(20.dp))
                 UpdateActions(updateStatus, check = updates::checkNow, openRelease = context::openWeb)
                 HorizontalDivider(Modifier.padding(top = 20.dp))
-                ListItem(headlineContent = { Text(stringResource(R.string.source_code)) },
+                ListItem(content = { Text(stringResource(R.string.source_code)) },
                     supportingContent = { Text(PROJECT_URL) }, modifier = Modifier.clickable { context.openWeb(PROJECT_URL) })
-                ListItem(headlineContent = { Text(stringResource(R.string.visit_blep)) },
+                ListItem(content = { Text(stringResource(R.string.visit_blep)) },
                     supportingContent = { Text(stringResource(R.string.in_browser)) }, modifier = Modifier.clickable {
                         if (Site.Blep.accepted(context)) context.openWeb(Site.Blep.origin) else confirmBlep = true
                     })

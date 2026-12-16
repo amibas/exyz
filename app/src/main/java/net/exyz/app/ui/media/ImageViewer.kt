@@ -47,7 +47,7 @@ internal fun ImageViewer(post: Post, quality: ImageQuality = ImageQuality.ORIGIN
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().clipToBounds()) {
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val transform = rememberTransformableState { delta, offset, _ ->
+        val transform = rememberTransformableState { _, delta, offset, _ ->
             scale = (scale * delta).coerceIn(1f, 8f)
             val x = width * (scale - 1) / 2
             val y = height * (scale - 1) / 2

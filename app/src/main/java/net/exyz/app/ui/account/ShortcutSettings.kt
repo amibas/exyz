@@ -37,7 +37,7 @@ internal fun ShortcutSettings(actions: CardActions, update: (CardActions) -> Uni
 private fun PlacementRow(icon: ImageVector, title: String, value: ActionPlacement, change: (ActionPlacement) -> Unit) {
     var dialog by rememberSaveable { mutableStateOf(false) }
     ListItem(
-        headlineContent = { Text(title) },
+        content = { Text(title) },
         supportingContent = { Text(placementName(value)) },
         leadingContent = { Icon(icon, null) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
