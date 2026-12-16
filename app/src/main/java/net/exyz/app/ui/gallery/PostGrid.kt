@@ -21,7 +21,9 @@ import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -174,19 +176,38 @@ internal fun PostGrid(
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun GridActionToolbar(backToTop: () -> Unit, refresh: () -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
     HorizontalFloatingToolbar(
-        expanded = true,
+        expanded = expanded,
+        floatingActionButton = {
+            FloatingToolbarDefaults.VibrantFloatingActionButton(
+                onClick = { expanded = !expanded },
+            ) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.Close else Icons.Default.MoreVert,
+                    contentDescription = stringResource(
+                        if (expanded) R.string.collapse_actions else R.string.more_actions
+                    ),
+                )
+            }
+        },
         colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
     ) {
         ToolbarIconButton(
             label = stringResource(R.string.back_to_top),
             icon = Icons.Default.KeyboardArrowUp,
-            onClick = backToTop,
+            onClick = {
+                expanded = false
+                backToTop()
+            },
         )
         ToolbarIconButton(
             label = stringResource(R.string.refresh),
             icon = Icons.Default.Refresh,
-            onClick = refresh,
+            onClick = {
+                expanded = false
+                refresh()
+            },
         )
     }
 }

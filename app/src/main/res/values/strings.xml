@@ -165,6 +165,7 @@
         <item quantity="other">%1$d favorites</item>
     </plurals>
     <string name="more_actions">More actions</string>
+    <string name="collapse_actions">Collapse actions</string>
     <string name="share">Share post</string>
     <string name="view_original">View original</string>
     <string name="view_web">Open on e621</string>

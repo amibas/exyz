@@ -163,6 +163,7 @@
         <item quantity="other">%1$d 次收藏</item>
     </plurals>
     <string name="more_actions">更多操作</string>
+    <string name="collapse_actions">收起操作</string>
     <string name="share">分享作品</string>
     <string name="view_original">查看原图</string>
     <string name="view_web">在 e621 查看</string>
