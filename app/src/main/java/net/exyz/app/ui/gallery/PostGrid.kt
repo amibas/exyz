@@ -144,6 +144,7 @@ internal fun PostGrid(
         PullToRefreshBox(
             isRefreshing = loading && refreshRequested,
             onRefresh = ::requestRefresh,
+            indicator = {},
             modifier = Modifier.fillMaxSize().semantics {
                 if (!loading) customActions = listOf(CustomAccessibilityAction(refreshLabel) {
                     requestRefresh()
