@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
@@ -98,8 +99,13 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
         modifier = modifier,
         contentScale = scale,
         error = {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.image_network_error), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    stringResource(R.string.image_network_error),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
             }
         },
     )
@@ -139,6 +145,7 @@ private fun ArtworkError(onRetry: () -> Unit) {
                 text = stringResource(R.string.image_network_error),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
             )
             FilledTonalButton(onClick = onRetry) {
                 Text(stringResource(R.string.retry))
