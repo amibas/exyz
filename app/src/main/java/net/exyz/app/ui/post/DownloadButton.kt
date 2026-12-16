@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
@@ -25,8 +25,10 @@ import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -80,10 +82,12 @@ internal fun DownloadButton(post: Post) {
                 FilledTonalButton(onClick = {}, enabled = false) {
                     val progress = current.progress
                     if (progress != null) {
-                        CircularProgressIndicator(
+                        CircularWavyProgressIndicator(
                             progress = { progress },
                             modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
+                            color = LocalContentColor.current,
+                            trackColor = LocalContentColor.current.copy(alpha = 0.24f),
+                            stroke = with(LocalDensity.current) { Stroke(width = 2.dp.toPx()) },
                         )
                     } else {
                         ExpressiveLoadingIndicator(

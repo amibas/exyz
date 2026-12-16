@@ -50,7 +50,7 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
         }
     }
     if (confirmed) Text(stringResource(R.string.pref_saved), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary)
-    if (state.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    if (state.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
     if (section == null) state.error?.let {
         Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
     }
@@ -114,7 +114,7 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
                     }
                     if (!valid) Text(stringResource(R.string.pref_invalid), color = MaterialTheme.colorScheme.error)
                     state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-                    if (state.saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.saving) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {

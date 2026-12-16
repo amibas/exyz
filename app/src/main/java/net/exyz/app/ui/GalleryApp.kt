@@ -243,7 +243,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     about = { about = true },
                 )
             } else if (waiting) {
-                if (prefState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 else {
                     Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
                     Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.retry)) }
