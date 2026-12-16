@@ -116,5 +116,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           apk="Exyz-$GITHUB_REF_NAME.apk"
-          gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Exyz $GITHUB_REF_NAME"
+          notes_file="docs/releases/$GITHUB_REF_NAME.md"
+          if [ -f "$notes_file" ]; then
+            gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "$notes_file" --title "Exyz $GITHUB_REF_NAME"
+          else
+            gh release create "$GITHUB_REF_NAME" "$apk" "$apk.sha256" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --title "Exyz $GITHUB_REF_NAME"
+          fi
