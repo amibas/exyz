@@ -9,7 +9,7 @@
     <string name="theme_dark">深色</string>
     <string name="theme_light">浅色</string>
     <string name="demo_theme">主题配色方案</string>
-    <string name="demo_theme_hint">预览 Material 3 Expressive 配色方向（调试版本）</string>
+    <string name="demo_theme_hint">选择界面配色</string>
     <string name="demo_theme_aurora">极光紫</string>
     <string name="demo_theme_peach">暖桃珊瑚</string>
     <string name="demo_theme_e621">e621 Hexagon</string>

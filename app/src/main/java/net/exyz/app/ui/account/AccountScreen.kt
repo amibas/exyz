@@ -26,6 +26,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
@@ -189,12 +191,32 @@ private fun DemoThemeSetting() {
         val stored = DemoTheme.entries.firstOrNull { it.name == store.demoTheme() }
         mutableStateOf(stored?.takeIf { it in options } ?: if (dark) DemoTheme.E621 else DemoTheme.AURORA)
     }
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.demo_theme)) },
-        supportingContent = { Text(stringResource(R.string.demo_theme_hint)) },
-        trailingContent = { Text(stringResource(current.label), color = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.clickable { show = true },
-    )
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { show = true }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.demo_theme), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.demo_theme_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = stringResource(current.label),
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(max = 128.dp),
+        )
+    }
     if (show) AlertDialog(
         onDismissRequest = { show = false },
         title = { Text(stringResource(R.string.demo_theme)) },

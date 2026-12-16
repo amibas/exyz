@@ -10,7 +10,7 @@
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
     <string name="demo_theme">Theme palette</string>
-    <string name="demo_theme_hint">Preview a Material 3 Expressive color direction (debug build)</string>
+    <string name="demo_theme_hint">Choose a color palette</string>
     <string name="demo_theme_aurora">Aurora Iris</string>
     <string name="demo_theme_peach">Peach Bloom</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
