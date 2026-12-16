@@ -1,6 +1,19 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+/// Pagination for Blep post searches. ID cursors use Blep's ID order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostPage {
+    /// Omit the page parameter and let Blep return the first page.
+    First,
+    /// A one-based page number. Zero is treated as the first numbered page.
+    Number(u32),
+    /// Return posts with IDs below this Blep post ID.
+    Before(u64),
+    /// Return posts with IDs above this Blep post ID.
+    After(u64),
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PopularScale {

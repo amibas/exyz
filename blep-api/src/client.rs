@@ -1,5 +1,5 @@
 use crate::model::{Posts, Single};
-use crate::{Comment, PopularScale, Post, Tag};
+use crate::{Comment, PopularScale, Post, PostPage, Tag};
 use reqwest::blocking::{Client as Http, RequestBuilder};
 use serde::de::DeserializeOwned;
 use std::sync::Mutex;
@@ -58,7 +58,7 @@ impl Client {
         auth: Option<Auth<'_>>,
     ) -> Result<reqwest::blocking::Response, Error> {
         if let Some(auth) = auth {
-            if auth.username.is_empty() || auth.api_key.is_empty() {
+            if auth.username.trim().is_empty() || auth.api_key.trim().is_empty() {
                 return Err(Error::Invalid);
             }
             req = req.basic_auth(auth.username, Some(auth.api_key));
@@ -94,11 +94,29 @@ impl Client {
         limit: u32,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<Post>, Error> {
+        self.search_page(tags, PostPage::Number(page), limit, auth)
+    }
+
+    /// Search posts using a numbered page or a Blep post ID cursor.
+    pub fn search_page(
+        &self,
+        tags: &str,
+        page: PostPage,
+        limit: u32,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<Post>, Error> {
         let req = self
             .http
             .get(format!("{SITE}/posts.json"))
             .query(&[("tags", tags)])
-            .query(&[("page", page.max(1)), ("limit", limit.clamp(1, 320))]);
+            .query(&[("limit", limit.clamp(1, 320))]);
+        let req = match page {
+            PostPage::First => req,
+            PostPage::Number(number) => req.query(&[("page", number.max(1))]),
+            PostPage::Before(0) | PostPage::After(0) => return Err(Error::Invalid),
+            PostPage::Before(id) => req.query(&[("page", format!("b{id}"))]),
+            PostPage::After(id) => req.query(&[("page", format!("a{id}"))]),
+        };
         Ok(self.json::<Posts>(req, auth)?.posts)
     }
 
@@ -165,6 +183,28 @@ impl Client {
             ("comment[body]", body.trim()),
         ]);
         self.json(req, Some(auth))
+    }
+
+    /// List a Blep user's favorites. With no user ID, Blep uses the authenticated account.
+    pub fn favorites(
+        &self,
+        user_id: Option<u64>,
+        page: u32,
+        limit: u32,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<Post>, Error> {
+        if user_id == Some(0) || (user_id.is_none() && auth.is_none()) {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .get(format!("{SITE}/favorites.json"))
+            .query(&[("page", page.max(1)), ("limit", limit.clamp(1, 320))]);
+        let req = match user_id {
+            Some(id) => req.query(&[("user_id", id)]),
+            None => req,
+        };
+        Ok(self.json::<Posts>(req, auth)?.posts)
     }
 
     pub fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), Error> {
