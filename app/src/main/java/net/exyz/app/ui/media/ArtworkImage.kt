@@ -1,6 +1,5 @@
 package net.exyz.app.ui.media
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -24,14 +23,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
+import net.exyz.app.BuildConfig
 import net.exyz.app.R
+import net.exyz.app.ui.theme.ExyzMotion
 
 @Composable
 internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: ContentScale = ContentScale.Fit, preview: String? = null) {
@@ -52,11 +55,12 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
     val previewRequest = remember(context, preview, hasPreview) {
         if (hasPreview) ImageRequest.Builder(context).data(preview).crossfade(160).build() else null
     }
+    val demo = demoArtworkPainter(id)
     var state by remember(request) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     val loaded = state is AsyncImagePainter.State.Success
     val reveal by animateFloatAsState(
         targetValue = if (loaded) 1f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 240, easing = ExyzMotion.EmphasizedDecelerate),
         label = "artworkReveal",
     )
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -74,12 +78,17 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
             modifier = Modifier.fillMaxSize(),
             contentScale = scale,
             alpha = reveal,
-            onState = { state = it },
+            placeholder = demo,
+            error = demo,
+            fallback = demo,
+            onLoading = { state = it },
+            onSuccess = { state = it },
+            onError = { state = it },
         )
-        when (state) {
-            is AsyncImagePainter.State.Success -> Unit
-            is AsyncImagePainter.State.Error -> ArtworkError(onRetry = { attempt++ })
-            else -> ArtworkLoadingIndicator()
+        when {
+            state is AsyncImagePainter.State.Success -> Unit
+            state is AsyncImagePainter.State.Error && demo == null -> ArtworkError(onRetry = { attempt++ })
+            demo == null -> ArtworkLoadingIndicator()
         }
     }
 }
@@ -89,6 +98,19 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
     val context = LocalContext.current
     val request = remember(context, url) {
         ImageRequest.Builder(context).data(url).crossfade(160).build()
+    }
+    val demo = demoArtworkPainter(id)
+    if (demo != null) {
+        AsyncImage(
+            model = request,
+            contentDescription = stringResource(R.string.post, id),
+            modifier = modifier,
+            contentScale = scale,
+            placeholder = demo,
+            error = demo,
+            fallback = demo,
+        )
+        return
     }
     SubcomposeAsyncImage(
         model = request,
@@ -101,6 +123,17 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
             }
         },
     )
+}
+
+@Composable
+private fun demoArtworkPainter(id: Long): Painter? {
+    if (!BuildConfig.DEBUG) return null
+    val context = LocalContext.current
+    val name = "demo_art_${(id % 4).toInt() + 1}"
+    val res = remember(context, name) {
+        context.resources.getIdentifier(name, "drawable", context.packageName)
+    }
+    return if (res != 0) painterResource(res) else null
 }
 
 @Composable

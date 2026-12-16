@@ -1,7 +1,9 @@
 package net.exyz.app.ui.media
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +35,7 @@ import coil.memory.MemoryCache
 import net.exyz.app.R
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Post
+import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.resolveImage
 
 @Composable
@@ -74,7 +77,12 @@ internal fun ImageViewer(post: Post, quality: ImageQuality = ImageQuality.ORIGIN
                 detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; pan = Offset.Zero })
             }.graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y },
             preview = preview)
-        AnimatedVisibility(showTip && scale == 1f, Modifier.align(Alignment.BottomCenter).padding(16.dp), exit = fadeOut()) {
+        AnimatedVisibility(
+            visible = showTip && scale == 1f,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
+            enter = fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+            exit = fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
+        ) {
             Text(stringResource(R.string.hint_zoom), color = Color.White, style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.background(Color.Black.copy(alpha = .7f), MaterialTheme.shapes.large).padding(12.dp))
         }
