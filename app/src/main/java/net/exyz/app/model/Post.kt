@@ -20,4 +20,8 @@ data class Post(
     val tagGroups: Map<String, Int> = emptyMap(),
     val uploaderId: Long = 0,
     val uploaderName: String = "",
+    val poolIds: List<Long> = emptyList(),
+    val parentId: Long? = null,
+    val childIds: List<Long> = emptyList(),
+    val relationshipsKnown: Boolean = false,
 )

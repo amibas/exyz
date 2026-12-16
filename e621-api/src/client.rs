@@ -14,6 +14,14 @@ use crate::settings::{parse_account_settings, patch_form, AccountSettings};
 use crate::Comment;
 
 const API_BASE: &str = "https://e621.net";
+
+/// An e621 artwork pool with post IDs in the site's series order.
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+pub struct Pool {
+    pub id: u64,
+    pub name: String,
+    pub post_ids: Vec<u64>,
+}
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const RATE_INTERVAL: Duration = Duration::from_secs(1);
@@ -132,6 +140,12 @@ impl Client {
         let body = response.bytes().map_err(map_reqwest_error)?;
         let raw: RawPost = parse_json(body.as_ref())?;
         Ok(Post::from_raw(raw))
+    }
+
+    pub fn pool(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Pool, Error> {
+        let request = self.http.get(format!("{API_BASE}/pools/{id}.json"));
+        let response = self.send_checked(with_auth(request, auth))?;
+        parse_json(&response.bytes().map_err(map_reqwest_error)?)
     }
 
     /// Resolve public avatar previews for one page of authors in two batch requests.
