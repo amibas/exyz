@@ -9,6 +9,14 @@
     <string name="theme">Theme</string>
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
+    <string name="demo_theme">Theme palette</string>
+    <string name="demo_theme_hint">Choose a color palette</string>
+    <string name="demo_theme_aurora">Aurora Iris</string>
+    <string name="demo_theme_peach">Peach Bloom</string>
+    <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="bottom_bar_blur">Blur bottom bar</string>
+    <string name="bottom_bar_blur_hint">Enable backdrop blur behind the floating bottom bar on supported devices.</string>
+    <string name="bottom_bar_blur_unsupported">Backdrop blur is not supported on this device.</string>
     <string name="card_shortcuts">Artwork shortcuts</string>
     <string name="local_bookmark">Local bookmark</string>
     <string name="remote_favorite">e621 favorite</string>
@@ -150,6 +158,7 @@
     <string name="unfavorite">Remove from e621 favorites</string>
     <string name="post">Post #%1$d</string>
     <string name="unavailable">Media unavailable</string>
+    <string name="image_network_error">Network error: couldn\'t load image.</string>
     <string name="unknown">Unknown artist</string>
     <string name="score">Score %1$d</string>
     <plurals name="fav_count">
@@ -157,6 +166,7 @@
         <item quantity="other">%1$d favorites</item>
     </plurals>
     <string name="more_actions">More actions</string>
+    <string name="collapse_actions">Collapse actions</string>
     <string name="share">Share post</string>
     <string name="view_original">View original</string>
     <string name="view_web">Open on e621</string>

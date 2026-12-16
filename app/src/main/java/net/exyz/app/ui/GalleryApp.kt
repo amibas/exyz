@@ -1,16 +1,28 @@
 package net.exyz.app.ui
 
 import net.exyz.app.ui.navigation.PredictivePage
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
-import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
 import androidx.compose.material.icons.Icons
@@ -19,12 +31,14 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
+import net.exyz.app.data.LocalStore
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Blacklist
 import net.exyz.app.ui.gallery.PopularCalendar
@@ -38,10 +52,14 @@ import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.navigation.AppNavigationBar
 import net.exyz.app.ui.navigation.AppNavigationRail
+import net.exyz.app.ui.navigation.BackdropBlurBox
+import net.exyz.app.ui.navigation.BackdropState
+import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.Destination
 import net.exyz.app.ui.navigation.LibraryDrawer
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.navigation.hint
+import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.navigation.mainDestinations
 import net.exyz.app.ui.post.PostDetailScreen
 import net.exyz.app.ui.search.SearchScreen
@@ -129,6 +147,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val bottomBarBlur = remember(context) { LocalStore(context).bottomBarBlur() } && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
     val downloadLabel = stringResource(R.string.update_download)
     LaunchedEffect(startupNotice, about, updateMessage, downloadLabel) {
@@ -142,7 +162,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     LaunchedEffect(account.error, showAccount, remote, post?.id) {
         if (!showAccount && (!remote || post != null)) account.error?.let {
-            snacks.showSnackbar(context.getString(it))
+            snacks.showSnackbar(resources.getString(it))
             model.clearAccountError()
         }
     }
@@ -156,6 +176,37 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         destination != primary -> primary
         else -> Destination.Browse
     }
+    val useRail = LocalConfiguration.current.screenWidthDp >= 600
+    var searchDrawerOpen by remember { mutableStateOf(false) }
+    val openMenu: () -> Unit = { scope.launch { drawer.open() } }
+    val barVisible = !useRail && !overlay && destination != Destination.Account &&
+        destination != Destination.Login && !searchDrawerOpen
+    var bottomBarHidden by remember { mutableStateOf(false) }
+    val activeGridState = when (destination) {
+        Destination.Browse -> feedGrid
+        Destination.Search -> searchGrid
+        Destination.Popular -> popularGrid
+        Destination.Bookmarks -> bookmarksGrid
+        Destination.Favorites -> favoritesGrid
+        Destination.Account, Destination.Login -> null
+    }
+    LaunchedEffect(activeGridState) {
+        val grid = activeGridState ?: return@LaunchedEffect
+        var previousIndex = grid.firstVisibleItemIndex
+        var previousOffset = grid.firstVisibleItemScrollOffset
+        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                if (index != previousIndex) {
+                    bottomBarHidden = index > previousIndex
+                } else if (offset != previousOffset) {
+                    bottomBarHidden = offset > previousOffset
+                }
+                previousIndex = index
+                previousOffset = offset
+            }
+    }
+    LaunchedEffect(destination, overlay) { bottomBarHidden = false }
+    val showBottomBar = barVisible && !bottomBarHidden
     val shell: @Composable (Destination, Boolean) -> Unit = { target, preview ->
         val browse = target == Destination.Browse
         val searchPage = target == Destination.Search
@@ -192,7 +243,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     about = { about = true },
                 )
             } else if (waiting) {
-                if (prefState.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 else {
                     Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
                     Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.retry)) }
@@ -232,102 +283,147 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     showStats = prefs.showStats,
                     filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
                     favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                    toolbarBottomPadding = if (showBottomBar) 108.dp else 24.dp,
                 )
             }
         }
-        ModalNavigationDrawer(
-            drawerState = drawer,
-            gesturesEnabled = !preview && (!searchPage || !drawer.isClosed),
-            drawerContent = {
-                LibraryDrawer(drawer, target, account, saved.size, about = {
-                    scope.launch { drawer.close(); about = true }
-                }, navigate = ::navigate)
+        val barOnPage = !useRail && target != Destination.Account && !loginPage
+        val snackbar: @Composable () -> Unit = { if (!preview) SnackbarHost(snacks) }
+        if (searchPage) {
+            SearchScreen(
+                model = model,
+                searchState = matches,
+                safeOnly = safe,
+                openMenu = openMenu,
+                gesturesEnabled = !preview && drawer.isClosed && drawer.targetValue == DrawerValue.Closed,
+                snackbarHost = snackbar,
+                results = pageContent,
+                onSavedDrawerOpen = { searchDrawerOpen = it },
+            )
+        } else {
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                snackbarHost = snackbar,
+                topBar = {
+                    GalleryTopBar(
+                        destination = target,
+                        hint = target.hint(feed.sort, board.period.scale),
+                        openDrawer = openMenu,
+                        today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
+                        refresh = refresh,
+                    )
+                },
+            ) { padding ->
+                val direction = LocalLayoutDirection.current
+                val contentModifier = Modifier.padding(
+                    start = padding.calculateStartPadding(direction),
+                    top = padding.calculateTopPadding(),
+                    end = padding.calculateEndPadding(direction),
+                    bottom = if (barOnPage) 0.dp else padding.calculateBottomPadding(),
+                )
+                Column(contentModifier.consumeWindowInsets(padding).fillMaxSize()) { pageContent() }
+            }
+        }
+    }
+    val pageTarget = PageTarget(destination, about, post?.id)
+    ModalNavigationDrawer(
+        drawerState = drawer,
+        gesturesEnabled = !overlay,
+        drawerContent = {
+            LibraryDrawer(drawer, destination, account, saved.size, about = {
+                scope.launch { drawer.close(); about = true }
+            }, navigate = ::navigate)
+        },
+    ) {
+        BackdropBlurBox(
+            blurEnabled = bottomBarBlur && showBottomBar,
+            modifier = Modifier.fillMaxSize(),
+            overlay = { state ->
+                if (barVisible) AnimatedVisibility(
+                    visible = !bottomBarHidden,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically(tween(220, easing = ExyzMotion.EmphasizedDecelerate)) { it } +
+                        fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+                    exit = slideOutVertically(tween(180, easing = ExyzMotion.EmphasizedAccelerate)) { it } +
+                        fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)),
+                ) {
+                    AppNavigationBar(
+                        selected = destination,
+                        navigate = ::navigate,
+                        blurEnabled = bottomBarBlur && !bottomBarHidden,
+                        backdrop = state,
+                    )
+                }
             },
         ) {
-            val useRail = LocalConfiguration.current.screenWidthDp >= 600
-            val openMenu: () -> Unit = { scope.launch { drawer.open() } }
-            val rail: @Composable () -> Unit = { if (useRail) AppNavigationRail(target, ::navigate) }
-            val navigation: @Composable () -> Unit = { if (!useRail) AppNavigationBar(target, ::navigate) }
-            val snackbar: @Composable () -> Unit = { if (!preview) SnackbarHost(snacks) }
-            if (searchPage) {
-                SearchScreen(
-                    model = model,
-                    searchState = matches,
-                    safeOnly = safe,
-                    openMenu = openMenu,
-                    gesturesEnabled = !preview && drawer.isClosed && drawer.targetValue == DrawerValue.Closed,
-                    navigationRail = rail,
-                    bottomBar = navigation,
-                    snackbarHost = snackbar,
-                    results = pageContent,
-                )
-            } else {
-                Row {
-                    rail()
-                    Scaffold(
-                        snackbarHost = snackbar,
-                        topBar = {
-                            GalleryTopBar(
-                                destination = target,
-                                hint = target.hint(feed.sort, board.period.scale),
-                                openDrawer = openMenu,
-                                today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
-                                refresh = refresh,
-                            )
-                        },
-                        bottomBar = navigation,
-                    ) { padding ->
-                        PageEntrance(target, Modifier.padding(padding).consumeWindowInsets(padding),
-                            animate = !preview, content = pageContent)
+            Row(Modifier.fillMaxSize()) {
+                if (useRail && !overlay) AppNavigationRail(destination, ::navigate)
+                Box(Modifier.weight(1f).fillMaxSize()) {
+                    PredictivePage(
+                        enabled = !drawer.isOpen && (overlay || destination != Destination.Browse),
+                        back = ::goBack,
+                        preview = { if (overlay || destination != previous) shell(previous, true) },
+                    ) {
+                        AnimatedContent(
+            targetState = pageTarget,
+            transitionSpec = {
+                val forward = targetState.follows(initialState)
+                slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) {
+                    if (forward) it else -it
+                } togetherWith slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) {
+                    if (forward) -it else it
+                }
+            },
+            contentAlignment = Alignment.Center,
+            label = "page transition",
+        ) { target ->
+            when {
+                target.about -> AboutScreen(updates) { about = false }
+                target.postId != null -> {
+                    val targetPost = posts.find { it.id == target.postId } ?: post
+                    if (targetPost != null) {
+                        PostDetailScreen(
+                            post = targetPost,
+                            saved = targetPost.id in savedIds,
+                            favoritePending = targetPost.id in account.pendingFavoriteIds,
+                            thread = model.comments,
+                            signedIn = account.signedIn,
+                            login = { navigate(Destination.Login) },
+                            snacks = snacks,
+                            back = { opened = null },
+                            bookmark = { model.toggleBookmark(targetPost) },
+                            favorite = {
+                                if (account.signedIn) model.toggleFavorite(targetPost) else navigate(Destination.Login)
+                            },
+                            search = ::search,
+                            query = if (target.destination == Destination.Search) matches.query else "",
+                            tagDisplay = tagDisplay,
+                            mediaPreferences = mediaPreferences,
+                            preferences = prefs,
+                            rules = rules,
+                            updateTags = model::setTagDisplay,
+                            loadCounts = model::tagCounts,
+                        )
+                    }
+                }
+                else -> shell(target.destination, false)
+            }
+        }
                     }
                 }
             }
         }
     }
-    key(destination, about, post?.id) {
-        PredictivePage(
-            enabled = !drawer.isOpen && (overlay || destination != Destination.Browse),
-            back = ::goBack,
-            preview = { if (overlay || destination != previous) shell(previous, true) },
-        ) {
-            when {
-                about -> PageEntrance(destination) { AboutScreen(updates) { about = false } }
-                post != null -> PageEntrance(destination) {
-                    PostDetailScreen(
-                        post = post,
-                        saved = post.id in savedIds,
-                        favoritePending = post.id in account.pendingFavoriteIds,
-                        thread = model.comments,
-                        signedIn = account.signedIn,
-                        login = { navigate(Destination.Login) },
-                        snacks = snacks,
-                        back = { opened = null },
-                        bookmark = { model.toggleBookmark(post) },
-                        favorite = { if (account.signedIn) model.toggleFavorite(post) else navigate(Destination.Login) },
-                        search = ::search,
-                        query = if (destination == Destination.Search) matches.query else "",
-                        tagDisplay = tagDisplay,
-                        mediaPreferences = mediaPreferences,
-                        preferences = prefs,
-                        rules = rules,
-                        updateTags = model::setTagDisplay,
-                        loadCounts = model::tagCounts,
-                    )
-                }
-                else -> shell(destination, false)
-            }
-        }
-    }
 }
 
-@Composable
-private fun PageEntrance(page: Destination, modifier: Modifier = Modifier, animate: Boolean = true, content: @Composable () -> Unit) {
-    val progress = remember(page) { Animatable(if (animate) 0f else 1f) }
-    LaunchedEffect(page) { progress.animateTo(1f, tween(190)) }
-    Column(modifier.fillMaxSize().graphicsLayer {
-        alpha = progress.value
-        translationY = (1f - progress.value) * 10.dp.toPx()
-    }) { content() }
+private data class PageTarget(val destination: Destination, val about: Boolean, val postId: Long?) {
+    val overlay: Boolean get() = about || postId != null
+
+    fun follows(previous: PageTarget): Boolean = when {
+        overlay != previous.overlay -> overlay
+        overlay -> false
+        else -> destination.ordinal > previous.destination.ordinal
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

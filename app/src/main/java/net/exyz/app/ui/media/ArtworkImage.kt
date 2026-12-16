@@ -1,6 +1,5 @@
 package net.exyz.app.ui.media
 
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -26,12 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import net.exyz.app.R
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.theme.ExyzMotion
 
 @Composable
 internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: ContentScale = ContentScale.Fit, preview: String? = null) {
@@ -56,7 +57,7 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
     val loaded = state is AsyncImagePainter.State.Success
     val reveal by animateFloatAsState(
         targetValue = if (loaded) 1f else 0f,
-        animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 240, easing = ExyzMotion.EmphasizedDecelerate),
         label = "artworkReveal",
     )
     Box(modifier, contentAlignment = Alignment.Center) {
@@ -74,7 +75,9 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
             modifier = Modifier.fillMaxSize(),
             contentScale = scale,
             alpha = reveal,
-            onState = { state = it },
+            onLoading = { state = it },
+            onSuccess = { state = it },
+            onError = { state = it },
         )
         when (state) {
             is AsyncImagePainter.State.Success -> Unit
@@ -96,8 +99,13 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
         modifier = modifier,
         contentScale = scale,
         error = {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.unavailable), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    stringResource(R.string.image_network_error),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                )
             }
         },
     )
@@ -112,10 +120,9 @@ private fun ArtworkLoadingIndicator() {
         shadowElevation = 2.dp,
     ) {
         Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(
+            ExpressiveLoadingIndicator(
                 modifier = Modifier.size(24.dp),
                 color = MaterialTheme.colorScheme.primary,
-                strokeWidth = 2.5.dp,
             )
         }
     }
@@ -135,9 +142,10 @@ private fun ArtworkError(onRetry: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = stringResource(R.string.unavailable),
+                text = stringResource(R.string.image_network_error),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
             )
             FilledTonalButton(onClick = onRetry) {
                 Text(stringResource(R.string.retry))

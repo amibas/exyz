@@ -26,6 +26,7 @@ import net.exyz.app.R
 import net.exyz.app.data.PROJECT_URL
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.UpdateStatus
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.navigation.PageTitle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +90,7 @@ private fun UpdateActions(status: UpdateStatus, check: () -> Unit, openRelease: 
     }
     val checking = status == UpdateStatus.Checking
     FilledTonalButton(check, enabled = !checking) {
-        if (checking) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+        if (checking) ExpressiveLoadingIndicator(Modifier.size(18.dp), color = LocalContentColor.current)
         else Icon(Icons.Default.Refresh, null)
         Spacer(Modifier.width(8.dp))
         Text(stringResource(if (checking) R.string.update_checking else R.string.update_check))

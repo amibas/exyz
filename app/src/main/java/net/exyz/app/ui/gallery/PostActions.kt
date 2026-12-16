@@ -12,7 +12,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Star
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
@@ -24,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 
@@ -84,9 +84,8 @@ internal fun IconActionToggle(
                 Modifier.size(iconSize).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
             )
             if (pending) {
-                CircularProgressIndicator(
+                ExpressiveLoadingIndicator(
                     modifier = Modifier.size(iconSize),
-                    strokeWidth = 2.dp,
                     color = inactive,
                 )
             }

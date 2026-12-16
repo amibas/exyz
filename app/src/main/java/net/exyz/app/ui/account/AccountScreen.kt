@@ -1,7 +1,10 @@
 package net.exyz.app.ui.account
 
+import android.app.Activity
+import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -23,6 +26,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
@@ -31,6 +36,8 @@ import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.theme.DemoTheme
 
 @Composable
 internal fun AccountScreen(
@@ -70,6 +77,8 @@ internal fun AccountScreen(
                 Text(stringResource(R.string.appearance), Modifier.padding(start = 16.dp, top = 16.dp),
                     style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                 ThemeSetting()
+                ThemePaletteSetting()
+                BottomBarBlurSetting()
                 HorizontalDivider()
                 MediaQualitySettings(mediaPreferences, updateMediaPreferences)
                 HorizontalDivider()
@@ -131,7 +140,8 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
             keyboardActions = KeyboardActions(onDone = { if (!account.busy) login(name, secret) }))
         account.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         Button({ login(name, secret) }, Modifier.fillMaxWidth(), enabled = !account.busy) {
-            if (account.busy) CircularProgressIndicator(Modifier.size(20.dp)) else Text(stringResource(R.string.sign_in))
+            if (account.busy) ExpressiveLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
+            else Text(stringResource(R.string.sign_in))
         }
         TextButton({ uri.openUri("https://e621.net/users/home") }) { Text(stringResource(R.string.key_help)) }
     }
@@ -141,36 +151,110 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
 private fun ThemeSetting() {
     val context = LocalContext.current
     val store = remember(context) { LocalStore(context) }
-    var show by remember { mutableStateOf(false) }
     var mode by remember { mutableIntStateOf(store.themeMode()) }
-    val options = mapOf(
+    val options = listOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to R.string.system,
         AppCompatDelegate.MODE_NIGHT_NO to R.string.theme_light,
         AppCompatDelegate.MODE_NIGHT_YES to R.string.theme_dark,
     )
-    ListItem(
-        headlineContent = { Text(stringResource(R.string.theme)) },
-        trailingContent = { Text(stringResource(options.getValue(mode)), color = MaterialTheme.colorScheme.primary) },
-        modifier = Modifier.clickable { show = true },
-    )
-    if (show) AlertDialog(
-        onDismissRequest = { show = false },
-        title = { Text(stringResource(R.string.theme)) },
-        text = {
-            Column(Modifier.selectableGroup()) {
-                for ((value, label) in options) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(mode == value, role = Role.RadioButton) {
-                        show = false
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.theme),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { index, (value, label) ->
+                SegmentedButton(
+                    selected = mode == value,
+                    onClick = {
                         mode = value
                         store.setThemeMode(value)
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    label = { Text(stringResource(label), maxLines = 1) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemePaletteSetting() {
+    val context = LocalContext.current
+    val store = remember(context) { LocalStore(context) }
+    val dark = isSystemInDarkTheme()
+    val options = DemoTheme.entries.filter { dark || it != DemoTheme.E621 }
+    var show by remember { mutableStateOf(false) }
+    var current by remember(dark) {
+        val stored = DemoTheme.entries.firstOrNull { it.name == store.demoTheme() }
+        mutableStateOf(stored?.takeIf { it in options } ?: if (dark) DemoTheme.E621 else DemoTheme.AURORA)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable { show = true }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.demo_theme), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.demo_theme_hint),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = stringResource(current.label),
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.End,
+            modifier = Modifier.widthIn(max = 128.dp),
+        )
+    }
+    if (show) AlertDialog(
+        onDismissRequest = { show = false },
+        title = { Text(stringResource(R.string.demo_theme)) },
+        text = {
+            Column(Modifier.selectableGroup()) {
+                for (theme in options) {
+                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(theme == current, role = Role.RadioButton) {
+                        show = false
+                        current = theme
+                        store.setDemoTheme(theme.name)
+                        (context as? Activity)?.recreate()
                     }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(mode == value, onClick = null)
-                        Text(stringResource(label), Modifier.padding(start = 12.dp))
+                        RadioButton(theme == current, onClick = null)
+                        Text(stringResource(theme.label), Modifier.padding(start = 12.dp))
                     }
                 }
             }
         },
         confirmButton = { TextButton({ show = false }) { Text(stringResource(R.string.cancel)) } },
+    )
+}
+
+@Composable
+private fun BottomBarBlurSetting() {
+    val context = LocalContext.current
+    val store = remember(context) { LocalStore(context) }
+    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    var enabled by remember { mutableStateOf(store.bottomBarBlur() && supported) }
+    ListItem(
+        headlineContent = { Text(stringResource(R.string.bottom_bar_blur)) },
+        supportingContent = {
+            Text(stringResource(if (supported) R.string.bottom_bar_blur_hint else R.string.bottom_bar_blur_unsupported))
+        },
+        trailingContent = { Switch(enabled, onCheckedChange = null, enabled = supported) },
+        modifier = Modifier.toggleable(value = enabled, enabled = supported, role = Role.Switch) {
+            enabled = it
+            store.setBottomBarBlur(it)
+            (context as? Activity)?.recreate()
+        },
     )
 }
 

@@ -6,6 +6,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
@@ -24,6 +27,7 @@ import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.Post
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
@@ -131,7 +135,11 @@ internal fun PostDetailScreen(
     }
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainer,
         snackbarHost = { SnackbarHost(snacks) }, floatingActionButton = {
-        AnimatedVisibility(visible = pastMedia) {
+        AnimatedVisibility(
+            visible = pastMedia,
+            enter = fadeIn(tween(200, easing = ExyzMotion.EmphasizedDecelerate)),
+            exit = fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
+        ) {
             FloatingActionButton(onClick = { scope.launch { list.animateScrollToItem(0) } }) {
                 Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.back_to_top))
             }

@@ -2,7 +2,6 @@ package net.exyz.app.ui.post
 
 import android.net.Uri
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -14,6 +13,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalUriHandler
@@ -177,7 +177,7 @@ private fun categoryLabel(category: String): String = when (category) {
 
 @Composable
 private fun categoryColor(category: String): Color {
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     return when (category) {
         "artist" -> if (dark) Color(0xFFFFC742) else Color(0xFF845400)
         "copyright" -> if (dark) Color(0xFFFF84EE) else Color(0xFF9B167F)

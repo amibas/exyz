@@ -8,6 +8,14 @@
     <string name="theme">主题</string>
     <string name="theme_dark">深色</string>
     <string name="theme_light">浅色</string>
+    <string name="demo_theme">主题配色方案</string>
+    <string name="demo_theme_hint">选择界面配色</string>
+    <string name="demo_theme_aurora">极光紫</string>
+    <string name="demo_theme_peach">暖桃珊瑚</string>
+    <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="bottom_bar_blur">底栏模糊</string>
+    <string name="bottom_bar_blur_hint">在支持的设备上为悬浮底栏启用背景模糊。</string>
+    <string name="bottom_bar_blur_unsupported">当前设备不支持底栏背景模糊。</string>
     <string name="card_shortcuts">作品快捷按钮</string>
     <string name="local_bookmark">本地书签</string>
     <string name="remote_favorite">e621 收藏</string>
@@ -149,12 +157,14 @@
     <string name="unfavorite">取消 e621 收藏</string>
     <string name="post">作品 #%1$d</string>
     <string name="unavailable">媒体暂不可用</string>
+    <string name="image_network_error">网络问题，图片加载失败。</string>
     <string name="unknown">未知作者</string>
     <string name="score">评分 %1$d</string>
     <plurals name="fav_count">
         <item quantity="other">%1$d 次收藏</item>
     </plurals>
     <string name="more_actions">更多操作</string>
+    <string name="collapse_actions">收起操作</string>
     <string name="share">分享作品</string>
     <string name="view_original">查看原图</string>
     <string name="view_web">在 e621 查看</string>
