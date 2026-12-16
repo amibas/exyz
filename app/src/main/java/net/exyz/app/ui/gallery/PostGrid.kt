@@ -1,6 +1,11 @@
 package net.exyz.app.ui.gallery
 
 import androidx.annotation.StringRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
@@ -8,6 +13,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
@@ -15,7 +22,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -30,6 +36,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.exyz.app.R
@@ -60,6 +67,7 @@ internal fun PostGrid(
     showStats: Boolean,
     filtered: Boolean,
     favorite: (Post) -> Unit,
+    toolbarBottomPadding: Dp = 24.dp,
 ) {
     val reveal = animateFloatAsState(if (loading) 0f else 1f,
         tween(180, easing = ExyzMotion.EmphasizedDecelerate), label = "gallery reveal")
@@ -140,38 +148,48 @@ internal fun PostGrid(
             },
         ) {
             content(::requestRefresh)
-            if (pastTop && posts.isNotEmpty() && !loading) GridScrollActions(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(16.dp),
-                backToTop = { scope.launch { state.animateScrollToItem(0) } },
-                refresh = {
-                    scope.launch {
-                        state.scrollToItem(0)
-                        requestRefresh()
-                    }
-                },
-            )
+            AnimatedVisibility(
+                visible = pastTop && posts.isNotEmpty() && !loading,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = toolbarBottomPadding),
+                enter = fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)) +
+                    scaleIn(tween(220, easing = ExyzMotion.EmphasizedDecelerate), initialScale = 0.9f),
+                exit = fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)) +
+                    scaleOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate), targetScale = 0.9f),
+            ) {
+                GridActionToolbar(
+                    backToTop = { scope.launch { state.animateScrollToItem(0) } },
+                    refresh = {
+                        scope.launch {
+                            state.scrollToItem(0)
+                            requestRefresh()
+                        }
+                    },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun GridScrollActions(modifier: Modifier, backToTop: () -> Unit, refresh: () -> Unit) {
-    var expanded by remember { mutableStateOf(false) }
-    Box(modifier) {
-        FloatingActionButton(onClick = { expanded = true }) {
-            Icon(Icons.Default.MoreVert, stringResource(R.string.more_actions))
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.back_to_top)) },
-                leadingIcon = { Icon(Icons.Default.KeyboardArrowUp, null) },
-                onClick = { expanded = false; backToTop() },
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.refresh)) },
-                leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                onClick = { expanded = false; refresh() },
-            )
+private fun GridActionToolbar(backToTop: () -> Unit, refresh: () -> Unit) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        tonalElevation = 2.dp,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = backToTop) {
+                Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.back_to_top))
+            }
+            IconButton(onClick = refresh) {
+                Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
+            }
         }
     }
 }

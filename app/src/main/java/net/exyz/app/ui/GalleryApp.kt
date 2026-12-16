@@ -2,8 +2,13 @@ package net.exyz.app.ui
 
 import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.launch
@@ -174,6 +179,32 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val openMenu: () -> Unit = { scope.launch { drawer.open() } }
     val barVisible = !useRail && !overlay && destination != Destination.Account &&
         destination != Destination.Login && !searchDrawerOpen
+    var bottomBarHidden by remember { mutableStateOf(false) }
+    val activeGridState = when (destination) {
+        Destination.Browse -> feedGrid
+        Destination.Search -> searchGrid
+        Destination.Popular -> popularGrid
+        Destination.Bookmarks -> bookmarksGrid
+        Destination.Favorites -> favoritesGrid
+        Destination.Account, Destination.Login -> null
+    }
+    LaunchedEffect(activeGridState) {
+        val grid = activeGridState ?: return@LaunchedEffect
+        var previousIndex = grid.firstVisibleItemIndex
+        var previousOffset = grid.firstVisibleItemScrollOffset
+        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+            .collect { (index, offset) ->
+                if (index != previousIndex) {
+                    bottomBarHidden = index > previousIndex
+                } else if (offset != previousOffset) {
+                    bottomBarHidden = offset > previousOffset
+                }
+                previousIndex = index
+                previousOffset = offset
+            }
+    }
+    LaunchedEffect(destination, overlay) { bottomBarHidden = false }
+    val showBottomBar = barVisible && !bottomBarHidden
     val shell: @Composable (Destination, Boolean) -> Unit = { target, preview ->
         val browse = target == Destination.Browse
         val searchPage = target == Destination.Search
@@ -250,6 +281,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     showStats = prefs.showStats,
                     filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
                     favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                    toolbarBottomPadding = if (showBottomBar) 108.dp else 24.dp,
                 )
             }
         }
@@ -302,11 +334,23 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         },
     ) {
         BackdropBlurBox(
-            blurEnabled = bottomBarBlur && barVisible,
+            blurEnabled = bottomBarBlur && showBottomBar,
             modifier = Modifier.fillMaxSize(),
             overlay = { state ->
-                if (barVisible) Box(Modifier.align(Alignment.BottomCenter)) {
-                    AppNavigationBar(destination, ::navigate, blurEnabled = bottomBarBlur, backdrop = state)
+                if (barVisible) AnimatedVisibility(
+                    visible = !bottomBarHidden,
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically(tween(220, easing = ExyzMotion.EmphasizedDecelerate)) { it } +
+                        fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+                    exit = slideOutVertically(tween(180, easing = ExyzMotion.EmphasizedAccelerate)) { it } +
+                        fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)),
+                ) {
+                    AppNavigationBar(
+                        selected = destination,
+                        navigate = ::navigate,
+                        blurEnabled = bottomBarBlur && !bottomBarHidden,
+                        backdrop = state,
+                    )
                 }
             },
         ) {
