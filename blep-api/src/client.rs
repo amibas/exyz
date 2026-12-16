@@ -1,7 +1,8 @@
 use crate::model::{
-    Comment, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate, PopularScale, Post,
-    PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts, Single, Tag, TagOrder,
-    TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult, VoteResult,
+    Comment, CommentVoteResult, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate,
+    PopularScale, Post, PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts,
+    Single, Tag, TagOrder, TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult,
+    User, VoteResult,
 };
 use reqwest::blocking::multipart::Form;
 use reqwest::blocking::{Client as Http, RequestBuilder};
@@ -432,6 +433,74 @@ impl Client {
         self.json(req, Some(auth))
     }
 
+    pub fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self.http.get(format!("{SITE}/comments/{id}.json"));
+        self.json(req, auth)
+    }
+
+    pub fn update_comment(&self, id: u64, body: &str, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 || body.trim().is_empty() {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .patch(format!("{SITE}/comments/{id}.json"))
+            .form(&[("comment[body]", body.trim().to_string())]);
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self.http.delete(format!("{SITE}/comments/{id}.json"));
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn vote_comment(
+        &self,
+        comment_id: u64,
+        score: i8,
+        no_unvote: bool,
+        auth: Auth<'_>,
+    ) -> Result<CommentVoteResult, Error> {
+        if comment_id == 0 || !matches!(score, -1 | 1) {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{SITE}/comments/{comment_id}/votes.json"))
+            .query(&[
+                ("score", score.to_string()),
+                ("no_unvote", no_unvote.to_string()),
+            ]);
+        self.json(req, Some(auth))
+    }
+
+    pub fn delete_comment_vote(&self, comment_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+        if comment_id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{SITE}/comments/{comment_id}/votes.json"));
+        self.expect_ok(req, Some(auth))
+    }
+
+    pub fn user(&self, id_or_name: &str, auth: Option<Auth<'_>>) -> Result<User, Error> {
+        let value = id_or_name.trim();
+        if value.is_empty() {
+            return Err(Error::Invalid);
+        }
+        let req = self
+            .http
+            .get(format!("{SITE}/users/{}.json", encode_path_segment(value)));
+        self.json(req, auth)
+    }
+
     /// List a Blep user's favorites. With no user ID, Blep uses the authenticated account.
     pub fn favorites(
         &self,
@@ -693,7 +762,7 @@ impl Client {
         let req = self
             .http
             .post(format!("{SITE}/posts/{post_id}/votes.json"))
-            .form(&[
+            .query(&[
                 ("score", score.to_string()),
                 ("no_unvote", no_unvote.to_string()),
             ]);
@@ -864,4 +933,16 @@ impl Client {
             .form(&params);
         self.expect_ok(req, Some(auth))
     }
+}
+
+fn encode_path_segment(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }

@@ -242,6 +242,24 @@ fn validates_metadata_and_write_parameters_before_sending() {
         ),
         Err(Error::Io(_))
     ));
+    assert!(matches!(client.comment(0, None), Err(Error::Invalid)));
+    assert!(matches!(
+        client.update_comment(1, " ", empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.delete_comment(0, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.vote_comment(1, 0, false, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(
+        client.delete_comment_vote(0, empty),
+        Err(Error::Invalid)
+    ));
+    assert!(matches!(client.user(" ", None), Err(Error::Invalid)));
 }
 
 #[test]
@@ -340,5 +358,8 @@ fn public_endpoints() -> Result<(), Error> {
         .expect("archived post with comments");
     let comments = client.comments(post.id, 1, 5, None)?;
     assert!(!comments.is_empty() && comments.iter().all(|c| c.post_id == post.id));
+    assert_eq!(client.comment(comments[0].id, None)?.id, comments[0].id);
+    let uploader = post.uploader_id.expect("archived post uploader");
+    assert_eq!(client.user(&uploader.to_string(), None)?.id, uploader);
     Ok(())
 }

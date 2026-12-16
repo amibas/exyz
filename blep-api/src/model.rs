@@ -473,6 +473,74 @@ pub struct VoteResult {
     pub our_score: i8,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CommentVoteResult {
+    pub score: i64,
+    pub our_score: i8,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct User {
+    pub id: u64,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub level: i32,
+    #[serde(default)]
+    pub level_string: String,
+    #[serde(default)]
+    pub avatar_id: Option<u64>,
+    #[serde(default)]
+    pub base_upload_limit: i64,
+    #[serde(default)]
+    pub upload_karma: i64,
+    #[serde(default)]
+    pub upload_karma_free: bool,
+    #[serde(default)]
+    pub post_upload_count: i64,
+    #[serde(default)]
+    pub post_update_count: i64,
+    #[serde(default)]
+    pub note_update_count: i64,
+    #[serde(default)]
+    pub is_banned: bool,
+    #[serde(default)]
+    pub can_approve_posts: bool,
+    #[serde(default)]
+    pub can_upload_free: bool,
+    #[serde(default)]
+    pub is_verified: bool,
+    #[serde(default)]
+    pub has_cropped_avatar: bool,
+    #[serde(default)]
+    pub favorite_count: Option<i64>,
+    #[serde(default)]
+    pub comment_count: Option<i64>,
+    #[serde(default)]
+    pub forum_post_count: Option<i64>,
+    #[serde(default)]
+    pub flag_count: Option<i64>,
+    #[serde(default)]
+    pub wiki_page_version_count: Option<i64>,
+    #[serde(default)]
+    pub artist_version_count: Option<i64>,
+    #[serde(default)]
+    pub pool_version_count: Option<i64>,
+    #[serde(default)]
+    pub positive_feedback_count: Option<i64>,
+    #[serde(default)]
+    pub neutral_feedback_count: Option<i64>,
+    #[serde(default)]
+    pub negative_feedback_count: Option<i64>,
+    #[serde(default)]
+    pub upload_slots: Option<i64>,
+    #[serde(default)]
+    pub profile_about: String,
+    #[serde(default)]
+    pub profile_artinfo: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Comment {
     pub id: u64,
@@ -483,6 +551,22 @@ pub struct Comment {
     pub score: i64,
     pub is_hidden: bool,
     pub body: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub updater_id: Option<u64>,
+    #[serde(default)]
+    pub updater_name: Option<String>,
+    #[serde(default)]
+    pub do_not_bump_post: bool,
+    #[serde(default)]
+    pub is_sticky: bool,
+    #[serde(default)]
+    pub warning_type: Option<String>,
+    #[serde(default)]
+    pub warning_user_id: Option<u64>,
+    #[serde(default)]
+    pub vote: Option<i8>,
 }
 
 #[derive(Deserialize)]
