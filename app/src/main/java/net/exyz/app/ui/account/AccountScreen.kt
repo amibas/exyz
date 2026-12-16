@@ -35,6 +35,7 @@ import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.DemoTheme
 
 @Composable
@@ -138,7 +139,8 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
             keyboardActions = KeyboardActions(onDone = { if (!account.busy) login(name, secret) }))
         account.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         Button({ login(name, secret) }, Modifier.fillMaxWidth(), enabled = !account.busy) {
-            if (account.busy) CircularProgressIndicator(Modifier.size(20.dp)) else Text(stringResource(R.string.sign_in))
+            if (account.busy) ExpressiveLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
+            else Text(stringResource(R.string.sign_in))
         }
         TextButton({ uri.openUri("https://e621.net/users/home") }) { Text(stringResource(R.string.key_help)) }
     }

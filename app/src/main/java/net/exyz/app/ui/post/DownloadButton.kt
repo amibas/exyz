@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -84,7 +86,10 @@ internal fun DownloadButton(post: Post) {
                             strokeWidth = 2.dp,
                         )
                     } else {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LocalContentColor.current,
+                        )
                     }
                     Spacer(Modifier.width(8.dp))
                     Text(

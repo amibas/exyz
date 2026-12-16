@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -51,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.state.CommentState
 
@@ -128,7 +128,7 @@ private fun CommentSheetContent(
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
                 comments.isEmpty() && error != null -> ErrorState(error, reload, Modifier.align(Alignment.Center))
-                comments.isEmpty() && state.loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
+                comments.isEmpty() && state.loading -> ExpressiveLoadingIndicator(Modifier.align(Alignment.Center))
                 comments.isEmpty() && state.hasMore -> OutlinedButton(more, Modifier.align(Alignment.Center)) {
                     Text(stringResource(R.string.comment_load_more))
                 }
@@ -187,9 +187,8 @@ private fun CommentSheetContent(
                         modifier = Modifier.padding(bottom = 8.dp),
                     ) {
                         if (state.sending) {
-                            CircularProgressIndicator(
+                            ExpressiveLoadingIndicator(
                                 Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
                                 color = LocalContentColor.current,
                             )
                         } else {

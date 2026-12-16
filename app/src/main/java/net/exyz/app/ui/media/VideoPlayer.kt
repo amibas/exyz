@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -117,7 +118,7 @@ internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Bool
         if (awaitingFrame) {
             if (preview.isNotBlank()) AsyncImage(preview, null, Modifier.fillMaxSize())
             Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface.copy(alpha = .92f)) {
-                CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.5.dp)
+                ExpressiveLoadingIndicator(Modifier.padding(12.dp).size(24.dp))
             }
         }
     }

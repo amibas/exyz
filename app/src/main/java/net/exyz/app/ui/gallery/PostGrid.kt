@@ -35,6 +35,8 @@ import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.CardActions
 import net.exyz.app.model.Post
+import net.exyz.app.ui.components.ContainedExpressiveLoadingIndicator
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.ExyzMotion
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -106,7 +108,7 @@ internal fun PostGrid(
                         if (error != null) GridMessage(error, more)
                         else {
                             LaunchedEffect(page) { more() }
-                            CircularProgressIndicator(Modifier.size(24.dp))
+                            ExpressiveLoadingIndicator(Modifier.size(24.dp))
                         }
                     }
                 }
@@ -182,19 +184,22 @@ private fun LoadingGrid() {
         animationSpec = infiniteRepeatable(tween(1800, easing = ExyzMotion.Emphasized), RepeatMode.Reverse),
         label = "loading opacity",
     )
-    LazyVerticalStaggeredGrid(
-        columns = StaggeredGridCells.Adaptive(152.dp),
-        modifier = Modifier.fillMaxSize().semantics { contentDescription = description },
-        contentPadding = PaddingValues(12.dp),
-        verticalItemSpacing = 12.dp,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        userScrollEnabled = false,
-    ) {
-        items(24) { index ->
-            val ratio = when (index % 3) { 0 -> .85f; 1 -> 1.22f; else -> .72f }
-            Spacer(Modifier.fillMaxWidth().aspectRatio(ratio).graphicsLayer { alpha = pulse.value }
-                .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium))
+    Box(Modifier.fillMaxSize()) {
+        LazyVerticalStaggeredGrid(
+            columns = StaggeredGridCells.Adaptive(152.dp),
+            modifier = Modifier.fillMaxSize().semantics { contentDescription = description },
+            contentPadding = PaddingValues(12.dp),
+            verticalItemSpacing = 12.dp,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            userScrollEnabled = false,
+        ) {
+            items(24) { index ->
+                val ratio = when (index % 3) { 0 -> .85f; 1 -> 1.22f; else -> .72f }
+                Spacer(Modifier.fillMaxWidth().aspectRatio(ratio).graphicsLayer { alpha = pulse.value }
+                    .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium))
+            }
         }
+        ContainedExpressiveLoadingIndicator(Modifier.align(Alignment.Center).size(56.dp))
     }
 }
 @Composable
