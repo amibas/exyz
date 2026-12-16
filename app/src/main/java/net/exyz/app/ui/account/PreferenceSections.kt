@@ -58,7 +58,7 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
     for (entry in Section.entries) {
         if (entry == Section.Profile && !signedIn) continue
         ListItem(
-            headlineContent = { Text(stringResource(entry.title)) },
+            content = { Text(stringResource(entry.title)) },
             supportingContent = { Text(stringResource(entry.hint)) },
             trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
             modifier = Modifier.clickable(enabled = !state.loading && !state.saving) { section = entry },

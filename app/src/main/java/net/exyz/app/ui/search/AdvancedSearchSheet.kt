@@ -27,9 +27,10 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +75,11 @@ internal fun AdvancedSearchSheet(
     val favorites = fields["favcount"].orEmpty().trim()
     val invalidScore = score.isNotEmpty() && score.toIntOrNull() == null
     val invalidFavorites = favorites.isNotEmpty() && favorites.toIntOrNull()?.let { it >= 0 } != true
-    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
+    )
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = sheetState) {
         Column(Modifier.align(Alignment.CenterHorizontally).widthIn(max = 560.dp).fillMaxWidth().imePadding()) {
             Text(stringResource(R.string.advanced_search), Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 .semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
@@ -87,7 +92,7 @@ internal fun AdvancedSearchSheet(
                 FilterMenu(R.string.advanced_status, "status", fields["status"].orEmpty()) { set("status", it) }
                 if (safeOnly) {
                     ListItem(
-                        headlineContent = { Text(stringResource(R.string.advanced_rating)) },
+                        content = { Text(stringResource(R.string.advanced_rating)) },
                         supportingContent = { Text(stringResource(R.string.advanced_safe_rating)) },
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
@@ -140,7 +145,7 @@ private fun FilterMenu(@StringRes title: Int, key: String, selected: String, sel
     }
     Box {
         ListItem(
-            headlineContent = { Text(stringResource(title)) },
+            content = { Text(stringResource(title)) },
             supportingContent = { Text(filterLabel(key, selected)) },
             trailingContent = { Icon(Icons.Default.ArrowDropDown, null) },
             modifier = Modifier.clickable { expanded = true },

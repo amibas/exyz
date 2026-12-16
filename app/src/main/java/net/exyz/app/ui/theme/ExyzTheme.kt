@@ -24,7 +24,7 @@ import androidx.compose.ui.unit.sp
 import net.exyz.app.R
 import net.exyz.app.data.LocalStore
 
-internal enum class DemoTheme(@StringRes val label: Int) {
+internal enum class DemoTheme(@param:StringRes val label: Int) {
     AURORA(R.string.demo_theme_aurora),
     PEACH(R.string.demo_theme_peach),
     E621(R.string.demo_theme_e621),

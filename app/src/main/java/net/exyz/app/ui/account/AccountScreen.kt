@@ -64,7 +64,7 @@ internal fun AccountScreen(
             if (!loginOnly) Text(stringResource(R.string.profile), Modifier.padding(horizontal = 16.dp),
                 style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             if (account.signedIn) {
-                ListItem(headlineContent = { Text(account.username) }, trailingContent = {
+                ListItem(content = { Text(account.username) }, trailingContent = {
                     OutlinedButton(logout) { Text(stringResource(R.string.sign_out)) }
                 })
             } else {
@@ -86,7 +86,7 @@ internal fun AccountScreen(
                 TagDisplaySettings(tagDisplay, updateTags)
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.safe)) },
+                    content = { Text(stringResource(R.string.safe)) },
                     supportingContent = { Text(stringResource(R.string.safe_hint)) },
                     trailingContent = { Switch(safeOnly, onCheckedChange = null) },
                     modifier = Modifier.toggleable(safeOnly, role = Role.Switch) {
@@ -99,13 +99,13 @@ internal fun AccountScreen(
                 LanguageOptions()
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.update_check_on_startup)) },
+                    content = { Text(stringResource(R.string.update_check_on_startup)) },
                     supportingContent = { Text(stringResource(R.string.update_check_on_startup_hint)) },
                     trailingContent = { Switch(checkOnStartup, onCheckedChange = null) },
                     modifier = Modifier.toggleable(checkOnStartup, role = Role.Switch, onValueChange = setCheckOnStartup),
                 )
                 ListItem(
-                    headlineContent = { Text(stringResource(R.string.about)) },
+                    content = { Text(stringResource(R.string.about)) },
                     supportingContent = { Text(stringResource(R.string.about_hint)) },
                     modifier = Modifier.clickable(onClick = about),
                 )
@@ -245,7 +245,7 @@ private fun BottomBarBlurSetting() {
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     var enabled by remember { mutableStateOf(store.bottomBarBlur() && supported) }
     ListItem(
-        headlineContent = { Text(stringResource(R.string.bottom_bar_blur)) },
+        content = { Text(stringResource(R.string.bottom_bar_blur)) },
         supportingContent = {
             Text(stringResource(if (supported) R.string.bottom_bar_blur_hint else R.string.bottom_bar_blur_unsupported))
         },
@@ -265,7 +265,7 @@ private fun LanguageOptions() {
         for ((tag, label) in listOf("" to stringResource(R.string.system), "zh-Hans" to "简体中文", "en" to "English")) {
             val selected = tag.substringBefore('-') == current
             ListItem(
-                headlineContent = { Text(label) },
+                content = { Text(label) },
                 leadingContent = { RadioButton(selected, onClick = null) },
                 modifier = Modifier.selectable(selected, role = Role.RadioButton) {
                     AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))

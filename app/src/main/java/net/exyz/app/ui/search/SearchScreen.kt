@@ -241,7 +241,7 @@ private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Uni
         }
         items(suggestions, key = { "tag:$it" }) { tag ->
             ListItem(
-                headlineContent = { Text(tag) },
+                content = { Text(tag) },
                 supportingContent = if (isMetatagPrefix(tag)) {
                     { Text(stringResource(R.string.search_enter_filter_value)) }
                 } else null,
@@ -259,7 +259,7 @@ private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Uni
             }
             items(recent, key = { "recent:$it" }) { query ->
                 ListItem(
-                    headlineContent = { Text(query) },
+                    content = { Text(query) },
                     modifier = Modifier.clickable { search(query) },
                     trailingContent = {
                         IconButton({ model.removeRecentSearch(query) }) {
@@ -304,7 +304,7 @@ private fun SavedSearches(
             }
             items(searches, key = { it }) { query ->
                 ListItem(
-                    headlineContent = { Text(query) },
+                    content = { Text(query) },
                     colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     modifier = Modifier.clickable { search(query) },
                     leadingContent = { Icon(Icons.Default.Search, null) },

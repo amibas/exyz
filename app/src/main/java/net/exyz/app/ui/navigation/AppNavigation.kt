@@ -50,7 +50,7 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 
 internal enum class Destination(
-    @StringRes val label: Int,
+    @param:StringRes val label: Int,
     val selectedIcon: ImageVector,
     val icon: ImageVector,
 ) {

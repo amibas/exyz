@@ -184,7 +184,8 @@ internal fun PlaybackActions(
 @Composable
 private fun VolumeMenu(player: ExoPlayer, prefs: SharedPreferences) {
     var open by remember(player) { mutableStateOf(false) }
-    var volume by remember(player) { mutableFloatStateOf(player.volume) }
+    val volumeState = remember(player) { SliderState(value = player.volume) }
+    val volume = volumeState.value
     var lastVolume by remember(player) {
         mutableFloatStateOf(prefs.getFloat(PREF_LAST_VOLUME, 1f).coerceIn(0.01f, 1f))
     }
@@ -194,13 +195,14 @@ private fun VolumeMenu(player: ExoPlayer, prefs: SharedPreferences) {
     val percent = "${(volume * 100).roundToInt()}%"
 
     fun setVolume(value: Float) {
-        volume = value
+        volumeState.value = value
         player.volume = value
     }
 
     fun saveVolume() {
-        if (volume > 0f) lastVolume = volume
-        prefs.edit().putFloat(PREF_VOLUME, volume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
+        val currentVolume = volumeState.value
+        if (currentVolume > 0f) lastVolume = currentVolume
+        prefs.edit().putFloat(PREF_VOLUME, currentVolume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
     }
 
     Box {
@@ -223,9 +225,9 @@ private fun VolumeMenu(player: ExoPlayer, prefs: SharedPreferences) {
                     Icon(icon, stringResource(if (muted) R.string.video_unmute else R.string.video_mute))
                 }
                 Slider(
-                    value = volume,
-                    onValueChange = { setVolume(it) },
-                    onValueChangeFinished = { saveVolume() },
+                    state = volumeState,
+                    onValueChange = ::setVolume,
+                    onValueChangeFinished = ::saveVolume,
                     modifier = Modifier.weight(1f).semantics { contentDescription = label },
                 )
                 Text(
