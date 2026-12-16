@@ -357,7 +357,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             },
         ) {
             Row(Modifier.fillMaxSize()) {
-                if (useRail) AppNavigationRail(destination, ::navigate)
+                if (useRail && !overlay) AppNavigationRail(destination, ::navigate)
                 Box(Modifier.weight(1f).fillMaxSize()) {
                     PredictivePage(
                         enabled = !drawer.isOpen && (overlay || destination != Destination.Browse),
