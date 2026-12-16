@@ -29,7 +29,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'platforms;android-35 build-tools;35.0.0 ndk;27.2.12479018'
+          packages: 'platforms;android-37.0 build-tools;36.0.0 ndk;27.2.12479018'
       - name: Prepare Rust
         run: |
           rustup default stable
@@ -45,7 +45,7 @@ jobs:
       - name: Build Android and lint
         run: |
           bash .github/gradle-ci.sh :app:assembleDebug :app:lintDebug
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify "$apk"
           "$tools/zipalign" -c -P 16 4 "$apk"
@@ -91,7 +91,7 @@ jobs:
           java-version: '17'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
         with:
-          packages: 'build-tools;35.0.0'
+          packages: 'build-tools;36.0.0'
       - name: Sign and verify release APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -105,7 +105,7 @@ jobs:
           trap 'rm -f "$store"' EXIT
           umask 077
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$store"
-          tools="$ANDROID_HOME/build-tools/35.0.0"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
           apk="Exyz-$GITHUB_REF_NAME.apk"
           "$tools/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASS --key-pass env:KEY_PASS --out "$apk" app-release-unsigned.apk

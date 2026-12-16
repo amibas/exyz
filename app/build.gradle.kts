@@ -25,7 +25,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").jniLibs.srcDir(nativeLibs.get().asFile)
+    sourceSets.getByName("main").jniLibs.directories.add(nativeLibs.get().asFile.path)
 }
 
 // Drive the NDK compiler directly so a separate cargo-ndk install isn't needed.
