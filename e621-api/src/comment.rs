@@ -11,4 +11,20 @@ pub struct Comment {
     pub is_hidden: bool,
     #[serde(default)]
     pub body: String,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub updater_id: Option<u64>,
+    #[serde(default)]
+    pub updater_name: Option<String>,
+    #[serde(default)]
+    pub do_not_bump_post: bool,
+    #[serde(default)]
+    pub is_sticky: bool,
+    #[serde(default)]
+    pub warning_type: Option<String>,
+    #[serde(default)]
+    pub warning_user_id: Option<u64>,
+    #[serde(default)]
+    pub vote: Option<i8>,
 }
