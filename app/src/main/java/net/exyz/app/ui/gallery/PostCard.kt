@@ -34,6 +34,7 @@ internal fun PostCard(
 ) {
     Card(
         onClick = open,
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         val ratio = if (post.height > 0 && post.width > 0) post.width.toFloat() / post.height else 1f
@@ -47,8 +48,8 @@ internal fun PostCard(
             if (post.video.isNotEmpty() || post.ext == "gif") {
                 Surface(
                     modifier = Modifier.padding(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shape = MaterialTheme.shapes.extraSmall,
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    shape = MaterialTheme.shapes.small,
                 ) {
                     Text(post.ext.uppercase(), Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall)
@@ -59,8 +60,8 @@ internal fun PostCard(
                 Surface(
                     modifier = Modifier.align(Alignment.BottomStart).padding(8.dp)
                         .clearAndSetSemantics { contentDescription = description },
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.extraSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    shape = MaterialTheme.shapes.small,
                 ) {
                     Text("#$rank", Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                         style = MaterialTheme.typography.labelSmall)
@@ -73,7 +74,7 @@ internal fun PostCard(
             }
         }
         val title = post.artists.firstOrNull() ?: "#${post.id}"
-        Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (bookmarkOnTitle || favoriteOnTitle) {
                 Column(Modifier.weight(1f).padding(vertical = 5.dp)) {
                     Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge)

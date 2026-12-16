@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.CardActions
 import net.exyz.app.model.Post
+import net.exyz.app.ui.theme.ExyzMotion
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,7 +59,8 @@ internal fun PostGrid(
     filtered: Boolean,
     favorite: (Post) -> Unit,
 ) {
-    val reveal = animateFloatAsState(if (loading) 0f else 1f, tween(160), label = "gallery reveal")
+    val reveal = animateFloatAsState(if (loading) 0f else 1f,
+        tween(180, easing = ExyzMotion.EmphasizedDecelerate), label = "gallery reveal")
     val content: @Composable ((() -> Unit)?) -> Unit = { retry ->
         if (posts.isEmpty()) {
             val modifier = Modifier.fillMaxSize()
@@ -82,7 +84,7 @@ internal fun PostGrid(
                 state = state,
                 modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
                 contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp,
-                    bottom = if (refresh == null) 12.dp else 84.dp),
+                    bottom = if (refresh == null) 12.dp else 112.dp),
                 verticalItemSpacing = 12.dp,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -177,7 +179,8 @@ private fun LoadingGrid() {
     val description = stringResource(R.string.loading_art)
     val pulse = rememberInfiniteTransition(label = "loading artwork").animateFloat(
         initialValue = 0.78f, targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(tween(2000), RepeatMode.Reverse), label = "loading opacity",
+        animationSpec = infiniteRepeatable(tween(1800, easing = ExyzMotion.Emphasized), RepeatMode.Reverse),
+        label = "loading opacity",
     )
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Adaptive(152.dp),

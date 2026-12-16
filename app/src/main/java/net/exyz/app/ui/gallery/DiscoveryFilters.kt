@@ -13,10 +13,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.PrimaryTabRow
-import androidx.compose.material3.Tab
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -26,8 +26,8 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.state.RankingPeriod
 import net.exyz.app.state.SortMode
+import net.exyz.app.ui.theme.ExyzMotion
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DiscoveryFilters(
     sort: SortMode,
@@ -36,7 +36,10 @@ internal fun DiscoveryFilters(
     selectPeriod: (RankingPeriod) -> Unit,
 ) {
     Column {
-        PrimaryTabRow(selectedTabIndex = sort.ordinal) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             for (option in SortMode.entries) {
                 val label = when (option) {
                     SortMode.NEWEST -> R.string.newest
@@ -44,16 +47,29 @@ internal fun DiscoveryFilters(
                     SortMode.TOP_SCORE -> R.string.ranking
                     SortMode.FAVORITES -> R.string.most_saved
                 }
-                Tab(selected = sort == option, onClick = { selectSort(option) }, text = { Text(stringResource(label)) })
+                FilterChip(
+                    selected = sort == option,
+                    onClick = { selectSort(option) },
+                    label = { Text(stringResource(label)) },
+                    shape = RoundedCornerShape(50),
+                    colors = FilterChipDefaults.filterChipColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                )
             }
         }
         AnimatedVisibility(
             visible = sort == SortMode.TOP_SCORE,
-            enter = expandVertically(tween(160), expandFrom = Alignment.Top) + fadeIn(tween(160)),
-            exit = shrinkVertically(tween(120), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
+            enter = expandVertically(tween(180, easing = ExyzMotion.EmphasizedDecelerate), expandFrom = Alignment.Top) +
+                fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+            exit = shrinkVertically(tween(140, easing = ExyzMotion.EmphasizedAccelerate), shrinkTowards = Alignment.Top) +
+                fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)),
         ) {
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 for (option in RankingPeriod.entries) {
@@ -67,6 +83,13 @@ internal fun DiscoveryFilters(
                         selected = period == option,
                         onClick = { selectPeriod(option) },
                         label = { Text(stringResource(label)) },
+                        shape = RoundedCornerShape(50),
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        ),
                     )
                 }
             }
