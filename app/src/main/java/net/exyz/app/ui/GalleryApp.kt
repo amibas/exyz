@@ -124,13 +124,19 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (waiting) emptyList() else relatedStack.filter { (!safe || it.rating == "s") && !rules.hides(it) }
     }
     val post = rootPost?.let { visibleRelated.lastOrNull() ?: it }
-    LaunchedEffect(rootPost?.id) {
+    LaunchedEffect(rootPost?.id, account.username, safe) {
         if (destination == Destination.Bookmarks && rootPost != null && !rootPost.relationshipsKnown) {
             model.restoreTagGroups(rootPost.id)
         }
     }
     fun closePost() {
-        if (relatedStack.isNotEmpty()) relatedStack = relatedStack.dropLast(1) else opened = null
+        val activeRelatedId = visibleRelated.lastOrNull()?.id
+        if (activeRelatedId == null) {
+            relatedStack = emptyList()
+            opened = null
+        } else {
+            relatedStack = relatedStack.takeWhile { it.id != activeRelatedId }
+        }
     }
     val snacks = remember { SnackbarHostState() }
     fun navigate(target: Destination) {

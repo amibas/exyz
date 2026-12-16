@@ -26,7 +26,7 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 - **Post details**: View full-size images, GIFs and videos. Collapse tag groups, open tag definitions or refine your search. Navigation is hidden during fullscreen video. Downloads use the original file and go to `Downloads/Exyz/`.
 - **Bookmarks and favorites**: Stars are local to your device. Hearts sync with e621. Tap the avatar in the drawer to sign in with your e621 username and API key. Do not enter your password or a key from another site.
 - **Settings**: Choose English or Simplified Chinese, system/light/dark mode, theme palette, bottom bar blur, card shortcuts, tag layout, default image and video quality, and the default fullscreen orientation. Guest filters stay on the device. Signed-in users can edit their profile, blacklist, post and comment preferences. Saving account changes updates e621.
-- **Pools and related artwork**. Open parent and child posts or browse pools in their site order from post details. Posts with neither connection can show more work from the artist.
+- **Pools and related artwork**: Open parent and child posts from the detail page, or open the pool reader and swipe through posts in site order. Posts with neither connection can show more work from the artist.
 - **App updates**: Check for updates in About or enable startup checks in Settings. If a new version is available, tap Download update to open its GitHub Release page.
 
 Safe-only browsing is enabled by default. If either the device or account requires safe mode, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.

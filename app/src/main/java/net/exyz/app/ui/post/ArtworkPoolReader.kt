@@ -78,12 +78,24 @@ internal fun ArtworkPoolReader(
                     }
                     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ scope.launch { pager.animateScrollToPage(pager.currentPage - 1) } }, enabled = pager.canScrollBackward) {
+                        TextButton(
+                            onClick = {
+                                val previous = (pager.settledPage - 1).coerceAtLeast(0)
+                                scope.launch { pager.animateScrollToPage(previous) }
+                            },
+                            enabled = !pager.isScrollInProgress && pager.settledPage > 0,
+                        ) {
                             Text(stringResource(R.string.artwork_previous_page))
                         }
                         Text(stringResource(R.string.artwork_page_number, pager.currentPage + 1, ids.size),
                             style = MaterialTheme.typography.labelLarge)
-                        TextButton({ scope.launch { pager.animateScrollToPage(pager.currentPage + 1) } }, enabled = pager.canScrollForward) {
+                        TextButton(
+                            onClick = {
+                                val next = (pager.settledPage + 1).coerceAtMost(ids.lastIndex)
+                                scope.launch { pager.animateScrollToPage(next) }
+                            },
+                            enabled = !pager.isScrollInProgress && pager.settledPage < ids.lastIndex,
+                        ) {
                             Text(stringResource(R.string.artwork_next_page))
                         }
                     }

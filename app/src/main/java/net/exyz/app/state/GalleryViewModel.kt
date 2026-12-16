@@ -216,12 +216,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal suspend fun restoreTagGroups(id: Long) {
+        val auth = credentials.get()
         val fresh = try {
-            gateway.post(id, credentials.get())
+            gateway.post(id, auth)
         } catch (_: java.io.IOException) {
             return // Local tags remain searchable when the post is unavailable.
         }
-        if (effectiveSafe() && fresh.rating != "s") return
+        if (credentials.get() !== auth || (effectiveSafe() && fresh.rating != "s")) return
         updateBookmarks(_bookmarks.value.map {
             if (it.id != id) it else it.copy(
                 tags = if (fresh.tagGroups.isEmpty()) it.tags else fresh.tags,
