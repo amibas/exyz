@@ -1,0 +1,744 @@
+package net.exyz.app.data
+
+import android.Manifest
+import android.app.DownloadManager
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import net.exyz.app.model.DownloadLocation
+import net.exyz.app.model.DownloadPreferences
+import net.exyz.app.model.Post
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+
+internal data class DownloadKey(val site: String = Downloads.SITE, val postId: Long)
+
+internal enum class DownloadState { QUEUED, DOWNLOADING, DONE, FAILED }
+
+internal data class DownloadRecord(
+    val site: String,
+    val postId: Long,
+    val filename: String,
+    val mime: String,
+    val sourceUrl: String,
+    val artists: List<String> = emptyList(),
+    val ext: String = "",
+    val location: DownloadLocation = DownloadLocation.DOWNLOADS,
+    val state: DownloadState = DownloadState.DOWNLOADING,
+    val progress: Float? = null,
+    val bytesDownloaded: Long = 0L,
+    val totalBytes: Long = -1L,
+    val downloadId: Long? = null,
+    val localUri: String? = null,
+    val permissionDenied: Boolean = false,
+    val createdAt: Long = 0L,
+    val updatedAt: Long = 0L,
+) {
+    val key: DownloadKey get() = DownloadKey(site, postId)
+    val isVideo: Boolean
+        get() = mime.startsWith("video/", ignoreCase = true) ||
+            ext.lowercase(Locale.ROOT) in VIDEO_EXTS
+    val isImage: Boolean
+        get() = mime.startsWith("image/", ignoreCase = true) ||
+            ext.lowercase(Locale.ROOT) in IMAGE_EXTS
+}
+
+private val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif")
+private val VIDEO_EXTS = setOf("mp4", "webm")
+private val ALLOWED_EXTS = IMAGE_EXTS + VIDEO_EXTS
+private val MIME_TYPES = mapOf(
+    "jpg" to "image/jpeg",
+    "jpeg" to "image/jpeg",
+    "png" to "image/png",
+    "webp" to "image/webp",
+    "gif" to "image/gif",
+    "avif" to "image/avif",
+    "mp4" to "video/mp4",
+    "webm" to "video/webm",
+)
+private val NON_ALNUM = Regex("[^a-z0-9]+")
+
+internal data class DownloadSource(
+    val url: String,
+    val filename: String,
+    val mime: String,
+    val ext: String,
+    val artists: List<String>,
+)
+
+private val DownloadLocation.directory: String
+    get() = when (this) {
+        DownloadLocation.DOWNLOADS -> Environment.DIRECTORY_DOWNLOADS
+        DownloadLocation.PICTURES -> Environment.DIRECTORY_PICTURES
+        DownloadLocation.MOVIES -> Environment.DIRECTORY_MOVIES
+    }
+
+internal object Downloads {
+    const val USER_AGENT = "Exyz/0.1.0 (native Android client)"
+    const val FOLDER = "Exyz"
+    const val SITE = "e621"
+
+    private const val PREFS_NAME = "exyz_downloads"
+    private const val LEGACY_KEY_PREFIX = "post_"
+    private const val DATA_FILE = "downloads.json"
+
+    private val _records = MutableStateFlow<Map<DownloadKey, DownloadRecord>>(emptyMap())
+    val records: StateFlow<Map<DownloadKey, DownloadRecord>> = _records.asStateFlow()
+    private var loaded = false
+    private var preferences = DownloadPreferences()
+
+    fun key(postId: Long, site: String = SITE): DownloadKey = DownloadKey(site, postId)
+
+    fun record(postId: Long, site: String = SITE): DownloadRecord? =
+        _records.value[DownloadKey(site, postId)]
+
+    fun localRecord(postId: Long, site: String = SITE): DownloadRecord? =
+        _records.value[DownloadKey(site, postId)]?.takeIf {
+            it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
+        }
+
+    fun source(post: Post): DownloadSource? {
+        val raw = post.original.trim()
+        if (!raw.startsWith("https://", ignoreCase = true)) return null
+        val uri = try {
+            Uri.parse(raw)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!uri.scheme.equals("https", ignoreCase = true)) return null
+        if (uri.path?.contains("/sample/", ignoreCase = true) == true) return null
+        val ext = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+            ?.takeIf { it in ALLOWED_EXTS }
+            ?: post.ext.trim().lowercase(Locale.ROOT).takeIf { it in ALLOWED_EXTS }
+            ?: return null
+        val mime = MIME_TYPES[ext] ?: return null
+        val artist = post.artists.firstOrNull()?.let(::slug).orEmpty()
+        val base = if (artist.isEmpty()) "exyz_${post.id}" else "exyz_${post.id}_$artist"
+        return DownloadSource(raw, "$base.$ext", mime, ext, post.artists)
+    }
+
+    fun needsStoragePermission(context: Context): Boolean =
+        Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
+            context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+
+    @Synchronized
+    fun initialize(context: Context) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        syncLocked(app, activeOnly = false)
+    }
+
+    @Synchronized
+    fun sync(context: Context, activeOnly: Boolean = false) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        syncLocked(app, activeOnly)
+    }
+
+    @Synchronized
+    fun updateSettings(context: Context, preferences: DownloadPreferences) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
+        LocalStore(app).saveDownloadPreferences(normalized)
+        this.preferences = normalized
+        val updated = LinkedHashMap(_records.value)
+        if (drainQueueLocked(app, updated, System.currentTimeMillis())) save(app, updated)
+    }
+
+    @Synchronized
+    fun start(context: Context, post: Post): Boolean {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val source = source(post) ?: return false
+        val key = key(post.id)
+        syncLocked(app, activeOnly = false)
+        val current = _records.value[key]
+        if (current?.state == DownloadState.DOWNLOADING || current?.state == DownloadState.QUEUED) return false
+        if (current?.state == DownloadState.DONE && isReadable(app, current.localUri)) return false
+        val now = System.currentTimeMillis()
+        if (needsStoragePermission(app)) {
+            val failed = recordFrom(post, source, current, DownloadState.FAILED, permissionDenied = true, now = now)
+            save(app, _records.value + (key to failed))
+            return false
+        }
+        current?.downloadId?.let { old -> removeDownload(app, old) }
+        val updated = LinkedHashMap(_records.value)
+        updated[key] = recordFrom(post, source, current, DownloadState.QUEUED, now = now)
+        drainQueueLocked(app, updated, now)
+        save(app, updated)
+        return updated[key]?.state == DownloadState.DOWNLOADING || updated[key]?.state == DownloadState.QUEUED
+    }
+
+    @Synchronized
+    fun retry(context: Context, key: DownloadKey): Boolean {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val current = _records.value[key] ?: return false
+        if (current.state == DownloadState.DOWNLOADING || current.state == DownloadState.QUEUED) return false
+        if (!current.sourceUrl.startsWith("https://", ignoreCase = true)) return false
+        val now = System.currentTimeMillis()
+        if (needsStoragePermission(app)) {
+            save(app, _records.value + (key to current.copy(
+                state = DownloadState.FAILED, permissionDenied = true, updatedAt = now,
+            )))
+            return false
+        }
+        current.downloadId?.let { old -> removeDownload(app, old) }
+        val updated = LinkedHashMap(_records.value)
+        updated[key] = current.copy(
+            state = DownloadState.QUEUED,
+            progress = null,
+            bytesDownloaded = 0L,
+            totalBytes = -1L,
+            downloadId = null,
+            localUri = null,
+            permissionDenied = false,
+            updatedAt = now,
+        )
+        drainQueueLocked(app, updated, now)
+        save(app, updated)
+        return updated[key]?.state == DownloadState.DOWNLOADING || updated[key]?.state == DownloadState.QUEUED
+    }
+
+    @Synchronized
+    fun permissionDenied(context: Context, post: Post) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val source = source(post) ?: return
+        val key = key(post.id)
+        val current = _records.value[key]
+        val now = System.currentTimeMillis()
+        save(app, _records.value + (key to recordFrom(
+            post, source, current, DownloadState.FAILED, permissionDenied = true, now = now,
+        )))
+    }
+
+    @Synchronized
+    fun permissionDenied(context: Context, key: DownloadKey) {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val current = _records.value[key] ?: return
+        save(app, _records.value + (key to current.copy(
+            state = DownloadState.FAILED, permissionDenied = true, updatedAt = System.currentTimeMillis(),
+        )))
+    }
+
+    @Synchronized
+    fun cancel(context: Context, key: DownloadKey): Boolean {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val current = _records.value[key] ?: return false
+        current.downloadId?.let { id -> removeDownload(app, id) }
+        deleteLocalFile(app, current.localUri)
+        val updated = LinkedHashMap(_records.value)
+        updated.remove(key)
+        drainQueueLocked(app, updated, System.currentTimeMillis())
+        save(app, updated)
+        return true
+    }
+
+    @Synchronized
+    fun delete(context: Context, key: DownloadKey): Boolean {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val current = _records.value[key] ?: return false
+        current.downloadId?.let { id -> removeDownload(app, id) }
+        deleteLocalFile(app, current.localUri)
+        val updated = LinkedHashMap(_records.value)
+        updated.remove(key)
+        drainQueueLocked(app, updated, System.currentTimeMillis())
+        save(app, updated)
+        return true
+    }
+
+    fun open(context: Context, record: DownloadRecord): Boolean {
+        if (record.state != DownloadState.DONE) return false
+        val localUri = record.localUri?.takeIf { it.isNotBlank() } ?: return false
+        val uri = try {
+            val parsed = Uri.parse(localUri)
+            if (parsed.scheme.equals("file", ignoreCase = true)) {
+                val file = parsed.path?.let(::File) ?: return false
+                if (!file.isFile) return false
+                FileProvider.getUriForFile(
+                    context,
+                    "${context.applicationContext.packageName}.downloads",
+                    file,
+                )
+            } else {
+                parsed
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, record.mime.ifBlank { "*/*" })
+            clipData = ClipData.newRawUri("", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.applicationContext.startActivity(intent)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun ensureLoaded(app: Context) {
+        if (loaded) return
+        preferences = LocalStore(app).loadDownloadPreferences()
+        val file = dataFile(app)
+        val loadedRecords = LinkedHashMap<DownloadKey, DownloadRecord>()
+        for (record in readRecords(app)) loadedRecords[record.key] = record
+        if (!file.exists()) {
+            val migrated = migrateLegacy(app)
+            for ((key, record) in migrated) loadedRecords[key] = record
+            if (migrated.isNotEmpty()) persist(app, loadedRecords)
+        }
+        _records.value = loadedRecords
+        loaded = true
+    }
+
+    private fun syncLocked(app: Context, activeOnly: Boolean) {
+        val current = _records.value
+        if (current.isEmpty()) return
+        val candidates = if (activeOnly) {
+            current.values.filter { it.state == DownloadState.DOWNLOADING }
+        } else {
+            current.values.toList()
+        }
+        val ids = candidates.mapNotNull { it.downloadId }.distinct().toLongArray()
+        val snapshots = if (ids.isNotEmpty()) querySnapshots(app, ids) else emptyMap()
+        val now = System.currentTimeMillis()
+        val updated = LinkedHashMap(current)
+        var changed = false
+        var persist = false
+        for (record in candidates) {
+            val next = reconcile(app, record, record.downloadId?.let(snapshots::get), now)
+            if (next != record) {
+                updated[record.key] = next
+                changed = true
+                if (next.state != DownloadState.DOWNLOADING ||
+                    next.downloadId != record.downloadId ||
+                    next.localUri != record.localUri ||
+                    next.permissionDenied != record.permissionDenied
+                ) {
+                    persist = true
+                }
+            }
+        }
+        if (drainQueueLocked(app, updated, now)) {
+            changed = true
+            persist = true
+        }
+        if (changed) {
+            _records.value = updated
+            if (persist) persist(app, updated)
+        }
+    }
+
+    private fun reconcile(
+        app: Context,
+        record: DownloadRecord,
+        snapshot: Snapshot?,
+        now: Long,
+    ): DownloadRecord {
+        if (snapshot == null) {
+            return when (record.state) {
+                DownloadState.DOWNLOADING -> record.copy(
+                    state = DownloadState.FAILED, downloadId = null, progress = null, updatedAt = now,
+                )
+                DownloadState.DONE -> if (isReadable(app, record.localUri)) {
+                    record
+                } else {
+                    record.copy(state = DownloadState.FAILED, localUri = null, updatedAt = now)
+                }
+                DownloadState.QUEUED, DownloadState.FAILED -> record
+            }
+        }
+        return when (snapshot.status) {
+            DownloadManager.STATUS_SUCCESSFUL -> {
+                val localUri = snapshot.localUri ?: record.localUri
+                if (isReadable(app, localUri)) {
+                    record.copy(
+                        state = DownloadState.DONE,
+                        progress = 1f,
+                        bytesDownloaded = snapshot.bytesDownloaded,
+                        totalBytes = snapshot.totalBytes,
+                        downloadId = snapshot.id,
+                        localUri = localUri,
+                        permissionDenied = false,
+                        updatedAt = if (record.state == DownloadState.DONE) record.updatedAt else now,
+                    )
+                } else {
+                    record.copy(
+                        state = DownloadState.FAILED,
+                        progress = null,
+                        downloadId = snapshot.id,
+                        localUri = localUri,
+                        updatedAt = now,
+                    )
+                }
+            }
+            DownloadManager.STATUS_FAILED -> record.copy(
+                state = DownloadState.FAILED,
+                progress = null,
+                bytesDownloaded = snapshot.bytesDownloaded,
+                totalBytes = snapshot.totalBytes,
+                downloadId = snapshot.id,
+                permissionDenied = false,
+                updatedAt = now,
+            )
+            else -> record.copy(
+                state = DownloadState.DOWNLOADING,
+                progress = snapshot.progress,
+                bytesDownloaded = snapshot.bytesDownloaded,
+                totalBytes = snapshot.totalBytes,
+                downloadId = snapshot.id,
+                permissionDenied = false,
+            )
+        }
+    }
+
+    private fun migrateLegacy(app: Context): Map<DownloadKey, DownloadRecord> {
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val entries = prefs.all.filterKeys { it.startsWith(LEGACY_KEY_PREFIX) }
+        if (entries.isEmpty()) return emptyMap()
+        val ids = entries.values.mapNotNull { (it as? Long)?.takeIf { id -> id > 0 } }.distinct()
+        val snapshots = querySnapshots(app, ids.toLongArray())
+        val now = System.currentTimeMillis()
+        val migrated = LinkedHashMap<DownloadKey, DownloadRecord>()
+        for ((prefKey, value) in entries) {
+            val postId = prefKey.removePrefix(LEGACY_KEY_PREFIX).toLongOrNull() ?: continue
+            val downloadId = (value as? Long)?.takeIf { it > 0 } ?: continue
+            val snapshot = snapshots[downloadId] ?: continue
+            val title = snapshot.title?.takeIf { it.isNotBlank() }
+                ?: "exyz_$postId"
+            val mime = snapshot.mime?.takeIf { it.isNotBlank() }
+                ?: MIME_TYPES[title.substringAfterLast('.', "").lowercase(Locale.ROOT)]
+                ?: "application/octet-stream"
+            val state = when (snapshot.status) {
+                DownloadManager.STATUS_SUCCESSFUL -> DownloadState.DONE
+                DownloadManager.STATUS_FAILED -> DownloadState.FAILED
+                else -> DownloadState.DOWNLOADING
+            }
+            val record = DownloadRecord(
+                site = SITE,
+                postId = postId,
+                filename = title,
+                mime = mime,
+                sourceUrl = snapshot.uri.orEmpty(),
+                ext = title.substringAfterLast('.', "").lowercase(Locale.ROOT),
+                state = state,
+                progress = snapshot.progress,
+                bytesDownloaded = snapshot.bytesDownloaded,
+                totalBytes = snapshot.totalBytes,
+                downloadId = downloadId,
+                localUri = snapshot.localUri,
+                permissionDenied = false,
+                createdAt = now,
+                updatedAt = now,
+            )
+            migrated[record.key] = record
+        }
+        prefs.edit().apply {
+            entries.keys.forEach { remove(it) }
+        }.apply()
+        return migrated
+    }
+
+    private fun querySnapshots(context: Context, ids: LongArray): Map<Long, Snapshot> {
+        if (ids.isEmpty()) return emptyMap()
+        val manager = context.getSystemService(DownloadManager::class.java) ?: return emptyMap()
+        val cursor = try {
+            manager.query(DownloadManager.Query().setFilterById(*ids))
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        val result = HashMap<Long, Snapshot>(ids.size)
+        cursor.use { c ->
+            while (c.moveToNext()) {
+                val id = c.longOrZero(DownloadManager.COLUMN_ID)
+                if (id <= 0) continue
+                val total = c.longOrZero(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                val bytes = c.longOrZero(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                val status = c.intOrZero(DownloadManager.COLUMN_STATUS)
+                result[id] = Snapshot(
+                    id = id,
+                    status = status,
+                    title = c.stringOrNull(DownloadManager.COLUMN_TITLE),
+                    mime = c.stringOrNull("mime_type"),
+                    uri = c.stringOrNull(DownloadManager.COLUMN_URI),
+                    localUri = c.stringOrNull(DownloadManager.COLUMN_LOCAL_URI),
+                    bytesDownloaded = bytes,
+                    totalBytes = if (total > 0) total else -1L,
+                    progress = if (total > 0) (bytes.toFloat() / total).coerceIn(0f, 1f) else null,
+                )
+            }
+        }
+        return result
+    }
+
+    private fun drainQueueLocked(
+        app: Context,
+        records: MutableMap<DownloadKey, DownloadRecord>,
+        now: Long,
+    ): Boolean {
+        var changed = false
+        while (records.values.count { it.state == DownloadState.DOWNLOADING } < preferences.maxConcurrent.coerceAtLeast(1)) {
+            val next = records.values.filter { it.state == DownloadState.QUEUED }
+                .minByOrNull { it.createdAt } ?: break
+            val started = enqueueLocked(app, next, now)
+            changed = true
+            if (started != null) {
+                records[next.key] = started
+            } else {
+                records[next.key] = next.copy(state = DownloadState.FAILED, updatedAt = now)
+            }
+        }
+        return changed
+    }
+
+    private fun enqueueLocked(app: Context, record: DownloadRecord, now: Long): DownloadRecord? {
+        val manager = app.getSystemService(DownloadManager::class.java) ?: return null
+        return try {
+            val id = manager.enqueue(newRequest(record))
+            record.copy(
+                state = DownloadState.DOWNLOADING,
+                progress = null,
+                bytesDownloaded = 0L,
+                totalBytes = -1L,
+                downloadId = id,
+                localUri = null,
+                permissionDenied = false,
+                updatedAt = now,
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun newRequest(record: DownloadRecord): DownloadManager.Request =
+        DownloadManager.Request(Uri.parse(record.sourceUrl))
+            .setTitle(record.filename)
+            .setDescription("Exyz")
+            .setMimeType(record.mime)
+            .addRequestHeader("User-Agent", USER_AGENT)
+            .setAllowedOverMetered(!preferences.wifiOnly)
+            .setAllowedOverRoaming(!preferences.wifiOnly)
+            .setNotificationVisibility(
+                if (preferences.showNotification) DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
+                else DownloadManager.Request.VISIBILITY_HIDDEN,
+            )
+            .setDestinationInExternalPublicDir(record.location.directory, "$FOLDER/${record.filename}")
+
+    private fun recordFrom(
+        post: Post,
+        source: DownloadSource,
+        existing: DownloadRecord?,
+        state: DownloadState,
+        downloadId: Long? = null,
+        permissionDenied: Boolean = false,
+        now: Long,
+    ): DownloadRecord = DownloadRecord(
+        site = SITE,
+        postId = post.id,
+        filename = source.filename,
+        mime = source.mime,
+        sourceUrl = source.url,
+        artists = source.artists,
+        ext = source.ext,
+        location = existing?.location ?: preferences.location,
+        state = state,
+        progress = null,
+        bytesDownloaded = 0L,
+        totalBytes = -1L,
+        downloadId = downloadId,
+        localUri = null,
+        permissionDenied = permissionDenied,
+        createdAt = existing?.createdAt ?: now,
+        updatedAt = now,
+    )
+
+    private fun isReadable(context: Context, localUri: String?): Boolean {
+        if (localUri.isNullOrBlank()) return false
+        val uri = Uri.parse(localUri)
+        return try {
+            when (uri.scheme?.lowercase(Locale.ROOT)) {
+                "file" -> uri.path?.let { File(it).isFile } == true
+                else -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun removeDownload(context: Context, id: Long) {
+        try {
+            context.getSystemService(DownloadManager::class.java)?.remove(id)
+        } catch (_: Exception) {
+            // The system already removed the task.
+        }
+    }
+
+    private fun deleteLocalFile(context: Context, localUri: String?) {
+        if (localUri.isNullOrBlank()) return
+        val uri = Uri.parse(localUri)
+        try {
+            when (uri.scheme?.lowercase(Locale.ROOT)) {
+                "file" -> uri.path?.let { File(it).delete() }
+                else -> context.contentResolver.delete(uri, null, null)
+            }
+        } catch (_: Exception) {
+            // The provider may already have removed the file.
+        }
+    }
+
+    private fun save(context: Context, updated: Map<DownloadKey, DownloadRecord>) {
+        _records.value = updated
+        persist(context, updated)
+    }
+
+    private fun persist(context: Context, records: Map<DownloadKey, DownloadRecord>) {
+        val array = JSONArray()
+        records.values.sortedBy { it.createdAt }.forEach { array.put(it.toJson()) }
+        val file = dataFile(context)
+        val temp = File(file.parentFile, "${file.name}.tmp")
+        try {
+            temp.writeText(array.toString())
+            if (!temp.renameTo(file)) {
+                file.writeText(array.toString())
+                temp.delete()
+            }
+        } catch (_: Exception) {
+            // Keep the in-memory state usable if storage is temporarily unavailable.
+        }
+    }
+
+    private fun readRecords(context: Context): List<DownloadRecord> {
+        val file = dataFile(context)
+        if (!file.exists()) return emptyList()
+        val raw = runCatching { file.readText() }.getOrNull() ?: return emptyList()
+        return try {
+            val array = JSONArray(raw)
+            buildList {
+                for (index in 0 until array.length()) {
+                    val obj = array.optJSONObject(index) ?: continue
+                    obj.toRecord()?.let(::add)
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun dataFile(context: Context): File = File(context.applicationContext.filesDir, DATA_FILE)
+
+    private fun slug(value: String): String =
+        value.lowercase(Locale.ROOT).replace(NON_ALNUM, "_").trim('_').take(40).trim('_')
+
+    private fun DownloadRecord.toJson(): JSONObject = JSONObject().apply {
+        put("site", site)
+        put("postId", postId)
+        put("filename", filename)
+        put("mime", mime)
+        put("sourceUrl", sourceUrl)
+        put("artists", JSONArray(artists))
+        put("ext", ext)
+        put("location", location.name)
+        put("state", state.name)
+        if (progress != null) put("progress", progress.toDouble()) else put("progress", JSONObject.NULL)
+        put("bytesDownloaded", bytesDownloaded)
+        put("totalBytes", totalBytes)
+        if (downloadId != null) put("downloadId", downloadId) else put("downloadId", JSONObject.NULL)
+        if (localUri != null) put("localUri", localUri) else put("localUri", JSONObject.NULL)
+        put("permissionDenied", permissionDenied)
+        put("createdAt", createdAt)
+        put("updatedAt", updatedAt)
+    }
+
+    private fun JSONObject.toRecord(): DownloadRecord? {
+        val postId = optLong("postId", 0L)
+        if (postId <= 0L) return null
+        val filename = stringOrEmpty("filename")
+        if (filename.isBlank()) return null
+        val state = DownloadState.entries.firstOrNull { it.name == optString("state") }
+            ?: DownloadState.FAILED
+        val artists = optJSONArray("artists")?.let { array ->
+            buildList {
+                for (index in 0 until array.length()) {
+                    val value = array.opt(index)
+                    if (value != null && value !== JSONObject.NULL) add(value.toString())
+                }
+            }
+        }.orEmpty()
+        return DownloadRecord(
+            site = optString("site").ifBlank { SITE },
+            postId = postId,
+            filename = filename,
+            mime = stringOrEmpty("mime"),
+            sourceUrl = stringOrEmpty("sourceUrl"),
+            artists = artists,
+            ext = stringOrEmpty("ext"),
+            location = DownloadLocation.entries.firstOrNull { it.name == optString("location") }
+                ?: DownloadLocation.DOWNLOADS,
+            state = state,
+            progress = if (has("progress") && !isNull("progress")) optDouble("progress").toFloat() else null,
+            bytesDownloaded = optLong("bytesDownloaded", 0L),
+            totalBytes = optLong("totalBytes", -1L),
+            downloadId = nullableLong("downloadId"),
+            localUri = nullableString("localUri"),
+            permissionDenied = optBoolean("permissionDenied", false),
+            createdAt = optLong("createdAt", 0L),
+            updatedAt = optLong("updatedAt", 0L),
+        )
+    }
+
+    private fun JSONObject.stringOrEmpty(key: String): String =
+        if (!has(key) || isNull(key)) "" else optString(key, "")
+
+    private fun JSONObject.nullableString(key: String): String? =
+        if (!has(key) || isNull(key)) null else optString(key, "").takeIf { it.isNotBlank() }
+
+    private fun JSONObject.nullableLong(key: String): Long? =
+        if (!has(key) || isNull(key)) null else optLong(key, 0L).takeIf { it > 0L }
+
+    private fun Cursor.stringOrNull(column: String): String? {
+        val index = getColumnIndex(column)
+        return if (index >= 0 && !isNull(index)) getString(index) else null
+    }
+
+    private fun Cursor.longOrZero(column: String): Long {
+        val index = getColumnIndex(column)
+        return if (index >= 0 && !isNull(index)) getLong(index) else 0L
+    }
+
+    private fun Cursor.intOrZero(column: String): Int {
+        val index = getColumnIndex(column)
+        return if (index >= 0 && !isNull(index)) getInt(index) else 0
+    }
+
+    private data class Snapshot(
+        val id: Long,
+        val status: Int,
+        val title: String?,
+        val mime: String?,
+        val uri: String?,
+        val localUri: String?,
+        val bytesDownloaded: Long,
+        val totalBytes: Long,
+        val progress: Float?,
+    )
+}

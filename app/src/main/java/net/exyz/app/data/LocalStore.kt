@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.DownloadLocation
+import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
@@ -54,6 +56,29 @@ class LocalStore(context: Context) {
     internal fun saveCardActions(actions: CardActions) {
         prefs.edit().putString(KEY_BOOKMARK_ACTION, actions.bookmark.name)
             .putString(KEY_FAVORITE_ACTION, actions.favorite.name).apply()
+    }
+
+    internal fun loadDownloadPreferences(): DownloadPreferences {
+        val storedMax = prefs.getInt(KEY_DOWNLOAD_MAX_CONCURRENT, DownloadPreferences.DEFAULT_MAX_CONCURRENT)
+        val maxConcurrent = DownloadPreferences.MAX_CONCURRENT_OPTIONS.firstOrNull { it == storedMax }
+            ?: DownloadPreferences.DEFAULT_MAX_CONCURRENT
+        return DownloadPreferences(
+            maxConcurrent = maxConcurrent,
+            location = prefs.getString(KEY_DOWNLOAD_LOCATION, null)
+                ?.let { stored -> DownloadLocation.entries.firstOrNull { it.name == stored } }
+                ?: DownloadLocation.DOWNLOADS,
+            wifiOnly = prefs.getBoolean(KEY_DOWNLOAD_WIFI_ONLY, false),
+            showNotification = prefs.getBoolean(KEY_DOWNLOAD_NOTIFICATION, true),
+        )
+    }
+
+    internal fun saveDownloadPreferences(preferences: DownloadPreferences) {
+        prefs.edit()
+            .putInt(KEY_DOWNLOAD_MAX_CONCURRENT, preferences.maxConcurrent)
+            .putString(KEY_DOWNLOAD_LOCATION, preferences.location.name)
+            .putBoolean(KEY_DOWNLOAD_WIFI_ONLY, preferences.wifiOnly)
+            .putBoolean(KEY_DOWNLOAD_NOTIFICATION, preferences.showNotification)
+            .apply()
     }
 
     internal fun loadTagDisplay() = TagDisplay(
@@ -137,5 +162,9 @@ class LocalStore(context: Context) {
         const val KEY_IMAGE_QUALITY = "image_quality"
         const val KEY_VIDEO_QUALITY = "video_quality"
         const val KEY_FULLSCREEN_ORIENTATION = "fullscreen_orientation"
+        const val KEY_DOWNLOAD_MAX_CONCURRENT = "download_max_concurrent"
+        const val KEY_DOWNLOAD_LOCATION = "download_location"
+        const val KEY_DOWNLOAD_WIFI_ONLY = "download_wifi_only"
+        const val KEY_DOWNLOAD_NOTIFICATION = "download_notification"
     }
 }

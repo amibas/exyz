@@ -48,7 +48,7 @@ internal class ReleaseGateway {
             connection.readTimeout = 10_000
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", OriginalDownloads.USER_AGENT)
+            connection.setRequestProperty("User-Agent", Downloads.USER_AGENT)
             when (val status = connection.responseCode) {
                 HttpsURLConnection.HTTP_OK -> connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     val tag = JSONObject(reader.readText()).getString("tag_name")

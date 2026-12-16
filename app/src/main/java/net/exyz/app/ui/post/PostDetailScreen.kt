@@ -27,6 +27,8 @@ import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.data.DownloadState
+import net.exyz.app.data.Downloads
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.Post
 import net.exyz.app.model.ImageQuality
@@ -83,6 +85,13 @@ internal fun PostDetailScreen(
     val uri = LocalUriHandler.current
     val link = "https://e621.net/posts/${post.id}"
     var menuOpen by remember(post.id) { mutableStateOf(false) }
+    val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
+    val localRecord = downloadRecords[Downloads.key(post.id)]?.takeIf {
+        it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
+    }
+    val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
+    val localVideo = localRecord?.isVideo == true
+    val localImageUri = localUri?.takeIf { !localVideo }
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
     val artworkConnectionsScope = rememberCoroutineScope()
     val artworkConnectionsCache = remember(post.id, safe, accountName) {
@@ -124,6 +133,7 @@ internal fun PostDetailScreen(
             ImageViewer(
                 post,
                 quality = if (zoomOriginal) ImageQuality.ORIGINAL else mediaPreferences.image,
+                localUri = localImageUri,
             ) { zoom = false }
         }
         return
@@ -141,8 +151,10 @@ internal fun PostDetailScreen(
     val videoSource = selectedVideo?.takeIf { selected ->
         videoSources.any { it.kind == selected.kind && it.url == selected.url }
     } ?: defaultVideoSource
-    val player = if (post.video.isNotBlank() && videoSource != null) {
-        rememberVideoPlayer(post.id, videoSource.url, fullscreen || !pastMedia)
+    val localVideoUri = localUri?.takeIf { localVideo }
+    val playbackUrl = localVideoUri ?: if (localRecord == null) videoSource?.url else null
+    val player = if (!playbackUrl.isNullOrBlank()) {
+        rememberVideoPlayer(post.id, playbackUrl, fullscreen || !pastMedia)
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {
@@ -207,18 +219,26 @@ internal fun PostDetailScreen(
                 val ratio = if (post.height > 0) post.width.toFloat() / post.height else 1f
                 val frame = Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(ratio.coerceIn(.65f, 2f))
                 if (player != null) {
-                    VideoPlayer(player, frame, fullscreen = false, preview = post.preview) { fullscreen = it }
+                    VideoPlayer(player, frame, fullscreen = false,
+                        preview = if (localVideo) "" else post.preview) { fullscreen = it }
                 } else {
-                    val url = remember(post, mediaPreferences.image) { post.resolveImage(mediaPreferences.image) }
+                    val url = remember(post, mediaPreferences.image, localImageUri) {
+                        localImageUri ?: post.resolveImage(mediaPreferences.image)
+                    }
                     ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) {
                         zoomOriginal = false
                         zoom = true
-                    }, preview = post.preview)
+                    }, preview = if (localImageUri != null) null else post.preview)
                 }
             }
             if (player != null) item {
                 DetailCard {
-                    PlaybackActions(player, videoSources, videoSource, onSelect = { selectedVideo = it })
+                    PlaybackActions(
+                        player,
+                        if (localVideo) emptyList() else videoSources,
+                        if (localVideo) null else videoSource,
+                        onSelect = { selectedVideo = it },
+                    )
                 }
             }
             item {

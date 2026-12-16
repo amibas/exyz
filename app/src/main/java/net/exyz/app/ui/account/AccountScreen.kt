@@ -82,6 +82,8 @@ internal fun AccountScreen(
                 HorizontalDivider()
                 MediaQualitySettings(mediaPreferences, updateMediaPreferences)
                 HorizontalDivider()
+                DownloadSettings()
+                HorizontalDivider()
                 ShortcutSettings(actions, setActions)
                 TagDisplaySettings(tagDisplay, updateTags)
                 HorizontalDivider()

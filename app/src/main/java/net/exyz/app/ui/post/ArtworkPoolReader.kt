@@ -7,15 +7,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
+import net.exyz.app.data.DownloadState
+import net.exyz.app.data.Downloads
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Post
@@ -107,12 +111,27 @@ internal fun ArtworkPoolReader(
 
 @Composable
 private fun PoolPageMedia(post: Post, media: MediaPreferences, active: Boolean) {
-    val video = post.resolveVideoSource(media.video)
-    if (video != null && active) {
-        val player = rememberVideoPlayer(post.id, video.url, visible = true)
-        VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
+    val downloads by Downloads.records.collectAsStateWithLifecycle()
+    val localRecord = downloads[Downloads.key(post.id)]?.takeIf {
+        it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
+    }
+    val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
+    val localVideo = localRecord?.isVideo == true
+    if (localVideo && localUri != null) {
+        if (active) {
+            val player = rememberVideoPlayer(post.id, localUri, visible = true)
+            VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = "")
+        }
+    } else if (localUri != null) {
+        ArtworkImage(localUri, post.id, Modifier.fillMaxSize(), preview = null)
     } else {
-        val image = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
-        ArtworkImage(image, post.id, Modifier.fillMaxSize(), preview = post.preview.takeIf { it != image })
+        val video = post.resolveVideoSource(media.video)
+        if (video != null && active) {
+            val player = rememberVideoPlayer(post.id, video.url, visible = true)
+            VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
+        } else {
+            val image = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
+            ArtworkImage(image, post.id, Modifier.fillMaxSize(), preview = post.preview.takeIf { it != image })
+        }
     }
 }

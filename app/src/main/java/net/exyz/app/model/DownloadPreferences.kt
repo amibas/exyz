@@ -1,0 +1,15 @@
+package net.exyz.app.model
+
+internal enum class DownloadLocation { DOWNLOADS, PICTURES, MOVIES }
+
+internal data class DownloadPreferences(
+    val maxConcurrent: Int = DEFAULT_MAX_CONCURRENT,
+    val location: DownloadLocation = DownloadLocation.DOWNLOADS,
+    val wifiOnly: Boolean = false,
+    val showNotification: Boolean = true,
+) {
+    companion object {
+        const val DEFAULT_MAX_CONCURRENT = 3
+        val MAX_CONCURRENT_OPTIONS = listOf(1, 2, 3, 5)
+    }
+}
