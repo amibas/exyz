@@ -11,6 +11,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import net.exyz.app.R
 import net.exyz.app.model.PopularScale
 import net.exyz.app.state.SortMode
+import net.exyz.app.ui.theme.ExyzMotion
 
 internal fun Destination.hint(sort: SortMode, scale: PopularScale): Int = when (this) {
     Destination.Browse -> when (sort) {
@@ -34,8 +35,10 @@ internal fun Destination.hint(sort: SortMode, scale: PopularScale): Int = when (
 @Composable
 internal fun PageTitle(title: String, hint: Int) {
     Column {
-        Text(title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Crossfade(hint, animationSpec = tween(140), label = "page explanation") {
+        Crossfade(title, animationSpec = tween(200, easing = ExyzMotion.Emphasized), label = "page title") {
+            Text(it, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Crossfade(hint, animationSpec = tween(160, easing = ExyzMotion.Emphasized), label = "page explanation") {
             Text(stringResource(it), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

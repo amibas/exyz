@@ -58,6 +58,15 @@ internal fun LibraryDrawer(
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+            for (item in mainDestinations) {
+                NavigationDrawerItem(
+                    selected = selected == item,
+                    onClick = { navigate(item) },
+                    label = { Text(stringResource(item.label)) },
+                    icon = { Icon(if (selected == item) item.selectedIcon else item.icon, null) },
+                )
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             for (item in listOf(Destination.Bookmarks, Destination.Favorites, Destination.Account)) {
                 NavigationDrawerItem(
                     selected = selected == item,

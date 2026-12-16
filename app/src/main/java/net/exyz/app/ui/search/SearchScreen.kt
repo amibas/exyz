@@ -2,6 +2,8 @@ package net.exyz.app.ui.search
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,10 +51,9 @@ internal fun SearchScreen(
     safeOnly: Boolean,
     openMenu: () -> Unit,
     gesturesEnabled: Boolean,
-    navigationRail: @Composable () -> Unit,
-    bottomBar: @Composable () -> Unit,
     snackbarHost: @Composable () -> Unit,
     results: @Composable () -> Unit,
+    onSavedDrawerOpen: (Boolean) -> Unit,
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val query = searchState.query
@@ -100,7 +101,11 @@ internal fun SearchScreen(
     }
 
     LaunchedEffect(drawer.isOpen) {
+        onSavedDrawerOpen(drawer.isOpen)
         if (drawer.isOpen) focus.clearFocus()
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSavedDrawerOpen(false) }
     }
     if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, dismiss = { showAdvanced = false }) { filters ->
         showAdvanced = false
@@ -111,6 +116,7 @@ internal fun SearchScreen(
     // Material's drawer opens from Start. Mirror the drawer while keeping its content in the app direction.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         ModalNavigationDrawer(
+            modifier = Modifier.fillMaxSize(),
             drawerState = drawer,
             gesturesEnabled = gesturesEnabled,
             drawerContent = {
@@ -132,26 +138,29 @@ internal fun SearchScreen(
             },
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                Row {
-                    navigationRail()
-                    Scaffold(
-                        topBar = {
-                            TopAppBar(
-                                title = { Text(stringResource(R.string.search_page)) },
-                                navigationIcon = {
-                                    IconButton(openMenu) { Icon(Icons.Default.Menu, stringResource(R.string.open_menu)) }
-                                },
-                                actions = {
-                                    IconButton({ scope.launch { drawer.open() } }) {
-                                        Icon(Icons.Outlined.Star, stringResource(R.string.open_saved_searches))
-                                    }
-                                },
-                            )
-                        },
-                        bottomBar = bottomBar,
-                        snackbarHost = snackbarHost,
-                    ) { padding ->
-                        Column(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                Scaffold(
+                    modifier = Modifier.fillMaxSize(),
+                    topBar = {
+                        TopAppBar(
+                            title = { Text(stringResource(R.string.search_page)) },
+                            navigationIcon = {
+                                IconButton(openMenu) { Icon(Icons.Default.Menu, stringResource(R.string.open_menu)) }
+                            },
+                            actions = {
+                                IconButton({ scope.launch { drawer.open() } }) {
+                                    Icon(Icons.Outlined.Star, stringResource(R.string.open_saved_searches))
+                                }
+                            },
+                        )
+                    },
+                    snackbarHost = snackbarHost,
+                ) { padding ->
+                    val contentModifier = Modifier.fillMaxSize().padding(
+                        start = padding.calculateStartPadding(direction),
+                        top = padding.calculateTopPadding(),
+                        end = padding.calculateEndPadding(direction),
+                    )
+                    Column(contentModifier.consumeWindowInsets(padding).imePadding()) {
                             OutlinedTextField(
                                 value = draft,
                                 onValueChange = {
@@ -163,6 +172,7 @@ internal fun SearchScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                                     .focusRequester(inputFocus),
+                                shape = MaterialTheme.shapes.large,
                                 label = { Text(stringResource(R.string.search)) },
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -192,7 +202,6 @@ internal fun SearchScreen(
                                     else stringResource(R.string.advanced_search_count, count))
                             }
                             if (editing || !searchState.hasSearch) SearchSuggestions(model, ::complete, ::search) else results()
-                        }
                     }
                 }
             }
@@ -204,7 +213,7 @@ internal fun SearchScreen(
 private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Unit, search: (String) -> Unit) {
     val recent by model.recentSearches.collectAsStateWithLifecycle()
     val suggestions by model.suggestions.collectAsStateWithLifecycle()
-    LazyColumn(Modifier.fillMaxSize()) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
         if (suggestions.isEmpty() && recent.isEmpty()) item {
             Text(stringResource(R.string.hint), Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)

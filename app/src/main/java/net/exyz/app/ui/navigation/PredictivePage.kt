@@ -12,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import net.exyz.app.ui.theme.ExyzMotion
 import kotlinx.coroutines.CancellationException
 
 @Composable
@@ -23,7 +24,11 @@ internal fun PredictivePage(
 ) {
     var progress by remember { mutableFloatStateOf(0f) }
     var direction by remember { mutableFloatStateOf(1f) }
-    val amount = animateFloatAsState(progress, if (progress == 0f) tween(150) else snap(), label = "back progress")
+    val amount = animateFloatAsState(
+        progress,
+        if (progress == 0f) tween(180, easing = ExyzMotion.EmphasizedDecelerate) else snap(),
+        label = "back progress",
+    )
     val showPreview by remember { derivedStateOf { amount.value > 0f } }
     Box(Modifier.fillMaxSize()) {
         if (showPreview) preview()
