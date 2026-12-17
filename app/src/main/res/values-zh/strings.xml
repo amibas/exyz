@@ -172,6 +172,9 @@
     <string name="view_original">查看原图</string>
     <string name="view_web">在 e621 查看</string>
     <string name="tags">标签</string>
+    <string name="tag_show_more">展开更多 (+%1$d)</string>
+    <string name="tag_show_less">收起</string>
+    <string name="tag_long_press_hint">长按标签可查看百科、加入或排除搜索</string>
     <string name="recent">最近搜索</string>
     <string name="clear_history">清空记录</string>
     <string name="remove">移除</string>
