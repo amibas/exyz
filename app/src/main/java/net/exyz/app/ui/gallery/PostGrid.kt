@@ -2,37 +2,48 @@ package net.exyz.app.ui.gallery
 
 import androidx.annotation.StringRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.lazy.staggeredgrid.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -40,22 +51,79 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ContainedExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.theme.ExyzMotion
+import net.exyz.app.ui.theme.appFullShape
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal class PostGridScrollStates(
+    val masonry: LazyStaggeredGridState,
+    val grid: LazyGridState,
+    val list: LazyListState,
+) {
+    fun position(mode: GalleryLayoutMode): Pair<Int, Int> = when (mode) {
+        GalleryLayoutMode.MASONRY -> masonry.firstVisibleItemIndex to masonry.firstVisibleItemScrollOffset
+        GalleryLayoutMode.GRID -> grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset
+        GalleryLayoutMode.LIST -> list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
+    }
+
+    suspend fun scrollToTop(mode: GalleryLayoutMode) {
+        when (mode) {
+            GalleryLayoutMode.MASONRY -> masonry.scrollToItem(0)
+            GalleryLayoutMode.GRID -> grid.scrollToItem(0)
+            GalleryLayoutMode.LIST -> list.scrollToItem(0)
+        }
+    }
+
+    suspend fun animateScrollToTop(mode: GalleryLayoutMode) {
+        when (mode) {
+            GalleryLayoutMode.MASONRY -> masonry.animateScrollToItem(0)
+            GalleryLayoutMode.GRID -> grid.animateScrollToItem(0)
+            GalleryLayoutMode.LIST -> list.animateScrollToItem(0)
+        }
+    }
+
+    fun restorePosition(mode: GalleryLayoutMode, index: Int, offset: Int) {
+        when (mode) {
+            GalleryLayoutMode.MASONRY -> masonry.requestScrollToItem(index, offset)
+            GalleryLayoutMode.GRID -> grid.requestScrollToItem(index, offset)
+            GalleryLayoutMode.LIST -> list.requestScrollToItem(index, offset)
+        }
+    }
+
+    fun reset() {
+        masonry.requestScrollToItem(0)
+        grid.requestScrollToItem(0)
+        list.requestScrollToItem(0)
+    }
+}
+
+@Composable
+internal fun rememberPostGridScrollStates(): PostGridScrollStates {
+    val masonry = rememberLazyStaggeredGridState()
+    val grid = rememberLazyGridState()
+    val list = rememberLazyListState()
+    return remember(masonry, grid, list) { PostGridScrollStates(masonry, grid, list) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PostGrid(
     posts: List<Post>,
     saved: Set<Long>,
-    state: LazyStaggeredGridState,
+    states: PostGridScrollStates,
+    display: GalleryDisplaySettings,
     loading: Boolean,
     page: Int,
     ranked: Boolean,
@@ -63,6 +131,9 @@ internal fun PostGrid(
     @StringRes error: Int?,
     @StringRes empty: Int,
     more: () -> Unit,
+    previousPage: (() -> Unit)?,
+    goToPage: ((Int) -> Unit)? = null,
+    pageChanging: Boolean,
     refresh: (() -> Unit)?,
     open: (Post) -> Unit,
     bookmark: (Post) -> Unit,
@@ -72,67 +143,192 @@ internal fun PostGrid(
     filtered: Boolean,
     favorite: (Post) -> Unit,
     toolbarBottomPadding: Dp = 24.dp,
+    reserveBottomBar: Boolean = false,
 ) {
-    val reveal = animateFloatAsState(if (loading) 0f else 1f,
+    val reveal = animateFloatAsState(if (loading && posts.isEmpty()) 0f else 1f,
         tween(180, easing = ExyzMotion.EmphasizedDecelerate), label = "gallery reveal")
+    var refreshRequested by remember { mutableStateOf(false) }
+    val rankOffset = if (ranked && previousPage != null && display.paginated) {
+        (page - 1).coerceAtLeast(0) * display.pageSize
+    } else 0
+    val card: @Composable (Int, DpSize?) -> Unit = { index, previewSize ->
+        val post = posts[index]
+        PostCard(
+            post = post,
+            saved = post.id in saved,
+            rank = if (ranked) rankOffset + index + 1 else null,
+            actions = actions,
+            display = display,
+            previewSize = previewSize,
+            favoritePending = post.id in pendingFavorites,
+            showStats = showStats,
+            open = { open(post) },
+            bookmark = { bookmark(post) },
+            favorite = { favorite(post) },
+        )
+    }
+    val padding = galleryContentPadding(reserveBottomBar)
+    val infiniteMore = previousPage == null && hasMore
+    val bottomPageVisible by remember(states, display.layoutMode) {
+        derivedStateOf {
+            when (display.layoutMode) {
+                GalleryLayoutMode.MASONRY ->
+                    states.masonry.layoutInfo.visibleItemsInfo.any { it.key == "page_controls_bottom" }
+                GalleryLayoutMode.GRID ->
+                    states.grid.layoutInfo.visibleItemsInfo.any { it.key == "page_controls_bottom" }
+                GalleryLayoutMode.LIST ->
+                    states.list.layoutInfo.visibleItemsInfo.any { it.key == "page_controls_bottom" }
+            }
+        }
+    }
     val content: @Composable ((() -> Unit)?) -> Unit = { retry ->
-        if (posts.isEmpty()) {
-            val modifier = Modifier.fillMaxSize()
-            val surface = if (retry == null || loading) modifier else {
-                modifier.scrollable(rememberScrollableState { 0f }, Orientation.Vertical)
+        Column(Modifier.fillMaxSize()) {
+            if (previousPage != null && page > 0 && !bottomPageVisible) {
+                PageControlsSection(
+                    page = page,
+                    hasMore = hasMore,
+                    changing = pageChanging,
+                    previous = previousPage,
+                    next = more,
+                    goToPage = goToPage,
+                    error = error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
-            Box(surface, contentAlignment = Alignment.Center) {
-                when {
-                    loading -> LoadingGrid()
-                    error != null -> GridMessage(error, retry)
-                    filtered && hasMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(stringResource(R.string.filtered_page))
-                        TextButton(more) { Text(stringResource(R.string.filtered_more)) }
-                    }
-                    else -> GridMessage(if (filtered) R.string.filtered_page else empty, null)
+            if (posts.isEmpty()) {
+                val modifier = Modifier.fillMaxWidth().weight(1f)
+                val surface = if (retry == null || loading) modifier else {
+                    modifier.scrollable(rememberScrollableState { 0f }, Orientation.Vertical)
                 }
-            }
-        } else {
-            LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Adaptive(152.dp),
-                state = state,
-                modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
-                contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp,
-                    bottom = if (refresh == null) 12.dp else 112.dp),
-                verticalItemSpacing = 12.dp,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(posts, key = { _, post -> post.id }) { index, post ->
-                    PostCard(
-                        post = post,
-                        saved = post.id in saved,
-                        rank = if (ranked) index + 1 else null,
-                        actions = actions,
-                        favoritePending = post.id in pendingFavorites,
-                        showStats = showStats,
-                        open = { open(post) },
-                        bookmark = { bookmark(post) },
-                        favorite = { favorite(post) },
-                    )
-                }
-                if (hasMore) item(span = StaggeredGridItemSpan.FullLine) {
-                    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                        if (error != null) GridMessage(error, more)
-                        else {
-                            LaunchedEffect(page) { more() }
-                            ExpressiveLoadingIndicator(Modifier.size(24.dp))
+                Box(surface, contentAlignment = Alignment.Center) {
+                    when {
+                        loading && !refreshRequested -> LoadingGallery(display)
+                        error != null && (previousPage == null || page == 0) -> GridMessage(error, retry)
+                        filtered && infiniteMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(stringResource(R.string.filtered_page))
+                            TextButton(more) { Text(stringResource(R.string.filtered_more)) }
                         }
+                        else -> GridMessage(if (filtered) R.string.filtered_page else empty, null)
+                    }
+                }
+            } else {
+                AnimatedContent(
+                    targetState = display.layoutMode,
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    transitionSpec = {
+                        (fadeIn(tween(220, easing = ExyzMotion.EmphasizedDecelerate)) +
+                            scaleIn(tween(220, easing = ExyzMotion.EmphasizedDecelerate), initialScale = 0.97f))
+                            .togetherWith(fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)) +
+                                scaleOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate), targetScale = 0.97f))
+                    },
+                    label = "gallery layout transition",
+                ) { mode ->
+                    when (mode) {
+                    GalleryLayoutMode.MASONRY -> LazyVerticalStaggeredGrid(
+                        columns = staggeredCells(display),
+                        state = states.masonry,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
+                        contentPadding = padding,
+                        verticalItemSpacing = 12.dp,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, null) }
+                        if (infiniteMore) item(span = StaggeredGridItemSpan.FullLine) {
+                            LoadMoreFooter(page, error, more)
+                        }
+                        if (previousPage != null && page > 0) item(
+                            key = "page_controls_bottom",
+                            span = StaggeredGridItemSpan.FullLine,
+                        ) {
+                            PageControlsSection(
+                                page = page,
+                                hasMore = hasMore,
+                                changing = pageChanging,
+                                previous = previousPage,
+                                next = more,
+                                goToPage = goToPage,
+                                error = error,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    GalleryLayoutMode.GRID -> AlignedGrid(
+                        display = display,
+                        state = states.grid,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
+                        padding = padding,
+                    ) { previewSize ->
+                        itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
+                        if (infiniteMore) item(span = { GridItemSpan(maxLineSpan) }) {
+                            LoadMoreFooter(page, error, more)
+                        }
+                        if (previousPage != null && page > 0) item(
+                            key = "page_controls_bottom",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            PageControlsSection(
+                                page = page,
+                                hasMore = hasMore,
+                                changing = pageChanging,
+                                previous = previousPage,
+                                next = more,
+                                goToPage = goToPage,
+                                error = error,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    }
+                    GalleryLayoutMode.LIST -> LazyColumn(
+                        state = states.list,
+                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
+                        contentPadding = padding,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        itemsIndexed(posts, key = { _, post -> post.id }) { index, post ->
+                            PostListRow(
+                                rank = if (ranked) rankOffset + index + 1 else null,
+                                post = post,
+                                saved = post.id in saved,
+                                actions = actions,
+                                display = display,
+                                favoritePending = post.id in pendingFavorites,
+                                showStats = showStats,
+                                open = { open(post) },
+                                bookmark = { bookmark(post) },
+                                favorite = { favorite(post) },
+                            )
+                        }
+                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more) }
+                        if (previousPage != null && page > 0) {
+                            item(key = "page_controls_bottom") {
+                                PageControlsSection(
+                                    page = page,
+                                    hasMore = hasMore,
+                                    changing = pageChanging,
+                                    previous = previousPage,
+                                    next = more,
+                                    goToPage = goToPage,
+                                    error = error,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        }
+                    }
                     }
                 }
             }
         }
     }
+
     if (refresh == null) content(null) else {
-        var refreshRequested by remember { mutableStateOf(false) }
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { 320.dp.roundToPx() }
-        val pastTop by remember(state, threshold) {
-            derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > threshold }
+        val pastTop by remember(states, display.layoutMode, threshold) {
+            derivedStateOf {
+                val (index, offset) = states.position(display.layoutMode)
+                index > 0 || offset > threshold
+            }
         }
         LaunchedEffect(loading) { if (!loading) refreshRequested = false }
         fun requestRefresh() {
@@ -141,15 +337,36 @@ internal fun PostGrid(
             refresh()
         }
         val refreshLabel = stringResource(R.string.refresh)
+        val pullState = rememberPullToRefreshState()
+        val isRefreshing = loading && refreshRequested
+        val pullScale = {
+            if (isRefreshing) 1f
+            else LinearOutSlowInEasing.transform(pullState.distanceFraction).coerceIn(0f, 1f)
+        }
         PullToRefreshBox(
-            isRefreshing = loading && refreshRequested,
+            isRefreshing = isRefreshing,
             onRefresh = ::requestRefresh,
-            indicator = {},
+            state = pullState,
             modifier = Modifier.fillMaxSize().semantics {
                 if (!loading) customActions = listOf(CustomAccessibilityAction(refreshLabel) {
                     requestRefresh()
                     true
                 })
+            },
+            indicator = {
+                Box(
+                    Modifier.align(Alignment.TopCenter).graphicsLayer {
+                        val scale = pullScale()
+                        scaleX = scale
+                        scaleY = scale
+                        alpha = scale
+                    },
+                ) {
+                    PullToRefreshDefaults.LoadingIndicator(
+                        state = pullState,
+                        isRefreshing = isRefreshing,
+                    )
+                }
             },
         ) {
             content(::requestRefresh)
@@ -162,10 +379,10 @@ internal fun PostGrid(
                     scaleOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate), targetScale = 0.9f),
             ) {
                 GridActionToolbar(
-                    backToTop = { scope.launch { state.animateScrollToItem(0) } },
+                    backToTop = { scope.launch { states.animateScrollToTop(display.layoutMode) } },
                     refresh = {
                         scope.launch {
-                            state.scrollToItem(0)
+                            states.scrollToTop(display.layoutMode)
                             requestRefresh()
                         }
                     },
@@ -175,91 +392,344 @@ internal fun PostGrid(
     }
 }
 
+private fun staggeredCells(display: GalleryDisplaySettings): StaggeredGridCells =
+    if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) StaggeredGridCells.Adaptive(152.dp)
+    else StaggeredGridCells.Fixed(display.columns)
+
+@Composable
+private fun AlignedGrid(
+    display: GalleryDisplaySettings,
+    state: LazyGridState,
+    modifier: Modifier,
+    padding: PaddingValues,
+    userScrollEnabled: Boolean = true,
+    content: LazyGridScope.(DpSize) -> Unit,
+) {
+    BoxWithConstraints(modifier) {
+        val density = LocalDensity.current
+        val (columns, previewSize) = with(density) {
+            val width = (constraints.maxWidth - 2 * 12.dp.roundToPx()).coerceAtLeast(0)
+            val spacing = 8.dp.roundToPx()
+            val count = if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) {
+                ((width + spacing) / (152.dp.roundToPx() + spacing)).coerceAtLeast(1)
+            } else display.columns
+            val cellWidth = ((width - spacing * (count - 1)) / count).coerceAtLeast(1)
+            count to DpSize(cellWidth.toDp(), (cellWidth * (display.imageHeightPercent / 100f)).toDp())
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns),
+            state = state,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = padding,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            userScrollEnabled = userScrollEnabled,
+        ) { content(previewSize) }
+    }
+}
+
+private fun galleryContentPadding(reserveBottomBar: Boolean) = PaddingValues(
+    start = 12.dp,
+    top = 12.dp,
+    end = 12.dp,
+    bottom = if (reserveBottomBar) 96.dp else 12.dp,
+)
+
+@Composable
+internal fun GalleryViewSelector(
+    mode: GalleryLayoutMode,
+    onSelect: (GalleryLayoutMode) -> Unit,
+    modifier: Modifier = Modifier,
+    alignment: Alignment.Horizontal = Alignment.CenterHorizontally,
+) {
+    ToggleButtonGroup(
+        options = listOf(
+            GalleryLayoutMode.MASONRY to stringResource(R.string.gallery_view_masonry),
+            GalleryLayoutMode.GRID to stringResource(R.string.gallery_view_grid),
+            GalleryLayoutMode.LIST to stringResource(R.string.gallery_view_list),
+        ),
+        selected = mode,
+        onSelect = onSelect,
+        modifier = modifier,
+        alignment = alignment,
+    )
+}
+
+@Composable
+private fun PageControlsSection(
+    page: Int,
+    hasMore: Boolean,
+    changing: Boolean,
+    previous: () -> Unit,
+    next: () -> Unit,
+    goToPage: ((Int) -> Unit)?,
+    @StringRes error: Int?,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier) {
+        PageControls(
+            page = page,
+            hasMore = hasMore,
+            changing = changing,
+            previous = previous,
+            next = next,
+            goToPage = goToPage,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+        )
+        if (changing) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (error != null) {
+            Text(
+                stringResource(error),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PageControls(
+    page: Int,
+    hasMore: Boolean,
+    changing: Boolean,
+    previous: () -> Unit,
+    next: () -> Unit,
+    goToPage: ((Int) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    var showJump by remember { mutableStateOf(false) }
+    var jumpInput by remember(page, showJump) { mutableStateOf(page.toString()) }
+    if (showJump && goToPage != null) {
+        val target = jumpInput.toIntOrNull()
+        AlertDialog(
+            onDismissRequest = { showJump = false },
+            title = { Text(stringResource(R.string.gallery_jump_page)) },
+            text = {
+                OutlinedTextField(
+                    value = jumpInput,
+                    onValueChange = { value ->
+                        if (value.length <= 6 && value.all { it.isDigit() }) jumpInput = value
+                    },
+                    singleLine = true,
+                    label = { Text(stringResource(R.string.gallery_page_input)) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (target != null && target >= 1) {
+                            showJump = false
+                            goToPage(target)
+                        }
+                    },
+                    enabled = target != null && target >= 1,
+                ) { Text(stringResource(R.string.gallery_jump)) }
+            },
+            dismissButton = {
+                TextButton({ showJump = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
+    Row(
+        modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        FilledTonalButton(
+            onClick = previous,
+            enabled = !changing && page > 1,
+            shape = appFullShape(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                stringResource(R.string.gallery_previous_page),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+            )
+        }
+        if (goToPage != null) {
+            Button(
+                onClick = { showJump = true },
+                enabled = !changing,
+                shape = appFullShape(),
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) {
+                Text(
+                    stringResource(R.string.gallery_page_number, page),
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+            }
+        } else {
+            Surface(
+                shape = appFullShape(),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.heightIn(min = 44.dp),
+            ) {
+                Box(Modifier.padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        stringResource(R.string.gallery_page_number, page),
+                        style = MaterialTheme.typography.labelLarge,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        FilledTonalButton(
+            onClick = next,
+            enabled = !changing && hasMore,
+            shape = appFullShape(),
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                stringResource(R.string.gallery_next_page),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
+private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit) {
+    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+        if (error != null) GridMessage(error, more)
+        else {
+            LaunchedEffect(page) { more() }
+            ExpressiveLoadingIndicator(Modifier.size(24.dp))
+        }
+    }
+}
+
+@Composable
+private fun LoadingGallery(display: GalleryDisplaySettings) {
+    val pulse = rememberInfiniteTransition(label = "loading artwork").animateFloat(
+        initialValue = 0.78f, targetValue = 0.9f,
+        animationSpec = infiniteRepeatable(tween(1800, easing = ExyzMotion.Emphasized), RepeatMode.Reverse),
+        label = "loading opacity",
+    )
+    val uniformRatio = 100f / display.imageHeightPercent
+    val description = stringResource(R.string.loading_art)
+    Box(Modifier.fillMaxSize().semantics { contentDescription = description }) {
+        when (display.layoutMode) {
+            GalleryLayoutMode.MASONRY -> LazyVerticalStaggeredGrid(
+                columns = staggeredCells(display),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalItemSpacing = 12.dp,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                userScrollEnabled = false,
+            ) {
+                items(24) { index ->
+                    val ratio = if (display.uniformImageHeight) uniformRatio else when (index % 3) {
+                        0 -> .85f
+                        1 -> 1.22f
+                        else -> .72f
+                    }
+                    LoadingTile(Modifier.fillMaxWidth().aspectRatio(ratio), pulse)
+                }
+            }
+            GalleryLayoutMode.GRID -> AlignedGrid(
+                display = display,
+                state = rememberLazyGridState(),
+                modifier = Modifier.fillMaxSize(),
+                padding = PaddingValues(12.dp),
+                userScrollEnabled = false,
+            ) { size ->
+                items(24) { LoadingTile(Modifier.fillMaxWidth().height(size.height), pulse) }
+            }
+            GalleryLayoutMode.LIST -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                userScrollEnabled = false,
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                items(8) {
+                    Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LoadingTile(Modifier.size(112.dp), pulse)
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LoadingTile(Modifier.fillMaxWidth().height(18.dp), pulse)
+                            LoadingTile(Modifier.fillMaxWidth(.72f).height(14.dp), pulse)
+                        }
+                    }
+                }
+            }
+        }
+        ContainedExpressiveLoadingIndicator(Modifier.align(Alignment.Center).size(56.dp))
+    }
+}
+
+@Composable
+private fun LoadingTile(modifier: Modifier, pulse: State<Float>) {
+    Spacer(
+        modifier.graphicsLayer { alpha = pulse.value }
+            .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium),
+    )
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun GridActionToolbar(backToTop: () -> Unit, refresh: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    HorizontalFloatingToolbar(
+    FloatingActionButtonMenu(
         expanded = expanded,
         modifier = Modifier.graphicsLayer {
-            scaleX = 0.85f
-            scaleY = 0.85f
+            scaleX = 0.8f
+            scaleY = 0.8f
             transformOrigin = TransformOrigin(1f, 1f)
         },
-        floatingActionButton = {
-            FloatingToolbarDefaults.VibrantFloatingActionButton(
-                onClick = { expanded = !expanded },
+        button = {
+            ToggleFloatingActionButton(
+                checked = expanded,
+                onCheckedChange = { expanded = it },
             ) {
                 Icon(
-                    imageVector = if (expanded) Icons.Default.Close else Icons.Default.MoreVert,
+                    imageVector = if (checkedProgress > 0.5f) Icons.Default.Close else Icons.Default.MoreVert,
                     contentDescription = stringResource(
                         if (expanded) R.string.collapse_actions else R.string.more_actions
                     ),
                 )
             }
         },
-        colors = FloatingToolbarDefaults.vibrantFloatingToolbarColors(),
     ) {
-        ToolbarIconButton(
-            label = stringResource(R.string.back_to_top),
-            icon = Icons.Default.KeyboardArrowUp,
+        FloatingActionButtonMenuItem(
             onClick = {
                 expanded = false
                 backToTop()
             },
+            icon = { Icon(Icons.Default.KeyboardArrowUp, null) },
+            text = { Text(stringResource(R.string.back_to_top)) },
         )
-        ToolbarIconButton(
-            label = stringResource(R.string.refresh),
-            icon = Icons.Default.Refresh,
+        FloatingActionButtonMenuItem(
             onClick = {
                 expanded = false
                 refresh()
             },
+            icon = { Icon(Icons.Default.Refresh, null) },
+            text = { Text(stringResource(R.string.refresh)) },
         )
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ToolbarIconButton(label: String, icon: ImageVector, onClick: () -> Unit) {
-    val tooltipState = rememberTooltipState()
-    TooltipBox(
-        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
-        tooltip = { PlainTooltip { Text(label) } },
-        state = tooltipState,
-    ) {
-        IconButton(onClick = onClick) {
-            Icon(icon, contentDescription = label)
-        }
-    }
-}
-
-@Composable
-private fun LoadingGrid() {
-    val description = stringResource(R.string.loading_art)
-    val pulse = rememberInfiniteTransition(label = "loading artwork").animateFloat(
-        initialValue = 0.78f, targetValue = 0.9f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = ExyzMotion.Emphasized), RepeatMode.Reverse),
-        label = "loading opacity",
-    )
-    Box(Modifier.fillMaxSize()) {
-        LazyVerticalStaggeredGrid(
-            columns = StaggeredGridCells.Adaptive(152.dp),
-            modifier = Modifier.fillMaxSize().semantics { contentDescription = description },
-            contentPadding = PaddingValues(12.dp),
-            verticalItemSpacing = 12.dp,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            userScrollEnabled = false,
-        ) {
-            items(24) { index ->
-                val ratio = when (index % 3) { 0 -> .85f; 1 -> 1.22f; else -> .72f }
-                Spacer(Modifier.fillMaxWidth().aspectRatio(ratio).graphicsLayer { alpha = pulse.value }
-                    .background(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.shapes.medium))
-            }
-        }
-        ContainedExpressiveLoadingIndicator(Modifier.align(Alignment.Center).size(56.dp))
-    }
-}
 @Composable
 private fun GridMessage(@StringRes message: Int, retry: (() -> Unit)?) {
     Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {

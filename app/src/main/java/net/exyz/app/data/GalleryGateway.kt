@@ -9,9 +9,9 @@ import net.exyz.app.model.PopularPeriod
 internal data class ArtworkPool(val name: String, val postIds: List<Long>)
 
 internal class GalleryGateway {
-    suspend fun search(tags: String, page: Int, credentials: Credentials): List<Post> =
+    suspend fun search(tags: String, page: Int, limit: Int, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
-            val raw = Native.request(ACTION_SEARCH, tags, page, credentials.username, credentials.key)
+            val raw = Native.request(ACTION_SEARCH, tags, page, credentials.username, credentials.key, limit)
             PostJson.parseList(raw)
         }
 
