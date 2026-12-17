@@ -77,6 +77,8 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 - [x] Improve search.
 - [ ] Add tag translations.
 - [x] Check for updates and open the download page on GitHub Releases.
+- [x] Add a global interface corner-radius scale.
+- [x] Unify settings in Preferences DataStore and migrate bookmarks and downloads to Room 3 with legacy data migration.
 - [ ] Adapt page layouts for tablets and other large-screen devices.
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
 - [ ] Add an Android site selector and isolate credentials, filters and caches by site and account. Manage bookmarks separately for each site and keep existing e621 bookmarks on e621.
