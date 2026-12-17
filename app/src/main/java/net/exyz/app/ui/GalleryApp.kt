@@ -45,7 +45,7 @@ import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
-import net.exyz.app.data.LocalStore
+import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.Blacklist
@@ -192,7 +192,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     val resources = LocalResources.current
-    val bottomBarBlur = remember(context) { LocalStore(context).bottomBarBlur() } && backdropBlurSupported
+    val appSettings by remember(context) { SettingsRepository.get(context) }.settings.collectAsStateWithLifecycle()
+    val bottomBarBlur = appSettings.bottomBarBlur && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
     val downloadLabel = stringResource(R.string.update_download)
     LaunchedEffect(startupNotice, about, updateMessage, downloadLabel) {

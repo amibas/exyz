@@ -12,11 +12,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.exyz.app.R
+import net.exyz.app.data.BookmarkRepository
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
-import net.exyz.app.data.LocalStore
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.CardActions
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.normalizeCornerRadiusScale
@@ -28,7 +29,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 class GalleryViewModel(application: Application) : AndroidViewModel(application) {
     private val credentialStore = CredentialStore(application)
-    private val localStore = LocalStore(application)
+    private val settingsStore = SettingsRepository.get(application)
+    private val initialSettings = settingsStore.settings.value
+    private val bookmarkRepository = BookmarkRepository(application)
     private val gateway = GalleryGateway()
     internal val popular = PopularBoard(viewModelScope, gateway)
 
@@ -41,17 +44,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private var suggestionsJob: Job? = null
 
     private val favoritesPager = Paginator<Post>(viewModelScope, PAGE_SIZE) { it.id }
-    private val _safeOnly = MutableStateFlow(localStore.loadSafeOnly())
+    private val _safeOnly = MutableStateFlow(initialSettings.safeOnly)
     internal val safeOnly = _safeOnly.asStateFlow()
     internal val discovery = createFeed(queryRequired = false)
     internal val searchResults = createFeed(queryRequired = true)
-    private val _cardActions = MutableStateFlow(localStore.loadCardActions())
+    private val _cardActions = MutableStateFlow(initialSettings.cardActions)
     internal val cardActions = _cardActions.asStateFlow()
-    private val _tagDisplay = MutableStateFlow(localStore.loadTagDisplay())
-    private val _mediaPreferences = MutableStateFlow(localStore.loadMediaPreferences())
+    private val _tagDisplay = MutableStateFlow(initialSettings.tagDisplay)
+    private val _mediaPreferences = MutableStateFlow(initialSettings.mediaPreferences)
     internal val mediaPreferences = _mediaPreferences.asStateFlow()
     internal val tagDisplay = _tagDisplay.asStateFlow()
-    private val _cornerRadiusScale = MutableStateFlow(localStore.cornerRadiusScale())
+    private val _cornerRadiusScale = MutableStateFlow(initialSettings.cornerRadiusScale)
     internal val cornerRadiusScale = _cornerRadiusScale.asStateFlow()
     private val counts = android.util.LruCache<String, Long>(1500)
 
@@ -60,17 +63,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun persistCornerRadiusScale() {
-        localStore.setCornerRadiusScale(_cornerRadiusScale.value)
+        val scale = _cornerRadiusScale.value
+        settingsStore.edit { it.copy(cornerRadiusScale = scale) }
     }
 
     internal fun setMediaPreferences(preferences: MediaPreferences) {
         _mediaPreferences.value = preferences
-        localStore.saveMediaPreferences(preferences)
+        settingsStore.edit { it.copy(mediaPreferences = preferences) }
     }
 
     internal fun setTagDisplay(display: TagDisplay) {
         _tagDisplay.value = display
-        localStore.saveTagDisplay(display)
+        settingsStore.edit { it.copy(tagDisplay = display) }
     }
 
     internal suspend fun tagCounts(tags: List<String>): Map<String, Long> {
@@ -86,7 +90,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun setCardActions(value: CardActions) {
-        localStore.saveCardActions(value)
+        settingsStore.edit { it.copy(cardActions = value) }
         _cardActions.value = value
     }
 
@@ -98,7 +102,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
-    private val _savedSearches = MutableStateFlow(localStore.loadSavedSearches())
+    private val _savedSearches = MutableStateFlow(initialSettings.savedSearches)
     internal val savedSearches = _savedSearches.asStateFlow()
 
     private val _account = MutableStateFlow(AccountUiState())
@@ -132,8 +136,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        _bookmarks.value = localStore.loadBookmarks()
-        _recentSearches.value = localStore.loadRecentSearches()
+        _recentSearches.value = initialSettings.recentSearches
+        viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
         val stored = credentialStore.load()
         if (stored != null && stored.isSignedIn) {
             credentials.set(stored)
@@ -188,7 +192,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSafeOnly(enabled: Boolean) {
         if (_safeOnly.value == enabled) return
-        localStore.saveSafeOnly(enabled)
+        settingsStore.edit { it.copy(safeOnly = enabled) }
         _account.update { it.copy(avatarUrl = null) }
         comments.reset()
         popular.invalidate()
@@ -263,13 +267,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val next = current.filterNot { it == query }
         if (next.size == current.size) return
         _recentSearches.value = next
-        localStore.saveRecentSearches(next)
+        settingsStore.edit { it.copy(recentSearches = next) }
     }
 
     fun clearRecentSearches() {
         if (_recentSearches.value.isEmpty()) return
         _recentSearches.value = emptyList()
-        localStore.saveRecentSearches(emptyList())
+        settingsStore.edit { it.copy(recentSearches = emptyList()) }
     }
 
     internal fun saveSearch(query: String) {
@@ -286,7 +290,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun updateSavedSearches(queries: List<String>) {
-        localStore.saveSavedSearches(queries)
+        settingsStore.edit { it.copy(savedSearches = queries) }
         _savedSearches.value = queries
     }
 
@@ -494,7 +498,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun updateBookmarks(posts: List<Post>) {
         _bookmarks.value = posts
-        localStore.saveBookmarks(posts)
+        viewModelScope.launch { bookmarkRepository.replaceAll(posts) }
     }
 
     private fun addRecentSearch(query: String) {
@@ -503,7 +507,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         })
             .take(MAX_RECENT_SEARCHES)
         _recentSearches.value = next
-        localStore.saveRecentSearches(next)
+        settingsStore.edit { it.copy(recentSearches = next) }
     }
 
     private companion object {

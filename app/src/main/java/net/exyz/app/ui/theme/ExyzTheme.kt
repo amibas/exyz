@@ -28,7 +28,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.exyz.app.R
-import net.exyz.app.data.LocalStore
 import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
 import net.exyz.app.model.normalizeCornerRadiusScale
 import kotlin.math.roundToInt
@@ -195,18 +194,19 @@ private fun paletteFor(theme: DemoTheme, dark: Boolean) = when (theme) {
 @Composable
 internal fun ExyzTheme(
     cornerScale: Float = DEFAULT_CORNER_RADIUS_SCALE,
+    demoTheme: String = "E621",
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val normalizedCornerScale = normalizeCornerRadiusScale(cornerScale)
     val shapes = remember(normalizedCornerScale) { expressiveShapes(normalizedCornerScale) }
-    val demoTheme = remember(context) {
-        val stored = DemoTheme.entries.firstOrNull { it.name == LocalStore(context).demoTheme() } ?: DemoTheme.E621
-        if (!dark && stored == DemoTheme.E621) DemoTheme.AURORA else stored
+    val storedTheme = remember(demoTheme) {
+        DemoTheme.entries.firstOrNull { it.name == demoTheme } ?: DemoTheme.E621
     }
-    val colors = paletteFor(demoTheme, dark)
-    val darkColors = demoTheme == DemoTheme.E621 || dark
+    val paletteTheme = if (!dark && storedTheme == DemoTheme.E621) DemoTheme.AURORA else storedTheme
+    val colors = paletteFor(paletteTheme, dark)
+    val darkColors = paletteTheme == DemoTheme.E621 || dark
     val view = LocalView.current
     SideEffect {
         val window = (context as? Activity)?.window ?: return@SideEffect

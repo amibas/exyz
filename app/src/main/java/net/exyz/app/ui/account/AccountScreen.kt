@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
-import net.exyz.app.data.LocalStore
+import net.exyz.app.data.SettingsRepository
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
@@ -161,8 +161,8 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
 @Composable
 private fun ThemeSetting() {
     val context = LocalContext.current
-    val store = remember(context) { LocalStore(context) }
-    var mode by remember { mutableIntStateOf(store.themeMode()) }
+    val store = remember(context) { SettingsRepository.get(context) }
+    var mode by remember { mutableIntStateOf(store.settings.value.themeMode) }
     val options = listOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to R.string.system,
         AppCompatDelegate.MODE_NIGHT_NO to R.string.theme_light,
@@ -193,12 +193,12 @@ private fun ThemeSetting() {
 @Composable
 private fun ThemePaletteSetting() {
     val context = LocalContext.current
-    val store = remember(context) { LocalStore(context) }
+    val store = remember(context) { SettingsRepository.get(context) }
     val dark = isSystemInDarkTheme()
     val options = DemoTheme.entries.filter { dark || it != DemoTheme.E621 }
     var show by remember { mutableStateOf(false) }
     var current by remember(dark) {
-        val stored = DemoTheme.entries.firstOrNull { it.name == store.demoTheme() }
+        val stored = DemoTheme.entries.firstOrNull { it.name == store.settings.value.demoTheme }
         mutableStateOf(stored?.takeIf { it in options } ?: if (dark) DemoTheme.E621 else DemoTheme.AURORA)
     }
     Row(
@@ -291,9 +291,9 @@ private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommi
 @Composable
 private fun BottomBarBlurSetting() {
     val context = LocalContext.current
-    val store = remember(context) { LocalStore(context) }
+    val store = remember(context) { SettingsRepository.get(context) }
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    var enabled by remember { mutableStateOf(store.bottomBarBlur() && supported) }
+    var enabled by remember { mutableStateOf(store.settings.value.bottomBarBlur && supported) }
     ListItem(
         content = { Text(stringResource(R.string.bottom_bar_blur)) },
         supportingContent = {

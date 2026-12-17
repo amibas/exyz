@@ -1,0 +1,326 @@
+package net.exyz.app.data
+
+import android.content.Context
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.datastore.core.DataMigration
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.ActionPlacement
+import net.exyz.app.model.AppSettings
+import net.exyz.app.model.CardActions
+import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
+import net.exyz.app.model.DownloadLocation
+import net.exyz.app.model.DownloadPreferences
+import net.exyz.app.model.FullscreenOrientation
+import net.exyz.app.model.ImageQuality
+import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.TagDisplay
+import net.exyz.app.model.VideoQuality
+import net.exyz.app.model.normalizeCornerRadiusScale
+import org.json.JSONArray
+import java.io.File
+
+private const val LEGACY_LOCAL_PREFS = "e621_local"
+private const val LEGACY_PLAYBACK_PREFS = "playback"
+private const val LEGACY_SITE_PREFS = "site_terms"
+private const val LEGACY_GUEST_PREFS = "e621_preferences"
+private const val SITE_KEY_PREFIX = "site:"
+private const val LEGACY_BOOKMARK_KEY = "bookmarks"
+
+private val THEME_MODE = intPreferencesKey("theme_mode")
+private val DEMO_THEME = stringPreferencesKey("demo_theme")
+private val CORNER_RADIUS_SCALE = floatPreferencesKey("corner_radius_scale")
+private val BOTTOM_BAR_BLUR = booleanPreferencesKey("bottom_bar_blur")
+private val SAFE_ONLY = booleanPreferencesKey("safe_only")
+private val CHECK_UPDATES = booleanPreferencesKey("check_updates_on_startup")
+private val CARD_BOOKMARK = stringPreferencesKey("card_bookmark")
+private val CARD_FAVORITE = stringPreferencesKey("card_favorite")
+private val DOWNLOAD_MAX_CONCURRENT = intPreferencesKey("download_max_concurrent")
+private val DOWNLOAD_LOCATION = stringPreferencesKey("download_location")
+private val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
+private val DOWNLOAD_NOTIFICATION = booleanPreferencesKey("download_notification")
+private val TAG_GROUPED = booleanPreferencesKey("group_tags")
+private val TAG_EXPANDED = booleanPreferencesKey("expand_tags")
+private val TAG_COUNTS = booleanPreferencesKey("tag_counts")
+private val TAG_ACTIONS = booleanPreferencesKey("tag_actions")
+private val TAG_COLORS = booleanPreferencesKey("tag_colors")
+private val IMAGE_QUALITY = stringPreferencesKey("image_quality")
+private val VIDEO_QUALITY = stringPreferencesKey("video_quality")
+private val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
+private val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
+private val SAVED_SEARCHES = stringPreferencesKey("saved_searches")
+private val GUEST_PREFERENCES = stringPreferencesKey("guest_preferences")
+private val PLAYBACK_LOOP = booleanPreferencesKey("playback_loop")
+private val PLAYBACK_VOLUME = floatPreferencesKey("playback_volume")
+private val PLAYBACK_LAST_VOLUME = floatPreferencesKey("playback_last_volume")
+private val LEGACY_MIGRATED = booleanPreferencesKey("legacy_settings_migrated")
+
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "exyz_preferences",
+    produceMigrations = { context -> listOf(LegacySettingsMigration(context)) },
+)
+
+private class LegacySettingsMigration(private val context: Context) : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+        currentData[LEGACY_MIGRATED] != true
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        val mutable = currentData.toMutablePreferences()
+        val existing = mutable.asMap().keys.map { it.name }.toMutableSet()
+        copyLocal(mutable, existing)
+        copyPrefixed(mutable, existing, LEGACY_PLAYBACK_PREFS, "playback_")
+        copyPrefixed(mutable, existing, LEGACY_SITE_PREFS, SITE_KEY_PREFIX)
+        context.getSharedPreferences(LEGACY_GUEST_PREFS, Context.MODE_PRIVATE)
+            .getString("guest", null)
+            ?.let { putString(mutable, existing, GUEST_PREFERENCES.name, it) }
+        mutable[LEGACY_MIGRATED] = true
+        return mutable.toPreferences()
+    }
+
+    override suspend fun cleanUp() {
+        if (legacyPrefsFile(LEGACY_LOCAL_PREFS).exists()) {
+            val local = context.getSharedPreferences(LEGACY_LOCAL_PREFS, Context.MODE_PRIVATE)
+            local.edit().apply {
+                local.all.keys
+                    .filter { it != LEGACY_BOOKMARK_KEY }
+                    .forEach(::remove)
+            }.commit()
+        }
+        clearLegacyPrefs(LEGACY_PLAYBACK_PREFS)
+        clearLegacyPrefs(LEGACY_SITE_PREFS)
+        clearLegacyPrefs(LEGACY_GUEST_PREFS)
+    }
+
+    private fun legacyPrefsFile(name: String): File =
+        File(context.applicationContext.dataDir, "shared_prefs/$name.xml")
+
+    private fun clearLegacyPrefs(name: String) {
+        if (legacyPrefsFile(name).exists()) {
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+    }
+
+    private fun copyLocal(target: MutablePreferences, existing: MutableSet<String>) {
+        val source = context.getSharedPreferences(LEGACY_LOCAL_PREFS, Context.MODE_PRIVATE)
+        for ((name, value) in source.all) {
+            if (name == LEGACY_BOOKMARK_KEY || name in existing) continue
+            when (value) {
+                is Boolean -> putBoolean(target, existing, name, value)
+                is Float -> putFloat(target, existing, name, value)
+                is Int -> putInt(target, existing, name, value)
+                is Long -> putInt(target, existing, name, value.toInt())
+                is String -> putString(target, existing, name, value)
+            }
+        }
+    }
+
+    private fun copyPrefixed(
+        target: MutablePreferences,
+        existing: MutableSet<String>,
+        prefsName: String,
+        prefix: String,
+    ) {
+        val source = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+        for ((name, value) in source.all) {
+            val key = prefix + name
+            if (key in existing) continue
+            when (value) {
+                is Boolean -> putBoolean(target, existing, key, value)
+                is Float -> putFloat(target, existing, key, value)
+                is Int -> putInt(target, existing, key, value)
+                is Long -> putInt(target, existing, key, value.toInt())
+                is String -> putString(target, existing, key, value)
+            }
+        }
+    }
+
+    private fun putBoolean(target: MutablePreferences, existing: MutableSet<String>, name: String, value: Boolean) {
+        target[booleanPreferencesKey(name)] = value
+        existing += name
+    }
+
+    private fun putFloat(target: MutablePreferences, existing: MutableSet<String>, name: String, value: Float) {
+        target[floatPreferencesKey(name)] = value
+        existing += name
+    }
+
+    private fun putInt(target: MutablePreferences, existing: MutableSet<String>, name: String, value: Int) {
+        target[intPreferencesKey(name)] = value
+        existing += name
+    }
+
+    private fun putString(target: MutablePreferences, existing: MutableSet<String>, name: String, value: String) {
+        target[stringPreferencesKey(name)] = value
+        existing += name
+    }
+}
+
+private fun Preferences.toAppSettings(): AppSettings {
+    val sites = buildMap {
+        for ((key, value) in asMap()) {
+            if (key.name.startsWith(SITE_KEY_PREFIX) && value is String) {
+                put(key.name.removePrefix(SITE_KEY_PREFIX), value)
+            }
+        }
+    }
+    return AppSettings(
+        themeMode = this[THEME_MODE] ?: AppCompatDelegate.MODE_NIGHT_YES,
+        demoTheme = this[DEMO_THEME] ?: "E621",
+        cornerRadiusScale = normalizeCornerRadiusScale(this[CORNER_RADIUS_SCALE] ?: DEFAULT_CORNER_RADIUS_SCALE),
+        bottomBarBlur = this[BOTTOM_BAR_BLUR] ?: false,
+        safeOnly = this[SAFE_ONLY] ?: true,
+        checkUpdatesOnStartup = this[CHECK_UPDATES] ?: false,
+        cardActions = CardActions(
+            bookmark = placement(this[CARD_BOOKMARK]),
+            favorite = placement(this[CARD_FAVORITE]),
+        ),
+        downloadPreferences = DownloadPreferences(
+            maxConcurrent = this[DOWNLOAD_MAX_CONCURRENT]
+                ?.takeIf { it in DownloadPreferences.MAX_CONCURRENT_OPTIONS }
+                ?: DownloadPreferences.DEFAULT_MAX_CONCURRENT,
+            location = DownloadLocation.entries.firstOrNull { it.name == this[DOWNLOAD_LOCATION] }
+                ?: DownloadLocation.DOWNLOADS,
+            wifiOnly = this[DOWNLOAD_WIFI_ONLY] ?: false,
+            showNotification = this[DOWNLOAD_NOTIFICATION] ?: true,
+        ),
+        tagDisplay = TagDisplay(
+            grouped = this[TAG_GROUPED] ?: true,
+            expanded = this[TAG_EXPANDED] ?: true,
+            counts = this[TAG_COUNTS] ?: true,
+            actions = this[TAG_ACTIONS] ?: true,
+            colors = this[TAG_COLORS] ?: true,
+        ),
+        mediaPreferences = MediaPreferences(
+            image = ImageQuality.entries.firstOrNull { it.name == this[IMAGE_QUALITY] } ?: ImageQuality.SAMPLE,
+            video = VideoQuality.entries.firstOrNull { it.name == this[VIDEO_QUALITY] } ?: VideoQuality.AUTO,
+            fullscreenOrientation = FullscreenOrientation.entries.firstOrNull { it.name == this[FULLSCREEN_ORIENTATION] }
+                ?: FullscreenOrientation.LANDSCAPE,
+        ),
+        recentSearches = parseStringList(this[RECENT_SEARCHES]),
+        savedSearches = parseStringList(this[SAVED_SEARCHES]),
+        guestPreferences = this[GUEST_PREFERENCES],
+        playbackLoop = this[PLAYBACK_LOOP] ?: false,
+        playbackVolume = this[PLAYBACK_VOLUME] ?: 1f,
+        playbackLastVolume = this[PLAYBACK_LAST_VOLUME] ?: 1f,
+        siteRevisions = sites,
+    )
+}
+
+private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
+    this[THEME_MODE] = settings.themeMode
+    this[DEMO_THEME] = settings.demoTheme
+    this[CORNER_RADIUS_SCALE] = normalizeCornerRadiusScale(settings.cornerRadiusScale)
+    this[BOTTOM_BAR_BLUR] = settings.bottomBarBlur
+    this[SAFE_ONLY] = settings.safeOnly
+    this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
+    this[CARD_BOOKMARK] = settings.cardActions.bookmark.name
+    this[CARD_FAVORITE] = settings.cardActions.favorite.name
+    this[DOWNLOAD_MAX_CONCURRENT] = settings.downloadPreferences.maxConcurrent
+    this[DOWNLOAD_LOCATION] = settings.downloadPreferences.location.name
+    this[DOWNLOAD_WIFI_ONLY] = settings.downloadPreferences.wifiOnly
+    this[DOWNLOAD_NOTIFICATION] = settings.downloadPreferences.showNotification
+    this[TAG_GROUPED] = settings.tagDisplay.grouped
+    this[TAG_EXPANDED] = settings.tagDisplay.expanded
+    this[TAG_COUNTS] = settings.tagDisplay.counts
+    this[TAG_ACTIONS] = settings.tagDisplay.actions
+    this[TAG_COLORS] = settings.tagDisplay.colors
+    this[IMAGE_QUALITY] = settings.mediaPreferences.image.name
+    this[VIDEO_QUALITY] = settings.mediaPreferences.video.name
+    this[FULLSCREEN_ORIENTATION] = settings.mediaPreferences.fullscreenOrientation.name
+    this[RECENT_SEARCHES] = JSONArray(settings.recentSearches).toString()
+    this[SAVED_SEARCHES] = JSONArray(settings.savedSearches).toString()
+    if (settings.guestPreferences == null) remove(GUEST_PREFERENCES) else this[GUEST_PREFERENCES] = settings.guestPreferences
+    this[PLAYBACK_LOOP] = settings.playbackLoop
+    this[PLAYBACK_VOLUME] = settings.playbackVolume.coerceIn(0f, 1f)
+    this[PLAYBACK_LAST_VOLUME] = settings.playbackLastVolume.coerceIn(0.01f, 1f)
+    asMap().keys
+        .filter { it.name.startsWith(SITE_KEY_PREFIX) }
+        .forEach { remove(it) }
+    for ((origin, revision) in settings.siteRevisions) {
+        this[stringPreferencesKey(SITE_KEY_PREFIX + origin)] = revision
+    }
+}
+
+private fun placement(value: String?): ActionPlacement =
+    ActionPlacement.entries.firstOrNull { it.name == value } ?: ActionPlacement.TITLE
+
+private fun parseStringList(raw: String?): List<String> =
+    if (raw.isNullOrEmpty()) emptyList() else runCatching { PostJson.parseStrings(raw) }.getOrDefault(emptyList())
+
+internal class SettingsRepository private constructor(context: Context) {
+    private val dataStore = context.applicationContext.settingsDataStore
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writes = Channel<AppSettings>(Channel.CONFLATED)
+    private val lock = Any()
+    private val _settings = MutableStateFlow(
+        runBlocking { dataStore.data.first().toAppSettings() }
+    )
+    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+
+    init {
+        scope.launch {
+            for (snapshot in writes) {
+                try {
+                    dataStore.edit { it.writeAppSettings(snapshot) }
+                } catch (_: Exception) {
+                    // Keep the in-memory settings usable if storage is temporarily unavailable.
+                }
+            }
+        }
+    }
+
+    fun edit(transform: (AppSettings) -> AppSettings) {
+        val next = synchronized(lock) {
+            transform(_settings.value).also { _settings.value = it }
+        }
+        writes.trySend(next)
+    }
+
+    fun setThemeMode(mode: Int) {
+        edit { it.copy(themeMode = mode) }
+        AppCompatDelegate.setDefaultNightMode(mode)
+    }
+
+    fun setDemoTheme(theme: String) = edit { it.copy(demoTheme = theme) }
+
+    fun setBottomBarBlur(enabled: Boolean) = edit { it.copy(bottomBarBlur = enabled) }
+
+    fun setCornerRadiusScale(scale: Float) = edit { it.copy(cornerRadiusScale = scale) }
+
+    fun setPlaybackLoop(enabled: Boolean) = edit { it.copy(playbackLoop = enabled) }
+
+    fun setPlaybackVolume(volume: Float, lastVolume: Float) =
+        edit { it.copy(playbackVolume = volume, playbackLastVolume = lastVolume) }
+
+    fun setGuestPreferences(raw: String?) = edit { it.copy(guestPreferences = raw) }
+
+    fun acceptSite(origin: String, revision: String) =
+        edit { it.copy(siteRevisions = it.siteRevisions + (origin to revision)) }
+
+    companion object {
+        @Volatile
+        private var instance: SettingsRepository? = null
+
+        fun get(context: Context): SettingsRepository =
+            instance ?: synchronized(this) {
+                instance ?: SettingsRepository(context.applicationContext).also { instance = it }
+            }
+    }
+}

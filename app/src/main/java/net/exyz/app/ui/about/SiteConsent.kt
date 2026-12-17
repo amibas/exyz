@@ -23,15 +23,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.data.SettingsRepository
 import net.exyz.app.ui.theme.appFullShape
 
 internal enum class Site(val title: String, val origin: String, val revision: String) {
     E621("e621", "https://e621.net", "2026-11-02"),
     Blep("Blep", "https://blep.art", "2026-11-04");
 
-    private fun store(context: Context) = context.getSharedPreferences("site_terms", Context.MODE_PRIVATE)
-    fun accepted(context: Context) = store(context).getString(origin, null) == revision
-    fun accept(context: Context) = store(context).edit().putString(origin, revision).apply()
+    fun accepted(context: Context): Boolean =
+        SettingsRepository.get(context).settings.value.siteRevisions[origin] == revision
+
+    fun accept(context: Context) {
+        SettingsRepository.get(context).acceptSite(origin, revision)
+    }
 }
 
 internal fun Context.openWeb(url: String) {
