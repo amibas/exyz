@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
@@ -30,6 +32,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -56,7 +59,6 @@ internal fun SearchScreen(
     val query = searchState.query
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     val textFieldState = rememberTextFieldState(query)
-    val searchBarState = rememberSearchBarState(SearchBarValue.Collapsed)
     var editing by rememberSaveable(query) { mutableStateOf(false) }
     var lastObservedText by remember { mutableStateOf(query) }
     val focus = LocalFocusManager.current
@@ -91,12 +93,11 @@ internal fun SearchScreen(
 
     fun finishEditing(text: String) {
         focus.clearFocus()
+        lastObservedText = text
         if (textFieldState.text.toString() != text) {
-            lastObservedText = text
             textFieldState.setTextAndPlaceCursorAtEnd(text)
         }
         editing = false
-        scope.launch { searchBarState.animateToCollapsed() }
     }
 
     fun search(text: String) {
@@ -181,48 +182,54 @@ internal fun SearchScreen(
                         end = padding.calculateEndPadding(direction),
                     )
                     Column(contentModifier.consumeWindowInsets(padding).imePadding()) {
-                            SearchBar(
-                                state = searchBarState,
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                inputField = {
-                                    SearchBarDefaults.InputField(
-                                        textFieldState = textFieldState,
-                                        searchBarState = searchBarState,
-                                        onSearch = { search(it) },
-                                        modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-                                        placeholder = { Text(stringResource(R.string.search)) },
-                                        leadingIcon = {
-                                            IconButton(
-                                                onClick = { search(textFieldState.text.toString()) },
-                                                enabled = currentQuery.isNotEmpty(),
-                                            ) {
-                                                Icon(Icons.Default.Search, stringResource(R.string.search))
-                                            }
-                                        },
-                                        trailingIcon = {
-                                            if (textFieldState.text.isNotEmpty()) {
-                                                IconButton({ search("") }) {
-                                                    Icon(Icons.Default.Close, stringResource(R.string.clear_search))
-                                                }
-                                            }
-                                        },
-                                    )
-                                },
-                            )
-                            TextButton(
-                                onClick = {
-                                    focus.clearFocus()
-                                    showAdvanced = true
-                                },
-                                modifier = Modifier.padding(horizontal = 12.dp),
-                            ) {
-                                Icon(Icons.Default.Settings, null, Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                val count = searchState.filters.size
-                                Text(if (count == 0) stringResource(R.string.advanced_search)
-                                    else stringResource(R.string.advanced_search_count, count))
-                            }
-                            if (editing || !searchState.hasSearch) SearchSuggestions(model, ::complete, ::search) else results()
+                        // The collapsed Material 3 SearchBar disables IME input in its content.
+                        val searchContainerColor = SearchBarDefaults.colors().containerColor
+                        TextField(
+                            state = textFieldState,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp)
+                                .focusRequester(inputFocus),
+                            lineLimits = TextFieldLineLimits.SingleLine,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            onKeyboardAction = { search(textFieldState.text.toString()) },
+                            shape = SearchBarDefaults.inputFieldShape,
+                            colors = TextFieldDefaults.colors(
+                                focusedContainerColor = searchContainerColor,
+                                unfocusedContainerColor = searchContainerColor,
+                                focusedIndicatorColor = Color.Transparent,
+                                unfocusedIndicatorColor = Color.Transparent,
+                            ),
+                            placeholder = { Text(stringResource(R.string.search)) },
+                            leadingIcon = {
+                                IconButton(
+                                    onClick = { search(textFieldState.text.toString()) },
+                                    enabled = currentQuery.isNotEmpty(),
+                                ) {
+                                    Icon(Icons.Default.Search, stringResource(R.string.search))
+                                }
+                            },
+                            trailingIcon = {
+                                if (textFieldState.text.isNotEmpty()) {
+                                    IconButton({ search("") }) {
+                                        Icon(Icons.Default.Close, stringResource(R.string.clear_search))
+                                    }
+                                }
+                            },
+                        )
+                        TextButton(
+                            onClick = {
+                                focus.clearFocus()
+                                showAdvanced = true
+                            },
+                            modifier = Modifier.padding(horizontal = 12.dp),
+                        ) {
+                            Icon(Icons.Default.Settings, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            val count = searchState.filters.size
+                            Text(if (count == 0) stringResource(R.string.advanced_search)
+                                else stringResource(R.string.advanced_search_count, count))
+                        }
+                        if (editing || !searchState.hasSearch) SearchSuggestions(model, ::complete, ::search) else results()
                     }
                 }
             }
