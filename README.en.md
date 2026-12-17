@@ -12,9 +12,13 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 
 ## Screenshots
 
-| Artwork details | Media and fullscreen settings | Default fullscreen orientation |
-|---|---|---|
-| <img src="assets/screenshots/artwork-en.png" width="240" alt="Artwork details with original media, description and tags"> | <img src="assets/screenshots/settings-en.png" width="240" alt="Default media quality and fullscreen orientation settings"> | <img src="assets/screenshots/orientation-en.png" width="240" alt="Fullscreen orientation choices: landscape, portrait and system default"> |
+| Artwork details | Tag search |
+|---|---|
+| <img src="assets/screenshots/artwork-en.png" width="240" alt="Artwork details with original media, description and tags"> | <img src="assets/screenshots/search-en.png" width="240" alt="Tag search with sort suggestions and the Android keyboard"> |
+
+| Media and fullscreen settings | Default fullscreen orientation |
+|---|---|
+| <img src="assets/screenshots/settings-en.png" width="240" alt="Default media quality and fullscreen orientation settings"> | <img src="assets/screenshots/orientation-en.png" width="240" alt="Fullscreen orientation choices: landscape, portrait and system default"> |
 
 ## Using the app
 

@@ -12,9 +12,13 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 ## 界面截图
 
-| 作品详情 | 媒体与全屏设置 | 全屏默认方向 |
-|---|---|---|
-| <img src="assets/screenshots/artwork-zh.png" width="240" alt="作品详情：原图、说明与标签"> | <img src="assets/screenshots/settings-zh.png" width="240" alt="媒体默认清晰度与全屏默认方向设置"> | <img src="assets/screenshots/orientation-zh.png" width="240" alt="全屏默认方向：横屏、竖屏与跟随系统"> |
+| 作品详情 | 标签搜索 |
+|---|---|
+| <img src="assets/screenshots/artwork-zh.png" width="240" alt="作品详情：原图、说明与标签"> | <img src="assets/screenshots/search-zh.png" width="240" alt="标签搜索：排序建议与 Android 软键盘"> |
+
+| 媒体与全屏设置 | 全屏默认方向 |
+|---|---|
+| <img src="assets/screenshots/settings-zh.png" width="240" alt="媒体默认清晰度与全屏默认方向设置"> | <img src="assets/screenshots/orientation-zh.png" width="240" alt="全屏默认方向：横屏、竖屏与跟随系统"> |
 
 ## 使用指南
 
