@@ -12,6 +12,8 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -32,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
@@ -40,15 +43,26 @@ import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.theme.DemoTheme
-import net.exyz.app.ui.theme.appFullCorner
 import net.exyz.app.ui.theme.appFullShape
+
+internal enum class SettingsSection(val title: Int) {
+    Account(R.string.profile),
+    Appearance(R.string.appearance),
+    Gallery(R.string.gallery_display_settings),
+    Content(R.string.settings_content),
+    Media(R.string.settings_media),
+    General(R.string.settings_general),
+}
 
 @Composable
 internal fun AccountScreen(
     account: AccountUiState,
     safeOnly: Boolean,
     loginOnly: Boolean,
+    section: SettingsSection?,
+    openSection: (SettingsSection?) -> Unit,
     login: (String, String) -> Unit,
     logout: () -> Unit,
     setSafeOnly: (Boolean) -> Unit,
@@ -62,64 +76,82 @@ internal fun AccountScreen(
     updateCornerRadiusScale: (Float) -> Unit,
     persistCornerRadiusScale: () -> Unit,
     preferences: PreferenceController,
+    galleryDisplay: GalleryDisplaySettings,
+    updateGalleryDisplay: (GalleryDisplaySettings) -> Unit,
     checkOnStartup: Boolean,
     setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
 ) {
+    if (section == SettingsSection.Gallery) {
+        GalleryThumbnailSettings(galleryDisplay, updateGalleryDisplay, actions, setActions, done = { openSection(null) })
+        return
+    }
+
     var confirm by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(vertical = 12.dp)) {
-            if (!loginOnly) Text(stringResource(R.string.profile), Modifier.padding(horizontal = 16.dp),
-                style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            if (account.signedIn) {
-                ListItem(content = { Text(account.username) }, trailingContent = {
-                    OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
-                })
-            } else {
-                SignInForm(account, login)
-            }
-            if (!loginOnly) {
-                HorizontalDivider()
-                PreferenceSections(preferences, account.signedIn)
-                HorizontalDivider()
-                Text(stringResource(R.string.appearance), Modifier.padding(start = 16.dp, top = 16.dp),
-                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                ThemeSetting()
-                ThemePaletteSetting()
-                BottomBarBlurSetting()
-                CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
-                HorizontalDivider()
-                MediaQualitySettings(mediaPreferences, updateMediaPreferences)
-                HorizontalDivider()
-                DownloadSettings()
-                HorizontalDivider()
-                ShortcutSettings(actions, setActions)
-                TagDisplaySettings(tagDisplay, updateTags)
-                HorizontalDivider()
-                ListItem(
-                    content = { Text(stringResource(R.string.safe)) },
-                    supportingContent = { Text(stringResource(R.string.safe_hint)) },
-                    trailingContent = { Switch(safeOnly, onCheckedChange = null) },
-                    modifier = Modifier.toggleable(safeOnly, role = Role.Switch) {
-                        if (it) setSafeOnly(true) else confirm = true
-                    },
-                )
-                HorizontalDivider()
-                Text(stringResource(R.string.language), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
-                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                LanguageOptions()
-                HorizontalDivider()
-                ListItem(
-                    content = { Text(stringResource(R.string.update_check_on_startup)) },
-                    supportingContent = { Text(stringResource(R.string.update_check_on_startup_hint)) },
-                    trailingContent = { Switch(checkOnStartup, onCheckedChange = null) },
-                    modifier = Modifier.toggleable(checkOnStartup, role = Role.Switch, onValueChange = setCheckOnStartup),
-                )
-                ListItem(
-                    content = { Text(stringResource(R.string.about)) },
-                    supportingContent = { Text(stringResource(R.string.about_hint)) },
-                    modifier = Modifier.clickable(onClick = about),
-                )
+    Column(Modifier.fillMaxWidth().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
+            .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+            if (loginOnly || section == SettingsSection.Account) {
+                if (account.signedIn) {
+                    ListItem(content = { Text(account.username) }, trailingContent = {
+                        OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
+                    })
+                    if (!loginOnly) PreferenceSections(preferences, signedIn = true, profileOnly = true)
+                } else {
+                    SignInForm(account, login)
+                }
+            } else when (section) {
+                null -> SettingsSection.entries.forEach { entry ->
+                    ListItem(
+                        content = { Text(stringResource(entry.title)) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
+                        modifier = Modifier.clickable(role = Role.Button) { openSection(entry) },
+                    )
+                }
+                SettingsSection.Appearance -> {
+                    ThemeSetting()
+                    ThemePaletteSetting()
+                    BottomBarVisibilitySetting()
+                    BottomBarBlurSetting()
+                    BottomBarShowLabelsSetting()
+                    CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
+                }
+                SettingsSection.Content -> {
+                    PreferenceSections(preferences, account.signedIn)
+                    HorizontalDivider()
+                    TagDisplaySettings(tagDisplay, updateTags)
+                    ListItem(
+                        content = { Text(stringResource(R.string.safe)) },
+                        supportingContent = { Text(stringResource(R.string.safe_hint)) },
+                        trailingContent = { Switch(safeOnly, onCheckedChange = null) },
+                        modifier = Modifier.toggleable(safeOnly, role = Role.Switch) {
+                            if (it) setSafeOnly(true) else confirm = true
+                        },
+                    )
+                }
+                SettingsSection.Media -> {
+                    MediaQualitySettings(mediaPreferences, updateMediaPreferences)
+                    HorizontalDivider()
+                    DownloadSettings()
+                }
+                SettingsSection.General -> {
+                    Text(stringResource(R.string.language), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    LanguageOptions()
+                    HorizontalDivider()
+                    ListItem(
+                        content = { Text(stringResource(R.string.update_check_on_startup)) },
+                        supportingContent = { Text(stringResource(R.string.update_check_on_startup_hint)) },
+                        trailingContent = { Switch(checkOnStartup, onCheckedChange = null) },
+                        modifier = Modifier.toggleable(checkOnStartup, role = Role.Switch, onValueChange = setCheckOnStartup),
+                    )
+                    ListItem(
+                        content = { Text(stringResource(R.string.about)) },
+                        supportingContent = { Text(stringResource(R.string.about_hint)) },
+                        modifier = Modifier.clickable(onClick = about),
+                    )
+                }
+                SettingsSection.Account, SettingsSection.Gallery -> Unit
             }
         }
     }
@@ -164,9 +196,9 @@ private fun ThemeSetting() {
     val store = remember(context) { SettingsRepository.get(context) }
     var mode by remember { mutableIntStateOf(store.settings.value.themeMode) }
     val options = listOf(
-        AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to R.string.system,
-        AppCompatDelegate.MODE_NIGHT_NO to R.string.theme_light,
-        AppCompatDelegate.MODE_NIGHT_YES to R.string.theme_dark,
+        AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to stringResource(R.string.system),
+        AppCompatDelegate.MODE_NIGHT_NO to stringResource(R.string.theme_light),
+        AppCompatDelegate.MODE_NIGHT_YES to stringResource(R.string.theme_dark),
     )
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -174,19 +206,14 @@ private fun ThemeSetting() {
             style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.primary,
         )
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { index, (value, label) ->
-                SegmentedButton(
-                    selected = mode == value,
-                    onClick = {
-                        mode = value
-                        store.setThemeMode(value)
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size, baseShape = appFullCorner()),
-                    label = { Text(stringResource(label), maxLines = 1) },
-                )
-            }
-        }
+        ToggleButtonGroup(
+            options = options,
+            selected = mode,
+            onSelect = {
+                mode = it
+                store.setThemeMode(it)
+            },
+        )
     }
 }
 
@@ -304,6 +331,38 @@ private fun BottomBarBlurSetting() {
             enabled = it
             store.setBottomBarBlur(it)
             (context as? Activity)?.recreate()
+        },
+    )
+}
+
+@Composable
+private fun BottomBarVisibilitySetting() {
+    val context = LocalContext.current
+    val store = remember(context) { SettingsRepository.get(context) }
+    var enabled by remember { mutableStateOf(store.settings.value.showBottomBar) }
+    ListItem(
+        content = { Text(stringResource(R.string.bottom_bar_visible)) },
+        supportingContent = { Text(stringResource(R.string.bottom_bar_visible_hint)) },
+        trailingContent = { Switch(enabled, onCheckedChange = null) },
+        modifier = Modifier.toggleable(value = enabled, role = Role.Switch) {
+            enabled = it
+            store.setShowBottomBar(it)
+        },
+    )
+}
+
+@Composable
+private fun BottomBarShowLabelsSetting() {
+    val context = LocalContext.current
+    val store = remember(context) { SettingsRepository.get(context) }
+    var enabled by remember { mutableStateOf(store.settings.value.bottomBarShowLabels) }
+    ListItem(
+        content = { Text(stringResource(R.string.bottom_bar_labels)) },
+        supportingContent = { Text(stringResource(R.string.bottom_bar_labels_hint)) },
+        trailingContent = { Switch(enabled, onCheckedChange = null) },
+        modifier = Modifier.toggleable(value = enabled, role = Role.Switch) {
+            enabled = it
+            store.setBottomBarShowLabels(it)
         },
     )
 }

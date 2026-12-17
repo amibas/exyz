@@ -13,12 +13,15 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
@@ -82,10 +85,14 @@ internal fun PostDetailScreen(
     loadRelated: suspend (String) -> List<Post>,
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
     openRelated: (Post) -> Unit,
+    previousPost: Post?,
+    nextPost: Post?,
+    openPost: (Post) -> Unit,
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val link = "https://e621.net/posts/${post.id}"
+    val wideLayout = LocalConfiguration.current.screenWidthDp >= 720
     var menuOpen by remember(post.id) { mutableStateOf(false) }
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     val localRecord = downloadRecords[Downloads.key(post.id)]?.takeIf {
@@ -94,6 +101,10 @@ internal fun PostDetailScreen(
     val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
     val localVideo = localRecord?.isVideo == true
     val localImageUri = localUri?.takeIf { !localVideo }
+    val imageUrl = remember(post, mediaPreferences.image, localImageUri) {
+        localImageUri ?: post.resolveImage(mediaPreferences.image)
+    }
+    val mediaRatio = (if (post.height > 0) post.width.toFloat() / post.height else 1f).coerceIn(.65f, 2f)
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
     val artworkConnectionsScope = rememberCoroutineScope()
     val artworkConnectionsCache = remember(post.id, safe, accountName) {
@@ -157,7 +168,7 @@ internal fun PostDetailScreen(
     val localVideoPreview = if (localVideoUri != null) rememberLocalVideoThumbnail(localVideoUri) else null
     val playbackUrl = localVideoUri ?: if (localRecord == null) videoSource?.url else null
     val player = if (!playbackUrl.isNullOrBlank()) {
-        rememberVideoPlayer(post.id, playbackUrl, fullscreen || !pastMedia)
+        rememberVideoPlayer(post.id, playbackUrl, fullscreen || wideLayout || !pastMedia)
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {
@@ -170,6 +181,88 @@ internal fun PostDetailScreen(
             )
         }
         return
+    }
+    val media: @Composable (Modifier) -> Unit = { modifier ->
+        if (player != null) {
+            VideoPlayer(player, modifier, fullscreen = false, preview = post.preview, previewBitmap = localVideoPreview) {
+                fullscreen = it
+            }
+        } else {
+            ArtworkImage(imageUrl, post.id, modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
+                zoomOriginal = false
+                zoom = true
+            }, preview = if (localImageUri != null) null else post.preview)
+        }
+    }
+    val videoActions: @Composable () -> Unit = {
+        if (player != null) {
+            DetailCard {
+                PlaybackActions(
+                    player,
+                    if (localVideo) emptyList() else videoSources,
+                    if (localVideo) null else videoSource,
+                    onSelect = { selectedVideo = it },
+                )
+            }
+        }
+    }
+    val infoCard: @Composable () -> Unit = {
+        DetailCard {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
+                Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
+                    style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
+                    pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
+            }
+            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
+                DownloadButton(post, loadPool, loadRelated, safe, rules)
+                if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
+                    zoomOriginal = true
+                    zoom = true
+                }, shape = appFullShape()) { Text(stringResource(R.string.view_original)) }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedButton(
+                    onClick = { previousPost?.let(openPost) },
+                    enabled = previousPost != null,
+                    shape = appFullShape(),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(stringResource(R.string.previous_artwork))
+                }
+                OutlinedButton(
+                    onClick = { nextPost?.let(openPost) },
+                    enabled = nextPost != null,
+                    shape = appFullShape(),
+                ) {
+                    Text(stringResource(R.string.next_artwork))
+                    Spacer(Modifier.width(4.dp))
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp))
+                }
+            }
+        }
+    }
+    val descriptionCard: @Composable () -> Unit = {
+        DetailCard {
+            var expanded by rememberSaveable(post.id) { mutableStateOf(!preferences.collapseDescription) }
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.description_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand),
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            if (expanded) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                RichText(post.description)
+            }
+        }
     }
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainer,
         snackbarHost = { SnackbarHost(snacks) }, floatingActionButton = {
@@ -222,78 +315,64 @@ internal fun PostDetailScreen(
             }
         })
     }) { padding ->
-        LazyColumn(Modifier.padding(padding).fillMaxSize(), state = list,
-            contentPadding = PaddingValues(bottom = 88.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            item {
-                val ratio = if (post.height > 0) post.width.toFloat() / post.height else 1f
-                val frame = Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(ratio.coerceIn(.65f, 2f))
-                if (player != null) {
-                    VideoPlayer(player, frame, fullscreen = false, preview = post.preview, previewBitmap = localVideoPreview) {
-                        fullscreen = it
+        if (wideLayout) {
+            Row(Modifier.padding(padding).fillMaxSize()) {
+                Column(
+                    Modifier.weight(1.1f).fillMaxHeight().padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    BoxWithConstraints(
+                        Modifier.fillMaxWidth().weight(1f),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val frame = if (maxWidth / mediaRatio <= maxHeight) {
+                            Modifier.fillMaxWidth().aspectRatio(mediaRatio)
+                        } else {
+                            Modifier.fillMaxHeight().aspectRatio(mediaRatio)
+                        }
+                        media(frame)
                     }
-                } else {
-                    val url = remember(post, mediaPreferences.image, localImageUri) {
-                        localImageUri ?: post.resolveImage(mediaPreferences.image)
+                    videoActions()
+                }
+                VerticalDivider(Modifier.fillMaxHeight())
+                LazyColumn(
+                    modifier = Modifier.weight(0.9f).fillMaxHeight(),
+                    state = list,
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp),
+                ) {
+                    item(key = "info") { infoCard() }
+                    if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
+                    item(key = "related") {
+                        key(post.id, safe, accountName) {
+                            ArtworkConnections(
+                                post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
+                                artworkConnectionsCache,
+                            )
+                        }
                     }
-                    ArtworkImage(url, post.id, frame.clickable(onClickLabel = stringResource(R.string.open_image)) {
-                        zoomOriginal = false
-                        zoom = true
-                    }, preview = if (localImageUri != null) null else post.preview)
+                    postTags(tags, query, tagDisplay, updateTags, search)
                 }
             }
-            if (player != null) item {
-                DetailCard {
-                    PlaybackActions(
-                        player,
-                        if (localVideo) emptyList() else videoSources,
-                        if (localVideo) null else videoSource,
-                        onSelect = { selectedVideo = it },
-                    )
+        } else {
+            LazyColumn(Modifier.padding(padding).fillMaxSize(), state = list,
+                contentPadding = PaddingValues(bottom = 88.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                item {
+                    media(Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(mediaRatio))
                 }
-            }
-            item {
-                DetailCard {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
-                        Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
-                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
-                            pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
-                        DownloadButton(post, loadPool, loadRelated, safe, rules)
-                        if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
-                            zoomOriginal = true
-                            zoom = true
-                        }, shape = appFullShape()) { Text(stringResource(R.string.view_original)) }
+                if (player != null) item { videoActions() }
+                item { infoCard() }
+                if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
+                item(key = "related") {
+                    key(post.id, safe, accountName) {
+                        ArtworkConnections(
+                            post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
+                            artworkConnectionsCache,
+                        )
                     }
                 }
+                postTags(tags, query, tagDisplay, updateTags, search)
             }
-            if (post.description.isNotBlank()) item(key = "description") {
-                DetailCard {
-                    var expanded by rememberSaveable(post.id) { mutableStateOf(!preferences.collapseDescription) }
-                    Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.description_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        Text(stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand),
-                            style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                    }
-                    if (expanded) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-                        RichText(post.description)
-                    }
-                }
-            }
-            item(key = "related") {
-                key(post.id, safe, accountName) {
-                    ArtworkConnections(
-                        post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
-                        artworkConnectionsCache,
-                    )
-                }
-            }
-            postTags(tags, query, tagDisplay, updateTags, search)
         }
     }
 }

@@ -1,33 +1,50 @@
 package net.exyz.app.ui
 
 import net.exyz.app.ui.navigation.PredictivePage
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.tween
 import kotlinx.coroutines.launch
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.staggeredgrid.rememberLazyStaggeredGridState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -36,12 +53,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 import net.exyz.app.R
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -49,21 +68,30 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
+import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.model.Blacklist
 import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.state.GalleryUiState
+import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
+import net.exyz.app.ui.account.SettingsSection
+import net.exyz.app.ui.components.GallerySliderSetting
+import net.exyz.app.ui.components.GalleryToggleSetting
+import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
 import net.exyz.app.ui.downloads.DownloadsScreen
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
+import net.exyz.app.ui.gallery.GalleryViewSelector
+import net.exyz.app.ui.gallery.rememberPostGridScrollStates
 import net.exyz.app.ui.navigation.AppNavigationBar
-import net.exyz.app.ui.navigation.AppNavigationRail
 import net.exyz.app.ui.navigation.BackdropBlurBox
-import net.exyz.app.ui.navigation.BackdropState
 import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.Destination
 import net.exyz.app.ui.navigation.LibraryDrawer
@@ -89,7 +117,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val mediaPreferences by model.mediaPreferences.collectAsStateWithLifecycle()
     val cornerRadiusScale by model.cornerRadiusScale.collectAsStateWithLifecycle()
     val board by model.popular.state.collectAsStateWithLifecycle()
-    val popularGrid = rememberLazyStaggeredGridState()
+    val display by model.galleryDisplay.collectAsStateWithLifecycle()
+    val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
@@ -100,9 +129,16 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val safe = safeOnly || prefs.safe
     var destination by rememberSaveable { mutableStateOf(Destination.Browse) }
     var primary by rememberSaveable { mutableStateOf(Destination.Browse) }
+    var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
+    val searchHistory = remember { mutableStateListOf<SearchHistoryEntry>() }
+    var pendingSearchRestore by remember { mutableStateOf<SearchHistoryEntry?>(null) }
+    var searchRestoreToken by remember { mutableStateOf(0) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val useRail = configuration.screenWidthDp >= 600
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { Downloads.initialize(context) }
     }
@@ -131,16 +167,16 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     var openPoolStartPost by rememberSaveable { mutableStateOf<Long?>(null) }
     val poolCache = remember(scope, safe, account.username) { ArtworkConnectionsCache(scope) }
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
-    val feedGrid = rememberLazyStaggeredGridState()
-    val searchGrid = rememberLazyStaggeredGridState()
-    val bookmarksGrid = rememberLazyStaggeredGridState()
-    val favoritesGrid = rememberLazyStaggeredGridState()
+    val feedGrid = rememberPostGridScrollStates()
+    val searchGrid = rememberPostGridScrollStates()
+    val bookmarksGrid = rememberPostGridScrollStates()
+    val favoritesGrid = rememberPostGridScrollStates()
     val popular = destination == Destination.Popular
     val remote = destination == Destination.Favorites
     LaunchedEffect(popular, board.needsLoad, waiting) {
         if (popular && board.needsLoad && !waiting) model.loadPopular(board.period)
     }
-    LaunchedEffect(board.period) { popularGrid.scrollToItem(0) }
+    LaunchedEffect(board.period) { popularGrid.reset() }
     val login = destination == Destination.Login
     val showAccount = login || destination == Destination.Account || remote && !account.signedIn
     fun sourceFor(target: Destination) = when (target) {
@@ -183,9 +219,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val snacks = remember { SnackbarHostState() }
     val detailsFailed = stringResource(R.string.download_details_failed)
     fun navigate(target: Destination) {
-        if (destination == Destination.Search && target != destination) model.dismissSuggestions()
+        if (destination == Destination.Search && target != destination) {
+            model.dismissSuggestions()
+            searchHistory.clear()
+        }
+        if (target == Destination.Search) searchSidePaneVisible = true
         if (target in mainDestinations) primary = target
         destination = target
+        settingsSection = null
         opened = null
         openedExternal = null
         closePool()
@@ -195,9 +236,51 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     LaunchedEffect(login, account.signedIn) {
         if (login && account.signedIn) navigate(primary)
     }
+    fun recordSearchHistory() {
+        val searchActive = destination == Destination.Search && matches.hasSearch
+        val detailOpen = opened != null || openedExternal != null
+        if (!searchActive && !detailOpen) return
+        val (index, offset) = if (searchActive) {
+            searchGrid.position(display.layoutMode)
+        } else {
+            0 to 0
+        }
+        if (searchHistory.size >= 20) searchHistory.removeAt(0)
+        searchHistory.add(
+            SearchHistoryEntry(
+                state = if (searchActive) matches else null,
+                scrollIndex = index,
+                scrollOffset = offset,
+                destination = destination,
+                primary = primary,
+                opened = opened,
+                openedExternal = openedExternal,
+                relatedStack = relatedStack,
+                sidePaneVisible = searchSidePaneVisible,
+            ),
+        )
+    }
+    fun restoreSearch(entry: SearchHistoryEntry) {
+        entry.state?.let { state ->
+            model.restoreSearch(state)
+            pendingSearchRestore = entry
+            searchRestoreToken += 1
+            searchSidePaneVisible = entry.sidePaneVisible
+        }
+        primary = entry.primary
+        destination = entry.destination
+        settingsSection = null
+        openPoolId = null
+        openPoolStartPost = null
+        openedExternal = entry.openedExternal
+        opened = entry.opened
+        relatedStack = entry.relatedStack
+    }
     fun search(query: String) {
+        recordSearchHistory()
         navigate(Destination.Search)
         model.submitSearch(query)
+        searchSidePaneVisible = normalizeSearchQuery(query).isEmpty()
     }
     fun openDownloadDetails(record: DownloadRecord) {
         if (loadingDetails) return
@@ -219,6 +302,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             about -> about = false
             openPoolId != null -> closePool()
             post != null -> closePost()
+            settingsSection != null -> settingsSection = null
+            searchHistory.isNotEmpty() && destination == Destination.Search ->
+                restoreSearch(searchHistory.removeAt(searchHistory.lastIndex))
             destination != primary -> navigate(primary)
             else -> navigate(Destination.Browse)
         }
@@ -243,21 +329,42 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             model.clearAccountError()
         }
     }
-    LaunchedEffect(feed.loading) { if (feed.loading) feedGrid.scrollToItem(0) }
-    LaunchedEffect(matches.loading, matches.query, matches.filters) { if (matches.loading) searchGrid.scrollToItem(0) }
-    LaunchedEffect(account.favoritesLoading) { if (account.favoritesLoading) favoritesGrid.scrollToItem(0) }
+    LaunchedEffect(feed.loading, feed.page) {
+        if (feed.loading) feedGrid.reset()
+        else if (display.paginated && feed.page > 0) {
+            feedGrid.animateScrollToTop(display.layoutMode)
+        }
+    }
+    LaunchedEffect(matches.loading, matches.query, matches.filters, matches.page, searchRestoreToken) {
+        val restore = pendingSearchRestore
+        if (restore != null) {
+            pendingSearchRestore = null
+            searchGrid.restorePosition(display.layoutMode, restore.scrollIndex, restore.scrollOffset)
+            return@LaunchedEffect
+        }
+        if (matches.loading) searchGrid.reset()
+        else if (display.paginated && matches.page > 0) {
+            searchGrid.animateScrollToTop(display.layoutMode)
+        }
+    }
+    LaunchedEffect(account.favoritesLoading, account.favoritesPage) {
+        if (account.favoritesLoading) favoritesGrid.reset()
+        else if (display.paginated && account.favoritesPage > 0) {
+            favoritesGrid.animateScrollToTop(display.layoutMode)
+        }
+    }
 
     val overlay = about || post != null || openPoolId != null
     val previous = when {
-        overlay -> destination
+        overlay || settingsSection != null -> destination
         destination != primary -> primary
         else -> Destination.Browse
     }
-    val useRail = LocalConfiguration.current.screenWidthDp >= 600
     var searchDrawerOpen by remember { mutableStateOf(false) }
     val openMenu: () -> Unit = { scope.launch { drawer.open() } }
-    val barVisible = !useRail && !overlay && destination != Destination.Account &&
-        destination != Destination.Downloads && destination != Destination.Login && !searchDrawerOpen
+    val barVisible = !useRail && appSettings.showBottomBar && !overlay &&
+        destination != Destination.Account && destination != Destination.Downloads &&
+        destination != Destination.Login && !searchDrawerOpen
     var bottomBarHidden by remember { mutableStateOf(false) }
     val activeGridState = when (destination) {
         Destination.Browse -> feedGrid
@@ -267,11 +374,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         Destination.Favorites -> favoritesGrid
         Destination.Downloads, Destination.Account, Destination.Login -> null
     }
-    LaunchedEffect(activeGridState) {
+    LaunchedEffect(activeGridState, display.layoutMode) {
         val grid = activeGridState ?: return@LaunchedEffect
-        var previousIndex = grid.firstVisibleItemIndex
-        var previousOffset = grid.firstVisibleItemScrollOffset
-        snapshotFlow { grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset }
+        var (previousIndex, previousOffset) = grid.position(display.layoutMode)
+        snapshotFlow { grid.position(display.layoutMode) }
             .collect { (index, offset) ->
                 if (index != previousIndex) {
                     bottomBarHidden = index > previousIndex
@@ -282,12 +388,16 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 previousOffset = offset
             }
     }
-    LaunchedEffect(destination, overlay) { bottomBarHidden = false }
+    LaunchedEffect(destination, overlay, display.layoutMode, display.autoHideHeader, settingsSection) {
+        bottomBarHidden = false
+    }
     val showBottomBar = barVisible && !bottomBarHidden
-    val shell: @Composable (Destination, Boolean) -> Unit = { target, preview ->
+    val shell: @Composable (Destination, SettingsSection?, Boolean) -> Unit = { target, section, preview ->
         val browse = target == Destination.Browse
         val searchPage = target == Destination.Search
         val popular = target == Destination.Popular
+        val hideableHeader = (browse || popular) && section == null
+        val headerHidden = hideableHeader && display.autoHideHeader && !preview && bottomBarHidden
         val remote = target == Destination.Favorites
         val loginPage = target == Destination.Login
         val accountPage = loginPage || target == Destination.Account || remote && !account.signedIn
@@ -320,16 +430,21 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     },
                 )
             } else {
-                if (browse) DiscoveryFilters(feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod)
+                if (browse) DiscoveryFilters(
+                    feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod,
+                )
                 if (popular) PopularCalendar(board.period, model::loadPopular)
                 if (accountPage) {
                     AccountScreen(
-                        account, safeOnly, remote || loginPage, model::login, model::logout, model::setSafeOnly,
+                        account, safeOnly, remote || loginPage, section, { if (!preview) settingsSection = it },
+                        model::login, model::logout, model::setSafeOnly,
                         actions, model::setCardActions,
                         tagDisplay, model::setTagDisplay,
                         mediaPreferences, model::setMediaPreferences,
                         cornerRadiusScale, model::previewCornerRadiusScale, model::persistCornerRadiusScale,
                         model.preferences,
+                        galleryDisplay = display,
+                        updateGalleryDisplay = model::setGalleryDisplay,
                         checkOnStartup = checkOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
                         about = { about = true },
@@ -349,7 +464,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         else -> favoritesGrid
                     }
                     PostGrid(
-                        posts = visiblePosts, saved = savedIds, state = grid,
+                        posts = visiblePosts, saved = savedIds, states = grid,
+                        display = display,
                         loading = when {
                             popular -> board.needsLoad || board.loading
                             hasGallery -> galleryState.loading
@@ -368,6 +484,19 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             else -> R.string.empty_bookmarks
                         },
                         more = { if (!preview) { if (hasGallery) gallery.loadMore() else model.loadMoreFavorites() } },
+                        previousPage = when {
+                            !display.paginated -> null
+                            hasGallery -> { { if (!preview) gallery.previousPage() } }
+                            remote -> { { if (!preview) model.previousFavoritesPage() } }
+                            else -> null
+                        },
+                        goToPage = when {
+                            !display.paginated -> null
+                            hasGallery -> { { if (!preview) gallery.goToPage(it) } }
+                            remote -> { { if (!preview) model.goToFavoritesPage(it) } }
+                            else -> null
+                        },
+                        pageChanging = if (hasGallery) galleryState.loadingMore else remote && account.favoritesLoadingMore,
                         refresh = refresh,
                         open = {
                             relatedStack = emptyList()
@@ -378,12 +507,15 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         showStats = prefs.showStats,
                         filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
                         favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
-                        toolbarBottomPadding = if (showBottomBar) 108.dp else 24.dp,
+                        toolbarBottomPadding = if (showBottomBar) 96.dp else 24.dp,
+                        reserveBottomBar = !useRail && appSettings.showBottomBar &&
+                            target != Destination.Account && target != Destination.Downloads && !loginPage,
                     )
                 }
             }
         }
-        val barOnPage = !useRail && target != Destination.Account && target != Destination.Downloads && !loginPage
+        val barOnPage = !useRail && appSettings.showBottomBar &&
+            target != Destination.Account && target != Destination.Downloads && !loginPage
         val snackbar: @Composable () -> Unit = { if (!preview) SnackbarHost(snacks) }
         if (searchPage) {
             SearchScreen(
@@ -391,6 +523,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 searchState = matches,
                 safeOnly = safe,
                 openMenu = openMenu,
+                showMenu = !useRail,
+                display = display,
+                updateDisplay = model::setGalleryDisplay,
+                onBeforeSearch = ::recordSearchHistory,
+                sidePaneVisible = searchSidePaneVisible,
+                onSidePaneVisibleChange = { searchSidePaneVisible = it },
                 gesturesEnabled = !preview && drawer.isClosed && drawer.targetValue == DrawerValue.Closed,
                 snackbarHost = snackbar,
                 results = pageContent,
@@ -401,13 +539,46 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 modifier = Modifier.fillMaxSize(),
                 snackbarHost = snackbar,
                 topBar = {
-                    GalleryTopBar(
-                        destination = target,
-                        hint = target.hint(feed.sort, board.period.scale),
-                        openDrawer = openMenu,
-                        today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
-                        refresh = refresh,
-                    )
+                    if (hideableHeader) {
+                        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+                            Spacer(Modifier.fillMaxWidth().statusBarsPadding())
+                            AnimatedVisibility(
+                                visible = !headerHidden,
+                                enter = expandVertically(
+                                    tween(180, easing = ExyzMotion.EmphasizedDecelerate),
+                                    expandFrom = Alignment.Top,
+                                ) + fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+                                exit = shrinkVertically(
+                                    tween(140, easing = ExyzMotion.EmphasizedAccelerate),
+                                    shrinkTowards = Alignment.Top,
+                                ) + fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)),
+                            ) {
+                                CompactGalleryTopBar(
+                                    destination = target,
+                                    hint = target.hint(feed.sort, board.period.scale),
+                                    openDrawer = openMenu,
+                                    showMenu = !useRail,
+                                    today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
+                                    refresh = refresh,
+                                    display = display,
+                                    updateDisplay = model::setGalleryDisplay,
+                                )
+                            }
+                        }
+                    } else {
+                        GalleryTopBar(
+                            destination = target,
+                            hint = target.hint(feed.sort, board.period.scale),
+                            openDrawer = openMenu,
+                            showMenu = !useRail,
+                            section = section,
+                            closeSection = { settingsSection = null },
+                            today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
+                            refresh = refresh,
+                            display = display,
+                            updateDisplay = model::setGalleryDisplay,
+                        )
+                    }
                 },
             ) { padding ->
                 val direction = LocalLayoutDirection.current
@@ -421,10 +592,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             }
         }
     }
-    val pageTarget = PageTarget(destination, about, post?.id, openPoolId)
+    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection)
     ModalNavigationDrawer(
         drawerState = drawer,
-        gesturesEnabled = !overlay,
+        gesturesEnabled = !overlay && settingsSection == null,
         drawerContent = {
             LibraryDrawer(drawer, destination, account, saved.size,
                 downloading = downloadRecords.values.count { it.state == DownloadState.DOWNLOADING },
@@ -433,11 +604,44 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 }, navigate = ::navigate)
         },
     ) {
-        BackdropBlurBox(
-            blurEnabled = bottomBarBlur && showBottomBar,
-            modifier = Modifier.fillMaxSize(),
-            overlay = { state ->
-                if (barVisible) AnimatedVisibility(
+        Row(Modifier.fillMaxSize()) {
+            if (useRail) {
+                NavigationRail(
+                    modifier = Modifier.fillMaxHeight(),
+                    header = {
+                        IconButton(openMenu) {
+                            Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
+                        }
+                    },
+                ) {
+                    mainDestinations.forEach { item ->
+                        val selected = destination == item
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigate(item) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) item.selectedIcon else item.icon,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            },
+                            label = {
+                                Text(
+                                    stringResource(item.label),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+            BackdropBlurBox(
+                blurEnabled = bottomBarBlur && showBottomBar && !useRail,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                overlay = { state ->
+                if (barVisible) FloatingBottomBarVisibility(
                     visible = !bottomBarHidden,
                     modifier = Modifier.align(Alignment.BottomCenter),
                     enter = slideInVertically(tween(220, easing = ExyzMotion.EmphasizedDecelerate)) { it } +
@@ -450,26 +654,40 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         navigate = ::navigate,
                         blurEnabled = bottomBarBlur && !bottomBarHidden,
                         backdrop = state,
+                        showLabels = appSettings.bottomBarShowLabels,
                     )
                 }
             },
         ) {
-            Row(Modifier.fillMaxSize()) {
-                if (useRail && !overlay) AppNavigationRail(destination, ::navigate)
-                Box(Modifier.weight(1f).fillMaxSize()) {
                     PredictivePage(
-                        enabled = !drawer.isOpen && (overlay || destination != Destination.Browse),
+                        enabled = !drawer.isOpen && !searchDrawerOpen &&
+                            (overlay || destination != Destination.Browse),
                         back = ::goBack,
-                        preview = { if (overlay || destination != previous) shell(previous, true) },
+                        preview = {
+                            if (overlay || settingsSection != null || destination != previous) {
+                                shell(previous, if (overlay) settingsSection else null, true)
+                            }
+                        },
                     ) {
                         AnimatedContent(
             targetState = pageTarget,
             transitionSpec = {
                 val forward = targetState.follows(initialState)
-                slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) {
-                    if (forward) it else -it
-                } togetherWith slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) {
-                    if (forward) -it else it
+                val mainSwitch = targetState.destination != initialState.destination &&
+                    targetState.destination in mainDestinations &&
+                    initialState.destination in mainDestinations
+                if (useRail && configuration.screenWidthDp > configuration.screenHeightDp && mainSwitch) {
+                    slideInVertically(tween(320, easing = ExyzMotion.Emphasized)) {
+                        if (forward) it else -it
+                    } togetherWith slideOutVertically(tween(320, easing = ExyzMotion.Emphasized)) {
+                        if (forward) -it else it
+                    }
+                } else {
+                    slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) {
+                        if (forward) it else -it
+                    } togetherWith slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) {
+                        if (forward) -it else it
+                    }
                 }
             },
             contentAlignment = Alignment.Center,
@@ -499,6 +717,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         ?: posts.find { it.id == target.postId }
                         ?: openedExternal?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
+                        val detailIndex = posts.indexOfFirst { it.id == targetPost.id }
+                        val previousPost = if (detailIndex > 0) posts[detailIndex - 1] else null
+                        val nextPost = if (detailIndex >= 0 && detailIndex < posts.lastIndex) {
+                            posts[detailIndex + 1]
+                        } else {
+                            null
+                        }
                         PostDetailScreen(
                             post = targetPost,
                             saved = targetPost.id in savedIds,
@@ -532,32 +757,270 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                                     else -> relatedStack + related
                                 }
                             },
+                            previousPost = previousPost,
+                            nextPost = nextPost,
+                            openPost = { neighbor ->
+                                relatedStack = emptyList()
+                                openedExternal = neighbor
+                                opened = neighbor.id
+                            },
                         )
                     }
                 }
-                else -> shell(target.destination, false)
+                else -> shell(target.destination, target.settingsSection, false)
             }
         }
                     }
-                }
-            }
+        }
         }
     }
+    BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
+        scope.launch { drawer.close() }
+    }
 }
+
+@Composable
+private fun FloatingBottomBarVisibility(
+    visible: Boolean,
+    modifier: Modifier = Modifier,
+    enter: EnterTransition,
+    exit: ExitTransition,
+    content: @Composable AnimatedVisibilityScope.() -> Unit,
+) {
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = enter,
+        exit = exit,
+        content = content,
+    )
+}
+
+private data class SearchHistoryEntry(
+    val state: GalleryUiState?,
+    val scrollIndex: Int,
+    val scrollOffset: Int,
+    val destination: Destination,
+    val primary: Destination,
+    val opened: Long?,
+    val openedExternal: Post?,
+    val relatedStack: List<Post>,
+    val sidePaneVisible: Boolean,
+)
 
 private data class PageTarget(
     val destination: Destination,
     val about: Boolean,
     val postId: Long?,
     val poolId: Long? = null,
+    val settingsSection: SettingsSection? = null,
 ) {
     val overlay: Boolean get() = about || postId != null || poolId != null
 
     fun follows(previous: PageTarget): Boolean = when {
         overlay != previous.overlay -> overlay
         overlay -> false
+        destination == previous.destination -> settingsSection != null && previous.settingsSection == null
         else -> destination.ordinal > previous.destination.ordinal
     }
+}
+
+@Composable
+private fun CompactGalleryTopBar(
+    destination: Destination,
+    hint: Int,
+    openDrawer: () -> Unit,
+    showMenu: Boolean,
+    today: (() -> Unit)?,
+    refresh: (() -> Unit)?,
+    display: GalleryDisplaySettings,
+    updateDisplay: (GalleryDisplaySettings) -> Unit,
+) {
+    var showQuickSettings by remember { mutableStateOf(false) }
+    if (showQuickSettings) GalleryQuickSettingsDialog(
+        display = display,
+        updateDisplay = updateDisplay,
+        dismiss = { showQuickSettings = false },
+    )
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .padding(start = if (showMenu) 0.dp else 16.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (showMenu) IconButton(openDrawer) {
+                Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
+            }
+            Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    stringResource(destination.label),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    stringResource(hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (today != null) {
+                TextButton(today, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text(stringResource(R.string.popular_today))
+                }
+            }
+            if (refresh != null) {
+                IconButton({ showQuickSettings = true }) {
+                    Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
+                }
+                IconButton(refresh) {
+                    Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GalleryQuickSettingsDialog(
+    display: GalleryDisplaySettings,
+    updateDisplay: (GalleryDisplaySettings) -> Unit,
+    dismiss: () -> Unit,
+) {
+    var draft by remember(display) { mutableStateOf(display) }
+    fun apply(updated: GalleryDisplaySettings) {
+        draft = updated
+        updateDisplay(updated)
+    }
+    AlertDialog(
+        onDismissRequest = dismiss,
+        modifier = Modifier.widthIn(max = 420.dp),
+        title = { Text(stringResource(R.string.gallery_quick_settings)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GalleryViewSelector(
+                    mode = draft.layoutMode,
+                    onSelect = { apply(draft.copy(layoutMode = it)) },
+                    modifier = Modifier.fillMaxWidth(),
+                    alignment = Alignment.Start,
+                )
+                if (draft.layoutMode != GalleryLayoutMode.LIST) GallerySliderSetting(
+                    title = stringResource(R.string.gallery_columns),
+                    hint = stringResource(R.string.gallery_columns_hint),
+                    value = draft.columns.toFloat(),
+                    valueLabel = if (draft.columns == GalleryDisplaySettings.AUTO_COLUMNS)
+                        stringResource(R.string.gallery_auto_columns)
+                    else stringResource(R.string.gallery_columns_value, draft.columns),
+                    range = GalleryDisplaySettings.AUTO_COLUMNS.toFloat()..
+                        GalleryDisplaySettings.MAX_COLUMNS.toFloat(),
+                    steps = GalleryDisplaySettings.MAX_COLUMNS - 1,
+                    onChange = { draft = draft.copy(columns = it.roundToInt()) },
+                    onValueChangeFinished = { if (draft != display) updateDisplay(draft) },
+                )
+                if (draft.layoutMode == GalleryLayoutMode.MASONRY) GalleryToggleSetting(
+                    title = stringResource(R.string.gallery_uniform_height),
+                    hint = stringResource(R.string.gallery_uniform_height_hint),
+                    checked = draft.uniformImageHeight,
+                    onChange = { apply(draft.copy(uniformImageHeight = it)) },
+                )
+                if (draft.layoutMode == GalleryLayoutMode.GRID ||
+                    draft.layoutMode == GalleryLayoutMode.MASONRY && draft.uniformImageHeight) {
+                    GallerySliderSetting(
+                        title = stringResource(R.string.gallery_image_height),
+                        hint = stringResource(R.string.gallery_image_height_hint),
+                        value = draft.imageHeightPercent.toFloat(),
+                        valueLabel = stringResource(
+                            R.string.gallery_percent_value,
+                            draft.imageHeightPercent,
+                        ),
+                        range = GalleryDisplaySettings.MIN_IMAGE_HEIGHT_PERCENT.toFloat()..
+                            GalleryDisplaySettings.MAX_IMAGE_HEIGHT_PERCENT.toFloat(),
+                        steps = (GalleryDisplaySettings.MAX_IMAGE_HEIGHT_PERCENT -
+                            GalleryDisplaySettings.MIN_IMAGE_HEIGHT_PERCENT) / 5 - 1,
+                        onChange = { draft = draft.copy(imageHeightPercent = it.roundToInt()) },
+                        onValueChangeFinished = { if (draft != display) updateDisplay(draft) },
+                    )
+                }
+                Text(stringResource(R.string.gallery_paging), style = MaterialTheme.typography.titleSmall)
+                ToggleButtonGroup(
+                    options = listOf(
+                        false to stringResource(R.string.gallery_infinite_scroll),
+                        true to stringResource(R.string.gallery_paged),
+                    ),
+                    selected = draft.paginated,
+                    onSelect = { apply(draft.copy(paginated = it)) },
+                    alignment = Alignment.Start,
+                )
+                GalleryToggleSetting(
+                    title = stringResource(R.string.gallery_auto_hide_header),
+                    hint = stringResource(R.string.gallery_auto_hide_header_hint),
+                    checked = draft.autoHideHeader,
+                    onChange = { apply(draft.copy(autoHideHeader = it)) },
+                )
+                GallerySliderSetting(
+                    title = stringResource(R.string.gallery_page_size),
+                    value = draft.pageSize.toFloat(),
+                    valueLabel = stringResource(R.string.gallery_page_size_value, draft.pageSize),
+                    range = GalleryDisplaySettings.MIN_PAGE_SIZE.toFloat()..
+                        GalleryDisplaySettings.MAX_PAGE_SIZE.toFloat(),
+                    steps = (GalleryDisplaySettings.MAX_PAGE_SIZE -
+                        GalleryDisplaySettings.MIN_PAGE_SIZE) / 5 - 1,
+                    onChange = {
+                        draft = draft.copy(
+                            pageSize = ((it / 5f).roundToInt() * 5).coerceIn(
+                                GalleryDisplaySettings.MIN_PAGE_SIZE,
+                                GalleryDisplaySettings.MAX_PAGE_SIZE,
+                            ),
+                        )
+                    },
+                    onValueChangeFinished = { if (draft != display) updateDisplay(draft) },
+                )
+                HorizontalDivider()
+                Text(stringResource(R.string.gallery_title_mode), style = MaterialTheme.typography.titleSmall)
+                ToggleButtonGroup(
+                    options = listOf(
+                        ThumbnailTitleMode.ARTIST to stringResource(R.string.gallery_title_artist),
+                        ThumbnailTitleMode.ID to stringResource(R.string.gallery_title_id),
+                        ThumbnailTitleMode.HIDDEN to stringResource(R.string.gallery_title_hidden),
+                    ),
+                    selected = draft.titleMode,
+                    onSelect = { apply(draft.copy(titleMode = it)) },
+                    alignment = Alignment.Start,
+                )
+                if (draft.titleMode == ThumbnailTitleMode.ID) GalleryToggleSetting(
+                    title = stringResource(R.string.gallery_show_artist),
+                    hint = stringResource(R.string.gallery_show_artist_hint),
+                    checked = draft.showArtist,
+                    onChange = { apply(draft.copy(showArtist = it)) },
+                )
+                GalleryToggleSetting(
+                    title = stringResource(R.string.gallery_show_uploader),
+                    checked = draft.showUploader,
+                    onChange = { apply(draft.copy(showUploader = it)) },
+                )
+                GalleryToggleSetting(
+                    title = stringResource(R.string.gallery_show_tags),
+                    hint = stringResource(R.string.gallery_show_tags_hint),
+                    checked = draft.showTags,
+                    onChange = { apply(draft.copy(showTags = it)) },
+                )
+                GalleryToggleSetting(
+                    title = stringResource(R.string.gallery_animate_gifs),
+                    hint = stringResource(R.string.gallery_animate_gifs_hint),
+                    checked = draft.animateGifs,
+                    onChange = { apply(draft.copy(animateGifs = it)) },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(dismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -566,16 +1029,41 @@ private fun GalleryTopBar(
     destination: Destination,
     hint: Int,
     openDrawer: () -> Unit,
+    showMenu: Boolean,
+    section: SettingsSection?,
+    closeSection: () -> Unit,
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
+    display: GalleryDisplaySettings,
+    updateDisplay: (GalleryDisplaySettings) -> Unit,
 ) {
+    var showQuickSettings by remember { mutableStateOf(false) }
+    val showQuickSettingsButton = refresh != null && section == null &&
+        (destination == Destination.Bookmarks || destination == Destination.Favorites)
+    if (showQuickSettings) GalleryQuickSettingsDialog(
+        display = display,
+        updateDisplay = updateDisplay,
+        dismiss = { showQuickSettings = false },
+    )
     TopAppBar(
-        title = { PageTitle(stringResource(destination.label), hint) },
+        title = {
+            if (section == null) PageTitle(stringResource(destination.label), hint)
+            else Text(stringResource(section.title))
+        },
         navigationIcon = {
-            IconButton(openDrawer) { Icon(Icons.Default.Menu, stringResource(R.string.open_menu)) }
+            if (section == null) {
+                if (showMenu) IconButton(openDrawer) {
+                    Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
+                }
+            } else {
+                IconButton(closeSection) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
+            }
         },
         actions = {
             if (today != null) TextButton(today) { Text(stringResource(R.string.popular_today)) }
+            if (showQuickSettingsButton) IconButton({ showQuickSettings = true }) {
+                Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
+            }
             if (refresh != null) IconButton(refresh) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh)) }
         },
     )

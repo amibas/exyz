@@ -1,6 +1,15 @@
 package net.exyz.app.ui.search
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
@@ -26,6 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -38,10 +48,13 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import net.exyz.app.R
+import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.isMetatagPrefix
 import net.exyz.app.state.normalizeSearchQuery
+import net.exyz.app.ui.GalleryQuickSettingsDialog
+import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -51,14 +64,22 @@ internal fun SearchScreen(
     searchState: GalleryUiState,
     safeOnly: Boolean,
     openMenu: () -> Unit,
+    showMenu: Boolean = true,
+    display: GalleryDisplaySettings,
+    updateDisplay: (GalleryDisplaySettings) -> Unit,
+    sidePaneVisible: Boolean,
+    onSidePaneVisibleChange: (Boolean) -> Unit,
     gesturesEnabled: Boolean,
     snackbarHost: @Composable () -> Unit,
     results: @Composable () -> Unit,
     onSavedDrawerOpen: (Boolean) -> Unit,
+    onBeforeSearch: () -> Unit = {},
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val query = searchState.query
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var quickSettings by remember { mutableStateOf(false) }
+    var twoPane by remember { mutableStateOf(false) }
     val textFieldState = rememberTextFieldState(query)
     var editing by rememberSaveable(query) { mutableStateOf(false) }
     var lastObservedText by remember { mutableStateOf(query) }
@@ -103,8 +124,10 @@ internal fun SearchScreen(
 
     fun search(text: String) {
         val submitted = normalizeSearchQuery(text)
+        onBeforeSearch()
         finishEditing(submitted)
         model.submitSearch(submitted)
+        onSidePaneVisibleChange(submitted.isEmpty())
     }
 
     fun complete(tag: String) {
@@ -132,8 +155,15 @@ internal fun SearchScreen(
     if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, dismiss = { showAdvanced = false }) { filters ->
         showAdvanced = false
         finishEditing(currentQuery)
+        onBeforeSearch()
         model.applySearchFilters(currentQuery, filters)
+        onSidePaneVisibleChange(currentQuery.isEmpty() && filters.isEmpty())
     }
+    if (quickSettings) GalleryQuickSettingsDialog(
+        display = display,
+        updateDisplay = updateDisplay,
+        dismiss = { quickSettings = false },
+    )
 
     // Material's drawer opens from Start. Mirror the drawer while keeping its content in the app direction.
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -166,9 +196,19 @@ internal fun SearchScreen(
                         TopAppBar(
                             title = { Text(stringResource(R.string.search_page)) },
                             navigationIcon = {
-                                IconButton(openMenu) { Icon(Icons.Default.Menu, stringResource(R.string.open_menu)) }
+                                when {
+                                    showMenu -> IconButton(openMenu) {
+                                        Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
+                                    }
+                                    twoPane && !sidePaneVisible -> IconButton({ onSidePaneVisibleChange(true) }) {
+                                        Icon(Icons.Default.Search, stringResource(R.string.show_search_pane))
+                                    }
+                                }
                             },
                             actions = {
+                                IconButton({ quickSettings = true }) {
+                                    Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
+                                }
                                 IconButton({ scope.launch { drawer.open() } }) {
                                     Icon(Icons.Outlined.Star, stringResource(R.string.open_saved_searches))
                                 }
@@ -182,14 +222,12 @@ internal fun SearchScreen(
                         top = padding.calculateTopPadding(),
                         end = padding.calculateEndPadding(direction),
                     )
-                    Column(contentModifier.consumeWindowInsets(padding).imePadding()) {
-                        // The collapsed Material 3 SearchBar disables IME input in its content.
-                        val searchContainerColor = SearchBarDefaults.colors().containerColor
+                    // The collapsed Material 3 SearchBar disables IME input in its content.
+                    val searchContainerColor = SearchBarDefaults.colors().containerColor
+                    val searchInput: @Composable (Modifier) -> Unit = { modifier ->
                         TextField(
                             state = textFieldState,
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 8.dp)
-                                .focusRequester(inputFocus),
+                            modifier = modifier.focusRequester(inputFocus),
                             lineLimits = TextFieldLineLimits.SingleLine,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             onKeyboardAction = { search(textFieldState.text.toString()) },
@@ -217,6 +255,8 @@ internal fun SearchScreen(
                                 }
                             },
                         )
+                    }
+                    val advancedButton: @Composable () -> Unit = {
                         TextButton(
                             onClick = {
                                 focus.clearFocus()
@@ -230,11 +270,70 @@ internal fun SearchScreen(
                             Text(if (count == 0) stringResource(R.string.advanced_search)
                                 else stringResource(R.string.advanced_search_count, count))
                         }
-                        if (editing || !searchState.hasSearch) SearchSuggestions(model, ::complete, ::search) else results()
+                    }
+                    val suggestions: @Composable () -> Unit = {
+                        SearchSuggestions(model, ::complete, ::search)
+                    }
+                    BoxWithConstraints(contentModifier.consumeWindowInsets(padding).imePadding()) {
+                        val isWide = maxWidth >= 720.dp
+                        SideEffect { twoPane = isWide }
+                        if (isWide) {
+                            val leftWidth = (maxWidth * 0.32f).coerceIn(300.dp, 380.dp)
+                            Row(Modifier.fillMaxSize()) {
+                                AnimatedVisibility(
+                                    visible = sidePaneVisible,
+                                    modifier = Modifier.fillMaxHeight(),
+                                    enter = expandHorizontally(
+                                        tween(260, easing = ExyzMotion.EmphasizedDecelerate),
+                                        expandFrom = Alignment.Start,
+                                    ) + fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+                                    exit = shrinkHorizontally(
+                                        tween(220, easing = ExyzMotion.EmphasizedAccelerate),
+                                        shrinkTowards = Alignment.Start,
+                                    ) + fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
+                                    label = "search side pane",
+                                ) {
+                                    Row(Modifier.fillMaxHeight()) {
+                                        Column(Modifier.width(leftWidth).fillMaxHeight()) {
+                                            searchInput(
+                                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                                            )
+                                            advancedButton()
+                                            Box(Modifier.weight(1f).fillMaxWidth()) { suggestions() }
+                                        }
+                                        VerticalDivider(Modifier.fillMaxHeight())
+                                    }
+                                }
+                                val hidePaneOnResultTouch = if (sidePaneVisible) {
+                                    Modifier.pointerInput(sidePaneVisible) {
+                                        awaitEachGesture {
+                                            awaitFirstDown(requireUnconsumed = false)
+                                            onSidePaneVisibleChange(false)
+                                        }
+                                    }
+                                } else Modifier
+                                Box(Modifier.weight(1f).fillMaxHeight().then(hidePaneOnResultTouch)) { results() }
+                            }
+                        } else {
+                            Column(Modifier.fillMaxSize()) {
+                                searchInput(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+                                )
+                                advancedButton()
+                                if (editing || !searchState.hasSearch) {
+                                    Box(Modifier.weight(1f).fillMaxWidth()) { suggestions() }
+                                } else {
+                                    Box(Modifier.weight(1f).fillMaxWidth()) { results() }
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+    BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
+        closeDrawer()
     }
 }
 
