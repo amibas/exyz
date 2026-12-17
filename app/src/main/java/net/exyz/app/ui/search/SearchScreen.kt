@@ -7,7 +7,9 @@ import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -32,6 +34,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -43,6 +46,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -364,17 +368,65 @@ private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Uni
                     TextButton(model::clearRecentSearches) { Text(stringResource(R.string.clear_history)) }
                 }
             }
-            items(recent, key = { "recent:$it" }) { query ->
-                ListItem(
-                    content = { Text(query) },
-                    modifier = Modifier.clickable { search(query) },
-                    trailingContent = {
-                        IconButton({ model.removeRecentSearch(query) }) {
-                            Icon(Icons.Default.Close, stringResource(R.string.remove))
-                        }
-                    },
-                )
+            item(key = "recent_chips") {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    recent.forEach { query ->
+                        RecentSearchChip(
+                            query = query,
+                            search = { search(query) },
+                            remove = { model.removeRecentSearch(query) },
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun RecentSearchChip(
+    query: String,
+    search: () -> Unit,
+    remove: () -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(appFullShape())
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .heightIn(min = 36.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier
+                .clip(appFullShape())
+                .clickable(onClick = search)
+                .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                query,
+                modifier = Modifier.widthIn(max = 220.dp),
+                style = MaterialTheme.typography.labelLarge,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(onClick = remove),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                Icons.Default.Close,
+                contentDescription = stringResource(R.string.remove),
+                modifier = Modifier.size(16.dp),
+            )
         }
     }
 }
