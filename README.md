@@ -12,9 +12,9 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 ## 界面截图
 
-| 作品详情 | 媒体与全屏设置 | 全屏默认方向 |
+| 发现 | 搜索 | 热门 |
 |---|---|---|
-| <img src="assets/screenshots/artwork-zh.png" width="240" alt="作品详情：原图、说明与标签"> | <img src="assets/screenshots/settings-zh.png" width="240" alt="媒体默认清晰度与全屏默认方向设置"> | <img src="assets/screenshots/orientation-zh.png" width="240" alt="全屏默认方向：横屏、竖屏与跟随系统"> |
+| <img src="assets/screenshots/discover-zh.png" width="240" alt="发现页的作品瀑布流"> | <img src="assets/screenshots/search-zh.png" width="240" alt="搜索页的标签建议和 Android 软键盘"> | <img src="assets/screenshots/popular-zh.png" width="240" alt="热门页的日榜和作品排名"> |
 
 ## 使用指南
 
@@ -77,8 +77,9 @@ cargo test --locked -p blep-api --test client -- --ignored
 - [x] 优化搜索功能。
 - [ ] 支持 Tag 翻译。
 - [x] 通过 GitHub Releases 检查更新并打开下载页面。
+- [ ] 适配平板和其他大屏设备的页面布局。
 - [ ] 提取统一的站点适配层，声明每个站点支持的榜单、认证方式和可编辑偏好。
-- [ ] 接入 Android 站点选择器；按站点和账号隔离凭据、过滤规则与缓存，迁移既有 e621 书签。
+- [ ] 接入 Android 站点选择器，按站点和账号隔离凭据、过滤规则与缓存。两站书签独立管理，已有 e621 书签继续保留在 e621。
 - [ ] 补充切站期间的并发请求取消、账号切换和跨站同 ID 作品的回归测试。
 
 ## 许可证
