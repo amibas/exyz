@@ -34,6 +34,7 @@ import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.VideoPlayer
+import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.navigation.PredictivePage
 
@@ -155,11 +156,12 @@ private fun PoolPageMedia(
     }
     val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
     val localVideo = localRecord?.isVideo == true
+    val localPreview = if (localVideo && localUri != null) rememberLocalVideoThumbnail(localUri) else null
     val openLabel = stringResource(R.string.open_image)
     if (localVideo && localUri != null) {
         if (active) {
             val player = rememberVideoPlayer(post.id, localUri, visible = true)
-            VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = "")
+            VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview, previewBitmap = localPreview)
         }
     } else if (localUri != null) {
         ArtworkImage(localUri, post.id,

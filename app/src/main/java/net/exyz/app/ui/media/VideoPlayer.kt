@@ -4,6 +4,7 @@ import androidx.activity.compose.LocalActivity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.view.LayoutInflater
 import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.Icons
@@ -11,6 +12,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.VideoSource
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -24,6 +26,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -47,6 +51,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.delay
 import net.exyz.app.R
 
 // Owned by the detail screen, not by the recyclable LazyColumn item.
@@ -89,9 +94,16 @@ internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoP
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Boolean, preview: String = "", changeScreen: ((Boolean) -> Unit)? = null) {
+internal fun VideoPlayer(
+    player: ExoPlayer,
+    modifier: Modifier,
+    fullscreen: Boolean,
+    preview: String = "",
+    previewBitmap: ImageBitmap? = null,
+    changeScreen: ((Boolean) -> Unit)? = null,
+) {
     var failed by remember(player) { mutableStateOf(player.playerError != null) }
-    var awaitingFrame by remember(player) { mutableStateOf(player.playbackState != Player.STATE_READY) }
+    var awaitingFrame by remember(player) { mutableStateOf(true) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { failed = true }
@@ -102,9 +114,18 @@ internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Bool
                 }
             }
             override fun onRenderedFirstFrame() { awaitingFrame = false }
+            override fun onSurfaceSizeChanged(width: Int, height: Int) {
+                if (width > 0 && height > 0) awaitingFrame = false
+            }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
+    }
+    LaunchedEffect(player) {
+        if (player.playbackState == Player.STATE_READY) {
+            delay(250)
+            if (player.playbackState == Player.STATE_READY) awaitingFrame = false
+        }
     }
     if (failed) Box(modifier, contentAlignment = Alignment.Center) {
         TextButton({ failed = false; player.prepare() }) {
@@ -112,10 +133,29 @@ internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Bool
         }
     } else Box(modifier, contentAlignment = Alignment.Center) {
         PlayerSurface(player, fullscreen, changeScreen)
+        val showPoster = (previewBitmap != null || preview.isNotBlank()) &&
+            (awaitingFrame || player.playbackState == Player.STATE_ENDED ||
+                (!player.isPlaying && player.currentPosition == 0L))
+        if (showPoster) {
+            if (previewBitmap != null) {
+                Image(
+                    bitmap = previewBitmap,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            } else {
+                AsyncImage(
+                    model = preview,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+        }
         if (awaitingFrame) {
-            if (preview.isNotBlank()) AsyncImage(preview, null, Modifier.fillMaxSize())
             Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface.copy(alpha = .92f)) {
-                ExpressiveLoadingIndicator(Modifier.padding(12.dp).size(24.dp))
+                ExpressiveLoadingIndicator(Modifier.padding(14.dp).size(24.dp))
             }
         }
     }
@@ -126,9 +166,10 @@ internal fun VideoPlayer(player: ExoPlayer, modifier: Modifier, fullscreen: Bool
 private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: ((Boolean) -> Unit)?) {
     AndroidView(
         factory = { context ->
-            PlayerView(context).apply {
+            (LayoutInflater.from(context).inflate(R.layout.exyz_player_view, null) as PlayerView).apply {
                 // Keep the loading spinner visible through the first prepare and later rebuffering.
                 setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
                 // Media3 also notifies its listener for programmatic state changes.
                 setFullscreenButtonState(fullscreen)
                 if (changeScreen != null) setFullscreenButtonClickListener { changeScreen(it) }
@@ -360,7 +401,13 @@ private fun videoSourceLabel(source: VideoSource): String = when (source.kind.lo
 }
 
 @Composable
-internal fun FullscreenVideo(player: ExoPlayer, orientation: FullscreenOrientation, exit: () -> Unit) {
+internal fun FullscreenVideo(
+    player: ExoPlayer,
+    orientation: FullscreenOrientation,
+    exit: () -> Unit,
+    preview: String = "",
+    previewBitmap: ImageBitmap? = null,
+) {
     val view = LocalView.current
     val activity = requireNotNull(LocalActivity.current)
     DisposableEffect(view, activity, orientation) {
@@ -384,7 +431,13 @@ internal fun FullscreenVideo(player: ExoPlayer, orientation: FullscreenOrientati
             if (requested != null) activity.requestedOrientation = previousOrientation
         }
     }
-    VideoPlayer(player, Modifier.fillMaxSize().background(Color.Black), fullscreen = true) { active ->
+    VideoPlayer(
+        player,
+        Modifier.fillMaxSize().background(Color.Black),
+        fullscreen = true,
+        preview = preview,
+        previewBitmap = previewBitmap,
+    ) { active ->
         if (!active) exit()
     }
 }
