@@ -23,10 +23,13 @@
     <string name="artwork_related">Related artwork</string>
     <string name="artwork_same_artist">From the artist</string>
     <string name="artwork_parent">Parent</string>
+    <string name="artwork_first_page">First</string>
     <string name="artwork_previous_page">Previous</string>
     <string name="artwork_next_page">Next</string>
+    <string name="artwork_last_page">Last</string>
     <string name="artwork_page_number">%1$d / %2$d</string>
     <string name="artwork_connections_error">Couldn’t load artwork.</string>
     <string name="artwork_connections_empty">No visible artwork on this page.</string>
+    <string name="artwork_pool_hidden">No visible artwork here. It may be hidden by safe mode or filters.</string>
     <string name="artwork_view_artist">Search by artist</string>
 </resources>

@@ -1,14 +1,20 @@
 package net.exyz.app.ui.post
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -26,8 +32,10 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.resolveImage
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.ui.media.ArtworkImage
+import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.VideoPlayer
 import net.exyz.app.ui.media.rememberVideoPlayer
+import net.exyz.app.ui.navigation.PredictivePage
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -42,88 +50,121 @@ internal fun ArtworkPoolReader(
     loadRelated: suspend (String) -> List<Post>,
     close: () -> Unit,
 ) {
-    Scaffold(topBar = {
-        TopAppBar(title = {
-            val title = cache.pools[poolId]?.getOrNull()?.name?.replace('_', ' ')
-                ?: stringResource(R.string.artwork_pool_id, poolId)
-            Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }, navigationIcon = {
-            IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
-        })
-    }) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
-            LoadConnection(poolId, cache.pools, loadPool, wrap = { content ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
-            }) { pool ->
-                val ids = pool.postIds
-                if (ids.isEmpty()) {
-                    Text(stringResource(R.string.artwork_connections_empty))
-                    return@LoadConnection
-                }
-                val pager = rememberPagerState(initialPage = ids.indexOf(currentPost).coerceAtLeast(0)) { ids.size }
-                val scope = rememberCoroutineScope()
-                Column(Modifier.fillMaxSize()) {
-                    HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
-                        val batchSize = 12
-                        val start = page / batchSize * batchSize
-                        val query = ids.subList(start, minOf(start + batchSize, ids.size)).joinToString(",", prefix = "id:")
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
-                            }) { posts ->
-                                val post = posts.find { it.id == ids[page] && (!safe || it.rating == "s") && !rules.hides(it) }
-                                if (post == null) {
-                                    Text(stringResource(R.string.artwork_connections_empty), Modifier.padding(16.dp))
-                                } else {
-                                    PoolPageMedia(post, media, pager.settledPage == page)
+    var zoomPost by remember { mutableStateOf<Post?>(null) }
+    var zoomLocalUri by remember { mutableStateOf<String?>(null) }
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(topBar = {
+            TopAppBar(title = {
+                val title = cache.pools[poolId]?.getOrNull()?.name?.replace('_', ' ')
+                    ?: stringResource(R.string.artwork_pool_id, poolId)
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }, navigationIcon = {
+                IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
+            })
+        }) { padding ->
+            Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
+                LoadConnection(poolId, cache.pools, loadPool, wrap = { content ->
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
+                }) { pool ->
+                    val ids = pool.postIds
+                    if (ids.isEmpty()) {
+                        Text(stringResource(R.string.artwork_connections_empty))
+                        return@LoadConnection
+                    }
+                    val initial = ids.indexOf(currentPost).takeIf { it >= 0 } ?: 0
+                    val pager = rememberPagerState(initialPage = initial) { ids.size }
+                    val scope = rememberCoroutineScope()
+                    Column(Modifier.fillMaxSize()) {
+                        HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
+                            val batchSize = 12
+                            val start = page / batchSize * batchSize
+                            val query = ids.subList(start, minOf(start + batchSize, ids.size)).joinToString(",", prefix = "id:")
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
+                                }) { posts ->
+                                    val post = posts.find { it.id == ids[page] && (!safe || it.rating == "s") && !rules.hides(it) }
+                                    if (post == null) {
+                                        Text(stringResource(R.string.artwork_pool_hidden), Modifier.padding(16.dp))
+                                    } else {
+                                        PoolPageMedia(post, media, pager.settledPage == page) { opened, localUri ->
+                                            zoomPost = opened
+                                            zoomLocalUri = localUri
+                                        }
+                                    }
                                 }
                             }
                         }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(
-                            onClick = {
-                                val previous = (pager.settledPage - 1).coerceAtLeast(0)
-                                scope.launch { pager.animateScrollToPage(previous) }
-                            },
-                            enabled = !pager.isScrollInProgress && pager.settledPage > 0,
-                        ) {
-                            Text(stringResource(R.string.artwork_previous_page))
-                        }
-                        Text(stringResource(R.string.artwork_page_number, pager.currentPage + 1, ids.size),
-                            style = MaterialTheme.typography.labelLarge)
-                        TextButton(
-                            onClick = {
-                                val next = (pager.settledPage + 1).coerceAtMost(ids.lastIndex)
-                                scope.launch { pager.animateScrollToPage(next) }
-                            },
-                            enabled = !pager.isScrollInProgress && pager.settledPage < ids.lastIndex,
-                        ) {
-                            Text(stringResource(R.string.artwork_next_page))
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = { scope.launch { pager.scrollToPage(0) } },
+                                enabled = !pager.isScrollInProgress && pager.settledPage > 0,
+                            ) {
+                                Text(stringResource(R.string.artwork_first_page))
+                            }
+                            IconButton(
+                                onClick = {
+                                    val previous = (pager.settledPage - 1).coerceAtLeast(0)
+                                    scope.launch { pager.animateScrollToPage(previous) }
+                                },
+                                enabled = !pager.isScrollInProgress && pager.settledPage > 0,
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.artwork_previous_page))
+                            }
+                            Text(stringResource(R.string.artwork_page_number, pager.currentPage + 1, ids.size),
+                                style = MaterialTheme.typography.labelLarge)
+                            IconButton(
+                                onClick = {
+                                    val next = (pager.settledPage + 1).coerceAtMost(ids.lastIndex)
+                                    scope.launch { pager.animateScrollToPage(next) }
+                                },
+                                enabled = !pager.isScrollInProgress && pager.settledPage < ids.lastIndex,
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.artwork_next_page))
+                            }
+                            TextButton(
+                                onClick = { scope.launch { pager.scrollToPage(ids.lastIndex) } },
+                                enabled = !pager.isScrollInProgress && pager.settledPage < ids.lastIndex,
+                            ) {
+                                Text(stringResource(R.string.artwork_last_page))
+                            }
                         }
                     }
                 }
+            }
+        }
+        zoomPost?.let { post ->
+            PredictivePage(enabled = true, back = { zoomPost = null }) {
+                ImageViewer(post, quality = media.image, localUri = zoomLocalUri) { zoomPost = null }
             }
         }
     }
 }
 
 @Composable
-private fun PoolPageMedia(post: Post, media: MediaPreferences, active: Boolean) {
+private fun PoolPageMedia(
+    post: Post,
+    media: MediaPreferences,
+    active: Boolean,
+    onOpenZoom: (Post, String?) -> Unit,
+) {
     val downloads by Downloads.records.collectAsStateWithLifecycle()
     val localRecord = downloads[Downloads.key(post.id)]?.takeIf {
         it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
     }
     val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
     val localVideo = localRecord?.isVideo == true
+    val openLabel = stringResource(R.string.open_image)
     if (localVideo && localUri != null) {
         if (active) {
             val player = rememberVideoPlayer(post.id, localUri, visible = true)
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = "")
         }
     } else if (localUri != null) {
-        ArtworkImage(localUri, post.id, Modifier.fillMaxSize(), preview = null)
+        ArtworkImage(localUri, post.id,
+            Modifier.fillMaxSize().clickable(onClickLabel = openLabel) { onOpenZoom(post, localUri) },
+            preview = null)
     } else {
         val video = post.resolveVideoSource(media.video)
         if (video != null && active) {
@@ -131,7 +172,9 @@ private fun PoolPageMedia(post: Post, media: MediaPreferences, active: Boolean) 
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
         } else {
             val image = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
-            ArtworkImage(image, post.id, Modifier.fillMaxSize(), preview = post.preview.takeIf { it != image })
+            ArtworkImage(image, post.id,
+                Modifier.fillMaxSize().clickable(onClickLabel = openLabel) { onOpenZoom(post, null) },
+                preview = post.preview.takeIf { it != image })
         }
     }
 }
