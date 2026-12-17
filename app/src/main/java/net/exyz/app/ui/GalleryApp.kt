@@ -43,6 +43,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
+import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
@@ -71,6 +72,8 @@ import net.exyz.app.ui.navigation.hint
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.navigation.mainDestinations
+import net.exyz.app.ui.post.ArtworkConnectionsCache
+import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
 import net.exyz.app.ui.search.SearchScreen
 
@@ -122,6 +125,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     var about by rememberSaveable { mutableStateOf(false) }
     var opened by rememberSaveable { mutableStateOf<Long?>(null) }
+    var openedExternal by remember { mutableStateOf<Post?>(null) }
+    var loadingDetails by remember { mutableStateOf(false) }
+    var openPoolId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var openPoolStartPost by rememberSaveable { mutableStateOf<Long?>(null) }
+    val poolCache = remember(scope, safe, account.username) { ArtworkConnectionsCache(scope) }
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberLazyStaggeredGridState()
     val searchGrid = rememberLazyStaggeredGridState()
@@ -148,7 +156,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (waiting) emptyList() else source.filter { (!safe || it.rating == "s") && !rules.hides(it) }
     }
     val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
-    val rootPost = opened?.let { id -> posts.find { it.id == id } }
+    val rootPost = opened?.let { id -> posts.find { it.id == id } ?: openedExternal?.takeIf { it.id == id } }
     val visibleRelated = remember(relatedStack, safe, rules, waiting) {
         if (waiting) emptyList() else relatedStack.filter { (!safe || it.rating == "s") && !rules.hides(it) }
     }
@@ -163,16 +171,24 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (activeRelatedId == null) {
             relatedStack = emptyList()
             opened = null
+            openedExternal = null
         } else {
             relatedStack = relatedStack.takeWhile { it.id != activeRelatedId }
         }
     }
+    fun closePool() {
+        openPoolId = null
+        openPoolStartPost = null
+    }
     val snacks = remember { SnackbarHostState() }
+    val detailsFailed = stringResource(R.string.download_details_failed)
     fun navigate(target: Destination) {
         if (destination == Destination.Search && target != destination) model.dismissSuggestions()
         if (target in mainDestinations) primary = target
         destination = target
         opened = null
+        openedExternal = null
+        closePool()
         relatedStack = emptyList()
         if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
     }
@@ -183,9 +199,25 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         navigate(Destination.Search)
         model.submitSearch(query)
     }
+    fun openDownloadDetails(record: DownloadRecord) {
+        if (loadingDetails) return
+        loadingDetails = true
+        scope.launch {
+            val details = model.artworkDetails(record.postId)
+            loadingDetails = false
+            if (details != null) {
+                relatedStack = emptyList()
+                openedExternal = details
+                opened = details.id
+            } else {
+                snacks.showSnackbar(detailsFailed)
+            }
+        }
+    }
     fun goBack() {
         when {
             about -> about = false
+            openPoolId != null -> closePool()
             post != null -> closePost()
             destination != primary -> navigate(primary)
             else -> navigate(Destination.Browse)
@@ -215,7 +247,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     LaunchedEffect(matches.loading, matches.query, matches.filters) { if (matches.loading) searchGrid.scrollToItem(0) }
     LaunchedEffect(account.favoritesLoading) { if (account.favoritesLoading) favoritesGrid.scrollToItem(0) }
 
-    val overlay = about || post != null
+    val overlay = about || post != null || openPoolId != null
     val previous = when {
         overlay -> destination
         destination != primary -> primary
@@ -276,7 +308,17 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
         val pageContent: @Composable () -> Unit = {
             if (target == Destination.Downloads) {
-                DownloadsScreen(snacks)
+                DownloadsScreen(
+                    snackbar = snacks,
+                    onOpenDetails = ::openDownloadDetails,
+                    onOpenPool = { poolId, startPostId ->
+                        relatedStack = emptyList()
+                        opened = null
+                        openedExternal = null
+                        openPoolId = poolId
+                        openPoolStartPost = startPostId
+                    },
+                )
             } else {
                 if (browse) DiscoveryFilters(feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod)
                 if (popular) PopularCalendar(board.period, model::loadPopular)
@@ -379,7 +421,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             }
         }
     }
-    val pageTarget = PageTarget(destination, about, post?.id)
+    val pageTarget = PageTarget(destination, about, post?.id, openPoolId)
     ModalNavigationDrawer(
         drawerState = drawer,
         gesturesEnabled = !overlay,
@@ -435,10 +477,27 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         ) { target ->
             when {
                 target.about -> AboutScreen(updates) { about = false }
+                target.poolId != null -> {
+                    val startPost = openPoolStartPost
+                    if (startPost != null) {
+                        ArtworkPoolReader(
+                            poolId = target.poolId,
+                            currentPost = startPost,
+                            safe = safe,
+                            rules = rules,
+                            media = mediaPreferences,
+                            cache = poolCache,
+                            loadPool = model::artworkPool,
+                            loadRelated = model::artworkSuggestions,
+                            close = ::closePool,
+                        )
+                    }
+                }
                 target.postId != null -> {
                     val targetPost = post?.takeIf { it.id == target.postId }
                         ?: visibleRelated.find { it.id == target.postId }
                         ?: posts.find { it.id == target.postId }
+                        ?: openedExternal?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
                         PostDetailScreen(
                             post = targetPost,
@@ -486,8 +545,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
 }
 
-private data class PageTarget(val destination: Destination, val about: Boolean, val postId: Long?) {
-    val overlay: Boolean get() = about || postId != null
+private data class PageTarget(
+    val destination: Destination,
+    val about: Boolean,
+    val postId: Long?,
+    val poolId: Long? = null,
+) {
+    val overlay: Boolean get() = about || postId != null || poolId != null
 
     fun follows(previous: PageTarget): Boolean = when {
         overlay != previous.overlay -> overlay

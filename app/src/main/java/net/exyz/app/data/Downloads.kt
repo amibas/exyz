@@ -46,6 +46,9 @@ internal data class DownloadRecord(
     val permissionDenied: Boolean = false,
     val createdAt: Long = 0L,
     val updatedAt: Long = 0L,
+    val poolId: Long? = null,
+    val poolName: String? = null,
+    val poolPosition: Int? = null,
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
     val isVideo: Boolean
@@ -97,6 +100,9 @@ internal object Downloads {
 
     private val _records = MutableStateFlow<Map<DownloadKey, DownloadRecord>>(emptyMap())
     val records: StateFlow<Map<DownloadKey, DownloadRecord>> = _records.asStateFlow()
+    private val _speeds = MutableStateFlow<Map<DownloadKey, Long>>(emptyMap())
+    val speeds: StateFlow<Map<DownloadKey, Long>> = _speeds.asStateFlow()
+    private val speedSamples = mutableMapOf<DownloadKey, Pair<Long, Long>>()
     private val mutex = Mutex()
     private var loaded = false
     private var preferences = DownloadPreferences()
@@ -181,6 +187,48 @@ internal object Downloads {
         return updated[key]?.state == DownloadState.DOWNLOADING || updated[key]?.state == DownloadState.QUEUED
     }
 
+    suspend fun startPool(
+        context: Context,
+        poolId: Long,
+        poolName: String,
+        posts: List<Post>,
+    ): Int = mutex.withLock {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        if (posts.isEmpty()) return@withLock 0
+        syncLocked(app, activeOnly = false)
+        val now = System.currentTimeMillis()
+        val updated = LinkedHashMap(_records.value)
+        val permissionNeeded = needsStoragePermission(app)
+        var queued = 0
+        for ((position, post) in posts.withIndex()) {
+            val source = source(post) ?: continue
+            val key = key(post.id)
+            val current = updated[key]
+            val pool = { record: DownloadRecord ->
+                record.copy(poolId = poolId, poolName = poolName.ifBlank { null }, poolPosition = position, updatedAt = now)
+            }
+            if (current?.state == DownloadState.DOWNLOADING || current?.state == DownloadState.QUEUED) {
+                updated[key] = pool(current)
+                continue
+            }
+            if (current?.state == DownloadState.DONE && isReadable(app, current.localUri)) {
+                updated[key] = pool(current)
+                continue
+            }
+            if (permissionNeeded) {
+                updated[key] = pool(recordFrom(post, source, current, DownloadState.FAILED, permissionDenied = true, now = now))
+                continue
+            }
+            current?.downloadId?.let { old -> removeDownload(app, old) }
+            updated[key] = pool(recordFrom(post, source, current, DownloadState.QUEUED, now = now))
+            queued++
+        }
+        drainQueueLocked(app, updated, now)
+        save(app, updated)
+        queued
+    }
+
     suspend fun retry(context: Context, key: DownloadKey): Boolean = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
@@ -260,6 +308,23 @@ internal object Downloads {
         return true
     }
 
+    suspend fun deletePool(context: Context, poolId: Long): Int = mutex.withLock {
+        val app = context.applicationContext
+        ensureLoaded(app)
+        val updated = LinkedHashMap(_records.value)
+        val targets = updated.values.filter { it.poolId == poolId }
+        for (current in targets) {
+            current.downloadId?.let { id -> removeDownload(app, id) }
+            deleteLocalFile(app, current.localUri)
+            updated.remove(current.key)
+        }
+        if (targets.isNotEmpty()) {
+            drainQueueLocked(app, updated, System.currentTimeMillis())
+            save(app, updated)
+        }
+        return targets.size
+    }
+
     fun open(context: Context, record: DownloadRecord): Boolean {
         if (record.state != DownloadState.DONE) return false
         val localUri = record.localUri?.takeIf { it.isNotBlank() } ?: return false
@@ -335,10 +400,13 @@ internal object Downloads {
         val snapshots = if (ids.isNotEmpty()) querySnapshots(app, ids) else emptyMap()
         val now = System.currentTimeMillis()
         val updated = LinkedHashMap(current)
+        val nextSpeeds = LinkedHashMap<DownloadKey, Long>()
         var changed = false
         var persist = false
         for (record in candidates) {
             val next = reconcile(app, record, record.downloadId?.let(snapshots::get), now)
+            val speed = updateSpeed(record.key, next, now)
+            if (speed > 0L) nextSpeeds[record.key] = speed
             if (next != record) {
                 updated[record.key] = next
                 changed = true
@@ -359,6 +427,28 @@ internal object Downloads {
             _records.value = updated
             if (persist) persist(app, updated)
         }
+        if (_speeds.value != nextSpeeds) _speeds.value = nextSpeeds
+    }
+
+    private fun updateSpeed(key: DownloadKey, record: DownloadRecord, now: Long): Long {
+        if (record.state != DownloadState.DOWNLOADING) {
+            speedSamples.remove(key)
+            return 0L
+        }
+        val bytes = record.bytesDownloaded
+        val previous = speedSamples[key]
+        if (previous == null) {
+            speedSamples[key] = bytes to now
+            return _speeds.value[key] ?: 0L
+        }
+        val elapsed = now - previous.second
+        if (elapsed < 300L) return _speeds.value[key] ?: 0L
+        val delta = bytes - previous.first
+        speedSamples[key] = bytes to now
+        if (delta < 0L) return 0L
+        val instant = delta * 1000L / elapsed
+        val previousSpeed = _speeds.value[key] ?: 0L
+        return if (previousSpeed <= 0L) instant else (previousSpeed * 3L + instant * 2L) / 5L
     }
 
     private fun reconcile(
@@ -582,6 +672,9 @@ internal object Downloads {
         permissionDenied = permissionDenied,
         createdAt = existing?.createdAt ?: now,
         updatedAt = now,
+        poolId = existing?.poolId,
+        poolName = existing?.poolName,
+        poolPosition = existing?.poolPosition,
     )
 
     private fun isReadable(context: Context, localUri: String?): Boolean {
@@ -690,6 +783,9 @@ internal object Downloads {
             permissionDenied = optBoolean("permissionDenied", false),
             createdAt = optLong("createdAt", 0L),
             updatedAt = optLong("updatedAt", 0L),
+            poolId = nullableLong("poolId"),
+            poolName = nullableString("poolName"),
+            poolPosition = if (has("poolPosition") && !isNull("poolPosition")) optInt("poolPosition") else null,
         )
     }
 

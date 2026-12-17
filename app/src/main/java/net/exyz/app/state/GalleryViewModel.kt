@@ -230,6 +230,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         return if (credentials.get() === auth && safe == effectiveSafe()) posts else emptyList()
     }
 
+    internal suspend fun artworkDetails(id: Long): Post? {
+        val auth = credentials.get()
+        val safe = effectiveSafe()
+        return try {
+            val post = gateway.post(id, auth)
+            if (credentials.get() === auth && safe == effectiveSafe() && (!safe || post.rating == "s")) post else null
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            null
+        }
+    }
+
     internal suspend fun restoreTagGroups(id: Long) {
         val auth = credentials.get()
         val fresh = try {

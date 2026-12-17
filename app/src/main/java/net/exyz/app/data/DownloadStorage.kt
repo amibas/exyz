@@ -21,6 +21,9 @@ internal fun DownloadRecord.toEntity(): DownloadEntity = DownloadEntity(
     permissionDenied = permissionDenied,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    poolId = poolId,
+    poolName = poolName,
+    poolPosition = poolPosition,
 )
 
 internal fun DownloadEntity.toRecord(): DownloadRecord? {
@@ -52,5 +55,8 @@ internal fun DownloadEntity.toRecord(): DownloadRecord? {
         permissionDenied = permissionDenied,
         createdAt = createdAt,
         updatedAt = updatedAt,
+        poolId = poolId,
+        poolName = poolName,
+        poolPosition = poolPosition,
     )
 }

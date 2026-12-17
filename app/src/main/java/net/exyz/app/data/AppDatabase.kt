@@ -11,6 +11,8 @@ import androidx.room3.Query
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.room3.Transaction
+import androidx.room3.migration.Migration
+import androidx.sqlite.SQLiteConnection
 
 @Entity(tableName = "bookmarks")
 internal data class BookmarkEntity(
@@ -38,6 +40,9 @@ internal data class DownloadEntity(
     val permissionDenied: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
+    val poolId: Long? = null,
+    val poolName: String? = null,
+    val poolPosition: Int? = null,
 )
 
 @Dao
@@ -79,7 +84,24 @@ internal abstract class DownloadDao {
     }
 }
 
-@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 1, exportSchema = false)
+private val MIGRATION_1_2 = object : Migration(1, 2) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        for (sql in listOf(
+            "ALTER TABLE downloads ADD COLUMN poolId INTEGER",
+            "ALTER TABLE downloads ADD COLUMN poolName TEXT",
+            "ALTER TABLE downloads ADD COLUMN poolPosition INTEGER",
+        )) {
+            val statement = connection.prepare(sql)
+            try {
+                statement.step()
+            } finally {
+                statement.close()
+            }
+        }
+    }
+}
+
+@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 2, exportSchema = false)
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun downloadDao(): DownloadDao
@@ -91,6 +113,7 @@ internal abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
+                    .addMigrations(MIGRATION_1_2)
                     .build()
                     .also { instance = it }
             }
