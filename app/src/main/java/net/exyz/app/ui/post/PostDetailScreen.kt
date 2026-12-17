@@ -98,7 +98,7 @@ internal fun PostDetailScreen(
     val localRecord = downloadRecords[Downloads.key(post.id)]?.takeIf {
         it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
     }
-    val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
+    val localUri = localRecord?.let { Downloads.displayUri(context, it) }
     val localVideo = localRecord?.isVideo == true
     val localImageUri = localUri?.takeIf { !localVideo }
     val imageUrl = remember(post, mediaPreferences.image, localImageUri) {
@@ -166,7 +166,7 @@ internal fun PostDetailScreen(
     } ?: defaultVideoSource
     val localVideoUri = localUri?.takeIf { localVideo }
     val localVideoPreview = if (localVideoUri != null) rememberLocalVideoThumbnail(localVideoUri) else null
-    val playbackUrl = localVideoUri ?: if (localRecord == null) videoSource?.url else null
+    val playbackUrl = localVideoUri ?: videoSource?.url
     val player = if (!playbackUrl.isNullOrBlank()) {
         rememberVideoPlayer(post.id, playbackUrl, fullscreen || wideLayout || !pastMedia)
     } else null
@@ -191,7 +191,8 @@ internal fun PostDetailScreen(
             ArtworkImage(imageUrl, post.id, modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
                 zoomOriginal = false
                 zoom = true
-            }, preview = if (localImageUri != null) null else post.preview)
+            }, preview = if (localImageUri != null) null else post.preview,
+                fallbackUrl = if (localImageUri != null) post.resolveImage(mediaPreferences.image) else null)
         }
     }
     val videoActions: @Composable () -> Unit = {

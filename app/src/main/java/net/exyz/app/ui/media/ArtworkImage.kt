@@ -45,22 +45,33 @@ internal fun ArtworkImage(
     scale: ContentScale = ContentScale.Fit,
     preview: String? = null,
     staticFrame: Boolean = false,
+    fallbackUrl: String? = null,
 ) {
+    var useFallback by remember(url, fallbackUrl) { mutableStateOf(false) }
+    val canFallback = !useFallback && !fallbackUrl.isNullOrBlank() && fallbackUrl != url
+    val effectiveUrl = if (useFallback && !fallbackUrl.isNullOrBlank()) fallbackUrl else url
     if (preview == null) {
-        ArtworkImageContent(url, id, modifier, scale, staticFrame)
+        ArtworkImageContent(
+            url = effectiveUrl,
+            id = id,
+            modifier = modifier,
+            scale = scale,
+            staticFrame = staticFrame,
+            onError = if (canFallback) ({ useFallback = true }) else null,
+        )
         return
     }
     val context = LocalContext.current
     val description = stringResource(R.string.post, id)
-    var attempt by remember(url) { mutableIntStateOf(0) }
-    val request = remember(context, url, attempt) {
+    var attempt by remember(effectiveUrl) { mutableIntStateOf(0) }
+    val request = remember(context, effectiveUrl, attempt) {
         ImageRequest.Builder(context)
-            .data(url)
+            .data(effectiveUrl)
             .fetcherFactory(ResumableGifFetcherFactory)
             .setParameter("retry", attempt, memoryCacheKey = null)
             .build()
     }
-    val hasPreview = preview.isNotBlank() && preview != url
+    val hasPreview = preview.isNotBlank() && preview != effectiveUrl
     val previewRequest = remember(context, preview, hasPreview) {
         if (hasPreview) ImageRequest.Builder(context).data(preview).crossfade(160).build() else null
     }
@@ -88,7 +99,13 @@ internal fun ArtworkImage(
             alpha = reveal,
             onLoading = { state = it },
             onSuccess = { state = it },
-            onError = { state = it },
+            onError = { errorState ->
+                if (canFallback) {
+                    useFallback = true
+                } else {
+                    state = errorState
+                }
+            },
         )
         when (state) {
             is AsyncImagePainter.State.Success -> Unit
@@ -99,7 +116,14 @@ internal fun ArtworkImage(
 }
 
 @Composable
-private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale: ContentScale, staticFrame: Boolean) {
+private fun ArtworkImageContent(
+    url: String,
+    id: Long,
+    modifier: Modifier,
+    scale: ContentScale,
+    staticFrame: Boolean,
+    onError: (() -> Unit)? = null,
+) {
     val context = LocalContext.current
     val request = remember(context, url, staticFrame) {
         ImageRequest.Builder(context)
@@ -120,13 +144,18 @@ private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale
         modifier = modifier,
         contentScale = scale,
         error = {
-            Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    stringResource(R.string.image_network_error),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                )
+            if (onError != null) {
+                androidx.compose.runtime.LaunchedEffect(Unit) { onError() }
+                ArtworkLoadingIndicator()
+            } else {
+                Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        stringResource(R.string.image_network_error),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                    )
+                }
             }
         },
     )
