@@ -168,7 +168,7 @@ internal fun PostDetailScreen(
     val localVideoPreview = if (localVideoUri != null) rememberLocalVideoThumbnail(localVideoUri) else null
     val playbackUrl = localVideoUri ?: videoSource?.url
     val player = if (!playbackUrl.isNullOrBlank()) {
-        rememberVideoPlayer(post.id, playbackUrl, fullscreen || wideLayout || !pastMedia)
+        rememberVideoPlayer(post.id, playbackUrl)
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {

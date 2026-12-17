@@ -35,6 +35,7 @@ import coil.memory.MemoryCache
 import net.exyz.app.R
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Post
+import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.resolveImage
 
@@ -49,7 +50,8 @@ internal fun ImageViewer(
     var pan by remember { mutableStateOf(Offset.Zero) }
     var showTip by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(3000); showTip = false }
-    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().clipToBounds()) {
+    ImmersiveUi {
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().clipToBounds()) {
         val width = constraints.maxWidth
         val height = constraints.maxHeight
         val transform = rememberTransformableState { _, delta, offset, _ ->
@@ -96,6 +98,7 @@ internal fun ImageViewer(
         FilledTonalIconButton(close, Modifier.align(Alignment.TopEnd)) {
             Icon(Icons.Default.Close, stringResource(R.string.close))
         }
+    }
     }
 }
 

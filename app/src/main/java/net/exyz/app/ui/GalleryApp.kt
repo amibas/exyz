@@ -94,6 +94,8 @@ import net.exyz.app.ui.navigation.AppNavigationBar
 import net.exyz.app.ui.navigation.BackdropBlurBox
 import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.Destination
+import net.exyz.app.ui.navigation.ImmersiveUiState
+import net.exyz.app.ui.navigation.LocalImmersiveUiState
 import net.exyz.app.ui.navigation.LibraryDrawer
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.navigation.hint
@@ -612,6 +614,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection)
+    val immersiveUi = remember { ImmersiveUiState() }
+    CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi) {
     ModalNavigationDrawer(
         drawerState = drawer,
         gesturesEnabled = !overlay && settingsSection == null,
@@ -624,7 +628,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         },
     ) {
         Row(Modifier.fillMaxSize()) {
-            if (useRail) {
+            if (useRail && !immersiveUi.active) {
                 NavigationRail(
                     modifier = Modifier.fillMaxHeight(),
                     header = {
@@ -802,6 +806,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     }
         }
         }
+    }
     }
     BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
         scope.launch { drawer.close() }
