@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
@@ -25,12 +26,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
@@ -187,8 +191,20 @@ internal fun DownloadButton(
                 }
             }
             DownloadState.DOWNLOADING -> {
+                val progress = record.progress
+                val percent = progress?.let { (it * 100).toInt().coerceIn(0, 100) }
+                val speed = speeds[record.key] ?: 0L
+                val speedLabel = if (speed > 0L) stringResource(
+                    R.string.download_speed,
+                    Formatter.formatShortFileSize(context, speed),
+                ) else null
+                val statusText = when {
+                    percent != null && speedLabel != null -> "$percent% · $speedLabel"
+                    percent != null -> "$percent%"
+                    speedLabel != null -> speedLabel
+                    else -> stringResource(R.string.downloading)
+                }
                 FilledTonalButton(onClick = {}, enabled = false, shape = appFullShape()) {
-                    val progress = record.progress
                     if (progress != null) {
                         CircularWavyProgressIndicator(
                             progress = { progress },
@@ -204,14 +220,24 @@ internal fun DownloadButton(
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    val text = if (progress != null) stringResource(R.string.downloading_percent, (progress * 100).toInt())
-                    else stringResource(R.string.downloading)
-                    val speed = speeds[record.key] ?: 0L
-                    val speedLabel = if (speed > 0L) stringResource(
-                        R.string.download_speed,
-                        Formatter.formatShortFileSize(context, speed),
-                    ) else null
-                    Text(if (speedLabel != null) "$text · $speedLabel" else text)
+                    Text(
+                        text = stringResource(R.string.downloading),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+                Box(
+                    modifier = Modifier.width(140.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
             DownloadState.DONE -> {
