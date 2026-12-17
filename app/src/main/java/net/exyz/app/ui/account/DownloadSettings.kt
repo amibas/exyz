@@ -35,22 +35,23 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.Downloads
-import net.exyz.app.data.LocalStore
+import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.ui.downloads.downloadLocationLabel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun DownloadSettings() {
     val context = LocalContext.current
-    var preferences by remember {
-        mutableStateOf(LocalStore(context).loadDownloadPreferences())
-    }
+    val store = remember(context) { SettingsRepository.get(context) }
+    val settings by store.settings.collectAsStateWithLifecycle()
+    val preferences = settings.downloadPreferences
     val scope = rememberCoroutineScope()
     fun update(next: DownloadPreferences) {
-        preferences = next
+        store.edit { it.copy(downloadPreferences = next) }
         scope.launch(Dispatchers.IO) { Downloads.updateSettings(context, next) }
     }
     Text(

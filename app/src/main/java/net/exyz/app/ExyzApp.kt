@@ -2,7 +2,7 @@ package net.exyz.app
 
 import android.app.Application
 import androidx.appcompat.app.AppCompatDelegate
-import net.exyz.app.data.LocalStore
+import net.exyz.app.data.SettingsRepository
 import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -13,7 +13,7 @@ import okhttp3.OkHttpClient
 class ExyzApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
-        AppCompatDelegate.setDefaultNightMode(LocalStore(this).themeMode())
+        AppCompatDelegate.setDefaultNightMode(SettingsRepository.get(this).settings.value.themeMode)
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)

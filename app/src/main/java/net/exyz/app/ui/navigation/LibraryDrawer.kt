@@ -21,6 +21,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import net.exyz.app.R
 import net.exyz.app.state.AccountUiState
+import net.exyz.app.ui.theme.appFullShape
 
 @Composable
 internal fun LibraryDrawer(
@@ -65,6 +66,7 @@ internal fun LibraryDrawer(
                     onClick = { navigate(item) },
                     label = { Text(stringResource(item.label)) },
                     icon = { Icon(if (selected == item) item.selectedIcon else item.icon, null) },
+                    shape = appFullShape(),
                 )
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
@@ -74,6 +76,7 @@ internal fun LibraryDrawer(
                     onClick = { navigate(item) },
                     label = { Text(stringResource(item.label)) },
                     icon = { Icon(if (selected == item) item.selectedIcon else item.icon, null) },
+                    shape = appFullShape(),
                     badge = when (item) {
                         Destination.Bookmarks -> ({ Text(bookmarks.toString()) })
                         Destination.Downloads -> if (downloading > 0) ({ Text(downloading.toString()) }) else null
@@ -86,6 +89,7 @@ internal fun LibraryDrawer(
                 onClick = about,
                 label = { Text(stringResource(R.string.about)) },
                 icon = { Icon(Icons.Default.Info, null) },
+                shape = appFullShape(),
             )
         }
     }

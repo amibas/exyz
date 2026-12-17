@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.navigation.PageTitle
+import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.state.CommentState
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,7 +131,7 @@ private fun CommentSheetContent(
             when {
                 comments.isEmpty() && error != null -> ErrorState(error, reload, Modifier.align(Alignment.Center))
                 comments.isEmpty() && state.loading -> ExpressiveLoadingIndicator(Modifier.align(Alignment.Center))
-                comments.isEmpty() && state.hasMore -> OutlinedButton(more, Modifier.align(Alignment.Center)) {
+                comments.isEmpty() && state.hasMore -> OutlinedButton(more, Modifier.align(Alignment.Center), shape = appFullShape()) {
                     Text(stringResource(R.string.comment_load_more))
                 }
                 comments.isEmpty() -> Text(
@@ -155,7 +156,7 @@ private fun CommentSheetContent(
                     if (state.hasMore) {
                         item(key = "more") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                                OutlinedButton(onClick = more, enabled = !state.loading && !state.sending) {
+                                OutlinedButton(onClick = more, enabled = !state.loading && !state.sending, shape = appFullShape()) {
                                     Text(stringResource(R.string.comment_load_more))
                                 }
                             }
@@ -186,6 +187,7 @@ private fun CommentSheetContent(
                         onClick = { submit() },
                         enabled = canSend,
                         modifier = Modifier.padding(bottom = 8.dp),
+                        shape = appFullShape(),
                     ) {
                         if (state.sending) {
                             ExpressiveLoadingIndicator(
@@ -217,7 +219,7 @@ private fun CommentSheetContent(
                     modifier = Modifier.weight(1f),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Button(onClick = login) { Text(stringResource(R.string.comment_sign_in)) }
+                Button(onClick = login, shape = appFullShape()) { Text(stringResource(R.string.comment_sign_in)) }
             }
         }
     }
@@ -231,7 +233,7 @@ private fun ErrorState(error: Int, retry: () -> Unit, modifier: Modifier = Modif
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text(stringResource(error), textAlign = TextAlign.Center)
-        Button(onClick = retry) { Text(stringResource(R.string.retry)) }
+        Button(onClick = retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
     }
 }
 

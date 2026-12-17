@@ -47,6 +47,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.state.metatagValues
+import net.exyz.app.ui.theme.appFullShape
 
 private val commonOrders = listOf("hot", "score", "favcount")
 
@@ -129,6 +130,7 @@ internal fun AdvancedSearchSheet(
                         apply(filters)
                     },
                     enabled = !invalidScore && !invalidFavorites,
+                    shape = appFullShape(),
                 ) { Text(stringResource(R.string.advanced_apply)) }
             }
         }

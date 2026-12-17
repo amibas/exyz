@@ -1,0 +1,56 @@
+package net.exyz.app.data
+
+import net.exyz.app.model.DownloadLocation
+import org.json.JSONArray
+
+internal fun DownloadRecord.toEntity(): DownloadEntity = DownloadEntity(
+    site = site,
+    postId = postId,
+    filename = filename,
+    mime = mime,
+    sourceUrl = sourceUrl,
+    artists = JSONArray(artists).toString(),
+    ext = ext,
+    location = location.name,
+    state = state.name,
+    progress = progress,
+    bytesDownloaded = bytesDownloaded,
+    totalBytes = totalBytes,
+    downloadId = downloadId,
+    localUri = localUri,
+    permissionDenied = permissionDenied,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+)
+
+internal fun DownloadEntity.toRecord(): DownloadRecord? {
+    if (postId <= 0L || filename.isBlank()) return null
+    val artists = runCatching {
+        val array = JSONArray(artists)
+        buildList {
+            for (index in 0 until array.length()) {
+                val value = array.opt(index)
+                if (value != null && value != org.json.JSONObject.NULL) add(value.toString())
+            }
+        }
+    }.getOrDefault(emptyList())
+    return DownloadRecord(
+        site = site.ifBlank { Downloads.SITE },
+        postId = postId,
+        filename = filename,
+        mime = mime,
+        sourceUrl = sourceUrl,
+        artists = artists,
+        ext = ext,
+        location = DownloadLocation.entries.firstOrNull { it.name == location } ?: DownloadLocation.DOWNLOADS,
+        state = DownloadState.entries.firstOrNull { it.name == state } ?: DownloadState.FAILED,
+        progress = progress,
+        bytesDownloaded = bytesDownloaded,
+        totalBytes = totalBytes,
+        downloadId = downloadId,
+        localUri = localUri,
+        permissionDenied = permissionDenied,
+        createdAt = createdAt,
+        updatedAt = updatedAt,
+    )
+}

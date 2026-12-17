@@ -2,7 +2,6 @@ package net.exyz.app.ui.media
 
 import androidx.activity.compose.LocalActivity
 import android.content.Context
-import android.content.SharedPreferences
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import kotlin.math.roundToInt
@@ -14,9 +13,12 @@ import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.theme.LocalCornerScale
+import net.exyz.app.ui.theme.appCornerShape
+import net.exyz.app.ui.theme.appFullShape
+import net.exyz.app.data.SettingsRepository
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -47,21 +49,16 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import net.exyz.app.R
 
-private const val PREFS_NAME = "playback"
-private const val PREF_LOOP = "loop"
-private const val PREF_VOLUME = "volume"
-private const val PREF_LAST_VOLUME = "last_volume"
-
 // Owned by the detail screen, not by the recyclable LazyColumn item.
 @Composable
 internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoPlayer {
     val context = LocalContext.current.applicationContext
-    val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    val store = remember(context) { SettingsRepository.get(context) }
     var position by rememberSaveable(key) { mutableLongStateOf(0L) }
     val player = remember(key) {
         ExoPlayer.Builder(context).build().apply {
-            volume = prefs.getFloat(PREF_VOLUME, 1f).coerceIn(0f, 1f)
-            repeatMode = if (prefs.getBoolean(PREF_LOOP, false)) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+            volume = store.settings.value.playbackVolume.coerceIn(0f, 1f)
+            repeatMode = if (store.settings.value.playbackLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             setMediaItem(MediaItem.fromUri(url), position)
             prepare()
         }
@@ -153,7 +150,7 @@ internal fun PlaybackActions(
     onSelect: (VideoSource) -> Unit,
 ) {
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
+    val store = remember(context) { SettingsRepository.get(context) }
     var loop by remember(player) { mutableStateOf(player.repeatMode == Player.REPEAT_MODE_ONE) }
     FlowRow(
         Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -168,7 +165,7 @@ internal fun PlaybackActions(
                 onCheckedChange = { enabled ->
                     loop = enabled
                     player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                    prefs.edit().putBoolean(PREF_LOOP, enabled).apply()
+                    store.setPlaybackLoop(enabled)
                     if (enabled && player.playbackState == Player.STATE_ENDED) {
                         player.seekTo(0)
                         player.play()
@@ -176,18 +173,18 @@ internal fun PlaybackActions(
                 },
             )
             Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp, end = 12.dp), maxLines = 1)
-            VolumeMenu(player, prefs)
+            VolumeMenu(player, store)
         }
     }
 }
 
 @Composable
-private fun VolumeMenu(player: ExoPlayer, prefs: SharedPreferences) {
+private fun VolumeMenu(player: ExoPlayer, store: SettingsRepository) {
     var open by remember(player) { mutableStateOf(false) }
     val volumeState = remember(player) { SliderState(value = player.volume) }
     val volume = volumeState.value
     var lastVolume by remember(player) {
-        mutableFloatStateOf(prefs.getFloat(PREF_LAST_VOLUME, 1f).coerceIn(0.01f, 1f))
+        mutableFloatStateOf(store.settings.value.playbackLastVolume.coerceIn(0.01f, 1f))
     }
     val muted = volume == 0f
     val icon = painterResource(if (muted) R.drawable.ic_volume_off else R.drawable.ic_volume_up)
@@ -202,7 +199,7 @@ private fun VolumeMenu(player: ExoPlayer, prefs: SharedPreferences) {
     fun saveVolume() {
         val currentVolume = volumeState.value
         if (currentVolume > 0f) lastVolume = currentVolume
-        prefs.edit().putFloat(PREF_VOLUME, currentVolume).putFloat(PREF_LAST_VOLUME, lastVolume).apply()
+        store.setPlaybackVolume(currentVolume, lastVolume)
     }
 
     Box {
@@ -258,6 +255,7 @@ private fun PlaybackMenu(open: Boolean, onDismiss: () -> Unit, content: @Composa
 
 @Composable
 private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSource?, onSelect: (VideoSource) -> Unit) {
+    val cornerScale = LocalCornerScale.current
     if (sources.isEmpty()) return
     val current = currentSelection ?: sources.first()
     val label = videoSourceLabel(current)
@@ -276,6 +274,7 @@ private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSourc
             onClick = { open = true },
             contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
             modifier = Modifier.height(40.dp),
+            shape = appFullShape(),
         ) {
             Text(
                 stringResource(R.string.quality_menu_label, label),
@@ -341,7 +340,7 @@ private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSourc
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .background(container, RoundedCornerShape(8.dp))
+                            .background(container, appCornerShape(cornerScale, 8.dp))
                             .semantics { selected = active },
                     )
                 }

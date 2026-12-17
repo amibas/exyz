@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "9.5.3"
     id("org.jetbrains.kotlin.android") version "2.5.0" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
+    id("com.google.devtools.ksp") version "2.3.16"
 }
 
 val nativeLibs = layout.buildDirectory.dir("generated/rust")
@@ -88,4 +89,7 @@ dependencies {
     implementation("io.coil-kt:coil-gif:2.7.0")
     implementation("androidx.media3:media3-exoplayer:1.6.1")
     implementation("androidx.media3:media3-ui:1.6.1")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("androidx.room3:room3-runtime:3.0.3")
+    ksp("androidx.room3:room3-compiler:3.0.3")
 }

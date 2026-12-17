@@ -45,7 +45,7 @@ import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
-import net.exyz.app.data.LocalStore
+import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.Blacklist
@@ -69,6 +69,7 @@ import net.exyz.app.ui.navigation.LibraryDrawer
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.navigation.hint
 import net.exyz.app.ui.theme.ExyzMotion
+import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.navigation.mainDestinations
 import net.exyz.app.ui.post.PostDetailScreen
 import net.exyz.app.ui.search.SearchScreen
@@ -83,6 +84,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val actions by model.cardActions.collectAsStateWithLifecycle()
     val tagDisplay by model.tagDisplay.collectAsStateWithLifecycle()
     val mediaPreferences by model.mediaPreferences.collectAsStateWithLifecycle()
+    val cornerRadiusScale by model.cornerRadiusScale.collectAsStateWithLifecycle()
     val board by model.popular.state.collectAsStateWithLifecycle()
     val popularGrid = rememberLazyStaggeredGridState()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
@@ -190,7 +192,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     val resources = LocalResources.current
-    val bottomBarBlur = remember(context) { LocalStore(context).bottomBarBlur() } && backdropBlurSupported
+    val appSettings by remember(context) { SettingsRepository.get(context) }.settings.collectAsStateWithLifecycle()
+    val bottomBarBlur = appSettings.bottomBarBlur && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
     val downloadLabel = stringResource(R.string.update_download)
     LaunchedEffect(startupNotice, about, updateMessage, downloadLabel) {
@@ -283,6 +286,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         actions, model::setCardActions,
                         tagDisplay, model::setTagDisplay,
                         mediaPreferences, model::setMediaPreferences,
+                        cornerRadiusScale, model::previewCornerRadiusScale, model::persistCornerRadiusScale,
                         model.preferences,
                         checkOnStartup = checkOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
@@ -292,7 +296,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                     else {
                         Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
-                        Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp)) { Text(stringResource(R.string.retry)) }
+                        Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp), shape = appFullShape()) { Text(stringResource(R.string.retry)) }
                     }
                 } else {
                     val grid = when (target) {

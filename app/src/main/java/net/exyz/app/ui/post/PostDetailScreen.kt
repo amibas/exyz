@@ -30,6 +30,7 @@ import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.ui.theme.ExyzMotion
+import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.Post
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
@@ -252,12 +253,12 @@ internal fun PostDetailScreen(
                     }
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (!preferences.hideComments) Button({ discussion = true }) { Text(stringResource(R.string.comments_title)) }
+                        if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
                         DownloadButton(post)
                         if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
                             zoomOriginal = true
                             zoom = true
-                        }) { Text(stringResource(R.string.view_original)) }
+                        }, shape = appFullShape()) { Text(stringResource(R.string.view_original)) }
                     }
                 }
             }

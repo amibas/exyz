@@ -14,6 +14,8 @@ import androidx.core.content.FileProvider
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Post
@@ -95,8 +97,10 @@ internal object Downloads {
 
     private val _records = MutableStateFlow<Map<DownloadKey, DownloadRecord>>(emptyMap())
     val records: StateFlow<Map<DownloadKey, DownloadRecord>> = _records.asStateFlow()
+    private val mutex = Mutex()
     private var loaded = false
     private var preferences = DownloadPreferences()
+    private var dao: DownloadDao? = null
 
     fun key(postId: Long, site: String = SITE): DownloadKey = DownloadKey(site, postId)
 
@@ -132,33 +136,29 @@ internal object Downloads {
         Build.VERSION.SDK_INT <= Build.VERSION_CODES.P &&
             context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
 
-    @Synchronized
-    fun initialize(context: Context) {
+    suspend fun initialize(context: Context) = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         syncLocked(app, activeOnly = false)
     }
 
-    @Synchronized
-    fun sync(context: Context, activeOnly: Boolean = false) {
+    suspend fun sync(context: Context, activeOnly: Boolean = false) = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         syncLocked(app, activeOnly)
     }
 
-    @Synchronized
-    fun updateSettings(context: Context, preferences: DownloadPreferences) {
+    suspend fun updateSettings(context: Context, preferences: DownloadPreferences) = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
-        LocalStore(app).saveDownloadPreferences(normalized)
+        SettingsRepository.get(app).edit { it.copy(downloadPreferences = normalized) }
         this.preferences = normalized
         val updated = LinkedHashMap(_records.value)
         if (drainQueueLocked(app, updated, System.currentTimeMillis())) save(app, updated)
     }
 
-    @Synchronized
-    fun start(context: Context, post: Post): Boolean {
+    suspend fun start(context: Context, post: Post): Boolean = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         val source = source(post) ?: return false
@@ -181,8 +181,7 @@ internal object Downloads {
         return updated[key]?.state == DownloadState.DOWNLOADING || updated[key]?.state == DownloadState.QUEUED
     }
 
-    @Synchronized
-    fun retry(context: Context, key: DownloadKey): Boolean {
+    suspend fun retry(context: Context, key: DownloadKey): Boolean = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         val current = _records.value[key] ?: return false
@@ -212,31 +211,30 @@ internal object Downloads {
         return updated[key]?.state == DownloadState.DOWNLOADING || updated[key]?.state == DownloadState.QUEUED
     }
 
-    @Synchronized
-    fun permissionDenied(context: Context, post: Post) {
-        val app = context.applicationContext
-        ensureLoaded(app)
-        val source = source(post) ?: return
-        val key = key(post.id)
-        val current = _records.value[key]
-        val now = System.currentTimeMillis()
-        save(app, _records.value + (key to recordFrom(
-            post, source, current, DownloadState.FAILED, permissionDenied = true, now = now,
-        )))
+    suspend fun permissionDenied(context: Context, post: Post) {
+        mutex.withLock {
+            val app = context.applicationContext
+            ensureLoaded(app)
+            val source = source(post) ?: return@withLock
+            val key = key(post.id)
+            val current = _records.value[key]
+            val now = System.currentTimeMillis()
+            save(app, _records.value + (key to recordFrom(
+                post, source, current, DownloadState.FAILED, permissionDenied = true, now = now,
+            )))
+        }
     }
 
-    @Synchronized
-    fun permissionDenied(context: Context, key: DownloadKey) {
+    suspend fun permissionDenied(context: Context, key: DownloadKey) = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
-        val current = _records.value[key] ?: return
+        val current = _records.value[key] ?: return@withLock
         save(app, _records.value + (key to current.copy(
             state = DownloadState.FAILED, permissionDenied = true, updatedAt = System.currentTimeMillis(),
         )))
     }
 
-    @Synchronized
-    fun cancel(context: Context, key: DownloadKey): Boolean {
+    suspend fun cancel(context: Context, key: DownloadKey): Boolean = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         val current = _records.value[key] ?: return false
@@ -249,8 +247,7 @@ internal object Downloads {
         return true
     }
 
-    @Synchronized
-    fun delete(context: Context, key: DownloadKey): Boolean {
+    suspend fun delete(context: Context, key: DownloadKey): Boolean = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         val current = _records.value[key] ?: return false
@@ -296,22 +293,37 @@ internal object Downloads {
         }
     }
 
-    private fun ensureLoaded(app: Context) {
+    private suspend fun ensureLoaded(app: Context) {
         if (loaded) return
-        preferences = LocalStore(app).loadDownloadPreferences()
-        val file = dataFile(app)
+        val downloadDao = AppDatabase.get(app).downloadDao().also { dao = it }
+        preferences = SettingsRepository.get(app).settings.value.downloadPreferences
         val loadedRecords = LinkedHashMap<DownloadKey, DownloadRecord>()
-        for (record in readRecords(app)) loadedRecords[record.key] = record
-        if (!file.exists()) {
-            val migrated = migrateLegacy(app)
-            for ((key, record) in migrated) loadedRecords[key] = record
-            if (migrated.isNotEmpty()) persist(app, loadedRecords)
+        for (entity in downloadDao.loadAll()) {
+            entity.toRecord()?.let { loadedRecords[it.key] = it }
+        }
+        var migrated = false
+        for (record in readRecords(app)) {
+            if (loadedRecords[record.key] == null) {
+                loadedRecords[record.key] = record
+                migrated = true
+            }
+        }
+        for ((key, record) in migrateLegacy(app)) {
+            if (loadedRecords[key] == null) {
+                loadedRecords[key] = record
+                migrated = true
+            }
+        }
+        if (migrated) {
+            if (persist(app, loadedRecords)) dataFile(app).delete()
+        } else {
+            dataFile(app).delete()
         }
         _records.value = loadedRecords
         loaded = true
     }
 
-    private fun syncLocked(app: Context, activeOnly: Boolean) {
+    private suspend fun syncLocked(app: Context, activeOnly: Boolean) {
         val current = _records.value
         if (current.isEmpty()) return
         val candidates = if (activeOnly) {
@@ -606,24 +618,19 @@ internal object Downloads {
         }
     }
 
-    private fun save(context: Context, updated: Map<DownloadKey, DownloadRecord>) {
+    private suspend fun save(context: Context, updated: Map<DownloadKey, DownloadRecord>) {
         _records.value = updated
         persist(context, updated)
     }
 
-    private fun persist(context: Context, records: Map<DownloadKey, DownloadRecord>) {
-        val array = JSONArray()
-        records.values.sortedBy { it.createdAt }.forEach { array.put(it.toJson()) }
-        val file = dataFile(context)
-        val temp = File(file.parentFile, "${file.name}.tmp")
-        try {
-            temp.writeText(array.toString())
-            if (!temp.renameTo(file)) {
-                file.writeText(array.toString())
-                temp.delete()
-            }
+    private suspend fun persist(context: Context, records: Map<DownloadKey, DownloadRecord>): Boolean {
+        val downloadDao = dao ?: AppDatabase.get(context).downloadDao().also { dao = it }
+        return try {
+            downloadDao.replaceAll(records.values.sortedBy { it.createdAt }.map { it.toEntity() })
+            true
         } catch (_: Exception) {
             // Keep the in-memory state usable if storage is temporarily unavailable.
+            false
         }
     }
 
@@ -648,26 +655,6 @@ internal object Downloads {
 
     private fun slug(value: String): String =
         value.lowercase(Locale.ROOT).replace(NON_ALNUM, "_").trim('_').take(40).trim('_')
-
-    private fun DownloadRecord.toJson(): JSONObject = JSONObject().apply {
-        put("site", site)
-        put("postId", postId)
-        put("filename", filename)
-        put("mime", mime)
-        put("sourceUrl", sourceUrl)
-        put("artists", JSONArray(artists))
-        put("ext", ext)
-        put("location", location.name)
-        put("state", state.name)
-        if (progress != null) put("progress", progress.toDouble()) else put("progress", JSONObject.NULL)
-        put("bytesDownloaded", bytesDownloaded)
-        put("totalBytes", totalBytes)
-        if (downloadId != null) put("downloadId", downloadId) else put("downloadId", JSONObject.NULL)
-        if (localUri != null) put("localUri", localUri) else put("localUri", JSONObject.NULL)
-        put("permissionDenied", permissionDenied)
-        put("createdAt", createdAt)
-        put("updatedAt", updatedAt)
-    }
 
     private fun JSONObject.toRecord(): DownloadRecord? {
         val postId = optLong("postId", 0L)

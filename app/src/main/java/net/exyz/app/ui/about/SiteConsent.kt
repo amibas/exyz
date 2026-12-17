@@ -23,14 +23,19 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.ui.theme.appFullShape
 
 internal enum class Site(val title: String, val origin: String, val revision: String) {
     E621("e621", "https://e621.net", "2026-11-02"),
     Blep("Blep", "https://blep.art", "2026-11-04");
 
-    private fun store(context: Context) = context.getSharedPreferences("site_terms", Context.MODE_PRIVATE)
-    fun accepted(context: Context) = store(context).getString(origin, null) == revision
-    fun accept(context: Context) = store(context).edit().putString(origin, revision).apply()
+    fun accepted(context: Context): Boolean =
+        SettingsRepository.get(context).settings.value.siteRevisions[origin] == revision
+
+    fun accept(context: Context) {
+        SettingsRepository.get(context).acceptSite(origin, revision)
+    }
 }
 
 internal fun Context.openWeb(url: String) {
@@ -69,6 +74,7 @@ internal fun SiteConsent(site: Site, decline: () -> Unit, proceed: () -> Unit) {
                     onClick = { site.accept(context); proceed() },
                     enabled = adult && agreed,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    shape = appFullShape(),
                 ) { Text(stringResource(R.string.consent_accept)) }
                 TextButton(decline, Modifier.fillMaxWidth()) {
                     Text(stringResource(if (site == Site.E621) R.string.consent_exit else R.string.consent_back))

@@ -35,6 +35,7 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.downloads.downloadLocationLabel
+import net.exyz.app.ui.theme.appFullShape
 
 @Composable
 internal fun DownloadButton(post: Post) {
@@ -65,17 +66,17 @@ internal fun DownloadButton(post: Post) {
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (record == null) {
-            FilledTonalButton(onClick = ::requestDownload) {
+            FilledTonalButton(onClick = ::requestDownload, shape = appFullShape()) {
                 Text(stringResource(R.string.download))
             }
         } else when (record.state) {
             DownloadState.QUEUED -> {
-                FilledTonalButton(onClick = {}, enabled = false) {
+                FilledTonalButton(onClick = {}, enabled = false, shape = appFullShape()) {
                     Text(stringResource(R.string.download_queued))
                 }
             }
             DownloadState.DOWNLOADING -> {
-                FilledTonalButton(onClick = {}, enabled = false) {
+                FilledTonalButton(onClick = {}, enabled = false, shape = appFullShape()) {
                     val progress = record.progress
                     if (progress != null) {
                         CircularWavyProgressIndicator(
@@ -103,7 +104,7 @@ internal fun DownloadButton(post: Post) {
                     if (!Downloads.open(context, record)) {
                         Toast.makeText(context, R.string.download_open_failed, Toast.LENGTH_SHORT).show()
                     }
-                }) {
+                }, shape = appFullShape()) {
                     Text(stringResource(R.string.download_open))
                 }
                 Text(
@@ -113,7 +114,7 @@ internal fun DownloadButton(post: Post) {
                 )
             }
             DownloadState.FAILED -> {
-                FilledTonalButton(onClick = ::requestDownload) {
+                FilledTonalButton(onClick = ::requestDownload, shape = appFullShape()) {
                     Text(stringResource(R.string.download_retry))
                 }
                 Text(

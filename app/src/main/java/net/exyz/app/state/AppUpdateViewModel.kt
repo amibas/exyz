@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.BuildConfig
 import net.exyz.app.data.AppRelease
-import net.exyz.app.data.LocalStore
 import net.exyz.app.data.ReleaseGateway
 import net.exyz.app.data.ReleaseVersion
+import net.exyz.app.data.SettingsRepository
 import org.json.JSONException
 import java.io.IOException
 
@@ -24,9 +24,9 @@ internal sealed interface UpdateStatus {
 }
 
 internal class AppUpdateViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = LocalStore(application)
+    private val store = SettingsRepository.get(application)
     private val gateway = ReleaseGateway()
-    private val _checkOnStartup = MutableStateFlow(store.checkForUpdatesOnStartup())
+    private val _checkOnStartup = MutableStateFlow(store.settings.value.checkUpdatesOnStartup)
     val checkOnStartup = _checkOnStartup.asStateFlow()
     private val _status = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val status = _status.asStateFlow()
@@ -38,7 +38,7 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
     }
 
     fun setCheckOnStartup(enabled: Boolean) {
-        store.setCheckForUpdatesOnStartup(enabled)
+        store.edit { it.copy(checkUpdatesOnStartup = enabled) }
         _checkOnStartup.value = enabled
         if (!enabled) dismissStartupNotice()
     }

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
@@ -50,6 +49,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.ui.theme.LocalCornerScale
+import net.exyz.app.ui.theme.appCornerShape
 
 internal enum class Destination(
     @param:StringRes val label: Int,
@@ -76,12 +77,13 @@ internal fun AppNavigationBar(
     backdrop: BackdropState? = null,
 ) {
     val blurActive = blurEnabled && backdropBlurSupported && backdrop != null
-    val shape = RoundedCornerShape(18.dp)
+    val cornerScale = LocalCornerScale.current
+    val shape = appCornerShape(cornerScale, 18.dp)
     Box(
         modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Box(Modifier.glassBackdrop(backdrop, blurActive, cornerRadius = 18.dp).widthIn(max = 280.dp).fillMaxWidth()) {
+        Box(Modifier.glassBackdrop(backdrop, blurActive, cornerRadius = 18.dp * cornerScale).widthIn(max = 280.dp).fillMaxWidth()) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = shape,
@@ -101,7 +103,7 @@ internal fun AppNavigationBar(
                     mainDestinations.forEach { item ->
                         val isSelected = item == selected
                         Box(
-                            Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                            Modifier.weight(1f).fillMaxHeight().clip(shape)
                                 .clickable(role = Role.Tab) { navigate(item) },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -110,7 +112,7 @@ internal fun AppNavigationBar(
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Box(
-                                        Modifier.clip(RoundedCornerShape(18.dp))
+                                        Modifier.clip(shape)
                                             .background(if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent)
                                             .padding(horizontal = 17.dp, vertical = 7.dp),
                                         contentAlignment = Alignment.Center,
@@ -144,7 +146,7 @@ internal fun AppNavigationBar(
 internal fun AppNavigationRail(selected: Destination, navigate: (Destination) -> Unit) {
     Surface(
         modifier = Modifier.padding(horizontal = 8.dp, vertical = 16.dp),
-        shape = RoundedCornerShape(24.dp),
+        shape = appCornerShape(LocalCornerScale.current, 24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 0.dp,
         shadowElevation = 4.dp,

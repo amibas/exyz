@@ -1,0 +1,23 @@
+package net.exyz.app.model
+
+import androidx.appcompat.app.AppCompatDelegate
+
+internal data class AppSettings(
+    val themeMode: Int = AppCompatDelegate.MODE_NIGHT_YES,
+    val demoTheme: String = "E621",
+    val cornerRadiusScale: Float = DEFAULT_CORNER_RADIUS_SCALE,
+    val bottomBarBlur: Boolean = false,
+    val safeOnly: Boolean = true,
+    val checkUpdatesOnStartup: Boolean = false,
+    val cardActions: CardActions = CardActions(),
+    val downloadPreferences: DownloadPreferences = DownloadPreferences(),
+    val tagDisplay: TagDisplay = TagDisplay(grouped = true, expanded = true, counts = true, actions = true, colors = true),
+    val mediaPreferences: MediaPreferences = MediaPreferences(),
+    val recentSearches: List<String> = emptyList(),
+    val savedSearches: List<String> = emptyList(),
+    val guestPreferences: String? = null,
+    val playbackLoop: Boolean = false,
+    val playbackVolume: Float = 1f,
+    val playbackLastVolume: Float = 1f,
+    val siteRevisions: Map<String, String> = emptyMap(),
+)

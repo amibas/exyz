@@ -9,9 +9,10 @@ import org.json.JSONObject
 import java.io.IOException
 
 internal class PreferencesGateway(context: Context) {
-    private val local = context.getSharedPreferences("e621_preferences", Context.MODE_PRIVATE)
+    private val store = SettingsRepository.get(context)
 
-    fun guest(): SitePreferences = local.getString("guest", null)?.let { decode(JSONObject(it)) } ?: SitePreferences()
+    fun guest(): SitePreferences =
+        store.settings.value.guestPreferences?.let { decode(JSONObject(it)) } ?: SitePreferences()
 
     suspend fun fetch(auth: Credentials): SitePreferences = withContext(Dispatchers.IO) {
         decode(JSONObject(Native.request("settings", "", 0, auth.username, auth.key)))
@@ -21,7 +22,7 @@ internal class PreferencesGateway(context: Context) {
         withContext(Dispatchers.IO) {
             val values = encode(updated)
             if (!auth.isSignedIn) {
-                if (!local.edit().putString("guest", values.toString()).commit()) throw IOException("storage")
+                store.setGuestPreferences(values.toString())
                 return@withContext updated
             }
             require(before.id > 0 && before.id == updated.id)

@@ -6,6 +6,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.runtime.*
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.exyz.app.data.SettingsRepository
 import net.exyz.app.ui.about.Site
 import net.exyz.app.ui.about.SiteConsent
 import net.exyz.app.state.AppUpdateViewModel
@@ -21,7 +23,8 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            ExyzTheme {
+            val settings by SettingsRepository.get(this@MainActivity).settings.collectAsStateWithLifecycle()
+            ExyzTheme(cornerScale = settings.cornerRadiusScale, demoTheme = settings.demoTheme) {
                 var accepted by remember { mutableStateOf(Site.E621.accepted(this@MainActivity)) }
                 if (accepted) GalleryApp(model, updates)
                 else SiteConsent(Site.E621, decline = { finish() }, proceed = { accepted = true })
