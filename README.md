@@ -27,6 +27,7 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 ### Browsing and search
 
 - Sort Discover by upload date, trending activity, score, or favorite count. Browse the official daily, weekly, and monthly charts in Popular, including past dates.
+- Switch galleries between masonry, aligned grid, and list views. Set a fixed column count and preview height, choose a thumbnail title (post ID, artist, or hidden) and which artwork details to show, and optionally animate GIFs. Choose pages or infinite scrolling and set the request size for Discover, Search, and Favorites.
 - Search with tag suggestions and autocomplete for filters such as `order:` and `rating:`. Use Advanced search to filter by sort order, upload date, file type, and more. Save frequently used queries to run again later.
 - Open Bookmarks, Favorites, Downloads, and Settings from the drawer. Pull down to refresh, or use the floating menu to refresh or jump to the top. The bottom bar hides as you scroll down the artwork grid.
 
@@ -96,6 +97,7 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 ## Roadmap
 
 - [ ] Add tag translations.
+- [ ] Add artist subscriptions so users can follow specific artists and browse their new works in one place.
 - [ ] Adapt page layouts for tablets and other large-screen devices.
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
 - [ ] Add an Android site selector and isolate credentials, filters and caches by site and account. Manage bookmarks separately for each site and keep existing e621 bookmarks on e621.
