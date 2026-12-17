@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -55,6 +56,7 @@ internal fun DownloadButton(
 ) {
     val context = LocalContext.current
     if (remember(post) { Downloads.source(post) } == null) return
+    val resources = LocalResources.current
     val poolId = post.poolIds.firstOrNull()
     val scope = rememberCoroutineScope()
     val records by Downloads.records.collectAsStateWithLifecycle()
@@ -103,7 +105,7 @@ internal fun DownloadButton(
                 Downloads.startPool(context, targetPoolId, pool.name, posts)
             }
             loadingPool = false
-            Toast.makeText(context, context.getString(R.string.download_pool_queued, count), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, resources.getString(R.string.download_pool_queued, count), Toast.LENGTH_SHORT).show()
         }
     }
 
