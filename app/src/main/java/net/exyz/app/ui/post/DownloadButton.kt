@@ -1,6 +1,7 @@
 package net.exyz.app.ui.post
 
 import android.Manifest
+import android.text.format.Formatter
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,20 +10,26 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,44 +37,148 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.downloads.downloadLocationLabel
 import net.exyz.app.ui.theme.appFullShape
 
 @Composable
-internal fun DownloadButton(post: Post) {
+internal fun DownloadButton(
+    post: Post,
+    loadPool: suspend (Long) -> ArtworkPool,
+    loadRelated: suspend (String) -> List<Post>,
+    safe: Boolean,
+    rules: Blacklist,
+) {
     val context = LocalContext.current
     if (remember(post) { Downloads.source(post) } == null) return
+    val resources = LocalResources.current
+    val poolId = post.poolIds.firstOrNull()
     val scope = rememberCoroutineScope()
-    fun start() {
+    val records by Downloads.records.collectAsStateWithLifecycle()
+    val speeds by Downloads.speeds.collectAsStateWithLifecycle()
+    val record = records[Downloads.key(post.id)]
+    var showPoolPrompt by remember { mutableStateOf(false) }
+    var pendingPoolId by remember { mutableStateOf<Long?>(null) }
+    var loadingPool by remember { mutableStateOf(false) }
+
+    fun startSingle() {
         scope.launch(Dispatchers.IO) { Downloads.start(context, post) }
     }
-    val records by Downloads.records.collectAsStateWithLifecycle()
-    val record = records[Downloads.key(post.id)]
+
+    fun startPool(targetPoolId: Long) {
+        if (loadingPool) return
+        loadingPool = true
+        scope.launch {
+            val pool = try {
+                withContext(Dispatchers.IO) { loadPool(targetPoolId) }
+            } catch (error: Exception) {
+                if (error is kotlinx.coroutines.CancellationException) throw error
+                null
+            }
+            if (pool == null) {
+                loadingPool = false
+                Toast.makeText(context, R.string.download_pool_load_failed, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val posts = withContext(Dispatchers.IO) {
+                val byId = LinkedHashMap<Long, Post>()
+                for (batch in pool.postIds.chunked(12)) {
+                    try {
+                        for (item in loadRelated(batch.joinToString(",", prefix = "id:"))) byId[item.id] = item
+                    } catch (error: Exception) {
+                        if (error is kotlinx.coroutines.CancellationException) throw error
+                    }
+                }
+                pool.postIds.mapNotNull(byId::get).filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            }
+            if (posts.isEmpty()) {
+                loadingPool = false
+                Toast.makeText(context, R.string.download_pool_empty, Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val count = withContext(Dispatchers.IO) {
+                Downloads.startPool(context, targetPoolId, pool.name, posts)
+            }
+            loadingPool = false
+            Toast.makeText(context, resources.getString(R.string.download_pool_queued, count), Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) start() else scope.launch(Dispatchers.IO) { Downloads.permissionDenied(context, post) }
+        val pending = pendingPoolId
+        pendingPoolId = null
+        if (pending != null) {
+            if (granted) startPool(pending)
+            else Toast.makeText(context, R.string.download_permission, Toast.LENGTH_SHORT).show()
+        } else if (granted) {
+            startSingle()
+        } else {
+            scope.launch(Dispatchers.IO) { Downloads.permissionDenied(context, post) }
+        }
+    }
+
+    fun requestSingle() {
+        if (Downloads.needsStoragePermission(context)) {
+            pendingPoolId = null
+            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            startSingle()
+        }
+    }
+
+    fun requestPool(targetPoolId: Long) {
+        if (Downloads.needsStoragePermission(context)) {
+            pendingPoolId = targetPoolId
+            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            startPool(targetPoolId)
+        }
     }
 
     fun requestDownload() {
-        if (Downloads.needsStoragePermission(context)) {
-            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        } else {
-            start()
-        }
+        if (poolId != null) showPoolPrompt = true else requestSingle()
     }
 
     LaunchedEffect(post.id) {
         withContext(Dispatchers.IO) { Downloads.sync(context) }
     }
 
+    if (showPoolPrompt && poolId != null) {
+        AlertDialog(
+            onDismissRequest = { showPoolPrompt = false },
+            title = { Text(stringResource(R.string.download_pool_prompt_title)) },
+            text = { Text(stringResource(R.string.download_pool_prompt_message, poolId)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPoolPrompt = false
+                        requestPool(poolId)
+                    },
+                    shape = appFullShape(),
+                ) { Text(stringResource(R.string.download_whole_pool)) }
+            },
+            dismissButton = {
+                TextButton(onClick = {
+                    showPoolPrompt = false
+                    requestSingle()
+                }) { Text(stringResource(R.string.download_single)) }
+            },
+        )
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (record == null) {
-            FilledTonalButton(onClick = ::requestDownload, shape = appFullShape()) {
-                Text(stringResource(R.string.download))
+            FilledTonalButton(onClick = ::requestDownload, enabled = !loadingPool, shape = appFullShape()) {
+                if (loadingPool) {
+                    ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = LocalContentColor.current)
+                    Spacer(Modifier.width(8.dp))
+                }
+                Text(stringResource(if (loadingPool) R.string.download_pool_loading else R.string.download))
             }
         } else when (record.state) {
             DownloadState.QUEUED -> {
@@ -93,10 +204,14 @@ internal fun DownloadButton(post: Post) {
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text(
-                        if (progress != null) stringResource(R.string.downloading_percent, (progress * 100).toInt())
-                        else stringResource(R.string.downloading),
-                    )
+                    val text = if (progress != null) stringResource(R.string.downloading_percent, (progress * 100).toInt())
+                    else stringResource(R.string.downloading)
+                    val speed = speeds[record.key] ?: 0L
+                    val speedLabel = if (speed > 0L) stringResource(
+                        R.string.download_speed,
+                        Formatter.formatShortFileSize(context, speed),
+                    ) else null
+                    Text(if (speedLabel != null) "$text · $speedLabel" else text)
                 }
             }
             DownloadState.DONE -> {

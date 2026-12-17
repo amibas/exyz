@@ -31,6 +31,7 @@ import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import net.exyz.app.R
+import net.exyz.app.ResumableGifFetcherFactory
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
@@ -47,6 +48,7 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
     val request = remember(context, url, attempt) {
         ImageRequest.Builder(context)
             .data(url)
+            .fetcherFactory(ResumableGifFetcherFactory)
             .setParameter("retry", attempt, memoryCacheKey = null)
             .build()
     }
@@ -92,7 +94,11 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
 private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale: ContentScale) {
     val context = LocalContext.current
     val request = remember(context, url) {
-        ImageRequest.Builder(context).data(url).crossfade(160).build()
+        ImageRequest.Builder(context)
+            .data(url)
+            .fetcherFactory(ResumableGifFetcherFactory)
+            .crossfade(160)
+            .build()
     }
     SubcomposeAsyncImage(
         model = request,

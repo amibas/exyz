@@ -51,6 +51,7 @@ import net.exyz.app.ui.gallery.SavedStarColor
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.VideoPlayer
+import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.media.PlaybackActions
 import net.exyz.app.ui.media.FullscreenVideo
@@ -153,13 +154,20 @@ internal fun PostDetailScreen(
         videoSources.any { it.kind == selected.kind && it.url == selected.url }
     } ?: defaultVideoSource
     val localVideoUri = localUri?.takeIf { localVideo }
+    val localVideoPreview = if (localVideoUri != null) rememberLocalVideoThumbnail(localVideoUri) else null
     val playbackUrl = localVideoUri ?: if (localRecord == null) videoSource?.url else null
     val player = if (!playbackUrl.isNullOrBlank()) {
         rememberVideoPlayer(post.id, playbackUrl, fullscreen || !pastMedia)
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {
-            FullscreenVideo(player, mediaPreferences.fullscreenOrientation) { fullscreen = false }
+            FullscreenVideo(
+                player,
+                mediaPreferences.fullscreenOrientation,
+                preview = post.preview,
+                previewBitmap = localVideoPreview,
+                exit = { fullscreen = false },
+            )
         }
         return
     }
@@ -220,8 +228,9 @@ internal fun PostDetailScreen(
                 val ratio = if (post.height > 0) post.width.toFloat() / post.height else 1f
                 val frame = Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(ratio.coerceIn(.65f, 2f))
                 if (player != null) {
-                    VideoPlayer(player, frame, fullscreen = false,
-                        preview = if (localVideo) "" else post.preview) { fullscreen = it }
+                    VideoPlayer(player, frame, fullscreen = false, preview = post.preview, previewBitmap = localVideoPreview) {
+                        fullscreen = it
+                    }
                 } else {
                     val url = remember(post, mediaPreferences.image, localImageUri) {
                         localImageUri ?: post.resolveImage(mediaPreferences.image)
@@ -254,7 +263,7 @@ internal fun PostDetailScreen(
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                     FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
-                        DownloadButton(post)
+                        DownloadButton(post, loadPool, loadRelated, safe, rules)
                         if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
                             zoomOriginal = true
                             zoom = true

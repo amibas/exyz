@@ -2,4 +2,10 @@
     <string name="video_volume">Volume</string>
     <string name="video_mute">Mute video</string>
     <string name="video_unmute">Unmute video</string>
+    <string name="video_show_controls">Show playback controls</string>
+    <string name="video_hide_controls">Hide playback controls</string>
+    <string name="video_enter_fullscreen">Enter fullscreen</string>
+    <string name="video_exit_fullscreen">Exit fullscreen</string>
+    <string name="video_seek_back">Rewind %1$d s</string>
+    <string name="video_seek_forward">Fast forward %1$d s</string>
 </resources>

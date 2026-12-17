@@ -10,6 +10,15 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import okhttp3.OkHttpClient
 
+internal val exyzHttpClient: OkHttpClient by lazy {
+    OkHttpClient.Builder().addInterceptor { chain ->
+        val request = chain.request().newBuilder()
+            .header("User-Agent", "Exyz/0.1.0 (native Android client)")
+            .build()
+        chain.proceed(request)
+    }.build()
+}
+
 class ExyzApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
@@ -17,12 +26,7 @@ class ExyzApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .okHttpClient(OkHttpClient.Builder().addInterceptor { chain ->
-            val request = chain.request().newBuilder()
-                .header("User-Agent", "Exyz/0.1.0 (native Android client)")
-                .build()
-            chain.proceed(request)
-        }.build())
+        .okHttpClient(exyzHttpClient)
         .components {
             if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory())
             else add(GifDecoder.Factory())

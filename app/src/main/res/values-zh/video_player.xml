@@ -2,4 +2,10 @@
     <string name="video_volume">音量</string>
     <string name="video_mute">视频静音</string>
     <string name="video_unmute">取消静音</string>
+    <string name="video_show_controls">显示播放控件</string>
+    <string name="video_hide_controls">隐藏播放控件</string>
+    <string name="video_enter_fullscreen">进入全屏</string>
+    <string name="video_exit_fullscreen">退出全屏</string>
+    <string name="video_seek_back">快退 %1$d 秒</string>
+    <string name="video_seek_forward">快进 %1$d 秒</string>
 </resources>
