@@ -4,15 +4,13 @@ import androidx.activity.compose.LocalActivity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
-import android.view.LayoutInflater
-import android.view.View
 import kotlin.math.roundToInt
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.request.SuccessResult
+import coil.compose.AsyncImage
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
@@ -21,7 +19,6 @@ import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.LocalCornerScale
 import net.exyz.app.ui.theme.appCornerShape
 import net.exyz.app.ui.theme.appFullShape
@@ -32,8 +29,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -47,16 +44,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.ExperimentalApi
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.PlayerView
+import androidx.media3.ui.compose.material3.Player as Media3Player
+import androidx.media3.ui.compose.material3.PlayerDefaults
+import androidx.media3.ui.compose.material3.buttons.PlaybackSpeedToggleButton
+import androidx.media3.ui.compose.material3.buttons.SeekBackButton
+import androidx.media3.ui.compose.material3.buttons.SeekForwardButton
+import androidx.media3.ui.compose.material3.indicator.ProgressSlider
+import kotlinx.coroutines.delay
 import net.exyz.app.R
 
 // Owned by the detail screen, not by the recyclable LazyColumn item.
@@ -97,7 +100,7 @@ internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoP
     return player
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class, ExperimentalApi::class)
 @Composable
 internal fun VideoPlayer(
     player: ExoPlayer,
@@ -107,88 +110,129 @@ internal fun VideoPlayer(
     previewBitmap: ImageBitmap? = null,
     changeScreen: ((Boolean) -> Unit)? = null,
 ) {
-    var failed by remember(player) { mutableStateOf(player.playerError != null) }
-    var buffering by remember(player) { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
+    var showControls by remember(player) { mutableStateOf(true) }
+    var playing by remember(player) { mutableStateOf(player.isPlaying) }
+    var surfaceReady by remember(player) { mutableStateOf(player.hasVideoSurface()) }
+    val progressInteractions = remember { MutableInteractionSource() }
+    val seeking by progressInteractions.collectIsDraggedAsState()
+    val speedInteractions = remember { MutableInteractionSource() }
+    val changingSpeed by speedInteractions.collectIsPressedAsState()
     DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onPlayerError(error: PlaybackException) { failed = true }
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                buffering = playbackState == Player.STATE_BUFFERING
+        fun prepareIfIdle() {
+            if (surfaceReady && player.playbackState == Player.STATE_IDLE && player.playerError == null) {
+                player.prepareOnVideoSurface()
             }
+        }
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                playing = isPlaying
+                if (!isPlaying) showControls = true
+            }
+
             override fun onSurfaceSizeChanged(width: Int, height: Int) {
-                if (player.playbackState == Player.STATE_IDLE && player.playerError == null) {
-                    player.prepareOnVideoSurface()
-                }
+                surfaceReady = width > 0 && height > 0
+                prepareIfIdle()
             }
         }
         player.addListener(listener)
-        if (player.playbackState == Player.STATE_IDLE && !failed) player.prepareOnVideoSurface()
+        prepareIfIdle()
         onDispose { player.removeListener(listener) }
     }
-
-    Box(modifier, contentAlignment = Alignment.Center) {
-        PlayerSurface(player, fullscreen, preview, previewBitmap, changeScreen)
-        if (failed) {
-            TextButton({ failed = false; player.prepare() }) {
-                Text(stringResource(R.string.playback_failed) + " " + stringResource(R.string.retry))
-            }
-        } else if (buffering) {
-            Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface.copy(alpha = .92f)) {
-                ExpressiveLoadingIndicator(Modifier.padding(14.dp).size(24.dp))
-            }
+    LaunchedEffect(playing, showControls, seeking, changingSpeed) {
+        if (playing && showControls && !seeking && !changingSpeed) {
+            delay(3_500)
+            showControls = false
         }
+    }
+
+    val background = if (fullscreen) Color.Black else MaterialTheme.colorScheme.surfaceContainer
+    val controlsLabel = stringResource(if (showControls) R.string.video_hide_controls else R.string.video_show_controls)
+    val controlShape = appFullShape()
+    val controlBackground = Color.Black.copy(alpha = .72f)
+    val controlInset = if (fullscreen) Modifier.windowInsetsPadding(WindowInsets.displayCutout) else Modifier
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
+        Media3Player(
+            player = player,
+            modifier = modifier.background(background).clickable(
+                interactionSource = null,
+                indication = null,
+                onClickLabel = controlsLabel,
+                onClick = { showControls = !showControls },
+            ),
+            keepContentOnReset = true,
+            shutter = {
+                Box(Modifier.fillMaxSize().background(background)) {
+                    if (previewBitmap != null) {
+                        Image(previewBitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    } else if (preview.isNotBlank()) {
+                        AsyncImage(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                    }
+                }
+            },
+            showControls = showControls,
+            topControls = { current, visible ->
+                PlayerDefaults.TopControls(current, visible, Modifier.fillMaxWidth().then(controlInset).padding(8.dp)) {
+                    Row(
+                        Modifier.align(Alignment.TopEnd).clip(controlShape).background(controlBackground),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PlaybackSpeedToggleButton(
+                            current,
+                            colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                            interactionSource = speedInteractions,
+                        )
+                        if (changeScreen != null) {
+                            IconButton(onClick = { changeScreen(!fullscreen) }) {
+                                Icon(
+                                    painterResource(if (fullscreen) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen),
+                                    stringResource(if (fullscreen) R.string.video_exit_fullscreen else R.string.video_enter_fullscreen),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            centerControls = { current, visible ->
+                PlayerDefaults.CenterControls(
+                    player = current.takeIf { surfaceReady },
+                    visible = visible,
+                    backSecondary = {},
+                    back = {
+                        SeekBackButton(
+                            it,
+                            modifier = Modifier.size(48.dp).background(controlBackground, controlShape),
+                            contentDescription = { stringResource(R.string.video_seek_back, seekBackAmountMs / 1_000) },
+                        )
+                    },
+                    forward = {
+                        SeekForwardButton(
+                            it,
+                            modifier = Modifier.size(48.dp).background(controlBackground, controlShape),
+                            contentDescription = { stringResource(R.string.video_seek_forward, seekForwardAmountMs / 1_000) },
+                        )
+                    },
+                    forwardSecondary = {},
+                )
+            },
+            bottomControls = { current, visible ->
+                PlayerDefaults.BottomControls(current, visible, controlInset) {
+                    ProgressSlider(it, interactionSource = progressInteractions)
+                }
+            },
+        )
     }
 }
 
 // Preparing without a display surface can flicker on Android 15 (androidx/media#2059).
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-private fun ExoPlayer.prepareOnVideoSurface() {
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun ExoPlayer.hasVideoSurface(): Boolean {
     val size = surfaceSize
-    if (size.width > 0 && size.height > 0) prepare()
+    return size.width > 0 && size.height > 0
 }
 
-@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
-@Composable
-private fun PlayerSurface(
-    player: ExoPlayer,
-    fullscreen: Boolean,
-    preview: String,
-    previewBitmap: ImageBitmap?,
-    changeScreen: ((Boolean) -> Unit)?,
-) {
-    val context = LocalContext.current
-    val background = if (fullscreen) Color.Black else MaterialTheme.colorScheme.surfaceContainer
-    val fallback = remember(background) { ColorDrawable(background.toArgb()) }
-    val localPoster = remember(context, previewBitmap) {
-        previewBitmap?.let { BitmapDrawable(context.resources, it.asAndroidBitmap()) }
-    }
-    val remotePoster by produceState<Drawable?>(null, context, preview, localPoster) {
-        value = null
-        if (localPoster == null && preview.isNotBlank()) {
-            val request = ImageRequest.Builder(context).data(preview).build()
-            value = (context.imageLoader.execute(request) as? SuccessResult)?.drawable
-        }
-    }
-    // Keep the poster below the touch controls. PlayerView hides its shutter when a frame renders.
-    val poster = localPoster ?: remotePoster ?: fallback
-    val onChangeScreen by rememberUpdatedState(changeScreen)
-    AndroidView(
-        factory = { viewContext ->
-            (LayoutInflater.from(viewContext).inflate(R.layout.exyz_player_view, null) as PlayerView).apply {
-                setKeepContentOnPlayerReset(true)
-                // Media3 also notifies its listener for programmatic state changes.
-                setFullscreenButtonState(fullscreen)
-                if (changeScreen != null) setFullscreenButtonClickListener { onChangeScreen?.invoke(it) }
-            }
-        },
-        modifier = Modifier.fillMaxSize(),
-        onRelease = { it.player = null },
-        update = { view ->
-            val shutter = view.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)
-            if (shutter.background !== poster) shutter.background = poster
-            if (view.player !== player) view.player = player
-        },
-    )
+@androidx.annotation.OptIn(UnstableApi::class)
+private fun ExoPlayer.prepareOnVideoSurface() {
+    if (hasVideoSurface()) prepare()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
