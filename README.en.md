@@ -16,19 +16,40 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 |---|---|---|
 | <img src="assets/screenshots/discover-en.png" width="240" alt="Discover page with a staggered artwork grid"> | <img src="assets/screenshots/search-en.png" width="240" alt="Search page with tag suggestions and the Android keyboard"> | <img src="assets/screenshots/popular-en.png" width="240" alt="Popular page with the daily chart and artwork rankings"> |
 
-## Using the app
+| Artwork details | Downloads | Settings |
+|---|---|---|
+| <img src="assets/screenshots/artwork-en.png" width="240" alt="Artwork details with video controls, post information, and a download button"> | <img src="assets/screenshots/downloads-en.png" width="240" alt="Downloads page with a grouped pool, a completed download, and overflow menus"> | <img src="assets/screenshots/settings-en.png" width="240" alt="Settings page with theme mode, color palette, and corner radius controls"> |
 
-- **Navigation and UI**: The left drawer provides Discover, Search, Popular, Bookmarks, Favorites and Settings. Navigation is hidden in Settings and fullscreen video, and the bottom bar hides when scrolling down through the grid.
-- **Theme and appearance**: Dark mode is the default with the e621 Hexagon palette. Light mode offers Aurora Iris and Peach Bloom and omits e621 Hexagon. Android 12+ can enable bottom bar backdrop blur in Settings; opaque is the default.
-- **Refresh and quick actions**: Pull down at the top of a list to refresh. After scrolling down, a floating button appears at the bottom right and expands to reveal Back to top and Refresh.
-- **Discover and Popular**: Browse by date, heat, score or favorite count in Discover. Popular shows the official daily, weekly and monthly charts, including previous dates.
-- **Search**: Combine tags in the Search tab. The search field suggests tags and filter metatags such as `order:` and `rating:`. Use Advanced search to set the sort order, upload date, file type, and other filters. Tap the star or swipe left to open the right-hand drawer and save the current query on your device. Tap a saved query to run it again.
-- **Post details**: View full-size images, GIFs and videos. Collapse tag groups, open tag definitions or refine your search. Navigation is hidden during fullscreen video. Downloads save the original file only.
-- **Downloads**: The Downloads page in the left drawer lists active, queued, completed and failed downloads with cancel, retry, open and delete actions. Downloaded artwork uses the local file instead of fetching media from the server. Settings control the concurrent download limit, save location (`Exyz` under Download, Pictures or Movies), Wi-Fi-only downloads and completion notifications.
-- **Bookmarks and favorites**: Stars are local to your device. Hearts sync with e621. Tap the avatar in the drawer to sign in with your e621 username and API key. Do not enter your password or a key from another site.
-- **Settings**: Choose English or Simplified Chinese, system/light/dark mode, theme palette, bottom bar blur, card shortcuts, tag layout, default image and video quality, and the default fullscreen orientation. Guest filters stay on the device. Signed-in users can edit their profile, blacklist, post and comment preferences. Saving account changes updates e621.
-- **Pools and related artwork**: Open parent and child posts from the detail page, or open the pool reader and swipe through posts in site order. Posts with neither connection can show more work from the artist.
-- **App updates**: Check for updates in About or enable startup checks in Settings. If a new version is available, tap Download update to open its GitHub Release page.
+## Implemented features
+
+### Browsing and search
+
+- Sort Discover by upload date, trending activity, score, or favorite count. Browse the official daily, weekly, and monthly charts in Popular, including past dates.
+- Search with tag suggestions and autocomplete for filters such as `order:` and `rating:`. Use Advanced search to filter by sort order, upload date, file type, and more. Save frequently used queries to run again later.
+- Open Bookmarks, Favorites, Downloads, and Settings from the drawer. Pull down to refresh, or use the floating menu to refresh or jump to the top. The bottom bar hides as you scroll down the artwork grid.
+
+### Artwork and reading
+
+- View images, GIFs, videos, and comments in artwork details. Tags are grouped by category, and long groups are collapsed by default. Long-press a tag to look up its meaning, add it to a search, or exclude it.
+- Swipe through pools in site order, jump to the first or last page, or zoom in on the current image. Open parent or child posts or browse more work by the same artist from artwork details.
+- Scrub through videos, skip forward or back, change playback speed, or loop playback. Playback position and speed carry over when entering or leaving fullscreen.
+
+### Downloads and offline viewing
+
+- Download the original file for a single artwork or download all visible posts in a pool. Each pool appears as one entry in Downloads; tap it to open the reader.
+- Track progress and real-time speed, cancel tasks, or retry failed downloads. Tap an individual entry for artwork details. Tap its overflow button or long-press it to view a downloaded image, open the file in another app, or delete the download.
+- View media from its downloaded file, with video thumbnails generated offline. Set the concurrent download limit, Wi-Fi-only downloads, completion notifications, and the save location (`Exyz` under Download, Pictures, or Movies).
+
+### Accounts and local data
+
+- Starred bookmarks stay on your device; heart favorites sync with e621. Sign in with your e621 username and API key to edit your profile, blacklist, and post or comment preferences. Guest filters stay on the device.
+- Preferences DataStore holds settings, and Room 3 holds bookmarks and download records. Existing data migrates automatically during upgrades, and sign-in credentials are stored separately with encryption.
+
+### Appearance and updates
+
+- Choose English or Simplified Chinese, follow the system theme or select light or dark mode, switch palettes, adjust the global corner radius, and configure card shortcuts and tag layout. Android 12+ supports bottom bar backdrop blur.
+- Set the default image and video quality and the default fullscreen orientation.
+- Check for updates in About or enable startup checks in Settings. When an update is available, open its GitHub Release page to download it.
 
 Safe-only browsing is enabled by default. If either the device or account requires safe mode, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
 
@@ -72,13 +93,7 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 
 ## Roadmap
 
-- [x] Native e621 browsing, search, media playback, bookmarks, favorites and comments.
-- [x] Standalone Rust clients for e621 and Blep.
-- [x] Improve search.
 - [ ] Add tag translations.
-- [x] Check for updates and open the download page on GitHub Releases.
-- [x] Add a global interface corner-radius scale.
-- [x] Unify settings in Preferences DataStore and migrate bookmarks and downloads to Room 3 with legacy data migration.
 - [ ] Adapt page layouts for tablets and other large-screen devices.
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
 - [ ] Add an Android site selector and isolate credentials, filters and caches by site and account. Manage bookmarks separately for each site and keep existing e621 bookmarks on e621.
