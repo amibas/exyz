@@ -42,6 +42,32 @@ fn post_preserves_pool_and_parent_child_ids() {
 }
 
 #[test]
+fn post_urls_fallback_to_md5_when_file_urls_are_null() {
+    let post = parse_post(
+        r#"{
+            "id": 6923266,
+            "files": {
+                "meta": {"md5": "f4d6de5d4e856519ba735f7989432167", "ext": "gif", "size": 2965585, "has_sample": false},
+                "original": {"width": 1440, "height": 1080, "url": null},
+                "preview": {"width": 341, "height": 256, "jpg": null, "webp": null},
+                "sample": {"width": 1440, "height": 1080, "jpg": null, "webp": null}
+            },
+            "rating": "e"
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(
+        post.original,
+        "https://static1.e621.net/data/f4/d6/f4d6de5d4e856519ba735f7989432167.gif"
+    );
+    assert_eq!(
+        post.preview,
+        "https://static1.e621.net/data/preview/f4/d6/f4d6de5d4e856519ba735f7989432167.jpg"
+    );
+    assert!(post.sample.is_empty());
+}
+
+#[test]
 fn still_fixture_maps_contract_and_serializes_flat() {
     let fixture = r#"[
         {

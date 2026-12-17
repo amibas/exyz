@@ -70,28 +70,42 @@ impl Post {
 
         let artists = artist_list(tags.as_ref());
         let (tags, tag_groups) = grouped_tags(tags.unwrap_or_default());
+        let meta = files.as_ref().and_then(|f| f.meta.as_ref());
         let original = files.as_ref().and_then(|f| f.original.as_ref());
         let width = dimension(original.and_then(|o| o.width));
         let height = dimension(original.and_then(|o| o.height));
+        let ext = meta.and_then(|m| m.ext.as_deref()).unwrap_or("");
+        let preview_direct = image_url(files.as_ref().and_then(|f| f.preview.as_ref()));
+        let preview = if preview_direct.is_empty() {
+            static_media_url(meta, Some("preview"), "jpg").unwrap_or_default()
+        } else {
+            preview_direct
+        };
+        let sample_direct = image_url(files.as_ref().and_then(|f| f.sample.as_ref()));
+        let has_sample = meta.and_then(|m| m.has_sample).unwrap_or(false);
+        let sample = if !sample_direct.is_empty() {
+            sample_direct
+        } else if has_sample {
+            static_media_url(meta, Some("sample"), "jpg").unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let original_url = original
+            .and_then(|o| non_empty(o.url.as_deref()))
+            .map(str::to_owned)
+            .or_else(|| static_media_url(meta, None, ext))
+            .unwrap_or_default();
 
         Post {
             id,
             uploader_id: uploader_id.unwrap_or_default(),
             uploader_name: uploader_name.unwrap_or_default(),
-            preview: image_url(files.as_ref().and_then(|f| f.preview.as_ref())),
-            sample: image_url(files.as_ref().and_then(|f| f.sample.as_ref())),
-            original: original
-                .and_then(|o| non_empty(o.url.as_deref()))
-                .unwrap_or("")
-                .to_owned(),
+            preview,
+            sample,
+            original: original_url,
             video: video_url(files.as_ref()),
             video_sources: video_sources(files.as_ref()),
-            ext: files
-                .as_ref()
-                .and_then(|f| f.meta.as_ref())
-                .and_then(|m| m.ext.as_deref())
-                .unwrap_or("")
-                .to_owned(),
+            ext: ext.to_owned(),
             width,
             height,
             score: clamp_i32(
@@ -130,20 +144,39 @@ fn image_url(image: Option<&RawImages>) -> String {
         .to_owned()
 }
 
+fn static_media_url(meta: Option<&RawMeta>, folder: Option<&str>, ext: &str) -> Option<String> {
+    let md5 = meta
+        .and_then(|m| m.md5.as_deref())
+        .filter(|md5| md5.len() >= 4 && md5.is_ascii());
+    let md5 = md5?;
+    if ext.is_empty() {
+        return None;
+    }
+    let folder = folder
+        .filter(|folder| !folder.is_empty())
+        .map(|folder| format!("{folder}/"))
+        .unwrap_or_default();
+    Some(format!(
+        "https://static1.e621.net/data/{folder}{}/{}/{md5}.{ext}",
+        &md5[..2],
+        &md5[2..4],
+    ))
+}
+
 fn video_url(files: Option<&RawFiles>) -> String {
     let files = match files {
         Some(files) => files,
         None => return String::new(),
     };
-    let ext = files
-        .meta
-        .as_ref()
-        .and_then(|m| m.ext.as_deref())
-        .unwrap_or("");
-    let original = files
+    let meta = files.meta.as_ref();
+    let ext = meta.and_then(|m| m.ext.as_deref()).unwrap_or("");
+    let original_url = files
         .original
         .as_ref()
-        .and_then(|o| non_empty(o.url.as_deref()));
+        .and_then(|o| non_empty(o.url.as_deref()))
+        .map(str::to_owned)
+        .or_else(|| static_media_url(meta, None, ext));
+    let original = original_url.as_deref();
 
     if let Some(video) = files.video.as_ref() {
         if let Some(url) = video
@@ -232,14 +265,18 @@ fn video_sources(files: Option<&RawFiles>) -> Vec<VideoSource> {
 
     let original_url = original_variant
         .and_then(|v| non_empty(v.url.as_deref()))
+        .map(str::to_owned)
         .or_else(|| {
             if is_video {
-                original_file.and_then(|o| non_empty(o.url.as_deref()))
+                original_file
+                    .and_then(|o| non_empty(o.url.as_deref()))
+                    .map(str::to_owned)
+                    .or_else(|| static_media_url(files.meta.as_ref(), None, meta_ext))
             } else {
                 None
             }
         });
-    if let Some(url) = original_url {
+    if let Some(url) = original_url.as_deref() {
         let width = original_variant
             .and_then(|v| v.width)
             .or_else(|| original_file.and_then(|o| o.width));
@@ -395,6 +432,10 @@ struct RawFiles {
 struct RawMeta {
     #[serde(default)]
     ext: Option<String>,
+    #[serde(default)]
+    md5: Option<String>,
+    #[serde(default)]
+    has_sample: Option<bool>,
 }
 
 #[derive(Deserialize)]

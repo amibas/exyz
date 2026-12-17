@@ -14,7 +14,11 @@ data class MediaPreferences(
 
 internal fun Post.resolveImage(quality: ImageQuality): String = when (quality) {
     ImageQuality.ORIGINAL -> original.ifBlank { sample }.ifBlank { preview }
-    ImageQuality.SAMPLE -> sample.ifBlank { preview }.ifBlank { original }
+    ImageQuality.SAMPLE -> if (ext.equals("gif", ignoreCase = true) && original.isNotBlank()) {
+        original
+    } else {
+        sample.ifBlank { preview }.ifBlank { original }
+    }
     ImageQuality.PREVIEW -> preview.ifBlank { sample }.ifBlank { original }
 }
 
