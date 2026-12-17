@@ -12,13 +12,9 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 
 ## Screenshots
 
-| Artwork details | Tag search |
-|---|---|
-| <img src="assets/screenshots/artwork-en.png" width="240" alt="Artwork details with original media, description and tags"> | <img src="assets/screenshots/search-en.png" width="240" alt="Tag search with sort suggestions and the Android keyboard"> |
-
-| Media and fullscreen settings | Default fullscreen orientation |
-|---|---|
-| <img src="assets/screenshots/settings-en.png" width="240" alt="Default media quality and fullscreen orientation settings"> | <img src="assets/screenshots/orientation-en.png" width="240" alt="Fullscreen orientation choices: landscape, portrait and system default"> |
+| Discover | Search | Popular |
+|---|---|---|
+| <img src="assets/screenshots/discover-en.png" width="240" alt="Discover page with a staggered artwork grid"> | <img src="assets/screenshots/search-en.png" width="240" alt="Search page with tag suggestions and the Android keyboard"> | <img src="assets/screenshots/popular-en.png" width="240" alt="Popular page with the daily chart and artwork rankings"> |
 
 ## Using the app
 
@@ -81,8 +77,9 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 - [x] Improve search.
 - [ ] Add tag translations.
 - [x] Check for updates and open the download page on GitHub Releases.
+- [ ] Adapt page layouts for tablets and other large-screen devices.
 - [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
-- [ ] Add an Android site selector. Isolate credentials, filters and caches by site and account; migrate existing e621 bookmarks.
+- [ ] Add an Android site selector and isolate credentials, filters and caches by site and account. Manage bookmarks separately for each site and keep existing e621 bookmarks on e621.
 - [ ] Add regression coverage for cancelling requests during site switches, account changes and posts with identical IDs on different sites.
 
 ## Licensing
