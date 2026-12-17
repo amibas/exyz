@@ -1,0 +1,55 @@
+package net.exyz.app.ui.components
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+
+@Composable
+internal fun <T> ToggleButtonGroup(
+    options: List<Pair<T, String>>,
+    selected: T,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    alignment: Alignment.Horizontal = Alignment.CenterHorizontally,
+) {
+    val contentAlignment = when (alignment) {
+        Alignment.Start -> Alignment.CenterStart
+        Alignment.End -> Alignment.CenterEnd
+        else -> Alignment.Center
+    }
+    Box(modifier = modifier.fillMaxWidth(), contentAlignment = contentAlignment) {
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier.widthIn(max = (options.size * 116).dp).fillMaxWidth(),
+        ) {
+            options.forEachIndexed { index, (value, label) ->
+                val checked = value == selected
+                SegmentedButton(
+                    selected = checked,
+                    onClick = { onSelect(value) },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    icon = { SegmentedButtonDefaults.Icon(active = checked) },
+                    contentPadding = PaddingValues(horizontal = 6.dp),
+                    label = {
+                        Text(
+                            label,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    },
+                )
+            }
+        }
+    }
+}

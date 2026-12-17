@@ -25,6 +25,7 @@ fn request(
     page: i32,
     user: &str,
     key: &str,
+    limit: i32,
 ) -> Result<String, &'static str> {
     let client = CLIENT
         .get_or_init(|| {
@@ -45,7 +46,8 @@ fn request(
     match action {
         "search" => {
             let page = u32::try_from(page).map_err(|_| "bad_request")?;
-            let posts = client.search(arg, page, 40, auth).map_err(translate)?;
+            let limit = u32::try_from(limit).map_err(|_| "bad_request")?;
+            let posts = client.search(arg, page, limit, auth).map_err(translate)?;
             serde_json::to_string(&posts)
         }
         "popular" | "popular_safe" => {
@@ -148,6 +150,7 @@ pub extern "system" fn Java_net_exyz_app_Native_request(
     page: jint,
     username: JString,
     key: JString,
+    limit: jint,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut read = |value: &JString| {
@@ -161,6 +164,7 @@ pub extern "system" fn Java_net_exyz_app_Native_request(
             page,
             &read(&username)?,
             &read(&key)?,
+            limit,
         )?;
         env.new_string(json)
             .map(|s| s.into_raw())

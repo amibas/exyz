@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
+import coil.decode.BitmapFactoryDecoder
 import coil.request.ImageRequest
 import net.exyz.app.R
 import net.exyz.app.ResumableGifFetcherFactory
@@ -37,9 +38,16 @@ import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
 @Composable
-internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: ContentScale = ContentScale.Fit, preview: String? = null) {
+internal fun ArtworkImage(
+    url: String,
+    id: Long,
+    modifier: Modifier,
+    scale: ContentScale = ContentScale.Fit,
+    preview: String? = null,
+    staticFrame: Boolean = false,
+) {
     if (preview == null) {
-        ArtworkImageContent(url, id, modifier, scale)
+        ArtworkImageContent(url, id, modifier, scale, staticFrame)
         return
     }
     val context = LocalContext.current
@@ -91,12 +99,18 @@ internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: Cont
 }
 
 @Composable
-private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale: ContentScale) {
+private fun ArtworkImageContent(url: String, id: Long, modifier: Modifier, scale: ContentScale, staticFrame: Boolean) {
     val context = LocalContext.current
-    val request = remember(context, url) {
+    val request = remember(context, url, staticFrame) {
         ImageRequest.Builder(context)
             .data(url)
             .fetcherFactory(ResumableGifFetcherFactory)
+            .apply {
+                if (staticFrame) {
+                    decoderFactory(BitmapFactoryDecoder.Factory())
+                    setParameter("static_frame", true)
+                }
+            }
             .crossfade(160)
             .build()
     }

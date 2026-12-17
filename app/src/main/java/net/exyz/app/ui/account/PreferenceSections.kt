@@ -28,7 +28,7 @@ private enum class Section(val title: Int, val hint: Int) {
 }
 
 @Composable
-internal fun PreferenceSections(controller: PreferenceController, signedIn: Boolean) {
+internal fun PreferenceSections(controller: PreferenceController, signedIn: Boolean, profileOnly: Boolean = false) {
     val state by controller.state.collectAsStateWithLifecycle()
     var section by rememberSaveable(signedIn) { mutableStateOf<Section?>(null) }
     var saved by rememberSaveable(signedIn) { mutableIntStateOf(state.saved) }
@@ -56,7 +56,7 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
     }
     if (signedIn && state.value.id == 0L) return
     for (entry in Section.entries) {
-        if (entry == Section.Profile && !signedIn) continue
+        if ((entry == Section.Profile) != profileOnly) continue
         ListItem(
             content = { Text(stringResource(entry.title)) },
             supportingContent = { Text(stringResource(entry.hint)) },

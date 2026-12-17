@@ -7,7 +7,6 @@ import kotlinx.coroutines.launch
 
 internal class Paginator<T>(
     private val scope: CoroutineScope,
-    private val pageSize: Int,
     private val idOf: (T) -> Long,
 ) {
     private var job: Job? = null
@@ -21,6 +20,7 @@ internal class Paginator<T>(
 
     fun load(
         reset: Boolean,
+        pageSize: Int,
         isCurrent: () -> Boolean,
         onStart: () -> Unit,
         fetch: suspend () -> List<T>,

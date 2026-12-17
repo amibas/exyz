@@ -19,6 +19,7 @@ import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.normalizeCornerRadiusScale
 import net.exyz.app.model.TagDisplay
@@ -31,6 +32,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val credentialStore = CredentialStore(application)
     private val settingsStore = SettingsRepository.get(application)
     private val initialSettings = settingsStore.settings.value
+    private val _galleryDisplay = MutableStateFlow(initialSettings.galleryDisplay)
+    internal val galleryDisplay = _galleryDisplay.asStateFlow()
     private val bookmarkRepository = BookmarkRepository(application)
     private val gateway = GalleryGateway()
     internal val popular = PopularBoard(viewModelScope, gateway)
@@ -43,7 +46,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private var suggestionsJob: Job? = null
 
-    private val favoritesPager = Paginator<Post>(viewModelScope, PAGE_SIZE) { it.id }
+    private val favoritesPager = Paginator<Post>(viewModelScope) { it.id }
     private val _safeOnly = MutableStateFlow(initialSettings.safeOnly)
     internal val safeOnly = _safeOnly.asStateFlow()
     internal val discovery = createFeed(queryRequired = false)
@@ -75,6 +78,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     internal fun setTagDisplay(display: TagDisplay) {
         _tagDisplay.value = display
         settingsStore.edit { it.copy(tagDisplay = display) }
+    }
+
+    internal fun setGalleryDisplay(display: GalleryDisplaySettings) {
+        val normalized = display.normalized()
+        val previous = _galleryDisplay.value
+        if (previous == normalized) return
+        _galleryDisplay.value = normalized
+        settingsStore.edit { it.copy(galleryDisplay = normalized) }
+        if (previous.pageSize != normalized.pageSize || previous.paginated != normalized.paginated) {
+            refreshFeeds()
+            if (credentials.get().isSignedIn && preferences.state.value.value.id > 0L) {
+                loadFavorites(reset = true)
+            }
+        }
     }
 
     internal suspend fun tagCounts(tags: List<String>): Map<String, Long> {
@@ -123,6 +140,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         scope = viewModelScope,
         gateway = gateway,
         credentials = credentials::get,
+        pageSize = { _galleryDisplay.value.pageSize },
+        paginated = { _galleryDisplay.value.paginated },
         session = sessionEpoch::get,
         safeOnly = ::effectiveSafe,
         ready = { !credentials.get().isSignedIn || preferences.state.value.value.id > 0L },
@@ -176,6 +195,13 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         _suggestions.value = emptyList()
     }
 
+    internal fun snapshotSearch(): GalleryUiState = searchResults.snapshot()
+
+    internal fun restoreSearch(state: GalleryUiState) {
+        dismissSuggestions()
+        searchResults.restore(state)
+    }
+
     internal fun submitSearch(query: String) {
         val normalized = normalizeSearchQuery(query)
         dismissSuggestions()
@@ -226,7 +252,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val auth = credentials.get()
         val safe = effectiveSafe()
         val tags = if (safe) "$query rating:s" else query
-        val posts = gateway.search(tags, 1, auth)
+        val posts = gateway.search(tags, 1, GalleryDisplaySettings.DEFAULT_PAGE_SIZE, auth)
         return if (credentials.get() === auth && safe == effectiveSafe()) posts else emptyList()
     }
 
@@ -397,51 +423,77 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         loadFavorites(reset = false)
     }
 
+    internal fun previousFavoritesPage() {
+        val acc = _account.value
+        if (!_galleryDisplay.value.paginated || !acc.signedIn || acc.favoritesLoading ||
+            acc.favoritesLoadingMore || acc.favoritesPage <= 1
+        ) return
+        loadFavorites(reset = false, step = -1)
+    }
+
+    internal fun goToFavoritesPage(target: Int) {
+        val acc = _account.value
+        if (!_galleryDisplay.value.paginated || !acc.signedIn || acc.favoritesLoading ||
+            acc.favoritesLoadingMore || target < 1 || target == acc.favoritesPage
+        ) return
+        loadFavorites(reset = false, targetPage = target)
+    }
+
     internal fun loadPopular(period: PopularPeriod) {
         popular.load(period, effectiveSafe(), credentials.get())
     }
 
-    private fun loadFavorites(reset: Boolean) {
+    private fun loadFavorites(reset: Boolean, step: Int = 1, targetPage: Int? = null) {
         val creds = credentials.get()
         if (!creds.isSignedIn) return
         val session = sessionEpoch.get()
         val safeOnly = effectiveSafe()
         val current = _account.value
-        val page = if (reset) 1 else current.favoritesPage + 1
+        val page = when {
+            reset -> 1
+            targetPage != null -> targetPage
+            else -> current.favoritesPage + step
+        }
         val tags = buildString {
             append("fav:").append(creds.username)
             if (safeOnly) append(" rating:s")
         }
+        val display = _galleryDisplay.value
+        val limit = display.pageSize
         favoritesPager.load(
             reset = reset,
+            pageSize = limit,
             isCurrent = { session == sessionEpoch.get() },
             onStart = {
                 _account.update { acc ->
                     if (!acc.signedIn) acc
-                    else if (reset) acc.copy(
-                        favorites = emptyList(),
-                        favoritesPage = 0,
-                        favoritesEndReached = false,
-                        favoritesLoading = true,
-                        favoritesLoadingMore = false,
-                        error = null,
-                    ) else acc.copy(favoritesLoadingMore = true, error = null)
+                    else if (reset) {
+                        if (acc.favorites.isNotEmpty()) acc.copy(
+                            favoritesLoading = true,
+                            favoritesLoadingMore = false,
+                            error = null,
+                        ) else acc.copy(
+                            favorites = emptyList(),
+                            favoritesPage = 0,
+                            favoritesEndReached = false,
+                            favoritesLoading = true,
+                            favoritesLoadingMore = false,
+                            error = null,
+                        )
+                    } else acc.copy(favoritesLoadingMore = true, error = null)
                 }
             },
-            fetch = { gateway.search(tags, page, creds) },
+            fetch = { gateway.search(tags, page, limit, creds) },
             onSuccess = { loaded, endReached, wasReset ->
                 _account.update { acc ->
                     if (!acc.signedIn) acc
-                    else if (wasReset) acc.copy(
-                        favorites = loaded,
+                    else if (display.paginated && !wasReset && targetPage == null && step > 0 && loaded.isEmpty()) {
+                        acc.copy(favoritesEndReached = true, favoritesLoadingMore = false)
+                    } else acc.copy(
+                        favorites = if (wasReset || display.paginated) loaded else favoritesPager.merge(acc.favorites, loaded),
                         favoritesPage = page,
                         favoritesEndReached = endReached,
                         favoritesLoading = false,
-                        favoritesLoadingMore = false,
-                    ) else acc.copy(
-                        favorites = favoritesPager.merge(acc.favorites, loaded),
-                        favoritesPage = page,
-                        favoritesEndReached = endReached,
                         favoritesLoadingMore = false,
                     )
                 }
@@ -523,7 +575,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private companion object {
-        const val PAGE_SIZE = 40
         const val MAX_RECENT_SEARCHES = 20
         const val SUGGEST_DEBOUNCE_MS = 280L
     }

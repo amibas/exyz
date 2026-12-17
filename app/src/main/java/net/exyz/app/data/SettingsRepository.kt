@@ -29,9 +29,12 @@ import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.FullscreenOrientation
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
+import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.model.VideoQuality
 import net.exyz.app.model.normalizeCornerRadiusScale
 import org.json.JSONArray
@@ -48,6 +51,8 @@ private val THEME_MODE = intPreferencesKey("theme_mode")
 private val DEMO_THEME = stringPreferencesKey("demo_theme")
 private val CORNER_RADIUS_SCALE = floatPreferencesKey("corner_radius_scale")
 private val BOTTOM_BAR_BLUR = booleanPreferencesKey("bottom_bar_blur")
+private val BOTTOM_BAR_SHOW_LABELS = booleanPreferencesKey("bottom_bar_show_labels")
+private val SHOW_BOTTOM_BAR = booleanPreferencesKey("show_bottom_bar")
 private val SAFE_ONLY = booleanPreferencesKey("safe_only")
 private val CHECK_UPDATES = booleanPreferencesKey("check_updates_on_startup")
 private val CARD_BOOKMARK = stringPreferencesKey("card_bookmark")
@@ -64,6 +69,18 @@ private val TAG_COLORS = booleanPreferencesKey("tag_colors")
 private val IMAGE_QUALITY = stringPreferencesKey("image_quality")
 private val VIDEO_QUALITY = stringPreferencesKey("video_quality")
 private val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
+private val GALLERY_LAYOUT_MODE = stringPreferencesKey("gallery_layout_mode")
+private val GALLERY_COLUMNS = intPreferencesKey("gallery_columns")
+private val GALLERY_IMAGE_HEIGHT = intPreferencesKey("gallery_image_height")
+private val GALLERY_UNIFORM_HEIGHT = booleanPreferencesKey("gallery_uniform_height")
+private val GALLERY_PAGE_SIZE = intPreferencesKey("gallery_page_size")
+private val GALLERY_PAGINATED = booleanPreferencesKey("gallery_paginated")
+private val GALLERY_AUTO_HIDE_HEADER = booleanPreferencesKey("gallery_auto_hide_header")
+private val GALLERY_ANIMATE_GIFS = booleanPreferencesKey("gallery_animate_gifs")
+private val GALLERY_TITLE_MODE = stringPreferencesKey("gallery_title_mode")
+private val GALLERY_SHOW_UPLOADER = booleanPreferencesKey("gallery_show_uploader")
+private val GALLERY_SHOW_ARTIST = booleanPreferencesKey("gallery_show_artist")
+private val GALLERY_SHOW_TAGS = booleanPreferencesKey("gallery_show_tags")
 private val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
 private val SAVED_SEARCHES = stringPreferencesKey("saved_searches")
 private val GUEST_PREFERENCES = stringPreferencesKey("guest_preferences")
@@ -185,6 +202,8 @@ private fun Preferences.toAppSettings(): AppSettings {
         demoTheme = this[DEMO_THEME] ?: "E621",
         cornerRadiusScale = normalizeCornerRadiusScale(this[CORNER_RADIUS_SCALE] ?: DEFAULT_CORNER_RADIUS_SCALE),
         bottomBarBlur = this[BOTTOM_BAR_BLUR] ?: false,
+        bottomBarShowLabels = this[BOTTOM_BAR_SHOW_LABELS] ?: true,
+        showBottomBar = this[SHOW_BOTTOM_BAR] ?: true,
         safeOnly = this[SAFE_ONLY] ?: true,
         checkUpdatesOnStartup = this[CHECK_UPDATES] ?: false,
         cardActions = CardActions(
@@ -213,6 +232,22 @@ private fun Preferences.toAppSettings(): AppSettings {
             fullscreenOrientation = FullscreenOrientation.entries.firstOrNull { it.name == this[FULLSCREEN_ORIENTATION] }
                 ?: FullscreenOrientation.LANDSCAPE,
         ),
+        galleryDisplay = GalleryDisplaySettings(
+            layoutMode = GalleryLayoutMode.entries.firstOrNull { it.name == this[GALLERY_LAYOUT_MODE] }
+                ?: GalleryLayoutMode.MASONRY,
+            columns = this[GALLERY_COLUMNS] ?: GalleryDisplaySettings.AUTO_COLUMNS,
+            imageHeightPercent = this[GALLERY_IMAGE_HEIGHT] ?: GalleryDisplaySettings.DEFAULT_IMAGE_HEIGHT_PERCENT,
+            uniformImageHeight = this[GALLERY_UNIFORM_HEIGHT] ?: false,
+            pageSize = this[GALLERY_PAGE_SIZE] ?: GalleryDisplaySettings.DEFAULT_PAGE_SIZE,
+            paginated = this[GALLERY_PAGINATED] ?: false,
+            autoHideHeader = this[GALLERY_AUTO_HIDE_HEADER] ?: true,
+            animateGifs = this[GALLERY_ANIMATE_GIFS] ?: false,
+            titleMode = ThumbnailTitleMode.entries.firstOrNull { it.name == this[GALLERY_TITLE_MODE] }
+                ?: ThumbnailTitleMode.ARTIST,
+            showUploader = this[GALLERY_SHOW_UPLOADER] ?: false,
+            showArtist = this[GALLERY_SHOW_ARTIST] ?: true,
+            showTags = this[GALLERY_SHOW_TAGS] ?: false,
+        ).normalized(),
         recentSearches = parseStringList(this[RECENT_SEARCHES]),
         savedSearches = parseStringList(this[SAVED_SEARCHES]),
         guestPreferences = this[GUEST_PREFERENCES],
@@ -228,6 +263,8 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[DEMO_THEME] = settings.demoTheme
     this[CORNER_RADIUS_SCALE] = normalizeCornerRadiusScale(settings.cornerRadiusScale)
     this[BOTTOM_BAR_BLUR] = settings.bottomBarBlur
+    this[BOTTOM_BAR_SHOW_LABELS] = settings.bottomBarShowLabels
+    this[SHOW_BOTTOM_BAR] = settings.showBottomBar
     this[SAFE_ONLY] = settings.safeOnly
     this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
     this[CARD_BOOKMARK] = settings.cardActions.bookmark.name
@@ -244,6 +281,19 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[IMAGE_QUALITY] = settings.mediaPreferences.image.name
     this[VIDEO_QUALITY] = settings.mediaPreferences.video.name
     this[FULLSCREEN_ORIENTATION] = settings.mediaPreferences.fullscreenOrientation.name
+    val gallery = settings.galleryDisplay
+    this[GALLERY_LAYOUT_MODE] = gallery.layoutMode.name
+    this[GALLERY_COLUMNS] = gallery.columns
+    this[GALLERY_IMAGE_HEIGHT] = gallery.imageHeightPercent
+    this[GALLERY_UNIFORM_HEIGHT] = gallery.uniformImageHeight
+    this[GALLERY_PAGE_SIZE] = gallery.pageSize
+    this[GALLERY_PAGINATED] = gallery.paginated
+    this[GALLERY_AUTO_HIDE_HEADER] = gallery.autoHideHeader
+    this[GALLERY_ANIMATE_GIFS] = gallery.animateGifs
+    this[GALLERY_TITLE_MODE] = gallery.titleMode.name
+    this[GALLERY_SHOW_UPLOADER] = gallery.showUploader
+    this[GALLERY_SHOW_ARTIST] = gallery.showArtist
+    this[GALLERY_SHOW_TAGS] = gallery.showTags
     this[RECENT_SEARCHES] = JSONArray(settings.recentSearches).toString()
     this[SAVED_SEARCHES] = JSONArray(settings.savedSearches).toString()
     if (settings.guestPreferences == null) remove(GUEST_PREFERENCES) else this[GUEST_PREFERENCES] = settings.guestPreferences
@@ -301,6 +351,8 @@ internal class SettingsRepository private constructor(context: Context) {
     fun setDemoTheme(theme: String) = edit { it.copy(demoTheme = theme) }
 
     fun setBottomBarBlur(enabled: Boolean) = edit { it.copy(bottomBarBlur = enabled) }
+    fun setBottomBarShowLabels(enabled: Boolean) = edit { it.copy(bottomBarShowLabels = enabled) }
+    fun setShowBottomBar(enabled: Boolean) = edit { it.copy(showBottomBar = enabled) }
 
     fun setCornerRadiusScale(scale: Float) = edit { it.copy(cornerRadiusScale = scale) }
 
