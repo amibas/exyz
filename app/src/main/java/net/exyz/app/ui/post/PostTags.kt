@@ -1,10 +1,17 @@
 package net.exyz.app.ui.post
 
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -13,6 +20,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -21,14 +29,17 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.Post
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.ui.account.TagDisplayDialog
+import net.exyz.app.ui.theme.ExyzMotion
 import java.util.Locale
 
 private val order = listOf("artist", "copyright", "character", "species", "general", "meta", "lore", "contributor", "invalid")
+private const val TAG_PREVIEW_LIMIT = 12
 
 internal data class TagSection(val category: String, val tags: List<String>)
 
@@ -36,6 +47,7 @@ internal class PostTags(
     val sections: List<TagSection>,
     val expanded: MutableState<Boolean>,
     val folded: MutableState<List<String>>,
+    val revealed: MutableState<List<String>>,
     val counts: Map<String, Long>,
 )
 
@@ -43,6 +55,7 @@ internal class PostTags(
 internal fun rememberPostTags(post: Post, display: TagDisplay, load: suspend (List<String>) -> Map<String, Long>): PostTags {
     val expanded = rememberSaveable(post.id, display.expanded) { mutableStateOf(display.expanded) }
     val folded = rememberSaveable(post.id) { mutableStateOf(emptyList<String>()) }
+    val revealed = rememberSaveable(post.id) { mutableStateOf(emptyList<String>()) }
     val counts = remember(post.id) { mutableStateMapOf<String, Long>() }
     val sections = remember(post.tags, post.tagGroups) {
         if (post.tagGroups.isEmpty()) listOf(TagSection("", post.tags))
@@ -61,7 +74,7 @@ internal fun rememberPostTags(post: Post, display: TagDisplay, load: suspend (Li
             for (batch in tags.chunked(60)) counts.putAll(load(batch))
         }
     }
-    return PostTags(sections, expanded, folded, counts)
+    return PostTags(sections, expanded, folded, revealed, counts)
 }
 
 internal fun LazyListScope.postTags(
@@ -82,6 +95,11 @@ internal fun LazyListScope.postTags(
                 }
                 IconButton({ settings = true }) { Icon(Icons.Default.Settings, stringResource(R.string.tag_settings)) }
             }
+            if (state.expanded.value && display.actions) {
+                Text(stringResource(R.string.tag_long_press_hint),
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (settings) TagDisplayDialog(display, update) { settings = false }
     }
@@ -91,20 +109,81 @@ internal fun LazyListScope.postTags(
         if (grouped) {
             val folded = category in state.folded.value
             item(key = "group:$category") {
-                DetailCard(bottom = folded) {
+                DetailCard {
                     FoldHeader(categoryLabel(category), tags.size, !folded, Modifier.fillMaxWidth()) {
                         state.folded.value = if (folded) state.folded.value - category else state.folded.value + category
                     }
+                    if (!folded) TagSectionContent(tags, category, state, display, query, search)
                 }
             }
-            if (folded) continue
-        }
-        itemsIndexed(tags, contentType = { _, _ -> "tag" }) { index, tag ->
-            val top = !grouped && index == 0 && category == state.sections.first().category
-            val bottom = index == tags.lastIndex && (grouped || category == state.sections.last().category)
-            DetailCard(top = top, bottom = bottom) {
-                TagRow(tag, category, display, if (display.counts) state.counts[tag] else null, query, search)
+        } else {
+            item(key = "section:${category}") {
+                DetailCard {
+                    TagSectionContent(tags, category, state, display, query, search)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun TagSectionContent(
+    tags: List<String>,
+    category: String,
+    state: PostTags,
+    display: TagDisplay,
+    query: String,
+    search: (String) -> Unit,
+) {
+    val key = category.ifBlank { "" }
+    val showAll = key in state.revealed.value
+    AnimatedContent(
+        targetState = showAll,
+        modifier = Modifier.fillMaxWidth(),
+        transitionSpec = {
+            val expanding = targetState
+            (fadeIn(tween(220, easing = ExyzMotion.EmphasizedDecelerate)) togetherWith
+                fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate))).using(
+                SizeTransform(
+                    clip = true,
+                    sizeAnimationSpec = { _, _ ->
+                        tween(
+                            durationMillis = if (expanding) 340 else 260,
+                            easing = if (expanding) ExyzMotion.EmphasizedDecelerate else ExyzMotion.EmphasizedAccelerate,
+                        )
+                    },
+                ),
+            )
+        },
+        label = "tag section",
+    ) { expanded ->
+        val visible = if (expanded) tags else tags.take(TAG_PREVIEW_LIMIT)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(
+                start = 12.dp,
+                end = 12.dp,
+                top = 8.dp,
+                bottom = if (tags.size > TAG_PREVIEW_LIMIT) 2.dp else 14.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for (tag in visible) {
+                TagChip(tag, category, display, if (display.counts) state.counts[tag] else null, query, search)
+            }
+        }
+    }
+    if (tags.size > TAG_PREVIEW_LIMIT) {
+        TextButton(
+            onClick = {
+                state.revealed.value = if (showAll) state.revealed.value - key else state.revealed.value + key
+            },
+            modifier = Modifier.padding(start = 8.dp, bottom = 8.dp),
+        ) {
+            Text(stringResource(
+                if (showAll) R.string.tag_show_less else R.string.tag_show_more,
+                tags.size - TAG_PREVIEW_LIMIT,
+            ))
         }
     }
 }
@@ -121,23 +200,55 @@ private fun FoldHeader(label: String, size: Int, expanded: Boolean, modifier: Mo
 }
 
 @Composable
-private fun TagRow(tag: String, category: String, display: TagDisplay, count: Long?, query: String, search: (String) -> Unit) {
+private fun TagChip(
+    tag: String,
+    category: String,
+    display: TagDisplay,
+    count: Long?,
+    query: String,
+    search: (String) -> Unit,
+) {
     val uri = LocalUriHandler.current
     val name = tag.replace('_', ' ')
     val color = if (display.colors) categoryColor(category) else MaterialTheme.colorScheme.onSurface
-    Row(Modifier.widthIn(max = 800.dp).fillMaxWidth().padding(start = if (display.actions) 0.dp else 16.dp, end = 16.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        if (display.actions) {
-            TagAction("?", stringResource(R.string.tag_wiki, name), color) {
-                uri.openUri("https://e621.net/wiki_pages/show_or_new?title=${Uri.encode(tag)}")
+    var menuOpen by remember { mutableStateOf(false) }
+    Box {
+        Box(
+            Modifier.clip(MaterialTheme.shapes.small)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .combinedClickable(
+                    onClick = { search(tag) },
+                    onLongClick = if (display.actions) ({ menuOpen = true }) else null,
+                ),
+        ) {
+            Row(
+                Modifier.heightIn(min = 36.dp).padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(name, color = color, style = MaterialTheme.typography.labelLarge,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (count != null) Text(compact(count), style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TagAction("+", stringResource(R.string.tag_plus, name), color) { search(combine(query, tag, false)) }
-            TagAction("−", stringResource(R.string.tag_minus, name), color) { search(combine(query, tag, true)) }
         }
-        Row(Modifier.weight(1f).clickable { search(tag) }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(name, Modifier.weight(1f), color = color, style = MaterialTheme.typography.bodyMedium)
-            if (count != null) Text(compact(count), Modifier.padding(start = 6.dp),
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (display.actions) {
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TagAction("?", stringResource(R.string.tag_wiki, name), color) {
+                        menuOpen = false
+                        uri.openUri("https://e621.net/wiki_pages/show_or_new?title=${Uri.encode(tag)}")
+                    }
+                    TagAction("+", stringResource(R.string.tag_plus, name), color) {
+                        menuOpen = false
+                        search(combine(query, tag, false))
+                    }
+                    TagAction("−", stringResource(R.string.tag_minus, name), color) {
+                        menuOpen = false
+                        search(combine(query, tag, true))
+                    }
+                }
+            }
         }
     }
 }
