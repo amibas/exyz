@@ -65,7 +65,7 @@ internal fun ArtworkConnections(
         (listOfNotNull(post.parentId) + post.childIds).distinct().filter { it != post.id }
     }
     val artist = post.artists.firstOrNull { it != "unknown_artist" && it != "anonymous_artist" }
-    val fromArtist = post.relationshipsKnown && post.poolIds.isEmpty() && relatedIds.isEmpty()
+    val fromArtist = post.relationshipsKnown
     if (post.poolIds.isEmpty() && relatedIds.isEmpty() && (!fromArtist || artist == null)) return
     val visible: (Post) -> Boolean = { (!safe || it.rating == "s") && !rules.hides(it) }
 
