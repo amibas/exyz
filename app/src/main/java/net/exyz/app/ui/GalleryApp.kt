@@ -134,6 +134,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val searchHistory = remember { mutableStateListOf<SearchHistoryEntry>() }
     var pendingSearchRestore by remember { mutableStateOf<SearchHistoryEntry?>(null) }
     var searchRestoreToken by remember { mutableStateOf(0) }
+    var transitionForward by remember { mutableStateOf(true) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -203,6 +204,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     fun closePost() {
+        transitionForward = false
         val activeRelatedId = visibleRelated.lastOrNull()?.id
         if (activeRelatedId == null) {
             relatedStack = emptyList()
@@ -219,6 +221,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val snacks = remember { SnackbarHostState() }
     val detailsFailed = stringResource(R.string.download_details_failed)
     fun navigate(target: Destination) {
+        val hadOverlay = about || post != null || openPoolId != null
+        transitionForward = if (hadOverlay || target == destination) {
+            false
+        } else {
+            target.ordinal > destination.ordinal
+        }
         if (destination == Destination.Search && target != destination) {
             model.dismissSuggestions()
             searchHistory.clear()
@@ -261,6 +269,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         )
     }
     fun restoreSearch(entry: SearchHistoryEntry) {
+        transitionForward = false
         entry.state?.let { state ->
             model.restoreSearch(state)
             pendingSearchRestore = entry
@@ -279,6 +288,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     fun search(query: String) {
         recordSearchHistory()
         navigate(Destination.Search)
+        transitionForward = true
         model.submitSearch(query)
         searchSidePaneVisible = normalizeSearchQuery(query).isEmpty()
     }
@@ -289,6 +299,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             val details = model.artworkDetails(record.postId)
             loadingDetails = false
             if (details != null) {
+                transitionForward = true
                 relatedStack = emptyList()
                 openedExternal = details
                 opened = details.id
@@ -298,6 +309,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         }
     }
     fun goBack() {
+        transitionForward = false
         when {
             about -> about = false
             openPoolId != null -> closePool()
@@ -422,6 +434,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     snackbar = snacks,
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, startPostId ->
+                        transitionForward = true
                         relatedStack = emptyList()
                         opened = null
                         openedExternal = null
@@ -436,7 +449,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 if (popular) PopularCalendar(board.period, model::loadPopular)
                 if (accountPage) {
                     AccountScreen(
-                        account, safeOnly, remote || loginPage, section, { if (!preview) settingsSection = it },
+                        account, safeOnly, remote || loginPage, section, { next ->
+                            if (!preview) {
+                                transitionForward = next != null
+                                settingsSection = next
+                            }
+                        },
                         model::login, model::logout, model::setSafeOnly,
                         actions, model::setCardActions,
                         tagDisplay, model::setTagDisplay,
@@ -447,7 +465,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         updateGalleryDisplay = model::setGalleryDisplay,
                         checkOnStartup = checkOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
-                        about = { about = true },
+                        about = { transitionForward = true; about = true },
                     )
                 } else if (waiting) {
                     if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
@@ -499,6 +517,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         pageChanging = if (hasGallery) galleryState.loadingMore else remote && account.favoritesLoadingMore,
                         refresh = refresh,
                         open = {
+                            transitionForward = true
                             relatedStack = emptyList()
                             opened = it.id
                         }, bookmark = model::toggleBookmark,
@@ -572,7 +591,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             openDrawer = openMenu,
                             showMenu = !useRail,
                             section = section,
-                            closeSection = { settingsSection = null },
+                            closeSection = { transitionForward = false; settingsSection = null },
                             today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                             refresh = refresh,
                             display = display,
@@ -600,7 +619,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             LibraryDrawer(drawer, destination, account, saved.size,
                 downloading = downloadRecords.values.count { it.state == DownloadState.DOWNLOADING },
                 about = {
-                    scope.launch { drawer.close(); about = true }
+                    scope.launch { drawer.close(); transitionForward = true; about = true }
                 }, navigate = ::navigate)
         },
     ) {
@@ -672,7 +691,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         AnimatedContent(
             targetState = pageTarget,
             transitionSpec = {
-                val forward = targetState.follows(initialState)
+                val forward = transitionForward
                 val mainSwitch = targetState.destination != initialState.destination &&
                     targetState.destination in mainDestinations &&
                     initialState.destination in mainDestinations
@@ -694,7 +713,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             label = "page transition",
         ) { target ->
             when {
-                target.about -> AboutScreen(updates) { about = false }
+                target.about -> AboutScreen(updates) { transitionForward = false; about = false }
                 target.poolId != null -> {
                     val startPost = openPoolStartPost
                     if (startPost != null) {
@@ -707,7 +726,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             cache = poolCache,
                             loadPool = model::artworkPool,
                             loadRelated = model::artworkSuggestions,
-                            close = ::closePool,
+                            close = { transitionForward = false; closePool() },
                         )
                     }
                 }
@@ -751,15 +770,25 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             loadPool = model::artworkPool,
                             openRelated = { related ->
                                 val index = relatedStack.indexOfFirst { it.id == related.id }
-                                relatedStack = when {
-                                    related.id == rootPost?.id -> emptyList()
-                                    index >= 0 -> relatedStack.take(index + 1)
-                                    else -> relatedStack + related
+                                when {
+                                    related.id == rootPost?.id -> if (relatedStack.isNotEmpty()) {
+                                        transitionForward = false
+                                        relatedStack = emptyList()
+                                    }
+                                    index >= 0 -> if (index < relatedStack.lastIndex) {
+                                        transitionForward = false
+                                        relatedStack = relatedStack.take(index + 1)
+                                    }
+                                    else -> {
+                                        transitionForward = true
+                                        relatedStack = relatedStack + related
+                                    }
                                 }
                             },
                             previousPost = previousPost,
                             nextPost = nextPost,
                             openPost = { neighbor ->
+                                transitionForward = neighbor.id != previousPost?.id
                                 relatedStack = emptyList()
                                 openedExternal = neighbor
                                 opened = neighbor.id
@@ -816,13 +845,6 @@ private data class PageTarget(
     val settingsSection: SettingsSection? = null,
 ) {
     val overlay: Boolean get() = about || postId != null || poolId != null
-
-    fun follows(previous: PageTarget): Boolean = when {
-        overlay != previous.overlay -> overlay
-        overlay -> false
-        destination == previous.destination -> settingsSection != null && previous.settingsSection == null
-        else -> destination.ordinal > previous.destination.ordinal
-    }
 }
 
 @Composable
