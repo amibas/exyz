@@ -19,6 +19,7 @@ import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.theme.LocalCornerScale
 import net.exyz.app.ui.theme.appCornerShape
 import net.exyz.app.ui.theme.appFullShape
@@ -65,7 +66,7 @@ import net.exyz.app.R
 // Owned by the detail screen, not by the recyclable LazyColumn item.
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoPlayer {
+internal fun rememberVideoPlayer(key: Any?, url: String): ExoPlayer {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { SettingsRepository.get(context) }
     var position by rememberSaveable(key) { mutableLongStateOf(0L) }
@@ -93,9 +94,6 @@ internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoP
             position = player.currentPosition
             player.pause()
         }
-    }
-    LaunchedEffect(player, visible) {
-        if (!visible) player.pause()
     }
     return player
 }
@@ -484,13 +482,15 @@ internal fun FullscreenVideo(
             if (requested != null) activity.requestedOrientation = previousOrientation
         }
     }
-    VideoPlayer(
-        player,
-        Modifier.fillMaxSize().background(Color.Black),
-        fullscreen = true,
-        preview = preview,
-        previewBitmap = previewBitmap,
-    ) { active ->
-        if (!active) exit()
+    ImmersiveUi {
+        VideoPlayer(
+            player,
+            Modifier.fillMaxSize().background(Color.Black),
+            fullscreen = true,
+            preview = preview,
+            previewBitmap = previewBitmap,
+        ) { active ->
+            if (!active) exit()
+        }
     }
 }

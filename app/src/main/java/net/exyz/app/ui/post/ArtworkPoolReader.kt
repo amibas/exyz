@@ -37,6 +37,7 @@ import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.VideoPlayer
 import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
+import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.navigation.PredictivePage
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -54,6 +55,7 @@ internal fun ArtworkPoolReader(
 ) {
     var zoomPost by remember { mutableStateOf<Post?>(null) }
     var zoomLocalUri by remember { mutableStateOf<String?>(null) }
+    ImmersiveUi {
     Box(Modifier.fillMaxSize()) {
         Scaffold(topBar = {
             TopAppBar(title = {
@@ -142,6 +144,7 @@ internal fun ArtworkPoolReader(
             }
         }
     }
+    }
 }
 
 @Composable
@@ -162,7 +165,7 @@ private fun PoolPageMedia(
     val openLabel = stringResource(R.string.open_image)
     if (localVideo && localUri != null) {
         if (active) {
-            val player = rememberVideoPlayer(post.id, localUri, visible = true)
+            val player = rememberVideoPlayer(post.id, localUri)
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview, previewBitmap = localPreview)
         }
     } else if (localUri != null) {
@@ -174,7 +177,7 @@ private fun PoolPageMedia(
     } else {
         val video = post.resolveVideoSource(media.video)
         if (video != null && active) {
-            val player = rememberVideoPlayer(post.id, video.url, visible = true)
+            val player = rememberVideoPlayer(post.id, video.url)
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
         } else {
             val image = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
