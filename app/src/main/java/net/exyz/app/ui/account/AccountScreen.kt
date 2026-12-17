@@ -32,12 +32,17 @@ import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
+import kotlin.math.roundToInt
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.DemoTheme
+import net.exyz.app.ui.theme.appFullCorner
+import net.exyz.app.ui.theme.appFullShape
 
 @Composable
 internal fun AccountScreen(
@@ -53,6 +58,9 @@ internal fun AccountScreen(
     updateTags: (TagDisplay) -> Unit,
     mediaPreferences: MediaPreferences,
     updateMediaPreferences: (MediaPreferences) -> Unit,
+    cornerRadiusScale: Float,
+    updateCornerRadiusScale: (Float) -> Unit,
+    persistCornerRadiusScale: () -> Unit,
     preferences: PreferenceController,
     checkOnStartup: Boolean,
     setCheckOnStartup: (Boolean) -> Unit,
@@ -65,7 +73,7 @@ internal fun AccountScreen(
                 style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             if (account.signedIn) {
                 ListItem(content = { Text(account.username) }, trailingContent = {
-                    OutlinedButton(logout) { Text(stringResource(R.string.sign_out)) }
+                    OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
                 })
             } else {
                 SignInForm(account, login)
@@ -79,6 +87,7 @@ internal fun AccountScreen(
                 ThemeSetting()
                 ThemePaletteSetting()
                 BottomBarBlurSetting()
+                CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
                 HorizontalDivider()
                 MediaQualitySettings(mediaPreferences, updateMediaPreferences)
                 HorizontalDivider()
@@ -141,7 +150,7 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { if (!account.busy) login(name, secret) }))
         account.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-        Button({ login(name, secret) }, Modifier.fillMaxWidth(), enabled = !account.busy) {
+        Button({ login(name, secret) }, Modifier.fillMaxWidth(), enabled = !account.busy, shape = appFullShape()) {
             if (account.busy) ExpressiveLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
             else Text(stringResource(R.string.sign_in))
         }
@@ -173,7 +182,7 @@ private fun ThemeSetting() {
                         mode = value
                         store.setThemeMode(value)
                     },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size, baseShape = appFullCorner()),
                     label = { Text(stringResource(label), maxLines = 1) },
                 )
             }
@@ -238,6 +247,45 @@ private fun ThemePaletteSetting() {
         },
         confirmButton = { TextButton({ show = false }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+@Composable
+private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommit: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                stringResource(R.string.corner_radius),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyLarge,
+            )
+            Text(
+                stringResource(R.string.corner_radius_value, (scale * 100f).roundToInt()),
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        val sliderState = rememberSliderState(
+            value = scale,
+            steps = 14,
+            trackRange = MIN_CORNER_RADIUS_SCALE..MAX_CORNER_RADIUS_SCALE,
+        )
+        LaunchedEffect(scale) {
+            if (sliderState.value != scale) sliderState.value = scale
+        }
+        Slider(
+            state = sliderState,
+            onValueChange = {
+                sliderState.value = it
+                onChange(it)
+            },
+            onValueChangeFinished = onCommit,
+        )
+        Text(
+            stringResource(R.string.corner_radius_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
 }
 
 @Composable

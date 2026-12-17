@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.CardActions
+import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.FullscreenOrientation
@@ -12,6 +13,7 @@ import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.VideoQuality
 import net.exyz.app.model.Post
 import net.exyz.app.model.TagDisplay
+import net.exyz.app.model.normalizeCornerRadiusScale
 import org.json.JSONArray
 
 class LocalStore(context: Context) {
@@ -125,6 +127,14 @@ class LocalStore(context: Context) {
 
     fun themeMode(): Int = prefs.getInt("theme_mode", AppCompatDelegate.MODE_NIGHT_YES)
 
+    fun cornerRadiusScale(): Float = normalizeCornerRadiusScale(
+        prefs.getFloat(KEY_CORNER_RADIUS_SCALE, DEFAULT_CORNER_RADIUS_SCALE)
+    )
+
+    fun setCornerRadiusScale(scale: Float) {
+        prefs.edit().putFloat(KEY_CORNER_RADIUS_SCALE, normalizeCornerRadiusScale(scale)).apply()
+    }
+
     fun demoTheme(): String = prefs.getString(KEY_DEMO_THEME, null) ?: "E621"
 
     fun setDemoTheme(theme: String) {
@@ -156,6 +166,7 @@ class LocalStore(context: Context) {
         const val KEY_SAFE_ONLY = "safe_only"
         const val KEY_CHECK_UPDATES_ON_STARTUP = "check_updates_on_startup"
         const val KEY_DEMO_THEME = "demo_theme"
+        const val KEY_CORNER_RADIUS_SCALE = "corner_radius_scale"
         const val KEY_BOTTOM_BAR_BLUR = "bottom_bar_blur"
         const val KEY_BOOKMARK_ACTION = "card_bookmark"
         const val KEY_FAVORITE_ACTION = "card_favorite"

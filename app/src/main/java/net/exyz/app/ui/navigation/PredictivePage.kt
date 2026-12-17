@@ -7,12 +7,13 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import net.exyz.app.ui.theme.ExyzMotion
+import net.exyz.app.ui.theme.LocalCornerScale
+import net.exyz.app.ui.theme.appCornerShape
 import kotlinx.coroutines.CancellationException
 
 @Composable
@@ -30,6 +31,7 @@ internal fun PredictivePage(
         label = "back progress",
     )
     val showPreview by remember { derivedStateOf { amount.value > 0f } }
+    val cornerScale = LocalCornerScale.current
     Box(Modifier.fillMaxSize()) {
         if (showPreview) preview()
         PredictiveBackHandler(enabled) { events ->
@@ -51,7 +53,7 @@ internal fun PredictivePage(
             scaleY = scaleX
             translationX = direction * fraction * size.width * .15f
             clip = fraction > 0f
-            if (clip) shape = RoundedCornerShape((26 * fraction).dp)
+            if (clip) shape = appCornerShape(cornerScale, (26 * fraction).dp)
         }) { content() }
     }
 }

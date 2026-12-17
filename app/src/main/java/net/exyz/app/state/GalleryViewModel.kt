@@ -19,6 +19,7 @@ import net.exyz.app.data.LocalStore
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.model.CardActions
 import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.normalizeCornerRadiusScale
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.Post
 import net.exyz.app.model.PopularPeriod
@@ -50,7 +51,17 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val _mediaPreferences = MutableStateFlow(localStore.loadMediaPreferences())
     internal val mediaPreferences = _mediaPreferences.asStateFlow()
     internal val tagDisplay = _tagDisplay.asStateFlow()
+    private val _cornerRadiusScale = MutableStateFlow(localStore.cornerRadiusScale())
+    internal val cornerRadiusScale = _cornerRadiusScale.asStateFlow()
     private val counts = android.util.LruCache<String, Long>(1500)
+
+    internal fun previewCornerRadiusScale(scale: Float) {
+        _cornerRadiusScale.value = normalizeCornerRadiusScale(scale)
+    }
+
+    internal fun persistCornerRadiusScale() {
+        localStore.setCornerRadiusScale(_cornerRadiusScale.value)
+    }
 
     internal fun setMediaPreferences(preferences: MediaPreferences) {
         _mediaPreferences.value = preferences

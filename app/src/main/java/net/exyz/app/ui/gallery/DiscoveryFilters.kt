@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +26,7 @@ import net.exyz.app.R
 import net.exyz.app.state.RankingPeriod
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.theme.ExyzMotion
+import net.exyz.app.ui.theme.appFullShape
 
 @Composable
 internal fun DiscoveryFilters(
@@ -51,7 +51,7 @@ internal fun DiscoveryFilters(
                     selected = sort == option,
                     onClick = { selectSort(option) },
                     label = { Text(stringResource(label)) },
-                    shape = RoundedCornerShape(50),
+                    shape = appFullShape(),
                     colors = FilterChipDefaults.filterChipColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -83,7 +83,7 @@ internal fun DiscoveryFilters(
                         selected = period == option,
                         onClick = { selectPeriod(option) },
                         label = { Text(stringResource(label)) },
-                        shape = RoundedCornerShape(50),
+                        shape = appFullShape(),
                         colors = FilterChipDefaults.filterChipColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             labelColor = MaterialTheme.colorScheme.onSurfaceVariant,

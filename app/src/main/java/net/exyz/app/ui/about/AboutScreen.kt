@@ -27,6 +27,7 @@ import net.exyz.app.data.PROJECT_URL
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.navigation.PageTitle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -84,12 +85,12 @@ private fun UpdateActions(status: UpdateStatus, check: () -> Unit, openRelease: 
     if (status is UpdateStatus.Available) {
         Text(stringResource(R.string.update_available, status.release.tag), announcement,
             style = MaterialTheme.typography.titleMedium)
-        Button({ openRelease(status.release.pageUrl) }) { Text(stringResource(R.string.update_download)) }
+        Button({ openRelease(status.release.pageUrl) }, shape = appFullShape()) { Text(stringResource(R.string.update_download)) }
         TextButton(check) { Text(stringResource(R.string.update_check)) }
         return
     }
     val checking = status == UpdateStatus.Checking
-    FilledTonalButton(check, enabled = !checking) {
+    FilledTonalButton(check, enabled = !checking, shape = appFullShape()) {
         if (checking) ExpressiveLoadingIndicator(Modifier.size(18.dp), color = LocalContentColor.current)
         else Icon(Icons.Default.Refresh, null)
         Spacer(Modifier.width(8.dp))

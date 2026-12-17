@@ -14,9 +14,11 @@ import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.VideoSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.theme.LocalCornerScale
+import net.exyz.app.ui.theme.appCornerShape
+import net.exyz.app.ui.theme.appFullShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
@@ -258,6 +260,7 @@ private fun PlaybackMenu(open: Boolean, onDismiss: () -> Unit, content: @Composa
 
 @Composable
 private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSource?, onSelect: (VideoSource) -> Unit) {
+    val cornerScale = LocalCornerScale.current
     if (sources.isEmpty()) return
     val current = currentSelection ?: sources.first()
     val label = videoSourceLabel(current)
@@ -276,6 +279,7 @@ private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSourc
             onClick = { open = true },
             contentPadding = PaddingValues(start = 12.dp, end = 6.dp),
             modifier = Modifier.height(40.dp),
+            shape = appFullShape(),
         ) {
             Text(
                 stringResource(R.string.quality_menu_label, label),
@@ -341,7 +345,7 @@ private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSourc
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp)
-                            .background(container, RoundedCornerShape(8.dp))
+                            .background(container, appCornerShape(cornerScale, 8.dp))
                             .semantics { selected = active },
                     )
                 }

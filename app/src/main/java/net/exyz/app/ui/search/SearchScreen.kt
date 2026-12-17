@@ -42,6 +42,7 @@ import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.isMetatagPrefix
 import net.exyz.app.state.normalizeSearchQuery
+import net.exyz.app.ui.theme.appFullShape
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -192,7 +193,7 @@ internal fun SearchScreen(
                             lineLimits = TextFieldLineLimits.SingleLine,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             onKeyboardAction = { search(textFieldState.text.toString()) },
-                            shape = SearchBarDefaults.inputFieldShape,
+                            shape = appFullShape(),
                             colors = TextFieldDefaults.colors(
                                 focusedContainerColor = searchContainerColor,
                                 unfocusedContainerColor = searchContainerColor,
@@ -298,7 +299,7 @@ private fun SavedSearches(
         }
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             if (currentQuery.isNotEmpty()) item {
-                FilledTonalButton(save, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), enabled = !saved) {
+                FilledTonalButton(save, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), enabled = !saved, shape = appFullShape()) {
                     Icon(if (saved) Icons.Default.Check else Icons.Outlined.Star, null)
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(if (saved) R.string.search_already_saved else R.string.save_current_search))

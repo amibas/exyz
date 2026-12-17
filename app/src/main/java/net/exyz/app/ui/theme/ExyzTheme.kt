@@ -3,6 +3,7 @@ package net.exyz.app.ui.theme
 import android.app.Activity
 import androidx.annotation.StringRes
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MaterialTheme
@@ -12,17 +13,25 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.exyz.app.R
 import net.exyz.app.data.LocalStore
+import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
+import net.exyz.app.model.normalizeCornerRadiusScale
+import kotlin.math.roundToInt
 
 internal enum class DemoTheme(@param:StringRes val label: Int) {
     AURORA(R.string.demo_theme_aurora),
@@ -30,13 +39,44 @@ internal enum class DemoTheme(@param:StringRes val label: Int) {
     E621(R.string.demo_theme_e621),
 }
 
-private val ExpressiveShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(22.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(36.dp),
-)
+internal val LocalCornerScale = staticCompositionLocalOf { DEFAULT_CORNER_RADIUS_SCALE }
+
+private fun expressiveShapes(scale: Float): Shapes {
+    fun rounded(radius: Dp): CornerBasedShape = RoundedCornerShape(radius * scale)
+    return Shapes(
+        extraSmall = rounded(10.dp),
+        small = rounded(14.dp),
+        medium = rounded(22.dp),
+        large = rounded(28.dp),
+        extraLarge = rounded(36.dp),
+        largeIncreased = rounded(20.dp),
+        extraLargeIncreased = rounded(32.dp),
+        extraExtraLarge = rounded(48.dp),
+    )
+}
+
+internal fun appFullCornerShape(scale: Float): CornerBasedShape =
+    if (scale <= 0f) RoundedCornerShape(0.dp)
+    else RoundedCornerShape(percent = (50f * scale).roundToInt().coerceIn(0, 50))
+
+@Composable
+internal fun appFullShape(): Shape = appFullCornerShape(LocalCornerScale.current)
+
+@Composable
+internal fun appFullCorner(): CornerBasedShape = appFullCornerShape(LocalCornerScale.current)
+
+internal fun appCornerShape(scale: Float, radius: Dp): Shape =
+    if (scale <= 0f) RectangleShape else RoundedCornerShape(radius * scale)
+
+internal fun appCornerShape(
+    scale: Float,
+    topStart: Dp,
+    topEnd: Dp,
+    bottomEnd: Dp,
+    bottomStart: Dp,
+): Shape =
+    if (scale <= 0f) RectangleShape
+    else RoundedCornerShape(topStart * scale, topEnd * scale, bottomEnd * scale, bottomStart * scale)
 
 private val ExpressiveTypography = Typography().let { base ->
     Typography(
@@ -153,9 +193,14 @@ private fun paletteFor(theme: DemoTheme, dark: Boolean) = when (theme) {
 }
 
 @Composable
-internal fun ExyzTheme(content: @Composable () -> Unit) {
+internal fun ExyzTheme(
+    cornerScale: Float = DEFAULT_CORNER_RADIUS_SCALE,
+    content: @Composable () -> Unit,
+) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
+    val normalizedCornerScale = normalizeCornerRadiusScale(cornerScale)
+    val shapes = remember(normalizedCornerScale) { expressiveShapes(normalizedCornerScale) }
     val demoTheme = remember(context) {
         val stored = DemoTheme.entries.firstOrNull { it.name == LocalStore(context).demoTheme() } ?: DemoTheme.E621
         if (!dark && stored == DemoTheme.E621) DemoTheme.AURORA else stored
@@ -172,11 +217,13 @@ internal fun ExyzTheme(content: @Composable () -> Unit) {
             }
         }
     }
-    MaterialExpressiveTheme(
-        colorScheme = colors,
-        motionScheme = MotionScheme.expressive(),
-        shapes = ExpressiveShapes,
-        typography = ExpressiveTypography,
-        content = content,
-    )
+    CompositionLocalProvider(LocalCornerScale provides normalizedCornerScale) {
+        MaterialExpressiveTheme(
+            colorScheme = colors,
+            motionScheme = MotionScheme.expressive(),
+            shapes = shapes,
+            typography = ExpressiveTypography,
+            content = content,
+        )
+    }
 }

@@ -33,6 +33,7 @@ import coil.request.ImageRequest
 import net.exyz.app.R
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.ExyzMotion
+import net.exyz.app.ui.theme.appFullShape
 
 @Composable
 internal fun ArtworkImage(url: String, id: Long, modifier: Modifier, scale: ContentScale = ContentScale.Fit, preview: String? = null) {
@@ -147,7 +148,7 @@ private fun ArtworkError(onRetry: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center,
             )
-            FilledTonalButton(onClick = onRetry) {
+            FilledTonalButton(onClick = onRetry, shape = appFullShape()) {
                 Text(stringResource(R.string.retry))
             }
         }
