@@ -4,15 +4,20 @@ import androidx.activity.compose.LocalActivity
 import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.view.LayoutInflater
+import android.view.View
 import kotlin.math.roundToInt
-import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.VideoSource
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -27,7 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -51,10 +57,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
-import kotlinx.coroutines.delay
 import net.exyz.app.R
 
 // Owned by the detail screen, not by the recyclable LazyColumn item.
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoPlayer {
     val context = LocalContext.current.applicationContext
@@ -65,7 +71,6 @@ internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoP
             volume = store.settings.value.playbackVolume.coerceIn(0f, 1f)
             repeatMode = if (store.settings.value.playbackLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             setMediaItem(MediaItem.fromUri(url), position)
-            prepare()
         }
     }
     var currentUrl by remember(key) { mutableStateOf(url) }
@@ -75,7 +80,7 @@ internal fun rememberVideoPlayer(key: Any?, url: String, visible: Boolean): ExoP
             val shouldResume = player.playWhenReady && player.playbackState != Player.STATE_ENDED
             currentUrl = url
             player.setMediaItem(MediaItem.fromUri(url), resumeAt)
-            player.prepare()
+            player.prepareOnVideoSurface()
             player.playWhenReady = shouldResume
         }
     }
@@ -103,57 +108,31 @@ internal fun VideoPlayer(
     changeScreen: ((Boolean) -> Unit)? = null,
 ) {
     var failed by remember(player) { mutableStateOf(player.playerError != null) }
-    var awaitingFrame by remember(player) { mutableStateOf(true) }
+    var buffering by remember(player) { mutableStateOf(player.playbackState == Player.STATE_BUFFERING) }
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) { failed = true }
             override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_BUFFERING) {
-                    awaitingFrame = true
-                    failed = false
-                }
+                buffering = playbackState == Player.STATE_BUFFERING
             }
-            override fun onRenderedFirstFrame() { awaitingFrame = false }
             override fun onSurfaceSizeChanged(width: Int, height: Int) {
-                if (width > 0 && height > 0) awaitingFrame = false
+                if (player.playbackState == Player.STATE_IDLE && player.playerError == null) {
+                    player.prepareOnVideoSurface()
+                }
             }
         }
         player.addListener(listener)
+        if (player.playbackState == Player.STATE_IDLE && !failed) player.prepareOnVideoSurface()
         onDispose { player.removeListener(listener) }
     }
-    LaunchedEffect(player) {
-        if (player.playbackState == Player.STATE_READY) {
-            delay(250)
-            if (player.playbackState == Player.STATE_READY) awaitingFrame = false
-        }
-    }
-    if (failed) Box(modifier, contentAlignment = Alignment.Center) {
-        TextButton({ failed = false; player.prepare() }) {
-            Text(stringResource(R.string.playback_failed) + " " + stringResource(R.string.retry))
-        }
-    } else Box(modifier, contentAlignment = Alignment.Center) {
-        PlayerSurface(player, fullscreen, changeScreen)
-        val showPoster = (previewBitmap != null || preview.isNotBlank()) &&
-            (awaitingFrame || player.playbackState == Player.STATE_ENDED ||
-                (!player.isPlaying && player.currentPosition == 0L))
-        if (showPoster) {
-            if (previewBitmap != null) {
-                Image(
-                    bitmap = previewBitmap,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
-                )
-            } else {
-                AsyncImage(
-                    model = preview,
-                    contentDescription = null,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Fit,
-                )
+
+    Box(modifier, contentAlignment = Alignment.Center) {
+        PlayerSurface(player, fullscreen, preview, previewBitmap, changeScreen)
+        if (failed) {
+            TextButton({ failed = false; player.prepare() }) {
+                Text(stringResource(R.string.playback_failed) + " " + stringResource(R.string.retry))
             }
-        }
-        if (awaitingFrame) {
+        } else if (buffering) {
             Surface(shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surface.copy(alpha = .92f)) {
                 ExpressiveLoadingIndicator(Modifier.padding(14.dp).size(24.dp))
             }
@@ -161,24 +140,54 @@ internal fun VideoPlayer(
     }
 }
 
+// Preparing without a display surface can flicker on Android 15 (androidx/media#2059).
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+private fun ExoPlayer.prepareOnVideoSurface() {
+    val size = surfaceSize
+    if (size.width > 0 && size.height > 0) prepare()
+}
+
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun PlayerSurface(player: ExoPlayer, fullscreen: Boolean, changeScreen: ((Boolean) -> Unit)?) {
+private fun PlayerSurface(
+    player: ExoPlayer,
+    fullscreen: Boolean,
+    preview: String,
+    previewBitmap: ImageBitmap?,
+    changeScreen: ((Boolean) -> Unit)?,
+) {
+    val context = LocalContext.current
+    val background = if (fullscreen) Color.Black else MaterialTheme.colorScheme.surfaceContainer
+    val fallback = remember(background) { ColorDrawable(background.toArgb()) }
+    val localPoster = remember(context, previewBitmap) {
+        previewBitmap?.let { BitmapDrawable(context.resources, it.asAndroidBitmap()) }
+    }
+    val remotePoster by produceState<Drawable?>(null, context, preview, localPoster) {
+        value = null
+        if (localPoster == null && preview.isNotBlank()) {
+            val request = ImageRequest.Builder(context).data(preview).build()
+            value = (context.imageLoader.execute(request) as? SuccessResult)?.drawable
+        }
+    }
+    // Keep the poster below the touch controls. PlayerView hides its shutter when a frame renders.
+    val poster = localPoster ?: remotePoster ?: fallback
+    val onChangeScreen by rememberUpdatedState(changeScreen)
     AndroidView(
-        factory = { context ->
-            (LayoutInflater.from(context).inflate(R.layout.exyz_player_view, null) as PlayerView).apply {
-                // Keep the loading spinner visible through the first prepare and later rebuffering.
-                setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
-                setShutterBackgroundColor(android.graphics.Color.TRANSPARENT)
+        factory = { viewContext ->
+            (LayoutInflater.from(viewContext).inflate(R.layout.exyz_player_view, null) as PlayerView).apply {
+                setKeepContentOnPlayerReset(true)
                 // Media3 also notifies its listener for programmatic state changes.
                 setFullscreenButtonState(fullscreen)
-                if (changeScreen != null) setFullscreenButtonClickListener { changeScreen(it) }
-                this.player = player
+                if (changeScreen != null) setFullscreenButtonClickListener { onChangeScreen?.invoke(it) }
             }
         },
         modifier = Modifier.fillMaxSize(),
         onRelease = { it.player = null },
-        update = { it.player = player },
+        update = { view ->
+            val shutter = view.findViewById<View>(androidx.media3.ui.R.id.exo_shutter)
+            if (shutter.background !== poster) shutter.background = poster
+            if (view.player !== player) view.player = player
+        },
     )
 }
 
