@@ -17,6 +17,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -150,11 +151,12 @@ private fun PoolPageMedia(
     active: Boolean,
     onOpenZoom: (Post, String?) -> Unit,
 ) {
+    val context = LocalContext.current
     val downloads by Downloads.records.collectAsStateWithLifecycle()
     val localRecord = downloads[Downloads.key(post.id)]?.takeIf {
         it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
     }
-    val localUri = localRecord?.localUri?.takeIf { it.isNotBlank() }
+    val localUri = localRecord?.let { Downloads.displayUri(context, it) }
     val localVideo = localRecord?.isVideo == true
     val localPreview = if (localVideo && localUri != null) rememberLocalVideoThumbnail(localUri) else null
     val openLabel = stringResource(R.string.open_image)
@@ -164,9 +166,11 @@ private fun PoolPageMedia(
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview, previewBitmap = localPreview)
         }
     } else if (localUri != null) {
+        val fallback = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
         ArtworkImage(localUri, post.id,
             Modifier.fillMaxSize().clickable(onClickLabel = openLabel) { onOpenZoom(post, localUri) },
-            preview = null)
+            preview = null,
+            fallbackUrl = fallback.takeIf { it != localUri })
     } else {
         val video = post.resolveVideoSource(media.video)
         if (video != null && active) {

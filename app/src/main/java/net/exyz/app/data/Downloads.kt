@@ -330,17 +330,22 @@ internal object Downloads {
         val localUri = record.localUri?.takeIf { it.isNotBlank() } ?: return false
         val uri = try {
             val parsed = Uri.parse(localUri)
-            if (parsed.scheme.equals("file", ignoreCase = true)) {
+            val shareUri = if (parsed.scheme.equals("file", ignoreCase = true)) {
                 val file = parsed.path?.let(::File) ?: return false
                 if (!file.isFile) return false
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.applicationContext.packageName}.downloads",
-                    file,
-                )
+                if (readableFile(file)) {
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.applicationContext.packageName}.downloads",
+                        file,
+                    )
+                } else {
+                    displayUri(context, record)?.let(Uri::parse)
+                }
             } else {
                 parsed
             }
+            shareUri ?: return false
         } catch (_: Exception) {
             return false
         }
@@ -459,12 +464,17 @@ internal object Downloads {
     ): DownloadRecord {
         if (snapshot == null) {
             return when (record.state) {
-                DownloadState.DOWNLOADING -> record.copy(
-                    state = DownloadState.FAILED, downloadId = null, progress = null, updatedAt = now,
-                )
+                DownloadState.DOWNLOADING -> {
+                    deleteDestinationFile(record)
+                    record.copy(
+                        state = DownloadState.FAILED, downloadId = null, progress = null,
+                        localUri = null, updatedAt = now,
+                    )
+                }
                 DownloadState.DONE -> if (isReadable(app, record.localUri)) {
                     record
                 } else {
+                    deleteLocalFile(app, record.localUri)
                     record.copy(state = DownloadState.FAILED, localUri = null, updatedAt = now)
                 }
                 DownloadState.QUEUED, DownloadState.FAILED -> record
@@ -473,7 +483,10 @@ internal object Downloads {
         return when (snapshot.status) {
             DownloadManager.STATUS_SUCCESSFUL -> {
                 val localUri = snapshot.localUri ?: record.localUri
-                if (isReadable(app, localUri)) {
+                val expectedBytes = snapshot.totalBytes.takeIf { it > 0L }
+                    ?: snapshot.bytesDownloaded.takeIf { it > 0L }
+                    ?: -1L
+                if (localUri != null && completedFileValid(app, localUri, expectedBytes)) {
                     record.copy(
                         state = DownloadState.DONE,
                         progress = 1f,
@@ -485,24 +498,30 @@ internal object Downloads {
                         updatedAt = if (record.state == DownloadState.DONE) record.updatedAt else now,
                     )
                 } else {
+                    deleteLocalFile(app, localUri)
                     record.copy(
                         state = DownloadState.FAILED,
                         progress = null,
                         downloadId = snapshot.id,
-                        localUri = localUri,
+                        localUri = null,
                         updatedAt = now,
                     )
                 }
             }
-            DownloadManager.STATUS_FAILED -> record.copy(
-                state = DownloadState.FAILED,
-                progress = null,
-                bytesDownloaded = snapshot.bytesDownloaded,
-                totalBytes = snapshot.totalBytes,
-                downloadId = snapshot.id,
-                permissionDenied = false,
-                updatedAt = now,
-            )
+            DownloadManager.STATUS_FAILED -> {
+                deleteLocalFile(app, snapshot.localUri ?: record.localUri)
+                deleteDestinationFile(record)
+                record.copy(
+                    state = DownloadState.FAILED,
+                    progress = null,
+                    bytesDownloaded = snapshot.bytesDownloaded,
+                    totalBytes = snapshot.totalBytes,
+                    downloadId = snapshot.id,
+                    localUri = null,
+                    permissionDenied = false,
+                    updatedAt = now,
+                )
+            }
             else -> record.copy(
                 state = DownloadState.DOWNLOADING,
                 progress = snapshot.progress,
@@ -616,6 +635,7 @@ internal object Downloads {
     private fun enqueueLocked(app: Context, record: DownloadRecord, now: Long): DownloadRecord? {
         val manager = app.getSystemService(DownloadManager::class.java) ?: return null
         return try {
+            deleteDestinationFile(record)
             val id = manager.enqueue(newRequest(record))
             record.copy(
                 state = DownloadState.DOWNLOADING,
@@ -677,17 +697,116 @@ internal object Downloads {
         poolPosition = existing?.poolPosition,
     )
 
+    fun displayUri(context: Context, record: DownloadRecord): String? {
+        if (record.state != DownloadState.DONE) return null
+        val raw = record.localUri?.takeIf { it.isNotBlank() } ?: return null
+        val parsed = try {
+            Uri.parse(raw)
+        } catch (_: Exception) {
+            return null
+        }
+        if (!parsed.scheme.equals("file", ignoreCase = true)) {
+            return raw.takeIf { isReadable(context, it) }
+        }
+        val file = parsed.path?.let(::File) ?: return null
+        if (!file.isFile) return null
+        if (readableFile(file)) return raw
+        val downloadUri = record.downloadId?.let { id ->
+            try {
+                context.getSystemService(DownloadManager::class.java)
+                    ?.getUriForDownloadedFile(id)?.toString()
+            } catch (_: Exception) {
+                null
+            }
+        }
+        return downloadUri?.takeIf { isReadable(context, it) }
+    }
+
+    private fun readableFile(file: File): Boolean = try {
+        file.inputStream().use { true }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun deleteDestinationFile(record: DownloadRecord) {
+        try {
+            @Suppress("DEPRECATION")
+            val dir = Environment.getExternalStoragePublicDirectory(record.location.directory)
+            File(File(dir, FOLDER), record.filename).delete()
+        } catch (_: Exception) {
+            // Best-effort cleanup of a partial file from a previous attempt.
+        }
+    }
+
     private fun isReadable(context: Context, localUri: String?): Boolean {
         if (localUri.isNullOrBlank()) return false
         val uri = Uri.parse(localUri)
         return try {
             when (uri.scheme?.lowercase(Locale.ROOT)) {
-                "file" -> uri.path?.let { File(it).isFile } == true
+                "file" -> uri.path?.let { readableFile(File(it)) } == true
                 else -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
             }
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun localSize(context: Context, localUri: String): Long? {
+        return try {
+            val uri = Uri.parse(localUri)
+            when (uri.scheme?.lowercase(Locale.ROOT)) {
+                "file" -> uri.path?.let { File(it).length() }
+                else -> context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { descriptor ->
+                    descriptor.length.takeIf { it >= 0L }
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun hasValidMediaHeader(context: Context, localUri: String): Boolean {
+        return try {
+            val uri = Uri.parse(localUri)
+            val stream = when (uri.scheme?.lowercase(Locale.ROOT)) {
+                "file" -> uri.path?.let { File(it).inputStream() } ?: return false
+                else -> context.contentResolver.openInputStream(uri) ?: return false
+            }
+            stream.use { input ->
+                val header = ByteArray(16)
+                var read = 0
+                while (read < header.size) {
+                    val count = input.read(header, read, header.size - read)
+                    if (count <= 0) break
+                    read += count
+                }
+                fun byte(index: Int) = header[index].toInt() and 0xFF
+                val jpeg = read >= 3 && byte(0) == 0xFF && byte(1) == 0xD8 && byte(2) == 0xFF
+                val png = read >= 8 && byte(0) == 0x89 && byte(1) == 0x50 &&
+                    byte(2) == 0x4E && byte(3) == 0x47
+                val gif = read >= 4 && byte(0) == 0x47 && byte(1) == 0x49 &&
+                    byte(2) == 0x46 && byte(3) == 0x38
+                val webp = read >= 12 && byte(0) == 0x52 && byte(1) == 0x49 &&
+                    byte(2) == 0x46 && byte(3) == 0x46 &&
+                    byte(8) == 0x57 && byte(9) == 0x45 &&
+                    byte(10) == 0x42 && byte(11) == 0x50
+                val isoBmff = read >= 8 && byte(4) == 0x66 && byte(5) == 0x74 &&
+                    byte(6) == 0x79 && byte(7) == 0x70
+                val webm = read >= 4 && byte(0) == 0x1A && byte(1) == 0x45 &&
+                    byte(2) == 0xDF && byte(3) == 0xA3
+                jpeg || png || gif || webp || isoBmff || webm
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun completedFileValid(context: Context, localUri: String, expectedBytes: Long): Boolean {
+        if (!isReadable(context, localUri)) return false
+        val size = localSize(context, localUri)
+        if (size != null && size <= 0L) return false
+        if (expectedBytes > 0L && size != null && size < expectedBytes) return false
+        return hasValidMediaHeader(context, localUri)
     }
 
     private fun removeDownload(context: Context, id: Long) {

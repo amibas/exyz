@@ -82,7 +82,8 @@ internal fun ImageViewer(
             Modifier.fillMaxSize().transformable(transform).pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; pan = Offset.Zero })
             }.graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y },
-            preview = preview)
+            preview = preview,
+            fallbackUrl = if (local != null) post.resolveImage(quality) else null)
         AnimatedVisibility(
             visible = showTip && scale == 1f,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),

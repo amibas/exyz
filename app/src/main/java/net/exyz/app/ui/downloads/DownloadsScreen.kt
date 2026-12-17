@@ -212,7 +212,7 @@ internal fun DownloadsScreen(
             ImageViewer(
                 post = viewerPost,
                 quality = ImageQuality.ORIGINAL,
-                localUri = record.localUri,
+                localUri = Downloads.displayUri(context, record),
                 close = { viewingRecord = null },
             )
         }
@@ -476,7 +476,8 @@ private fun downloadSpeedLabel(speed: Long): String? {
 
 @Composable
 private fun DownloadThumbnail(record: DownloadRecord, modifier: Modifier) {
-    val localUri = record.localUri?.takeIf { it.isNotBlank() }
+    val context = LocalContext.current
+    val localUri = Downloads.displayUri(context, record)
     val shape = MaterialTheme.shapes.small
     if (record.state == DownloadState.DONE && localUri != null) {
         when {
