@@ -6,8 +6,19 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.ViewModel
@@ -22,6 +33,7 @@ import net.exyz.app.ui.about.SiteConsent
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.ui.GalleryApp
+import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.ExyzTheme
 
 class MainActivity : AppCompatActivity() {
@@ -43,10 +55,10 @@ class MainActivity : AppCompatActivity() {
                         if (exit) finish() else store.setActiveSite(Site.E621)
                     })
                 } else {
-                    key(site.id) {
-                        val model = remember(site) { gallery.forSite(application, site) }
+                    SiteTransition(site) { displayedSite ->
+                        val model = remember(displayedSite) { gallery.forSite(application, displayedSite) }
                         GalleryApp(model, updates, selectSite = { target ->
-                            if (target != site) {
+                            if (displayedSite == site && target != site) {
                                 if (settings.siteRevisions[target.origin] == target.revision) {
                                     gallery.clear()
                                     store.setActiveSite(target)
@@ -67,6 +79,37 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+        }
+    }
+}
+
+/** Fade through the theme surface so two site sessions are never composed together. */
+@Composable
+private fun SiteTransition(target: Site, content: @Composable (Site) -> Unit) {
+    var displayed by remember { mutableStateOf(target) }
+    var direction by remember { mutableFloatStateOf(1f) }
+    val visibility = remember { Animatable(1f) }
+    val layoutDirection = LocalLayoutDirection.current
+    LaunchedEffect(target) {
+        if (target != displayed) {
+            direction = if (target.ordinal > displayed.ordinal) 1f else -1f
+            visibility.animateTo(0f, tween(120, easing = ExyzMotion.EmphasizedAccelerate))
+            displayed = target
+        }
+        if (visibility.value < 1f) {
+            visibility.animateTo(1f, tween(280, easing = ExyzMotion.EmphasizedDecelerate))
+        }
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+        Box(Modifier.fillMaxSize().graphicsLayer {
+            val remaining = 1f - visibility.value
+            val axis = if (layoutDirection == LayoutDirection.Ltr) direction else -direction
+            translationX = axis * remaining * if (displayed == target) 32.dp.toPx() else -20.dp.toPx()
+            scaleX = 1f - 0.035f * remaining
+            scaleY = scaleX
+            alpha = visibility.value
+        }) {
+            key(displayed.id) { content(displayed) }
         }
     }
 }
