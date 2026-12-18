@@ -59,6 +59,7 @@ import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.isMetatagPrefix
 import net.exyz.app.state.normalizeSearchQuery
+import net.exyz.app.ui.AdaptiveLayout
 import net.exyz.app.ui.GalleryQuickSettingsDialog
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
@@ -68,6 +69,7 @@ import net.exyz.app.ui.theme.appFullShape
 internal fun SearchScreen(
     model: GalleryViewModel,
     searchState: GalleryUiState,
+    adaptiveLayout: AdaptiveLayout,
     safeOnly: Boolean,
     openMenu: () -> Unit,
     showMenu: Boolean = true,
@@ -203,21 +205,19 @@ internal fun SearchScreen(
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides direction) {
                 Scaffold(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().imePadding(),
                     topBar = {
                         TopAppBar(
                             title = { Text(stringResource(R.string.search_page)) },
                             navigationIcon = {
-                                when {
-                                    showMenu -> IconButton(openMenu) {
-                                        Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
-                                    }
-                                    twoPane && !sidePaneVisible -> IconButton({ onSidePaneVisibleChange(true) }) {
-                                        Icon(Icons.Default.Search, stringResource(R.string.show_search_pane))
-                                    }
+                                if (showMenu) IconButton(openMenu) {
+                                    Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
                                 }
                             },
                             actions = {
+                                if (twoPane && !sidePaneVisible) IconButton({ onSidePaneVisibleChange(true) }) {
+                                    Icon(Icons.Default.Search, stringResource(R.string.show_search_pane))
+                                }
                                 IconButton({ quickSettings = true }) {
                                     Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
                                 }
@@ -286,10 +286,10 @@ internal fun SearchScreen(
                     val suggestions: @Composable () -> Unit = {
                         SearchSuggestions(model, site, ::complete, ::search)
                     }
-                    BoxWithConstraints(contentModifier.consumeWindowInsets(padding).imePadding()) {
-                        val isWide = maxWidth >= 720.dp
-                        SideEffect { twoPane = isWide }
-                        if (isWide) {
+                    BoxWithConstraints(contentModifier.consumeWindowInsets(padding)) {
+                        val useTwoPaneLayout = adaptiveLayout.usesTwoPaneLayout(maxWidth)
+                        SideEffect { twoPane = useTwoPaneLayout }
+                        if (useTwoPaneLayout) {
                             val leftWidth = (maxWidth * 0.32f).coerceIn(300.dp, 380.dp)
                             Row(Modifier.fillMaxSize()) {
                                 AnimatedVisibility(

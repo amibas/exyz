@@ -23,8 +23,8 @@
     <string name="corner_radius_hint" formatted="false">Adjust corners across the interface. 0% is square; 100% is the default.</string>
     <string name="bottom_bar_blur">Blur bottom bar</string>
     <string name="bottom_bar_labels">Show bottom bar labels</string>
-    <string name="bottom_bar_visible">Show bottom bar (phones)</string>
-    <string name="bottom_bar_visible_hint">Turn off to hide the bottom navigation bar on phones. Tablets keep the side navigation rail.</string>
+    <string name="bottom_bar_visible">Show bottom bar</string>
+    <string name="bottom_bar_visible_hint">Controls the bottom bar. The side navigation rail shows automatically when the window has room.</string>
     <string name="bottom_bar_labels_hint">Turn off to show icons only.</string>
     <string name="bottom_bar_blur_hint">Enable backdrop blur behind the floating bottom bar on supported devices.</string>
     <string name="bottom_bar_blur_unsupported">Backdrop blur is not supported on this device.</string>

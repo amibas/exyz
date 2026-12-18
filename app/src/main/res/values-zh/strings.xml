@@ -22,8 +22,8 @@
     <string name="corner_radius_hint" formatted="false">统一调整界面圆角。0% 为直角，100% 为默认。</string>
     <string name="bottom_bar_blur">底栏模糊</string>
     <string name="bottom_bar_labels">显示底栏文字</string>
-    <string name="bottom_bar_visible">显示底栏（手机）</string>
-    <string name="bottom_bar_visible_hint">关闭后手机端不显示底部导航栏；平板仍使用左侧导航栏。</string>
+    <string name="bottom_bar_visible">显示底栏</string>
+    <string name="bottom_bar_visible_hint">控制底部导航栏的显示。横向窗口空间充足时自动使用左侧导航栏。</string>
     <string name="bottom_bar_labels_hint">关闭后仅显示图标。</string>
     <string name="bottom_bar_blur_hint">在支持的设备上为悬浮底栏启用背景模糊。</string>
     <string name="bottom_bar_blur_unsupported">当前设备不支持底栏背景模糊。</string>

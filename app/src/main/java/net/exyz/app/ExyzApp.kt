@@ -10,10 +10,12 @@ import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import okhttp3.OkHttpClient
 
+internal const val EXYZ_USER_AGENT = "Exyz/${BuildConfig.VERSION_NAME} (native Android client)"
+
 internal val exyzHttpClient: OkHttpClient by lazy {
     OkHttpClient.Builder().addInterceptor { chain ->
         val request = chain.request().newBuilder()
-            .header("User-Agent", "Exyz/0.1.0 (native Android client)")
+            .header("User-Agent", EXYZ_USER_AGENT)
             .build()
         chain.proceed(request)
     }.build()

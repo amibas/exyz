@@ -9,6 +9,9 @@ use jni::JNIEnv;
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
+#[cfg(target_os = "android")]
+const USER_AGENT: &str = env!("EXYZ_ANDROID_USER_AGENT");
+#[cfg(not(target_os = "android"))]
 const USER_AGENT: &str = concat!(
     "Exyz/",
     env!("CARGO_PKG_VERSION"),

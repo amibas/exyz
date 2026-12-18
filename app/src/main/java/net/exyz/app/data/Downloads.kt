@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import net.exyz.app.EXYZ_USER_AGENT
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Post
@@ -97,7 +98,6 @@ private val DownloadLocation.directory: String
     }
 
 internal object Downloads {
-    const val USER_AGENT = "Exyz/0.1.0 (native Android client)"
     const val FOLDER = "Exyz"
 
     private const val PREFS_NAME = "exyz_downloads"
@@ -670,7 +670,7 @@ internal object Downloads {
             .setTitle(record.filename)
             .setDescription("Exyz")
             .setMimeType(record.mime)
-            .addRequestHeader("User-Agent", USER_AGENT)
+            .addRequestHeader("User-Agent", EXYZ_USER_AGENT)
             .setAllowedOverMetered(!preferences.wifiOnly)
             .setAllowedOverRoaming(!preferences.wifiOnly)
             .setNotificationVisibility(

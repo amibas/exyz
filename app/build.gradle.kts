@@ -5,6 +5,8 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.16"
 }
 
+val appVersion = providers.gradleProperty("appVersion").orElse("0.1.0")
+val appUserAgent = appVersion.map { "Exyz/$it (native Android client)" }
 val nativeLibs = layout.buildDirectory.dir("generated/rust")
 val targets = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
 android {
@@ -17,7 +19,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
-        versionName = providers.gradleProperty("appVersion").getOrElse("0.1.0")
+        versionName = appVersion.get()
         ndk { abiFilters += targets.keys }
     }
     buildFeatures {
@@ -42,8 +44,10 @@ val ndkDir = androidComponents.sdkComponents.ndkDirectory
 val buildRust = tasks.register("buildRust") {
     inputs.files(rootProject.fileTree("e621-api/src"), rootProject.fileTree("blep-api/src"), rootProject.fileTree("android-bridge/src"))
     inputs.files(listOf("Cargo.toml", "Cargo.lock", "e621-api/Cargo.toml", "blep-api/Cargo.toml", "android-bridge/Cargo.toml").map(rootProject::file))
+    inputs.property("userAgent", appUserAgent)
     outputs.dir(nativeLibs)
     doLast {
+        val userAgent = appUserAgent.get()
         val bin = ndkDir.get().asFile.resolve("toolchains/llvm/prebuilt/$host/bin")
         val clang = bin.resolve(if (windows) "clang.exe" else "clang").absolutePath
         val ar = bin.resolve(if (windows) "llvm-ar.exe" else "llvm-ar").absolutePath
@@ -58,6 +62,7 @@ val buildRust = tasks.register("buildRust") {
                 .apply {
                     environment().putAll(mapOf(
                         "CARGO_TARGET_DIR" to rootDir.resolve("target").absolutePath,
+                        "EXYZ_ANDROID_USER_AGENT" to userAgent,
                         "CARGO_TARGET_${key.uppercase()}_LINKER" to clang,
                         "CC_$key" to clang,
                         "AR_$key" to ar,
@@ -84,6 +89,7 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.window:window-core:1.5.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
     implementation("io.coil-kt:coil-compose:2.7.0")
