@@ -36,11 +36,12 @@ import net.exyz.app.ui.navigation.PageTitle
 internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
     val context = LocalContext.current
     val updateStatus by updates.status.collectAsStateWithLifecycle()
-    var confirmBlep by rememberSaveable { mutableStateOf(false) }
-    if (confirmBlep) {
-        SiteConsent(Site.BLEP, decline = { confirmBlep = false }) {
-            confirmBlep = false
-            context.openWeb(Site.BLEP.origin)
+    var pendingSite by rememberSaveable { mutableStateOf<Site?>(null) }
+    val siteToConfirm = pendingSite
+    if (siteToConfirm != null) {
+        SiteConsent(siteToConfirm, decline = { pendingSite = null }) {
+            pendingSite = null
+            context.openWeb(siteToConfirm.origin)
         }
         return
     }
@@ -64,10 +65,15 @@ internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
                 HorizontalDivider(Modifier.padding(top = 20.dp))
                 ListItem(content = { Text(stringResource(R.string.source_code)) },
                     supportingContent = { Text(PROJECT_URL) }, modifier = Modifier.clickable { context.openWeb(PROJECT_URL) })
-                ListItem(content = { Text(stringResource(R.string.visit_blep)) },
-                    supportingContent = { Text(stringResource(R.string.in_browser)) }, modifier = Modifier.clickable {
-                        if (Site.BLEP.accepted(context)) context.openWeb(Site.BLEP.origin) else confirmBlep = true
-                    })
+                for (site in Site.entries) {
+                    ListItem(
+                        content = { Text(stringResource(R.string.visit_site, site.title)) },
+                        supportingContent = { Text(stringResource(R.string.in_browser, site.host)) },
+                        modifier = Modifier.clickable {
+                            if (site.accepted(context)) context.openWeb(site.origin) else pendingSite = site
+                        },
+                    )
+                }
                 HorizontalDivider()
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {
                     Text(stringResource(R.string.site_policies), style = MaterialTheme.typography.titleSmall,

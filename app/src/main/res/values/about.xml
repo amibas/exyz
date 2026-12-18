@@ -14,8 +14,8 @@
     <string name="update_available">Version %1$s is available.</string>
     <string name="update_download">Download update</string>
     <string name="site_policies">Site agreements</string>
-    <string name="visit_blep">Visit Blep</string>
-    <string name="in_browser">Opens in your browser</string>
+    <string name="visit_site">Visit %1$s</string>
+    <string name="in_browser">%1$s · Opens in your browser</string>
     <string name="consent_title">Before visiting %1$s</string>
     <string name="consent_body">This site is for adults only and may contain explicit content. Read its terms and privacy policy before continuing.</string>
     <string name="consent_age">I am at least 18 years old.</string>
