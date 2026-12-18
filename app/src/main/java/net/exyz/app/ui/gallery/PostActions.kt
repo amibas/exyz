@@ -48,6 +48,7 @@ internal fun IconActionToggle(
     visualSize: Dp = if (onMedia) 29.dp else 32.dp,
     iconSize: Dp = if (onMedia) 18.dp else 19.dp,
     touchSize: Dp = 48.dp,
+    enabled: Boolean = true,
     icon: @Composable (checked: Boolean, tint: Color, modifier: Modifier) -> Unit,
 ) {
     val scale = animateFloatAsState(
@@ -72,7 +73,7 @@ internal fun IconActionToggle(
     IconToggleButton(
         checked = checked,
         onCheckedChange = { onCheckedChange() },
-        enabled = !pending,
+        enabled = enabled && !pending,
         modifier = modifier.size(touchSize),
     ) {
         Box(

@@ -485,7 +485,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                 )
             } else {
                 if (browse) DiscoveryFilters(
-                    feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod,
+                    feed.sort, feed.rankingPeriod, model.discovery::setSort,
+                    selectPeriod = { period ->
+                        if (!preview && period != feed.rankingPeriod) {
+                            feedGrid.reset()
+                            model.discovery.setRankingPeriod(period)
+                        }
+                    },
                 )
                 if (popular) PopularCalendar(board.period, model::loadPopular)
                 if (remote && account.signedIn && !waiting) {
@@ -545,6 +551,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         },
                         page = if (hasGallery) galleryState.page else account.favoritesPage,
                         ranked = popular || browse && feed.sort == SortMode.TOP_SCORE,
+                        rankingPeriod = if (browse) feed.rankingPeriod else null,
                         hasMore = when { hasGallery -> !galleryState.endReached; remote -> !account.favoritesEndReached; else -> false },
                         error = when { popular -> board.error; hasGallery -> galleryState.error; remote -> account.error; else -> null },
                         empty = when {

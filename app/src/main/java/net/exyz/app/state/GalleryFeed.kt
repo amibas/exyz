@@ -74,7 +74,8 @@ internal class GalleryFeed(
     fun setRankingPeriod(period: RankingPeriod) {
         val state = current.value
         if (state.sort != SortMode.TOP_SCORE || state.rankingPeriod == period) return
-        current.update { it.copy(rankingPeriod = period) }
+        pager.invalidate()
+        current.update { GalleryUiState(query = it.query, filters = it.filters, sort = it.sort, rankingPeriod = period) }
         refresh()
     }
 

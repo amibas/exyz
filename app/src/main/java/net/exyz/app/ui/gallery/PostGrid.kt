@@ -8,7 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
@@ -60,6 +60,7 @@ import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
+import net.exyz.app.state.RankingPeriod
 import net.exyz.app.ui.components.ContainedExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
@@ -126,6 +127,7 @@ internal fun PostGrid(
     loading: Boolean,
     page: Int,
     ranked: Boolean,
+    rankingPeriod: RankingPeriod?,
     hasMore: Boolean,
     @StringRes error: Int?,
     @StringRes empty: Int,
@@ -144,8 +146,25 @@ internal fun PostGrid(
     reserveBottomBar: Boolean = false,
     bottomBarHeight: Dp = 0.dp,
 ) {
-    val reveal = animateFloatAsState(if (loading && posts.isEmpty()) 0f else 1f,
-        tween(180, easing = ExyzMotion.EmphasizedDecelerate), label = "gallery reveal")
+    val showGallery = !loading || posts.isNotEmpty()
+    val reveal = remember { Animatable(if (showGallery) 1f else 0f) }
+    var revealPeriod by remember { mutableStateOf(rankingPeriod) }
+    val periodChanged = rankingPeriod != revealPeriod
+    LaunchedEffect(rankingPeriod, showGallery) {
+        if (periodChanged) {
+            reveal.snapTo(0f)
+            revealPeriod = rankingPeriod
+        }
+        val target = if (showGallery) 1f else 0f
+        if (reveal.value != target) {
+            reveal.animateTo(target, tween(180, easing = ExyzMotion.EmphasizedDecelerate))
+        }
+    }
+    val revealFinished by remember { derivedStateOf { !reveal.isRunning && reveal.value == 1f } }
+    val postActionsEnabled = !ranked || rankingPeriod == null || (!periodChanged && revealFinished)
+    val galleryModifier = Modifier.fillMaxSize().graphicsLayer {
+        alpha = if (periodChanged) 0f else reveal.value
+    }
     var refreshRequested by remember { mutableStateOf(false) }
     val rankOffset = if (ranked && previousPage != null && display.paginated) {
         (page - 1).coerceAtLeast(0) * display.pageSize
@@ -161,6 +180,7 @@ internal fun PostGrid(
             previewSize = previewSize,
             favoritePending = post.id in pendingFavorites,
             showStats = showScore,
+            enabled = postActionsEnabled,
             open = { open(post) },
             bookmark = { bookmark(post) },
             favorite = { favorite(post) },
@@ -226,7 +246,7 @@ internal fun PostGrid(
                     GalleryLayoutMode.MASONRY -> LazyVerticalStaggeredGrid(
                         columns = staggeredCells(display),
                         state = states.masonry,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
+                        modifier = galleryModifier,
                         contentPadding = padding,
                         verticalItemSpacing = 12.dp,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -254,7 +274,7 @@ internal fun PostGrid(
                     GalleryLayoutMode.GRID -> AlignedGrid(
                         display = display,
                         state = states.grid,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
+                        modifier = galleryModifier,
                         padding = padding,
                     ) { previewSize ->
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
@@ -279,7 +299,7 @@ internal fun PostGrid(
                     }
                     GalleryLayoutMode.LIST -> LazyColumn(
                         state = states.list,
-                        modifier = Modifier.fillMaxSize().graphicsLayer { alpha = reveal.value },
+                        modifier = galleryModifier,
                         contentPadding = padding,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -292,6 +312,7 @@ internal fun PostGrid(
                                 display = display,
                                 favoritePending = post.id in pendingFavorites,
                                 showStats = showScore,
+                                enabled = postActionsEnabled,
                                 open = { open(post) },
                                 bookmark = { bookmark(post) },
                                 favorite = { favorite(post) },

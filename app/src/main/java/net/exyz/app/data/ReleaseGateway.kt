@@ -2,6 +2,7 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.exyz.app.EXYZ_USER_AGENT
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URL
@@ -48,7 +49,7 @@ internal class ReleaseGateway {
             connection.readTimeout = 10_000
             connection.useCaches = false
             connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("User-Agent", Downloads.USER_AGENT)
+            connection.setRequestProperty("User-Agent", EXYZ_USER_AGENT)
             when (val status = connection.responseCode) {
                 HttpsURLConnection.HTTP_OK -> connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                     val tag = JSONObject(reader.readText()).getString("tag_name")

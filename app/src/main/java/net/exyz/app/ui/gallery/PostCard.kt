@@ -40,6 +40,7 @@ internal fun PostCard(
     previewSize: DpSize?,
     favoritePending: Boolean,
     showStats: Boolean,
+    enabled: Boolean,
     open: () -> Unit,
     bookmark: () -> Unit,
     favorite: () -> Unit,
@@ -47,6 +48,7 @@ internal fun PostCard(
     val title = thumbnailTitle(post, display.titleMode)
     Card(
         onClick = open,
+        enabled = enabled,
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
@@ -100,7 +102,7 @@ internal fun PostCard(
                     if (bookmarkOnImage || favoriteOnImage) {
                         Row(Modifier.align(Alignment.TopEnd)) {
                             Shortcuts(bookmarkOnImage, favoriteOnImage, saved, post.favorited,
-                                favoritePending, true, bookmark, favorite)
+                                favoritePending, true, enabled, bookmark, favorite)
                         }
                     }
                 }
@@ -117,11 +119,11 @@ internal fun PostCard(
                                 if (showStats && !scoreOnOwnLine) Score(post.score)
                             }
                             if (useActionsMenu) {
-                                ThumbnailActionsMenu(saved, post.favorited, favoritePending, bookmark, favorite)
+                                ThumbnailActionsMenu(saved, post.favorited, favoritePending, enabled, bookmark, favorite)
                             } else if (actionsInFooter) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Shortcuts(bookmarkInFooter, favoriteInFooter, saved, post.favorited,
-                                        favoritePending, false, bookmark, favorite)
+                                        favoritePending, false, enabled, bookmark, favorite)
                                 }
                             }
                         }
@@ -160,6 +162,7 @@ internal fun PostListRow(
     display: GalleryDisplaySettings,
     favoritePending: Boolean,
     showStats: Boolean,
+    enabled: Boolean,
     open: () -> Unit,
     bookmark: () -> Unit,
     favorite: () -> Unit,
@@ -169,7 +172,8 @@ internal fun PostListRow(
     val favoritePlacement = display.favoritePlacement
     val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE
     val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE
-    Card(onClick = open, modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(), shape = MaterialTheme.shapes.medium,
+    Card(onClick = open, enabled = enabled, modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
             Box(Modifier.size(112.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -178,7 +182,7 @@ internal fun PostListRow(
                 if (bookmarkOnImage || favoriteOnImage) {
                     Row(Modifier.align(Alignment.TopEnd)) {
                         Shortcuts(bookmarkOnImage, favoriteOnImage, saved, post.favorited,
-                            favoritePending, true, bookmark, favorite)
+                            favoritePending, true, enabled, bookmark, favorite)
                     }
                 }
             }
@@ -197,7 +201,7 @@ internal fun PostListRow(
                 if (showBookmarkTitle || showFavoriteTitle) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Shortcuts(showBookmarkTitle, showFavoriteTitle,
-                            saved, post.favorited, favoritePending, false, bookmark, favorite)
+                            saved, post.favorited, favoritePending, false, enabled, bookmark, favorite)
                     }
                 }
             }
@@ -263,12 +267,13 @@ private fun ThumbnailActionsMenu(
     saved: Boolean,
     favorited: Boolean,
     pending: Boolean,
+    enabled: Boolean,
     bookmark: () -> Unit,
     favorite: () -> Unit,
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(enabled) { mutableStateOf(false) }
     Box {
-        IconButton({ expanded = true }, Modifier.size(ShortcutSize)) {
+        IconButton({ expanded = true }, Modifier.size(ShortcutSize), enabled = enabled) {
             Icon(Icons.Default.MoreVert, stringResource(R.string.more_actions), Modifier.size(18.dp).rotate(90f))
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
@@ -288,16 +293,16 @@ private fun ThumbnailActionsMenu(
 @Composable
 private fun Shortcuts(
     showBookmark: Boolean, showFavorite: Boolean, saved: Boolean, favorited: Boolean,
-    pending: Boolean, onMedia: Boolean, bookmark: () -> Unit, favorite: () -> Unit,
+    pending: Boolean, onMedia: Boolean, enabled: Boolean, bookmark: () -> Unit, favorite: () -> Unit,
 ) {
     if (showBookmark) {
-        IconActionToggle(saved, bookmark, SavedStarColor, onMedia = onMedia,
+        IconActionToggle(saved, bookmark, SavedStarColor, onMedia = onMedia, enabled = enabled,
             visualSize = 26.dp, iconSize = 16.dp, touchSize = ShortcutSize) { checked, tint, modifier ->
             BookmarkIcon(checked, modifier, tint)
         }
     }
     if (showFavorite) {
-        IconActionToggle(favorited, favorite, FavoriteHeartColor, pending = pending, onMedia = onMedia,
+        IconActionToggle(favorited, favorite, FavoriteHeartColor, pending = pending, onMedia = onMedia, enabled = enabled,
             visualSize = 26.dp, iconSize = 16.dp, touchSize = ShortcutSize) { checked, tint, modifier ->
             FavoriteIcon(checked, modifier, tint)
         }
