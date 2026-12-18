@@ -8,7 +8,7 @@
 
 Exyz is an unofficial Android client for e621 and Blep. Kotlin and Jetpack Compose render the native Material 3 interface, which defaults to the e621 Hexagon dark palette, while Rust handles API requests. You can browse, search by tag and bookmark posts without signing in.
 
-**Switching sites:** Open the drawer and select **e621** or **Blep** at the top. Each site has separate sign-in, bookmarks, downloads and content filters. Blep preferences are stored on this device; they are not synced back to Blep.
+**Switching sites:** Open the drawer and select **e621** or **Blep** at the top. Each site has separate sign-in, bookmarks, downloads and content filters. Signed-in Blep account preferences are read from and saved to Blep; guest settings remain on this device.
 
 **Network access:** Exyz does not provide VPN, proxy, or any other network-circumvention service or functionality. Access to e621 and Blep depends on your network connection.
 
@@ -46,7 +46,7 @@ Exyz is an unofficial Android client for e621 and Blep. Kotlin and Jetpack Compo
 
 ### Accounts and local data
 
-- Starred bookmarks stay on your device; heart favorites sync with the selected site. Sign in with that site’s username and API key. On e621 you can edit your profile, blacklist, and post or comment preferences. Guest and Blep filters stay on the device.
+- Starred bookmarks stay on your device; heart favorites sync with the selected site. Sign in with that site’s username and API key to sync the supported profile, blacklist, safe-mode and comment preferences. Guest settings stay on the device.
 - Search all your online favorites by tag, artist tag or post ID (such as `#12345`). Filter by file type or rating and change the sort order. Other ratings are unavailable while safe mode is on.
 - Preferences DataStore holds settings, and Room 3 holds bookmarks and download records. Existing data migrates automatically during upgrades, and sign-in credentials are stored separately with encryption.
 
