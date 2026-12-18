@@ -28,8 +28,25 @@ class RankingPeriodTest {
 
     @Test fun listRowsWaitForTheNewRanking() = assertRankingTransition(GalleryLayoutMode.LIST)
 
-    private fun assertRankingTransition(layout: GalleryLayoutMode) {
+    @Test fun changingDiscoverySortAnimatesResultsBeforeCardsRespond() = assertDiscoveryTransition(
+        GalleryLayoutMode.GRID,
+        initialSort = SortMode.NEWEST,
+        switches = listOf(R.string.hot to 101L, R.string.ranking to 102L, R.string.most_saved to 103L, R.string.newest to 100L),
+    )
+
+    private fun assertRankingTransition(layout: GalleryLayoutMode) = assertDiscoveryTransition(
+        layout,
+        initialSort = SortMode.TOP_SCORE,
+        switches = listOf(R.string.rank_week to 101L, R.string.rank_month to 102L, R.string.rank_all_time to 103L, R.string.rank_day to 100L),
+    )
+
+    private fun assertDiscoveryTransition(
+        layout: GalleryLayoutMode,
+        initialSort: SortMode,
+        switches: List<Pair<Int, Long>>,
+    ) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        var sort by mutableStateOf(initialSort)
         var period by mutableStateOf(RankingPeriod.DAY)
         var posts by mutableStateOf(listOf(post(100L)))
         var loading by mutableStateOf(false)
@@ -43,14 +60,22 @@ class RankingPeriodTest {
         compose.setContent {
             ExyzTheme {
                 Column {
-                    DiscoveryFilters(SortMode.TOP_SCORE, period, selectSort = {}, selectPeriod = { next ->
-                        period = next
-                        loading = next == RankingPeriod.WEEK
-                        posts = if (loading) emptyList() else listOf(post(100L + next.ordinal))
-                    })
+                    DiscoveryFilters(sort, period,
+                        selectSort = { next ->
+                            sort = next
+                            loading = next == SortMode.HOT
+                            posts = if (loading) emptyList() else listOf(post(100L + next.ordinal))
+                        },
+                        selectPeriod = { next ->
+                            period = next
+                            loading = next == RankingPeriod.WEEK
+                            posts = if (loading) emptyList() else listOf(post(100L + next.ordinal))
+                        },
+                    )
                     PostGrid(
                         posts = posts, saved = emptySet(), states = rememberPostGridScrollStates(),
-                        display = display, loading = loading, page = 1, ranked = true, rankingPeriod = period,
+                        display = display, loading = loading, page = 1, ranked = sort == SortMode.TOP_SCORE,
+                        discoverySort = sort, rankingPeriod = period.takeIf { sort == SortMode.TOP_SCORE },
                         hasMore = false, error = null, empty = R.string.empty_discovery,
                         more = {}, previousPage = null, pageChanging = false, refresh = null,
                         open = { opened = it.id }, bookmark = {}, pendingFavorites = emptySet(),
@@ -62,16 +87,10 @@ class RankingPeriodTest {
         compose.onNodeWithText("#100").assertIsEnabled()
         compose.mainClock.autoAdvance = false
 
-        val switches = listOf(
-            R.string.rank_week to 101L,
-            R.string.rank_month to 102L,
-            R.string.rank_all_time to 103L,
-            R.string.rank_day to 100L,
-        )
         for ((label, id) in switches) {
             compose.onNodeWithText(context.getString(label)).performClick()
             compose.mainClock.advanceTimeBy(48)
-            if (label == R.string.rank_week) {
+            if (loading) {
                 compose.onNodeWithText("#100").assertDoesNotExist()
                 compose.runOnIdle {
                     posts = listOf(post(id))
