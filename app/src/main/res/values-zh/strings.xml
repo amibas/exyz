@@ -16,6 +16,7 @@
     <string name="demo_theme_aurora">极光紫</string>
     <string name="demo_theme_peach">暖桃珊瑚</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="demo_theme_blep">Blep Bloodlust</string>
     <string name="corner_radius">圆角比例</string>
     <string name="corner_radius_value">%1$d%%</string>
     <string name="corner_radius_hint" formatted="false">统一调整界面圆角。0% 为直角，100% 为默认。</string>

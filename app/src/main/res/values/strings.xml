@@ -17,6 +17,7 @@
     <string name="demo_theme_aurora">Aurora Iris</string>
     <string name="demo_theme_peach">Peach Bloom</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="demo_theme_blep">Blep Bloodlust</string>
     <string name="corner_radius">Corner radius</string>
     <string name="corner_radius_value">%1$d%%</string>
     <string name="corner_radius_hint" formatted="false">Adjust corners across the interface. 0% is square; 100% is the default.</string>

@@ -36,6 +36,7 @@ internal enum class DemoTheme(@param:StringRes val label: Int) {
     AURORA(R.string.demo_theme_aurora),
     PEACH(R.string.demo_theme_peach),
     E621(R.string.demo_theme_e621),
+    BLEP(R.string.demo_theme_blep),
 }
 
 internal val LocalCornerScale = staticCompositionLocalOf { DEFAULT_CORNER_RADIUS_SCALE }
@@ -165,30 +166,11 @@ private val PeachDark = darkColorScheme(
     inversePrimary = Color(0xFFB53D2E),
 )
 
-private val E621Dark = darkColorScheme(
-    primary = Color(0xFFB4C7D9), onPrimary = Color(0xFF061A33),
-    primaryContainer = Color(0xFF1F4B7E), onPrimaryContainer = Color(0xFFE9F2FA),
-    secondary = Color(0xFFE8C446), onSecondary = Color(0xFF2B2200),
-    secondaryContainer = Color(0xFF584400), onSecondaryContainer = Color(0xFFFFE08A),
-    tertiary = Color(0xFF17A2B8), onTertiary = Color(0xFF002B31),
-    tertiaryContainer = Color(0xFF0B4D58), onTertiaryContainer = Color(0xFFB8F2FA),
-    background = Color(0xFF020F23), onBackground = Color.White,
-    surface = Color(0xFF020F23), onSurface = Color.White,
-    surfaceVariant = Color(0xFF152F56), onSurfaceVariant = Color(0xFFB4C7D9),
-    outline = Color(0xFF5F7FA3), outlineVariant = Color(0xFF294568),
-    surfaceContainerLowest = Color(0xFF010A18), surfaceContainerLow = Color(0xFF071A35),
-    surfaceContainer = Color(0xFF0D2344), surfaceContainerHigh = Color(0xFF152F56),
-    surfaceContainerHighest = Color(0xFF1F3C67),
-    inverseSurface = Color(0xFFDCE8F5), inverseOnSurface = Color(0xFF0D1F37),
-    inversePrimary = Color(0xFF2E76B4),
-    error = Color(0xFFE45F5F), onError = Color(0xFF2C0000),
-    errorContainer = Color(0xFF7A2525), onErrorContainer = Color(0xFFFFDAD6),
-)
-
-private fun paletteFor(theme: DemoTheme, dark: Boolean) = when (theme) {
+internal fun paletteFor(theme: DemoTheme, dark: Boolean) = when (theme) {
     DemoTheme.AURORA -> if (dark) AuroraDark else AuroraLight
     DemoTheme.PEACH -> if (dark) PeachDark else PeachLight
-    DemoTheme.E621 -> E621Dark
+    DemoTheme.E621 -> if (dark) E621Dark else E621Light
+    DemoTheme.BLEP -> if (dark) BlepDark else BlepLight
 }
 
 @Composable
@@ -204,16 +186,14 @@ internal fun ExyzTheme(
     val storedTheme = remember(demoTheme) {
         DemoTheme.entries.firstOrNull { it.name == demoTheme } ?: DemoTheme.E621
     }
-    val paletteTheme = if (!dark && storedTheme == DemoTheme.E621) DemoTheme.AURORA else storedTheme
-    val colors = paletteFor(paletteTheme, dark)
-    val darkColors = paletteTheme == DemoTheme.E621 || dark
+    val colors = paletteFor(storedTheme, dark)
     val view = LocalView.current
     SideEffect {
         val window = (context as? Activity)?.window ?: return@SideEffect
         if (!view.isInEditMode) {
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = !darkColors
-                isAppearanceLightNavigationBars = !darkColors
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
             }
         }
     }
