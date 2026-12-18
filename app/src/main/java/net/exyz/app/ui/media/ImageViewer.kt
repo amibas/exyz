@@ -63,14 +63,15 @@ internal fun ImageViewer(
         val local = localUri?.takeIf { it.isNotBlank() }
         val target = local ?: post.resolveImage(quality)
         val context = LocalContext.current
-        val preview = remember(context, post, target, local) {
+        val cache = LocalMediaCacheScope.current
+        val preview = remember(context, cache, post, target, local) {
             if (local != null) "" else when {
                 target == post.preview -> ""
                 target == post.sample ->
                     post.preview.takeIf { it.isNotBlank() && it != target }.orEmpty()
                 else -> {
                     val sampleCached = post.sample.isNotBlank() && post.sample != target &&
-                        context.imageLoader.memoryCache?.keys?.contains(MemoryCache.Key(post.sample)) == true
+                        context.imageLoader.memoryCache?.get(MemoryCache.Key(cache.key(post.sample))) != null
                     when {
                         sampleCached -> post.sample
                         post.preview.isNotBlank() && post.preview != target -> post.preview

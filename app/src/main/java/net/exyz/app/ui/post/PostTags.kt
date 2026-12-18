@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.ui.account.TagDisplayDialog
 import net.exyz.app.ui.theme.ExyzMotion
@@ -49,14 +50,15 @@ internal class PostTags(
     val folded: MutableState<List<String>>,
     val revealed: MutableState<List<String>>,
     val counts: Map<String, Long>,
+    val site: Site,
 )
 
 @Composable
 internal fun rememberPostTags(post: Post, display: TagDisplay, load: suspend (List<String>) -> Map<String, Long>): PostTags {
-    val expanded = rememberSaveable(post.id, display.expanded) { mutableStateOf(display.expanded) }
-    val folded = rememberSaveable(post.id) { mutableStateOf(emptyList<String>()) }
-    val revealed = rememberSaveable(post.id) { mutableStateOf(emptyList<String>()) }
-    val counts = remember(post.id) { mutableStateMapOf<String, Long>() }
+    val expanded = rememberSaveable(post.site, post.id, display.expanded) { mutableStateOf(display.expanded) }
+    val folded = rememberSaveable(post.site, post.id) { mutableStateOf(emptyList<String>()) }
+    val revealed = rememberSaveable(post.site, post.id) { mutableStateOf(emptyList<String>()) }
+    val counts = remember(post.site, post.id) { mutableStateMapOf<String, Long>() }
     val sections = remember(post.tags, post.tagGroups) {
         if (post.tagGroups.isEmpty()) listOf(TagSection("", post.tags))
         else {
@@ -74,7 +76,7 @@ internal fun rememberPostTags(post: Post, display: TagDisplay, load: suspend (Li
             for (batch in tags.chunked(60)) counts.putAll(load(batch))
         }
     }
-    return PostTags(sections, expanded, folded, revealed, counts)
+    return PostTags(sections, expanded, folded, revealed, counts, post.site)
 }
 
 internal fun LazyListScope.postTags(
@@ -169,7 +171,7 @@ private fun TagSectionContent(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (tag in visible) {
-                TagChip(tag, category, display, if (display.counts) state.counts[tag] else null, query, search)
+                TagChip(tag, category, state.site, display, if (display.counts) state.counts[tag] else null, query, search)
             }
         }
     }
@@ -203,6 +205,7 @@ private fun FoldHeader(label: String, size: Int, expanded: Boolean, modifier: Mo
 private fun TagChip(
     tag: String,
     category: String,
+    site: Site,
     display: TagDisplay,
     count: Long?,
     query: String,
@@ -237,7 +240,7 @@ private fun TagChip(
                 Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     TagAction("?", stringResource(R.string.tag_wiki, name), color) {
                         menuOpen = false
-                        uri.openUri("https://e621.net/wiki_pages/show_or_new?title=${Uri.encode(tag)}")
+                        uri.openUri("${site.origin}/wiki_pages/show_or_new?title=${Uri.encode(tag)}")
                     }
                     TagAction("+", stringResource(R.string.tag_plus, name), color) {
                         menuOpen = false

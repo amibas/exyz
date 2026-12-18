@@ -91,11 +91,11 @@ internal fun PostDetailScreen(
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
-    val link = "https://e621.net/posts/${post.id}"
+    val link = post.site.postUrl(post.id)
     val wideLayout = LocalConfiguration.current.screenWidthDp >= 720
-    var menuOpen by remember(post.id) { mutableStateOf(false) }
+    var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloadRecords[Downloads.key(post.id)]?.takeIf {
+    val localRecord = downloadRecords[Downloads.key(post)]?.takeIf {
         it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
     }
     val localUri = localRecord?.let { Downloads.displayUri(context, it) }
@@ -107,32 +107,33 @@ internal fun PostDetailScreen(
     val mediaRatio = (if (post.height > 0) post.width.toFloat() / post.height else 1f).coerceIn(.65f, 2f)
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
     val artworkConnectionsScope = rememberCoroutineScope()
-    val artworkConnectionsCache = remember(post.id, safe, accountName) {
+    val artworkConnectionsCache = remember(post.site, post.id, safe, accountName) {
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
     val list = rememberLazyListState()
-    var readingPool by rememberSaveable(post.id, safe, accountName) { mutableStateOf<Long?>(null) }
+    var readingPool by rememberSaveable(post.site, post.id, safe, accountName) { mutableStateOf<Long?>(null) }
     readingPool?.let { poolId ->
         PredictivePage(enabled = true, back = { readingPool = null }) {
-            ArtworkPoolReader(poolId, post.id, safe, rules, mediaPreferences, artworkConnectionsCache,
+            ArtworkPoolReader(post.site, poolId, post.id, safe, rules, mediaPreferences, artworkConnectionsCache,
                 loadPool, loadRelated, close = { readingPool = null })
         }
         return
     }
-    var zoom by rememberSaveable(post.id) { mutableStateOf(false) }
-    var zoomOriginal by rememberSaveable(post.id) { mutableStateOf(false) }
-    var discussion by rememberSaveable(post.id) { mutableStateOf(false) }
+    var zoom by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
+    var zoomOriginal by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
+    var discussion by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     if (discussion && !preferences.hideComments) {
         val state by thread.state.collectAsStateWithLifecycle()
-        val visible = remember(state.comments, preferences, rules) {
+        val visible = remember(state.comments, preferences, rules, post.site) {
             state.comments.filter { comment ->
                 comment.score >= preferences.threshold &&
                     (!preferences.blockAuthors || !rules.hidesAuthor(comment.authorId, comment.author))
             }
         }
-        LaunchedEffect(post.id) { thread.open(post.id) }
+        LaunchedEffect(post.site, post.id) { thread.open(post.id) }
         if (state.postId == post.id) CommentSheet(
             state = state.copy(comments = visible),
+            site = post.site,
             signedIn = signedIn,
             close = { discussion = false },
             login = { discussion = false; login() },
@@ -153,10 +154,10 @@ internal fun PostDetailScreen(
     }
     val scope = rememberCoroutineScope()
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
-    var fullscreen by rememberSaveable(post.id) { mutableStateOf(false) }
-    var selectedVideo by remember(post.id) { mutableStateOf<VideoSource?>(null) }
-    val videoSources = remember(post.id, post.video, post.videoSources) { post.displayVideoSources() }
-    val defaultVideoSource = remember(post.id, post.video, post.videoSources, mediaPreferences.video) {
+    var fullscreen by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
+    var selectedVideo by remember(post.site, post.id) { mutableStateOf<VideoSource?>(null) }
+    val videoSources = remember(post.site, post.id, post.video, post.videoSources) { post.displayVideoSources() }
+    val defaultVideoSource = remember(post.site, post.id, post.video, post.videoSources, mediaPreferences.video) {
         post.resolveVideoSource(mediaPreferences.video)?.let { resolved ->
             videoSources.firstOrNull { it.url == resolved.url } ?: resolved
         }
@@ -168,7 +169,7 @@ internal fun PostDetailScreen(
     val localVideoPreview = if (localVideoUri != null) rememberLocalVideoThumbnail(localVideoUri) else null
     val playbackUrl = localVideoUri ?: videoSource?.url
     val player = if (!playbackUrl.isNullOrBlank()) {
-        rememberVideoPlayer(post.id, playbackUrl)
+        rememberVideoPlayer(post.site.id to post.id, playbackUrl)
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {
@@ -253,7 +254,7 @@ internal fun PostDetailScreen(
     }
     val descriptionCard: @Composable () -> Unit = {
         DetailCard {
-            var expanded by rememberSaveable(post.id) { mutableStateOf(!preferences.collapseDescription) }
+            var expanded by rememberSaveable(post.site, post.id) { mutableStateOf(!preferences.collapseDescription) }
             Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.description_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -261,7 +262,7 @@ internal fun PostDetailScreen(
                     style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
             if (expanded) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-                RichText(post.description)
+                RichText(post.description, post.site)
             }
         }
     }
@@ -345,7 +346,7 @@ internal fun PostDetailScreen(
                     item(key = "info") { infoCard() }
                     if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
                     item(key = "related") {
-                        key(post.id, safe, accountName) {
+                        key(post.site, post.id, safe, accountName) {
                             ArtworkConnections(
                                 post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
                                 artworkConnectionsCache,
@@ -365,7 +366,7 @@ internal fun PostDetailScreen(
                 item { infoCard() }
                 if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
                 item(key = "related") {
-                    key(post.id, safe, accountName) {
+                    key(post.site, post.id, safe, accountName) {
                         ArtworkConnections(
                             post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
                             artworkConnectionsCache,

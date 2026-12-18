@@ -47,7 +47,7 @@ jobs:
           cargo test --locked --workspace
       - name: Build Android and lint
         run: |
-          bash .github/gradle-ci.sh :app:assembleDebug :app:lintDebug
+          bash .github/gradle-ci.sh :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
           tools="$ANDROID_HOME/build-tools/36.0.0"
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify "$apk"

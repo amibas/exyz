@@ -3,6 +3,7 @@ package net.exyz.app.model
 import androidx.appcompat.app.AppCompatDelegate
 
 internal data class AppSettings(
+    val activeSite: Site = Site.E621,
     val themeMode: Int = AppCompatDelegate.MODE_NIGHT_YES,
     val demoTheme: String = "E621",
     val cornerRadiusScale: Float = DEFAULT_CORNER_RADIUS_SCALE,

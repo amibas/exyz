@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -25,13 +26,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
+import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 import net.exyz.app.model.resolveImage
 import net.exyz.app.model.resolveVideoSource
+import net.exyz.app.ui.downloads.passesContentFilter
+import net.exyz.app.ui.downloads.toLocalPost
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.VideoPlayer
@@ -43,6 +48,7 @@ import net.exyz.app.ui.navigation.PredictivePage
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArtworkPoolReader(
+    site: Site,
     poolId: Long,
     currentPost: Long,
     safe: Boolean,
@@ -55,11 +61,34 @@ internal fun ArtworkPoolReader(
 ) {
     var zoomPost by remember { mutableStateOf<Post?>(null) }
     var zoomLocalUri by remember { mutableStateOf<String?>(null) }
+    val downloads by Downloads.records.collectAsStateWithLifecycle()
+    val localPool = remember(downloads, site, poolId, currentPost) {
+        val poolRecords = downloads.values
+            .filter {
+                it.siteValue == site && it.poolId == poolId &&
+                    it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
+            }
+            .sortedWith(
+                compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
+            )
+            .toMutableList()
+        if (poolRecords.none { it.postId == currentPost }) {
+            downloads[Downloads.key(currentPost, site)]
+                ?.takeIf { it.state == DownloadState.DONE && !it.localUri.isNullOrBlank() }
+                ?.let { poolRecords += it }
+        }
+        if (poolRecords.isEmpty()) null
+        else ArtworkPool(
+            name = poolRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }.orEmpty(),
+            postIds = poolRecords.map { it.postId },
+        )
+    }
     ImmersiveUi {
     Box(Modifier.fillMaxSize()) {
         Scaffold(topBar = {
             TopAppBar(title = {
                 val title = cache.pools[poolId]?.getOrNull()?.name?.replace('_', ' ')
+                    ?: localPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')
                     ?: stringResource(R.string.artwork_pool_id, poolId)
                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }, navigationIcon = {
@@ -67,7 +96,7 @@ internal fun ArtworkPoolReader(
             })
         }) { padding ->
             Box(Modifier.padding(padding).fillMaxSize(), contentAlignment = Alignment.Center) {
-                LoadConnection(poolId, cache.pools, loadPool, wrap = { content ->
+                LoadConnection(poolId, cache.pools, loadPool, fallback = localPool, wrap = { content ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
                 }) { pool ->
                     val ids = pool.postIds
@@ -76,18 +105,36 @@ internal fun ArtworkPoolReader(
                         return@LoadConnection
                     }
                     val initial = ids.indexOf(currentPost).takeIf { it >= 0 } ?: 0
-                    val pager = rememberPagerState(initialPage = initial) { ids.size }
+                    val pager = key(ids) { rememberPagerState(initialPage = initial) { ids.size } }
                     val scope = rememberCoroutineScope()
                     Column(Modifier.fillMaxSize()) {
                         HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
                             val batchSize = 12
                             val start = page / batchSize * batchSize
-                            val query = ids.subList(start, minOf(start + batchSize, ids.size)).joinToString(",", prefix = "id:")
+                            val batchIds = ids.subList(start, minOf(start + batchSize, ids.size))
+                            val query = batchIds.joinToString(",", prefix = "id:")
+                            val (localBatch, hasLocalBatch) = remember(downloads, site, safe, rules, batchIds) {
+                                val records = batchIds.mapNotNull { id -> downloads[Downloads.key(id, site)] }
+                                    .filter {
+                                        it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
+                                    }
+                                records.filter { it.passesContentFilter(safe, rules) }.map { it.toLocalPost() } to
+                                    records.isNotEmpty()
+                            }
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
-                                    Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
-                                }) { posts ->
-                                    val post = posts.find { it.id == ids[page] && (!safe || it.rating == "s") && !rules.hides(it) }
+                                LoadConnection(
+                                    query,
+                                    cache.searches,
+                                    loadRelated,
+                                    fallback = if (hasLocalBatch) localBatch else null,
+                                    wrap = { content ->
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
+                                    },
+                                ) { posts ->
+                                    val localFallback = posts === localBatch
+                                    val post = posts.find {
+                                        it.id == ids[page] && (localFallback || (!safe || it.rating == "s") && !rules.hides(it))
+                                    }
                                     if (post == null) {
                                         Text(stringResource(R.string.artwork_pool_hidden), Modifier.padding(16.dp))
                                     } else {
@@ -156,7 +203,7 @@ private fun PoolPageMedia(
 ) {
     val context = LocalContext.current
     val downloads by Downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloads[Downloads.key(post.id)]?.takeIf {
+    val localRecord = downloads[Downloads.key(post)]?.takeIf {
         it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
     }
     val localUri = localRecord?.let { Downloads.displayUri(context, it) }
@@ -165,7 +212,7 @@ private fun PoolPageMedia(
     val openLabel = stringResource(R.string.open_image)
     if (localVideo && localUri != null) {
         if (active) {
-            val player = rememberVideoPlayer(post.id, localUri)
+            val player = rememberVideoPlayer(post.site.id to post.id, localUri)
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview, previewBitmap = localPreview)
         }
     } else if (localUri != null) {
@@ -177,7 +224,7 @@ private fun PoolPageMedia(
     } else {
         val video = post.resolveVideoSource(media.video)
         if (video != null && active) {
-            val player = rememberVideoPlayer(post.id, video.url)
+            val player = rememberVideoPlayer(post.site.id to post.id, video.url)
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
         } else {
             val image = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }

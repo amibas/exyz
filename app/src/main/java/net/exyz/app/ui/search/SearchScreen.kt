@@ -54,6 +54,7 @@ import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.Site
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.isMetatagPrefix
@@ -83,6 +84,7 @@ internal fun SearchScreen(
     onBeforeSearch: () -> Unit = {},
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
+    val site = model.site
     val query = searchState.query
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var quickSettings by remember { mutableStateOf(false) }
@@ -142,7 +144,7 @@ internal fun SearchScreen(
         val start = text.indexOfLast { it.isWhitespace() } + 1
         val operator = text.drop(start).takeWhile { it == '-' || it == '~' }
         val completed = text.take(start) + operator + tag
-        if (isMetatagPrefix(tag)) {
+        if (isMetatagPrefix(tag, site)) {
             lastObservedText = completed
             textFieldState.setTextAndPlaceCursorAtEnd(completed)
             editing = true
@@ -159,7 +161,7 @@ internal fun SearchScreen(
     DisposableEffect(Unit) {
         onDispose { onSavedDrawerOpen(false) }
     }
-    if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, dismiss = { showAdvanced = false }) { filters ->
+    if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, site, dismiss = { showAdvanced = false }) { filters ->
         showAdvanced = false
         finishEditing(currentQuery)
         onBeforeSearch()
@@ -282,7 +284,7 @@ internal fun SearchScreen(
                         }
                     }
                     val suggestions: @Composable () -> Unit = {
-                        SearchSuggestions(model, ::complete, ::search)
+                        SearchSuggestions(model, site, ::complete, ::search)
                     }
                     BoxWithConstraints(contentModifier.consumeWindowInsets(padding).imePadding()) {
                         val isWide = maxWidth >= 720.dp
@@ -348,7 +350,12 @@ internal fun SearchScreen(
 }
 
 @Composable
-private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Unit, search: (String) -> Unit) {
+private fun SearchSuggestions(
+    model: GalleryViewModel,
+    site: Site,
+    complete: (String) -> Unit,
+    search: (String) -> Unit,
+) {
     val recent by model.recentSearches.collectAsStateWithLifecycle()
     val suggestions by model.suggestions.collectAsStateWithLifecycle()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
@@ -359,7 +366,7 @@ private fun SearchSuggestions(model: GalleryViewModel, complete: (String) -> Uni
         items(suggestions, key = { "tag:$it" }) { tag ->
             ListItem(
                 content = { Text(tag) },
-                supportingContent = if (isMetatagPrefix(tag)) {
+                supportingContent = if (isMetatagPrefix(tag, site)) {
                     { Text(stringResource(R.string.search_enter_filter_value)) }
                 } else null,
                 modifier = Modifier.clickable { complete(tag) },

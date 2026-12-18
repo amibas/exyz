@@ -19,12 +19,15 @@ import kotlinx.coroutines.sync.withLock
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
-internal data class DownloadKey(val site: String = Downloads.SITE, val postId: Long)
+internal data class DownloadKey(val site: String, val postId: Long)
+
+internal data class DownloadPoolKey(val site: Site, val poolId: Long)
 
 internal enum class DownloadState { QUEUED, DOWNLOADING, DONE, FAILED }
 
@@ -35,6 +38,8 @@ internal data class DownloadRecord(
     val mime: String,
     val sourceUrl: String,
     val artists: List<String> = emptyList(),
+    val rating: String? = null,
+    val tags: List<String> = emptyList(),
     val ext: String = "",
     val location: DownloadLocation = DownloadLocation.DOWNLOADS,
     val state: DownloadState = DownloadState.DOWNLOADING,
@@ -51,6 +56,8 @@ internal data class DownloadRecord(
     val poolPosition: Int? = null,
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
+    val siteValue: Site get() = Site.fromId(site) ?: Site.E621
+    val poolKey: DownloadPoolKey? get() = poolId?.let { DownloadPoolKey(siteValue, it) }
     val isVideo: Boolean
         get() = mime.startsWith("video/", ignoreCase = true) ||
             ext.lowercase(Locale.ROOT) in VIDEO_EXTS
@@ -92,7 +99,6 @@ private val DownloadLocation.directory: String
 internal object Downloads {
     const val USER_AGENT = "Exyz/0.1.0 (native Android client)"
     const val FOLDER = "Exyz"
-    const val SITE = "e621"
 
     private const val PREFS_NAME = "exyz_downloads"
     private const val LEGACY_KEY_PREFIX = "post_"
@@ -108,15 +114,21 @@ internal object Downloads {
     private var preferences = DownloadPreferences()
     private var dao: DownloadDao? = null
 
-    fun key(postId: Long, site: String = SITE): DownloadKey = DownloadKey(site, postId)
+    fun key(postId: Long, site: Site): DownloadKey = DownloadKey(site.id, postId)
 
-    fun record(postId: Long, site: String = SITE): DownloadRecord? =
-        _records.value[DownloadKey(site, postId)]
+    fun key(post: Post): DownloadKey = DownloadKey(post.site.id, post.id)
 
-    fun localRecord(postId: Long, site: String = SITE): DownloadRecord? =
-        _records.value[DownloadKey(site, postId)]?.takeIf {
+    fun record(postId: Long, site: Site): DownloadRecord? =
+        _records.value[key(postId, site)]
+
+    fun record(post: Post): DownloadRecord? = _records.value[key(post)]
+
+    fun localRecord(postId: Long, site: Site): DownloadRecord? =
+        _records.value[key(postId, site)]?.takeIf {
             it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
         }
+
+    fun localRecord(post: Post): DownloadRecord? = localRecord(post.id, post.site)
 
     fun source(post: Post): DownloadSource? {
         val raw = post.original.trim()
@@ -134,7 +146,8 @@ internal object Downloads {
             ?: return null
         val mime = MIME_TYPES[ext] ?: return null
         val artist = post.artists.firstOrNull()?.let(::slug).orEmpty()
-        val base = if (artist.isEmpty()) "exyz_${post.id}" else "exyz_${post.id}_$artist"
+        val base = if (artist.isEmpty()) "exyz_${post.site.id}_${post.id}"
+        else "exyz_${post.site.id}_${post.id}_$artist"
         return DownloadSource(raw, "$base.$ext", mime, ext, post.artists)
     }
 
@@ -168,7 +181,7 @@ internal object Downloads {
         val app = context.applicationContext
         ensureLoaded(app)
         val source = source(post) ?: return false
-        val key = key(post.id)
+        val key = key(post)
         syncLocked(app, activeOnly = false)
         val current = _records.value[key]
         if (current?.state == DownloadState.DOWNLOADING || current?.state == DownloadState.QUEUED) return false
@@ -203,7 +216,7 @@ internal object Downloads {
         var queued = 0
         for ((position, post) in posts.withIndex()) {
             val source = source(post) ?: continue
-            val key = key(post.id)
+            val key = key(post)
             val current = updated[key]
             val pool = { record: DownloadRecord ->
                 record.copy(poolId = poolId, poolName = poolName.ifBlank { null }, poolPosition = position, updatedAt = now)
@@ -264,7 +277,7 @@ internal object Downloads {
             val app = context.applicationContext
             ensureLoaded(app)
             val source = source(post) ?: return@withLock
-            val key = key(post.id)
+            val key = key(post)
             val current = _records.value[key]
             val now = System.currentTimeMillis()
             save(app, _records.value + (key to recordFrom(
@@ -308,11 +321,11 @@ internal object Downloads {
         return true
     }
 
-    suspend fun deletePool(context: Context, poolId: Long): Int = mutex.withLock {
+    suspend fun deletePool(context: Context, pool: DownloadPoolKey): Int = mutex.withLock {
         val app = context.applicationContext
         ensureLoaded(app)
         val updated = LinkedHashMap(_records.value)
-        val targets = updated.values.filter { it.poolId == poolId }
+        val targets = updated.values.filter { it.site == pool.site.id && it.poolId == pool.poolId }
         for (current in targets) {
             current.downloadId?.let { id -> removeDownload(app, id) }
             deleteLocalFile(app, current.localUri)
@@ -556,7 +569,7 @@ internal object Downloads {
                 else -> DownloadState.DOWNLOADING
             }
             val record = DownloadRecord(
-                site = SITE,
+                site = Site.E621.id,
                 postId = postId,
                 filename = title,
                 mime = mime,
@@ -675,12 +688,14 @@ internal object Downloads {
         permissionDenied: Boolean = false,
         now: Long,
     ): DownloadRecord = DownloadRecord(
-        site = SITE,
+        site = post.site.id,
         postId = post.id,
         filename = source.filename,
         mime = source.mime,
         sourceUrl = source.url,
         artists = source.artists,
+        rating = post.rating.trim().takeIf { it.isNotEmpty() },
+        tags = post.tags,
         ext = source.ext,
         location = existing?.location ?: preferences.location,
         state = state,
@@ -883,13 +898,23 @@ internal object Downloads {
                 }
             }
         }.orEmpty()
+        val tags = optJSONArray("tags")?.let { array ->
+            buildList {
+                for (index in 0 until array.length()) {
+                    val value = array.opt(index)
+                    if (value != null && value !== JSONObject.NULL) add(value.toString())
+                }
+            }
+        }.orEmpty()
         return DownloadRecord(
-            site = optString("site").ifBlank { SITE },
+            site = optString("site").ifBlank { Site.E621.id },
             postId = postId,
             filename = filename,
             mime = stringOrEmpty("mime"),
             sourceUrl = stringOrEmpty("sourceUrl"),
             artists = artists,
+            rating = nullableString("rating"),
+            tags = tags,
             ext = stringOrEmpty("ext"),
             location = DownloadLocation.entries.firstOrNull { it.name == optString("location") }
                 ?: DownloadLocation.DOWNLOADS,

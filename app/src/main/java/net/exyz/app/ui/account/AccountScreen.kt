@@ -42,6 +42,7 @@ import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
+import net.exyz.app.model.Site
 import kotlin.math.roundToInt
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
@@ -87,6 +88,7 @@ internal fun AccountScreen(
     checkOnStartup: Boolean,
     setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
+    site: Site,
 ) {
     if (section == SettingsSection.Gallery) {
         if (galleryPage != null) {
@@ -116,9 +118,9 @@ internal fun AccountScreen(
                     ListItem(content = { Text(account.username) }, trailingContent = {
                         OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
                     })
-                    if (!loginOnly) PreferenceSections(preferences, signedIn = true, profileOnly = true)
+                    if (!loginOnly) PreferenceSections(preferences, signedIn = true, profileOnly = true, site = site)
                 } else {
-                    SignInForm(account, login)
+                    SignInForm(account, login, site)
                 }
             } else when (section) {
                 null -> SettingsSection.entries.forEach { entry ->
@@ -137,7 +139,7 @@ internal fun AccountScreen(
                     CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
-                    PreferenceSections(preferences, account.signedIn)
+                    PreferenceSections(preferences, account.signedIn, site = site)
                     HorizontalDivider()
                     TagDisplaySettings(tagDisplay, updateTags)
                     ListItem(
@@ -187,7 +189,7 @@ internal fun AccountScreen(
 }
 
 @Composable
-private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit) {
+private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit, site: Site) {
     var name by rememberSaveable { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     val uri = LocalUriHandler.current
@@ -206,7 +208,7 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
             if (account.busy) ExpressiveLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
             else Text(stringResource(R.string.sign_in))
         }
-        TextButton({ uri.openUri("https://e621.net/users/home") }) { Text(stringResource(R.string.key_help)) }
+        TextButton({ uri.openUri(site.apiKeyHelp) }) { Text(stringResource(R.string.key_help)) }
     }
 }
 

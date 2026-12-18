@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.model.Site
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.theme.appFullShape
@@ -59,6 +60,7 @@ import net.exyz.app.state.CommentState
 @Composable
 internal fun CommentSheet(
     state: CommentState,
+    site: Site,
     signedIn: Boolean,
     close: () -> Unit,
     login: () -> Unit,
@@ -76,13 +78,14 @@ internal fun CommentSheet(
         onDismissRequest = { if (!state.sending) close() },
         sheetState = sheetState,
     ) {
-        CommentSheetContent(state, signedIn, close, login, reload, more, send)
+        CommentSheetContent(state, site, signedIn, close, login, reload, more, send)
     }
 }
 
 @Composable
 private fun CommentSheetContent(
     state: CommentState,
+    site: Site,
     signedIn: Boolean,
     close: () -> Unit,
     login: () -> Unit,
@@ -90,10 +93,10 @@ private fun CommentSheetContent(
     more: () -> Unit,
     send: (String) -> Unit,
 ) {
-    var draft by rememberSaveable(state.postId) { mutableStateOf("") }
+    var draft by rememberSaveable(site, state.postId) { mutableStateOf("") }
     val listState = rememberLazyListState()
-    var handledSentId by rememberSaveable(state.postId) { mutableStateOf(-1L) }
-    LaunchedEffect(state.postId, state.sentId) {
+    var handledSentId by rememberSaveable(site, state.postId) { mutableStateOf(-1L) }
+    LaunchedEffect(site, state.postId, state.sentId) {
         val id = state.sentId
         if (id != null && id != handledSentId) {
             draft = ""
@@ -152,7 +155,7 @@ private fun CommentSheetContent(
                             }
                         }
                     }
-                    items(comments, key = { it.id }) { comment -> CommentItem(comment) }
+                    items(comments, key = { it.id }) { comment -> CommentItem(comment, site) }
                     if (state.hasMore) {
                         item(key = "more") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {

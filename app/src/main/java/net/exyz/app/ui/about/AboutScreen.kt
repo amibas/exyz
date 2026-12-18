@@ -24,6 +24,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.BuildConfig
 import net.exyz.app.R
 import net.exyz.app.data.PROJECT_URL
+import net.exyz.app.model.Site
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
@@ -37,9 +38,9 @@ internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
     val updateStatus by updates.status.collectAsStateWithLifecycle()
     var confirmBlep by rememberSaveable { mutableStateOf(false) }
     if (confirmBlep) {
-        SiteConsent(Site.Blep, decline = { confirmBlep = false }) {
+        SiteConsent(Site.BLEP, decline = { confirmBlep = false }) {
             confirmBlep = false
-            context.openWeb(Site.Blep.origin)
+            context.openWeb(Site.BLEP.origin)
         }
         return
     }
@@ -65,7 +66,7 @@ internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
                     supportingContent = { Text(PROJECT_URL) }, modifier = Modifier.clickable { context.openWeb(PROJECT_URL) })
                 ListItem(content = { Text(stringResource(R.string.visit_blep)) },
                     supportingContent = { Text(stringResource(R.string.in_browser)) }, modifier = Modifier.clickable {
-                        if (Site.Blep.accepted(context)) context.openWeb(Site.Blep.origin) else confirmBlep = true
+                        if (Site.BLEP.accepted(context)) context.openWeb(Site.BLEP.origin) else confirmBlep = true
                     })
                 HorizontalDivider()
                 Column(Modifier.fillMaxWidth().padding(16.dp)) {

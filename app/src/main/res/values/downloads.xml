@@ -1,4 +1,17 @@
 <resources>
+    <string name="search_downloads">Search files, artists, tags, pools or IDs</string>
+    <string name="search_favorites">Search favorites by tag, artist or post ID</string>
+    <string name="download_status">Status</string>
+    <string name="library_media">Media</string>
+    <string name="library_images">Images</string>
+    <string name="library_videos">Videos</string>
+    <string name="library_grouping">Grouping</string>
+    <string name="library_singles">Single posts</string>
+    <string name="library_reset">Reset</string>
+    <string name="library_default_order">Default order</string>
+    <string name="download_no_matches">No matching downloads</string>
+    <string name="download_change_filters">Try another search or reset the filters.</string>
+    <string name="download_pool_matches">%1$d of %2$d posts match</string>
     <string name="download">Download</string>
     <string name="downloading">Downloading…</string>
     <string name="downloading_percent">Downloading %1$d%%</string>

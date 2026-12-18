@@ -143,6 +143,7 @@ internal fun <K, T> LoadConnection(
     request: K,
     requests: ConnectionRequests<K, T>,
     load: suspend (K) -> T,
+    fallback: T? = null,
     wrap: @Composable (@Composable () -> Unit) -> Unit = { it() },
     render: @Composable (T) -> Unit,
 ) = key(request) {
@@ -150,11 +151,18 @@ internal fun <K, T> LoadConnection(
     wrap {
         val state = requests[request]
         when {
-            state == null -> ConnectionMessage(stringResource(R.string.loading_art))
+            state == null -> {
+                if (fallback != null) render(fallback)
+                else ConnectionMessage(stringResource(R.string.loading_art))
+            }
             state.isFailure -> {
-                ConnectionMessage(stringResource(R.string.artwork_connections_error))
-                TextButton({ requests.load(request, load, retry = true) }, Modifier.padding(horizontal = 8.dp)) {
-                    Text(stringResource(R.string.retry))
+                if (fallback != null) {
+                    render(fallback)
+                } else {
+                    ConnectionMessage(stringResource(R.string.artwork_connections_error))
+                    TextButton({ requests.load(request, load, retry = true) }, Modifier.padding(horizontal = 8.dp)) {
+                        Text(stringResource(R.string.retry))
+                    }
                 }
             }
             else -> render(state.getOrThrow())

@@ -163,7 +163,7 @@ internal fun VideoPlayer(
                     if (previewBitmap != null) {
                         Image(previewBitmap, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     } else if (preview.isNotBlank()) {
-                        AsyncImage(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        AsyncImage(rememberMediaRequest(preview), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     }
                 }
             },

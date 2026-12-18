@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.model.Site
 import net.exyz.app.state.metatagValues
 import net.exyz.app.ui.theme.appFullShape
 
@@ -61,6 +62,7 @@ private val formSaver = mapSaver<Map<String, String>>(
 internal fun AdvancedSearchSheet(
     active: Map<String, String>,
     safeOnly: Boolean,
+    site: Site,
     dismiss: () -> Unit,
     apply: (Map<String, String>) -> Unit,
 ) {
@@ -85,12 +87,12 @@ internal fun AdvancedSearchSheet(
             Text(stringResource(R.string.advanced_search), Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                 .semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                FilterMenu(R.string.advanced_order, "order", fields["order"].orEmpty()) { set("order", it) }
+                FilterMenu(R.string.advanced_order, "order", fields["order"].orEmpty(), site, safeOnly) { set("order", it) }
                 Text(stringResource(R.string.advanced_order_single), Modifier.padding(horizontal = 20.dp),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FilterMenu(R.string.advanced_date, "date", fields["date"].orEmpty()) { set("date", it) }
-                FilterMenu(R.string.advanced_type, "type", fields["type"].orEmpty()) { set("type", it) }
-                FilterMenu(R.string.advanced_status, "status", fields["status"].orEmpty()) { set("status", it) }
+                FilterMenu(R.string.advanced_date, "date", fields["date"].orEmpty(), site, safeOnly) { set("date", it) }
+                FilterMenu(R.string.advanced_type, "type", fields["type"].orEmpty(), site, safeOnly) { set("type", it) }
+                FilterMenu(R.string.advanced_status, "status", fields["status"].orEmpty(), site, safeOnly) { set("status", it) }
                 if (safeOnly) {
                     ListItem(
                         content = { Text(stringResource(R.string.advanced_rating)) },
@@ -98,7 +100,7 @@ internal fun AdvancedSearchSheet(
                         colors = ListItemDefaults.colors(containerColor = Color.Transparent),
                     )
                 } else {
-                    FilterMenu(R.string.advanced_rating, "rating", fields["rating"].orEmpty()) { set("rating", it) }
+                    FilterMenu(R.string.advanced_rating, "rating", fields["rating"].orEmpty(), site, safeOnly) { set("rating", it) }
                 }
                 Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(fields["score"].orEmpty(), { set("score", it) }, Modifier.fillMaxWidth(), singleLine = true,
@@ -138,12 +140,20 @@ internal fun AdvancedSearchSheet(
 }
 
 @Composable
-private fun FilterMenu(@StringRes title: Int, key: String, selected: String, select: (String) -> Unit) {
+private fun FilterMenu(
+    @StringRes title: Int,
+    key: String,
+    selected: String,
+    site: Site,
+    safeOnly: Boolean,
+    select: (String) -> Unit,
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val values = metatagValues(key, safeOnly = safeOnly, site = site)
     val options = when (key) {
-        "order" -> commonOrders + metatagValues(key).filterNot { it in commonOrders }
-        "status" -> metatagValues(key).filterNot { it == "all" }
-        else -> metatagValues(key)
+        "order" -> commonOrders.filter { it in values } + values.filterNot { it in commonOrders }
+        "status" -> values.filterNot { it == "all" }
+        else -> values
     }
     Box {
         ListItem(
@@ -165,7 +175,7 @@ private fun FilterMenu(@StringRes title: Int, key: String, selected: String, sel
 }
 
 @Composable
-private fun filterLabel(key: String, value: String): String = when (key) {
+internal fun filterLabel(key: String, value: String): String = when (key) {
     "order" -> orderLabel(value)
     "rating" -> when (value) {
         "s" -> stringResource(R.string.advanced_rating_safe)
@@ -208,6 +218,10 @@ private fun orderLabel(value: String): String {
         "created" -> stringResource(R.string.advanced_order_created)
         "updated" -> stringResource(R.string.advanced_order_updated)
         "note" -> stringResource(R.string.advanced_order_note)
+        "pending" -> stringResource(R.string.advanced_status_pending)
+        "approved" -> stringResource(R.string.advanced_status_active)
+        "deleted" -> stringResource(R.string.advanced_status_deleted)
+        "flagged" -> stringResource(R.string.advanced_status_flagged)
         "tagcount" -> stringResource(R.string.advanced_order_tag_count)
         "general_tags" -> stringResource(R.string.advanced_order_general_tags)
         "artist_tags" -> stringResource(R.string.advanced_order_artist_tags)

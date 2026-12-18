@@ -34,6 +34,7 @@ import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.Site
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.model.VideoQuality
@@ -96,11 +97,20 @@ private val PLAYBACK_LOOP = booleanPreferencesKey("playback_loop")
 private val PLAYBACK_VOLUME = floatPreferencesKey("playback_volume")
 private val PLAYBACK_LAST_VOLUME = floatPreferencesKey("playback_last_volume")
 private val LEGACY_MIGRATED = booleanPreferencesKey("legacy_settings_migrated")
+private val ACTIVE_SITE = stringPreferencesKey("active_site")
+private val SCOPED_SETTINGS_MIGRATED = booleanPreferencesKey("scoped_settings_migrated_v1")
+
+private const val RECENT_SEARCHES_SCOPE = "recent_searches"
+private const val SAVED_SEARCHES_SCOPE = "saved_searches"
+private const val LOCAL_PREFERENCES_SCOPE = "local_preferences"
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "exyz_preferences",
-    produceMigrations = { context -> listOf(LegacySettingsMigration(context)) },
+    produceMigrations = { context -> listOf(LegacySettingsMigration(context), ScopedSettingsMigration(context)) },
 )
+
+private fun scopedKey(prefix: String, site: Site, account: String?): Preferences.Key<String> =
+    stringPreferencesKey("$prefix:${site.id}:${account?.trim().orEmpty()}")
 
 private class LegacySettingsMigration(private val context: Context) : DataMigration<Preferences> {
     override suspend fun shouldMigrate(currentData: Preferences): Boolean =
@@ -197,6 +207,29 @@ private class LegacySettingsMigration(private val context: Context) : DataMigrat
     }
 }
 
+private class ScopedSettingsMigration(private val context: Context) : DataMigration<Preferences> {
+    override suspend fun shouldMigrate(currentData: Preferences): Boolean =
+        currentData[SCOPED_SETTINGS_MIGRATED] != true
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        val mutable = currentData.toMutablePreferences()
+        val legacyAccount = runCatching {
+            CredentialStore(context.applicationContext, Site.E621).load()
+        }.getOrNull()?.takeIf { it.isSignedIn }?.scopeId()?.takeIf { it.isNotEmpty() }
+
+        val recentKey = scopedKey(RECENT_SEARCHES_SCOPE, Site.E621, legacyAccount)
+        val savedKey = scopedKey(SAVED_SEARCHES_SCOPE, Site.E621, legacyAccount)
+        val guestKey = scopedKey(LOCAL_PREFERENCES_SCOPE, Site.E621, null)
+        currentData[RECENT_SEARCHES]?.let { if (mutable[recentKey] == null) mutable[recentKey] = it }
+        currentData[SAVED_SEARCHES]?.let { if (mutable[savedKey] == null) mutable[savedKey] = it }
+        currentData[GUEST_PREFERENCES]?.let { if (mutable[guestKey] == null) mutable[guestKey] = it }
+        mutable[SCOPED_SETTINGS_MIGRATED] = true
+        return mutable.toPreferences()
+    }
+
+    override suspend fun cleanUp() = Unit
+}
+
 private fun Preferences.toAppSettings(): AppSettings {
     val sites = buildMap {
         for ((key, value) in asMap()) {
@@ -216,6 +249,7 @@ private fun Preferences.toAppSettings(): AppSettings {
         legacyVisible = this[GALLERY_SHOW_FAVORITE],
     )
     return AppSettings(
+        activeSite = this[ACTIVE_SITE]?.let { Site.fromId(it) } ?: Site.E621,
         themeMode = this[THEME_MODE] ?: AppCompatDelegate.MODE_NIGHT_YES,
         demoTheme = this[DEMO_THEME] ?: "E621",
         cornerRadiusScale = normalizeCornerRadiusScale(this[CORNER_RADIUS_SCALE] ?: DEFAULT_CORNER_RADIUS_SCALE),
@@ -277,6 +311,7 @@ private fun Preferences.toAppSettings(): AppSettings {
 }
 
 private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
+    this[ACTIVE_SITE] = settings.activeSite.id
     this[THEME_MODE] = settings.themeMode
     this[DEMO_THEME] = settings.demoTheme
     this[CORNER_RADIUS_SCALE] = normalizeCornerRadiusScale(settings.cornerRadiusScale)
@@ -444,16 +479,19 @@ internal class SettingsRepository private constructor(context: Context) {
     }
 
     fun edit(transform: (AppSettings) -> AppSettings) {
-        val next = synchronized(lock) {
-            transform(_settings.value).also { _settings.value = it }
+        synchronized(lock) {
+            val next = transform(_settings.value)
+            _settings.value = next
+            writes.trySend(next)
         }
-        writes.trySend(next)
     }
 
     fun setThemeMode(mode: Int) {
         edit { it.copy(themeMode = mode) }
         AppCompatDelegate.setDefaultNightMode(mode)
     }
+
+    fun setActiveSite(site: Site) = edit { it.copy(activeSite = site) }
 
     fun setDemoTheme(theme: String) = edit { it.copy(demoTheme = theme) }
 
@@ -468,7 +506,33 @@ internal class SettingsRepository private constructor(context: Context) {
     fun setPlaybackVolume(volume: Float, lastVolume: Float) =
         edit { it.copy(playbackVolume = volume, playbackLastVolume = lastVolume) }
 
-    fun setGuestPreferences(raw: String?) = edit { it.copy(guestPreferences = raw) }
+    suspend fun recentSearches(site: Site, account: String? = null): List<String> =
+        parseStringList(dataStore.data.first()[scopedKey(RECENT_SEARCHES_SCOPE, site, account)])
+
+    suspend fun setRecentSearches(site: Site, account: String? = null, queries: List<String>) {
+        dataStore.edit { preferences ->
+            preferences[scopedKey(RECENT_SEARCHES_SCOPE, site, account)] = JSONArray(queries).toString()
+        }
+    }
+
+    suspend fun savedSearches(site: Site, account: String? = null): List<String> =
+        parseStringList(dataStore.data.first()[scopedKey(SAVED_SEARCHES_SCOPE, site, account)])
+
+    suspend fun setSavedSearches(site: Site, account: String? = null, queries: List<String>) {
+        dataStore.edit { preferences ->
+            preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, account)] = JSONArray(queries).toString()
+        }
+    }
+
+    suspend fun localPreferences(site: Site, account: String? = null): String? =
+        dataStore.data.first()[scopedKey(LOCAL_PREFERENCES_SCOPE, site, account)]
+
+    suspend fun setLocalPreferences(site: Site, account: String? = null, raw: String?) {
+        dataStore.edit { preferences ->
+            val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, account)
+            if (raw == null) preferences.remove(key) else preferences[key] = raw
+        }
+    }
 
     fun acceptSite(origin: String, revision: String) =
         edit { it.copy(siteRevisions = it.siteRevisions + (origin to revision)) }

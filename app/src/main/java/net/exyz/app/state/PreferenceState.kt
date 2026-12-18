@@ -8,55 +8,78 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
 
 internal data class PreferenceState(
-    val value: SitePreferences,
+    val value: SitePreferences = SitePreferences(),
     val loading: Boolean = false,
     val saving: Boolean = false,
     val error: Int? = null,
     val saved: Int = 0,
+    val ready: Boolean = false,
 )
 
 internal class PreferenceController(
     private val scope: CoroutineScope,
+    private val site: Site,
     private val gateway: PreferencesGateway,
     private val credentials: () -> Credentials,
+    private val session: () -> Long,
     private val applied: (SitePreferences) -> Unit,
 ) {
-    private val current = MutableStateFlow(PreferenceState(gateway.guest()))
+    private val current = MutableStateFlow(PreferenceState())
     val state = current.asStateFlow()
     private var job: Job? = null
+    private var generation = 0L
 
     fun switchAccount() {
         job?.cancel()
-        current.value = PreferenceState(if (credentials().isSignedIn) SitePreferences() else gateway.guest())
-        if (credentials().isSignedIn) refresh()
+        job = null
+        current.value = PreferenceState()
+        launchLoad(null)
     }
 
     fun refresh() {
-        if (credentials().isSignedIn && !current.value.saving) request(null)
+        if (!current.value.saving) launchLoad(null)
     }
 
     fun save(value: SitePreferences) {
-        if (!current.value.saving && !current.value.loading) request(value)
+        if (!current.value.saving && !current.value.loading && current.value.ready) launchLoad(value)
     }
 
-    private fun request(change: SitePreferences?) {
+    private fun launchLoad(change: SitePreferences?) {
+        job?.cancel()
         val auth = credentials()
         val before = current.value
-        job?.cancel()
-        current.value = before.copy(loading = change == null, saving = change != null, error = null)
+        val requestSession = session()
+        val requestGeneration = ++generation
+        current.value = before.copy(
+            loading = change == null,
+            saving = change != null,
+            error = null,
+        )
         job = scope.launch {
             try {
-                val settings = if (change == null) gateway.fetch(auth) else gateway.save(auth, before.value, change)
-                if (auth !== credentials()) return@launch
-                current.value = PreferenceState(settings, saved = before.saved + if (change == null) 0 else 1)
+                if (requestSession != session() || requestGeneration != generation) throw CancellationException()
+                val settings = if (change == null) {
+                    gateway.fetch(auth)
+                } else {
+                    gateway.save(auth, before.value, change)
+                }
+                if (requestSession != session() || requestGeneration != generation) return@launch
+                val ready = if (auth.isSignedIn && site.supportsRemotePreferences) settings.id > 0L else true
+                current.value = PreferenceState(
+                    value = settings,
+                    ready = ready,
+                    saved = before.saved + if (change == null) 0 else 1,
+                )
                 applied(settings)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (auth === credentials()) current.value = before.copy(loading = false, saving = false, error = userMessage(e))
+                if (requestSession != session() || requestGeneration != generation) return@launch
+                current.value = before.copy(loading = false, saving = false, error = userMessage(e))
             }
         }
     }

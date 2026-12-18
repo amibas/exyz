@@ -13,6 +13,7 @@ android {
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "net.exyz.app"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 35
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
@@ -39,8 +40,8 @@ val host = when {
 }
 val ndkDir = androidComponents.sdkComponents.ndkDirectory
 val buildRust = tasks.register("buildRust") {
-    inputs.files(rootProject.fileTree("e621-api/src"), rootProject.fileTree("android-bridge/src"))
-    inputs.files(listOf("Cargo.toml", "Cargo.lock", "e621-api/Cargo.toml", "android-bridge/Cargo.toml").map(rootProject::file))
+    inputs.files(rootProject.fileTree("e621-api/src"), rootProject.fileTree("blep-api/src"), rootProject.fileTree("android-bridge/src"))
+    inputs.files(listOf("Cargo.toml", "Cargo.lock", "e621-api/Cargo.toml", "blep-api/Cargo.toml", "android-bridge/Cargo.toml").map(rootProject::file))
     outputs.dir(nativeLibs)
     doLast {
         val bin = ndkDir.get().asFile.resolve("toolchains/llvm/prebuilt/$host/bin")
@@ -93,4 +94,9 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.room3:room3-runtime:3.0.3")
     ksp("androidx.room3:room3-compiler:3.0.3")
+    testImplementation("junit:junit:4.13.2")
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }

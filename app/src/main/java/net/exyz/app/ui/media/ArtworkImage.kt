@@ -62,18 +62,19 @@ internal fun ArtworkImage(
         return
     }
     val context = LocalContext.current
+    val cache = LocalMediaCacheScope.current
     val description = stringResource(R.string.post, id)
     var attempt by remember(effectiveUrl) { mutableIntStateOf(0) }
-    val request = remember(context, effectiveUrl, attempt) {
+    val request = remember(context, cache, effectiveUrl, attempt) {
         ImageRequest.Builder(context)
-            .data(effectiveUrl)
+            .scopedMedia(effectiveUrl, cache)
             .fetcherFactory(ResumableGifFetcherFactory)
             .setParameter("retry", attempt, memoryCacheKey = null)
             .build()
     }
     val hasPreview = preview.isNotBlank() && preview != effectiveUrl
-    val previewRequest = remember(context, preview, hasPreview) {
-        if (hasPreview) ImageRequest.Builder(context).data(preview).crossfade(160).build() else null
+    val previewRequest = remember(context, cache, preview, hasPreview) {
+        if (hasPreview) ImageRequest.Builder(context).scopedMedia(preview, cache).crossfade(160).build() else null
     }
     var state by remember(request) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     val loaded = state is AsyncImagePainter.State.Success
@@ -125,9 +126,10 @@ private fun ArtworkImageContent(
     onError: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val request = remember(context, url, staticFrame) {
+    val cache = LocalMediaCacheScope.current
+    val request = remember(context, cache, url, staticFrame) {
         ImageRequest.Builder(context)
-            .data(url)
+            .scopedMedia(url, cache, staticFrame)
             .fetcherFactory(ResumableGifFetcherFactory)
             .apply {
                 if (staticFrame) {
