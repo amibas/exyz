@@ -66,16 +66,20 @@ internal class GalleryFeed(
     }
 
     fun setSort(sort: SortMode) {
-        if (current.value.sort == sort) return
-        current.update { it.copy(sort = sort) }
-        refresh()
+        val state = current.value
+        if (state.sort == sort) return
+        reloadWithSort(sort, state.rankingPeriod)
     }
 
     fun setRankingPeriod(period: RankingPeriod) {
         val state = current.value
         if (state.sort != SortMode.TOP_SCORE || state.rankingPeriod == period) return
+        reloadWithSort(state.sort, period)
+    }
+
+    private fun reloadWithSort(sort: SortMode, period: RankingPeriod) {
         pager.invalidate()
-        current.update { GalleryUiState(query = it.query, filters = it.filters, sort = it.sort, rankingPeriod = period) }
+        current.update { GalleryUiState(query = it.query, filters = it.filters, sort = sort, rankingPeriod = period) }
         refresh()
     }
 

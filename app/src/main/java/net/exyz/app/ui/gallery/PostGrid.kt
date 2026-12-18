@@ -61,6 +61,7 @@ import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
 import net.exyz.app.state.RankingPeriod
+import net.exyz.app.state.SortMode
 import net.exyz.app.ui.components.ContainedExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
@@ -127,7 +128,8 @@ internal fun PostGrid(
     loading: Boolean,
     page: Int,
     ranked: Boolean,
-    rankingPeriod: RankingPeriod?,
+    discoverySort: SortMode? = null,
+    rankingPeriod: RankingPeriod? = null,
     hasMore: Boolean,
     @StringRes error: Int?,
     @StringRes empty: Int,
@@ -148,12 +150,13 @@ internal fun PostGrid(
 ) {
     val showGallery = !loading || posts.isNotEmpty()
     val reveal = remember { Animatable(if (showGallery) 1f else 0f) }
-    var revealPeriod by remember { mutableStateOf(rankingPeriod) }
-    val periodChanged = rankingPeriod != revealPeriod
-    LaunchedEffect(rankingPeriod, showGallery) {
-        if (periodChanged) {
+    val order = remember(discoverySort, rankingPeriod) { discoverySort?.let { it to rankingPeriod } }
+    var revealedOrder by remember { mutableStateOf(order) }
+    val orderChanged = order != revealedOrder
+    LaunchedEffect(order, showGallery) {
+        if (orderChanged) {
             reveal.snapTo(0f)
-            revealPeriod = rankingPeriod
+            revealedOrder = order
         }
         val target = if (showGallery) 1f else 0f
         if (reveal.value != target) {
@@ -161,9 +164,9 @@ internal fun PostGrid(
         }
     }
     val revealFinished by remember { derivedStateOf { !reveal.isRunning && reveal.value == 1f } }
-    val postActionsEnabled = !ranked || rankingPeriod == null || (!periodChanged && revealFinished)
+    val postActionsEnabled = order == null || (!orderChanged && revealFinished)
     val galleryModifier = Modifier.fillMaxSize().graphicsLayer {
-        alpha = if (periodChanged) 0f else reveal.value
+        alpha = if (orderChanged) 0f else reveal.value
     }
     var refreshRequested by remember { mutableStateOf(false) }
     val rankOffset = if (ranked && previousPage != null && display.paginated) {
