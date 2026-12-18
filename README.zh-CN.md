@@ -6,9 +6,9 @@
 
 **简体中文** · [English](README.md)
 
-Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，采用 Material 3 设计并默认使用 e621 Hexagon 深色方案；Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
+Exyz 是一款非官方的 e621 和 Blep Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，采用 Material 3 设计并默认使用 e621 Hexagon 深色方案；Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
 
-**当前支持范围：** Android 端连接 e621。仓库也提供独立的 [blep-api](blep-api/) 库，但应用内还不能切换到 Blep。
+**切换站点：** 打开侧栏，在顶部选择 **e621** 或 **Blep**。两站的登录、书签、下载和过滤规则互相独立；Blep 偏好保存在本机，不会同步到网站。
 
 **网络访问声明：** Exyz 不提供 VPN、代理或任何其他形式的网络限制绕过服务或功能。访问 e621 和 Blep 取决于用户自己的网络连接。
 
@@ -40,17 +40,20 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 ### 下载与离线浏览
 
 - 可下载当前作品的原文件，或批量下载作品集中的可见作品。作品集在下载页合并为一条记录，点击打开阅读器。
+- 下载页可以按文件名、作者、标签、作品集名称或 ID 搜索，并按下载状态、媒体类型和分组筛选。点开作品集会跳转到匹配的作品；删除作品集仍会删除整组文件。
 - 下载页显示进度和实时速度，支持取消或重试任务。点击单件记录进入详情。点右侧「⋯」或长按条目，可查看已下载图片、用外部应用打开文件或删除下载。
 - 已下载媒体可用本地文件查看，视频缩略图可离线生成。可设置并发下载数、仅 Wi-Fi 下载、完成通知，以及保存位置（「下载」「图片」或「视频」目录下的 `Exyz` 文件夹）。
 
 ### 账号与本地数据
 
-- 星标书签保存在本机，爱心收藏同步至 e621。使用 e621 用户名和 API Key 登录后，可编辑账号档案、黑名单以及作品和评论偏好。访客的过滤规则保存在本机。
+- 星标书签保存在本机，爱心收藏同步至当前站点。请使用对应站点的用户名和 API Key 登录。e621 支持编辑账号档案、黑名单、作品和评论偏好；Blep 和访客的过滤规则保存在本机。
+- 登录后可在收藏页按标签、作者标签或作品 ID（如 `#12345`）搜索全部在线收藏，并按文件类型、分级和排序方式筛选。安全模式下只显示安全分级，不提供其他分级选项。
 - 设置存入 Preferences DataStore，书签和下载记录存入 Room 3。升级时自动迁移旧数据，登录凭据单独加密保存。
 
 ### 外观与更新
 
 - 支持中英文、跟随系统或手动选择浅色与深色主题、切换配色、调节全局圆角比例，以及设置卡片快捷操作和标签布局。Android 12+ 支持底栏背景模糊。
+- 在「设置 → 外观 → 主题配色方案」选择 e621 Hexagon（蓝金色）或 Blep Bloodlust（黑金色）。两款配色都支持深色和浅色，切换站点不会改变选择。
 - 可设置图片和视频的默认清晰度，以及全屏默认方向。
 - 可在「关于」手动检查更新，或在设置中开启启动时检查。发现新版本后可打开对应的 GitHub Release 下载页。
 
@@ -69,6 +72,8 @@ Exyz 是一款非官方的 e621 Android 客户端。界面由 Kotlin 和 Jetpack
 
 ## 本地构建
 
+站点配色已预生成，普通构建不需要 Bun。修改站点种子色或色阶后，运行 `bun tools/generate-site-palettes.mjs`，用 Material Color Utilities 同步生成两站的深浅色方案。
+
 需要 JDK 17、Android SDK Platform 37.0、Build Tools 36.0.0、NDK 27.2.12479018、Rust stable 和 rustup。项目使用 Gradle 9.9.4、Android Gradle Plugin 9.5.3 与内置 Kotlin 支持。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
 
 ```sh
@@ -85,7 +90,7 @@ Windows 使用 `./gradlew.bat` 替代 `./gradlew`。Gradle 自动编译 Rust 动
 ```sh
 cargo test --locked -p e621-api -p blep-api
 cargo test --locked -p blep-api --test client -- --ignored
-./gradlew :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
 ## GitHub Actions
@@ -98,10 +103,6 @@ cargo test --locked -p blep-api --test client -- --ignored
 
 - [ ] 支持标签翻译。
 - [ ] 添加作者订阅功能，可订阅指定作者并集中浏览其新作品。
-- [ ] 适配平板和其他大屏设备的页面布局。
-- [ ] 提取统一的站点适配层，声明每个站点支持的榜单、认证方式和可编辑偏好。
-- [ ] 接入 Android 站点选择器，按站点和账号隔离凭据、过滤规则与缓存。两站书签独立管理，已有 e621 书签继续保留在 e621。
-- [ ] 补充切站期间的并发请求取消、账号切换和跨站同 ID 作品的回归测试。
 
 ## 许可证
 

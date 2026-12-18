@@ -6,9 +6,9 @@
 
 [简体中文](README.zh-CN.md) · **English**
 
-Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render the native Material 3 interface, which defaults to the e621 Hexagon dark palette, while Rust handles API requests. You can browse, search by tag and bookmark posts without signing in.
+Exyz is an unofficial Android client for e621 and Blep. Kotlin and Jetpack Compose render the native Material 3 interface, which defaults to the e621 Hexagon dark palette, while Rust handles API requests. You can browse, search by tag and bookmark posts without signing in.
 
-**Current scope:** The Android app connects to e621. A standalone [blep-api](blep-api/) library is available in this repository, but the app does not yet offer a site switcher.
+**Switching sites:** Open the drawer and select **e621** or **Blep** at the top. Each site has separate sign-in, bookmarks, downloads and content filters. Blep preferences are stored on this device; they are not synced back to Blep.
 
 **Network access:** Exyz does not provide VPN, proxy, or any other network-circumvention service or functionality. Access to e621 and Blep depends on your network connection.
 
@@ -40,17 +40,20 @@ Exyz is an unofficial Android client for e621. Kotlin and Jetpack Compose render
 ### Downloads and offline viewing
 
 - Download the original file for a single artwork or download all visible posts in a pool. Each pool appears as one entry in Downloads; tap it to open the reader.
+- Search downloads by filename, artist, tag, pool name or ID. Filter by status, media or grouping. Opening a matching pool jumps to a match; deleting the pool still removes all its files.
 - Track progress and real-time speed, cancel tasks, or retry failed downloads. Tap an individual entry for artwork details. Tap its overflow button or long-press it to view a downloaded image, open the file in another app, or delete the download.
 - View media from its downloaded file, with video thumbnails generated offline. Set the concurrent download limit, Wi-Fi-only downloads, completion notifications, and the save location (`Exyz` under Download, Pictures, or Movies).
 
 ### Accounts and local data
 
-- Starred bookmarks stay on your device; heart favorites sync with e621. Sign in with your e621 username and API key to edit your profile, blacklist, and post or comment preferences. Guest filters stay on the device.
+- Starred bookmarks stay on your device; heart favorites sync with the selected site. Sign in with that site’s username and API key. On e621 you can edit your profile, blacklist, and post or comment preferences. Guest and Blep filters stay on the device.
+- Search all your online favorites by tag, artist tag or post ID (such as `#12345`). Filter by file type or rating and change the sort order. Other ratings are unavailable while safe mode is on.
 - Preferences DataStore holds settings, and Room 3 holds bookmarks and download records. Existing data migrates automatically during upgrades, and sign-in credentials are stored separately with encryption.
 
 ### Appearance and updates
 
 - Choose English or Simplified Chinese, follow the system theme or select light or dark mode, switch palettes, adjust the global corner radius, and configure card shortcuts and tag layout. Android 12+ supports bottom bar backdrop blur.
+- Choose **e621 Hexagon** (blue and gold) or **Blep Bloodlust** (charcoal and gold) under **Settings → Appearance → Theme palette**. Both support light and dark mode. Switching sites keeps your chosen palette.
 - Set the default image and video quality and the default fullscreen orientation.
 - Check for updates in About or enable startup checks in Settings. When an update is available, open its GitHub Release page to download it.
 
@@ -69,6 +72,8 @@ Both clients use [reqwest](https://github.com/seanmonstar/reqwest) and [rustls](
 
 ## Build locally
 
+Site palettes are pre-generated. Regular builds do not require Bun. After changing the seed colors or tone assignments, run `bun tools/generate-site-palettes.mjs` to regenerate both sites’ light and dark schemes with Material Color Utilities.
+
 Install JDK 17, Android SDK Platform 37.0, Build Tools 36.0.0, NDK 27.2.12479018, stable Rust and rustup. The project uses Gradle 9.9.4, Android Gradle Plugin 9.5.3 and built-in Kotlin support. Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
 
 ```sh
@@ -85,7 +90,7 @@ The second command calls public Blep endpoints without modifying any account. Th
 ```sh
 cargo test --locked -p e621-api -p blep-api
 cargo test --locked -p blep-api --test client -- --ignored
-./gradlew :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug
 ```
 
 ## GitHub Actions
@@ -98,10 +103,6 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 
 - [ ] Add tag translations.
 - [ ] Add artist subscriptions so users can follow specific artists and browse their new works in one place.
-- [ ] Adapt page layouts for tablets and other large-screen devices.
-- [ ] Define a common site adapter with capabilities for charts, authentication and editable preferences.
-- [ ] Add an Android site selector and isolate credentials, filters and caches by site and account. Manage bookmarks separately for each site and keep existing e621 bookmarks on e621.
-- [ ] Add regression coverage for cancelling requests during site switches, account changes and posts with identical IDs on different sites.
 
 ## Licensing
 
