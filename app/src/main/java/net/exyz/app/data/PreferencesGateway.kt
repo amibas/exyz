@@ -14,27 +14,24 @@ import java.io.IOException
 internal class PreferencesGateway(context: Context, private val site: Site) {
     private val store = SettingsRepository.get(context)
 
-    suspend fun load(auth: Credentials): SitePreferences = withContext(Dispatchers.IO) {
-        val account = auth.scopeId().takeIf { it.isNotBlank() }
-        val raw = store.localPreferences(site, account) ?: return@withContext SitePreferences()
-        decodeLocal(raw)
-    }
-
     suspend fun fetch(auth: Credentials): SitePreferences = withContext(Dispatchers.IO) {
-        if (!auth.isSignedIn || !site.supportsRemotePreferences) return@withContext load(auth)
-        decodeRemote(JSONObject(NativeClient.request(site, "settings", "", 0, auth.username, auth.key)))
+        if (!auth.isSignedIn) {
+            val raw = store.localPreferences(site) ?: return@withContext SitePreferences()
+            return@withContext decodeLocal(raw)
+        }
+        val settings = decodeRemote(JSONObject(NativeClient.request(site, "settings", "", 0, auth.username, auth.key)))
+        if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) throw IOException("auth")
+        settings
     }
 
     suspend fun save(auth: Credentials, before: SitePreferences, updated: SitePreferences): SitePreferences =
         withContext(Dispatchers.IO) {
-            val normalized = if (site.supportsAvatars) updated else updated.copy(avatar = null)
-            if (!site.supportsRemotePreferences || !auth.isSignedIn) {
+            if (!auth.isSignedIn) {
                 currentCoroutineContext().ensureActive()
-                val values = encode(normalized)
-                val account = auth.scopeId().takeIf { it.isNotBlank() }
-                store.setLocalPreferences(site, account, values.toString())
-                return@withContext normalized
+                store.setLocalPreferences(site, raw = encode(updated).toString())
+                return@withContext updated
             }
+            val normalized = if (site.supportsAvatars) updated else updated.copy(avatar = before.avatar)
             require(before.id > 0 && before.id == normalized.id)
             val old = encode(before)
             val values = encode(normalized)

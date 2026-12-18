@@ -36,12 +36,8 @@ internal fun PreferenceSections(
     profileOnly: Boolean = false,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    val remote = signedIn && site.supportsRemotePreferences
-    val scopeLabel = when {
-        remote -> R.string.pref_remote
-        site.supportsRemotePreferences -> R.string.pref_device
-        else -> R.string.pref_local
-    }
+    val scopeLabel = if (signedIn) stringResource(R.string.pref_remote, site.title)
+        else stringResource(R.string.pref_device, site.title)
     var section by rememberSaveable(signedIn, site) { mutableStateOf<Section?>(null) }
     var saved by rememberSaveable(signedIn, site) { mutableIntStateOf(state.saved) }
     var confirmed by remember { mutableStateOf(false) }
@@ -55,9 +51,9 @@ internal fun PreferenceSections(
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(scopeLabel), Modifier.weight(1f),
+        Text(scopeLabel, Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (remote) IconButton(controller::refresh, enabled = !state.loading && !state.saving) {
+        if (signedIn) IconButton(controller::refresh, enabled = !state.loading && !state.saving) {
             Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
         }
     }
@@ -66,10 +62,9 @@ internal fun PreferenceSections(
     if (section == null) state.error?.let {
         Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
     }
-    if (remote && state.value.id == 0L) return
+    if (signedIn && !state.ready) return
     for (entry in Section.entries) {
         if ((entry == Section.Profile) != profileOnly) continue
-        if (entry == Section.Profile && !site.supportsRemotePreferences) continue
         ListItem(
             content = { Text(stringResource(entry.title)) },
             supportingContent = { Text(stringResource(entry.hint)) },
@@ -91,7 +86,7 @@ internal fun PreferenceSections(
         var stats by rememberSaveable(editor) { mutableStateOf(data.showStats) }
         val valid = score.toIntOrNull() != null &&
             (!site.supportsAvatars || avatar.isBlank() || (avatar.toLongOrNull() ?: 0) > 0)
-        val draft = data.copy(avatar = if (site.supportsAvatars) avatar.toLongOrNull() else null, about = about, artInfo = art,
+        val draft = data.copy(avatar = if (site.supportsAvatars) avatar.toLongOrNull() else data.avatar, about = about, artInfo = art,
             blocked = blocked, blockAuthors = authors, safe = safe, threshold = score.toIntOrNull() ?: data.threshold,
             hideComments = hide, collapseDescription = collapse, showStats = stats)
         AlertDialog(
@@ -99,7 +94,7 @@ internal fun PreferenceSections(
             title = { Text(stringResource(editor.title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(scopeLabel), style = MaterialTheme.typography.bodySmall)
+                    Text(scopeLabel, style = MaterialTheme.typography.bodySmall)
                     when (editor) {
                         Section.Profile -> {
                             Text(data.name, style = MaterialTheme.typography.titleMedium)

@@ -190,7 +190,6 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal val preferences = PreferenceController(
         scope = viewModelScope,
-        site = site,
         gateway = PreferencesGateway(application, site),
         credentials = credentials::get,
         session = sessionEpoch::get,

@@ -131,6 +131,12 @@ fn favorite_safe_arg(arg: &str) -> Result<bool, &'static str> {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct SettingsUpdate {
+    id: u64,
+    changes: serde_json::Map<String, serde_json::Value>,
+}
+
 #[derive(serde::Serialize)]
 struct IdentityJson {
     id: u64,
@@ -238,19 +244,11 @@ fn request_e621(
             to_json(&settings)
         }
         "save_settings" => {
-            let payload: serde_json::Value =
-                serde_json::from_str(arg).map_err(|_| "bad_request")?;
-            let id = payload
-                .get("id")
-                .and_then(|value| value.as_u64())
-                .ok_or("bad_request")?;
-            let changes = payload
-                .get("changes")
-                .filter(|value| value.is_object())
-                .ok_or("bad_request")?;
             let auth = auth.ok_or("auth")?;
+            let SettingsUpdate { id, changes } =
+                serde_json::from_str(arg).map_err(|_| "bad_request")?;
             let settings = client
-                .update_settings(id, changes, auth)
+                .update_settings(id, &serde_json::Value::Object(changes), auth)
                 .map_err(translate_e621)?;
             to_json(&settings)
         }
@@ -296,12 +294,9 @@ fn request_blep(
     limit: i32,
 ) -> Result<String, &'static str> {
     match action {
-        "account_avatar"
-        | "account_avatar_safe"
-        | "avatars"
-        | "avatars_safe"
-        | "settings"
-        | "save_settings" => return Err("unsupported"),
+        "account_avatar" | "account_avatar_safe" | "avatars" | "avatars_safe" => {
+            return Err("unsupported")
+        }
         _ => {}
     }
     let client = blep_client()?;
@@ -388,6 +383,20 @@ fn request_blep(
                 id: identity.id,
                 name: identity.name,
             })
+        }
+        "settings" => {
+            let auth = blep_auth(auth).ok_or("auth")?;
+            let settings = client.settings(auth).map_err(translate_blep)?;
+            to_json(&settings)
+        }
+        "save_settings" => {
+            let auth = blep_auth(auth).ok_or("auth")?;
+            let SettingsUpdate { id, changes } =
+                serde_json::from_str(arg).map_err(|_| "bad_request")?;
+            let settings = client
+                .update_settings(id, &serde_json::Value::Object(changes), auth)
+                .map_err(translate_blep)?;
+            to_json(&settings)
         }
         "favorites" => {
             let _ = favorite_safe_arg(arg)?;
@@ -804,8 +813,6 @@ mod tests {
             "account_avatar_safe",
             "avatars",
             "avatars_safe",
-            "settings",
-            "save_settings",
         ] {
             assert_eq!(
                 request("blep", action, "", 0, "", "", 0),
@@ -817,6 +824,23 @@ mod tests {
             request("blep", "favorites", "other", 1, "user", "key", 10),
             Err("bad_request")
         );
+    }
+
+    #[test]
+    fn settings_require_auth_and_a_valid_update_object() {
+        for site in ["e621", "blep"] {
+            assert_eq!(request(site, "settings", "", 0, "", "", 0), Err("auth"));
+            assert_eq!(
+                request(site, "save_settings", "", 0, "", "", 0),
+                Err("auth")
+            );
+            for invalid in [r#"{"id":1,"changes":[]}"#, r#"{"changes":{}}"#] {
+                assert_eq!(
+                    request(site, "save_settings", invalid, 0, "user", "key", 0),
+                    Err("bad_request")
+                );
+            }
+        }
     }
 
     #[test]

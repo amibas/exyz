@@ -5,9 +5,8 @@
     <string name="pref_filter_hint">屏蔽标签和用户</string>
     <string name="pref_posts">作品与评论</string>
     <string name="pref_posts_hint">统计、作品说明和评论可见性</string>
-    <string name="pref_remote">修改将同步到你的 e621 账号。</string>
-    <string name="pref_device">访客设置仅保存在本机，登录后使用账号设置。</string>
-    <string name="pref_local">设置仅保存在本机。</string>
+    <string name="pref_remote">修改将同步到你的 %1$s 账号。</string>
+    <string name="pref_device">%1$s 访客设置仅保存在本机。</string>
     <string name="pref_avatar">头像作品 ID</string>
     <string name="pref_about">个人简介</string>
     <string name="pref_art">创作信息</string>

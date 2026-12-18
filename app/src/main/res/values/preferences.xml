@@ -5,9 +5,8 @@
     <string name="pref_filter_hint">Block tags and users</string>
     <string name="pref_posts">Posts and comments</string>
     <string name="pref_posts_hint">Statistics, descriptions and comment visibility</string>
-    <string name="pref_remote">Changes are saved to your e621 account.</string>
-    <string name="pref_device">Guest settings are saved on this device only.</string>
-    <string name="pref_local">Settings are saved on this device only.</string>
+    <string name="pref_remote">Changes are saved to your %1$s account.</string>
+    <string name="pref_device">Guest settings for %1$s are saved on this device only.</string>
     <string name="pref_avatar">Avatar post ID</string>
     <string name="pref_about">About me</string>
     <string name="pref_art">Artist information</string>

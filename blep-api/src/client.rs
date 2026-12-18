@@ -1,8 +1,8 @@
 use crate::model::{
-    Comment, CommentVoteResult, Identity, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery,
-    PoolUpdate, PopularScale, Post, PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate,
-    Posts, Single, Tag, TagOrder, TagQuery, TagRelation, TagRelationQuery, UploadDraft,
-    UploadResult, User, VoteResult,
+    parse_account_settings, patch_form, AccountSettings, Comment, CommentVoteResult, Identity,
+    Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate, PopularScale, Post,
+    PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts, Single, Tag, TagOrder,
+    TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult, User, VoteResult,
 };
 use reqwest::blocking::multipart::Form;
 use reqwest::blocking::{Client as Http, RequestBuilder};
@@ -142,14 +142,7 @@ impl Client {
 
     fn expect_ok(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<(), Error> {
         let body = self.send(req, auth)?.bytes().map_err(network)?;
-        if body.is_empty() {
-            return Ok(());
-        }
-        let value: serde_json::Value = serde_json::from_slice(&body)?;
-        if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
-            return Err(Error::Rejected);
-        }
-        Ok(())
+        ensure_not_rejected(&body)
     }
 
     fn page_param(page: PostPage) -> Result<Option<String>, Error> {
@@ -532,6 +525,39 @@ impl Client {
         let req = self.http.get(format!("{SITE}/users/me.json"));
         let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
         parse_identity(&bytes)
+    }
+
+    /// Fetch the authenticated account's app-visible settings.
+    pub fn settings(&self, auth: Auth<'_>) -> Result<AccountSettings, Error> {
+        let req = self.http.get(format!("{SITE}/users/me.json"));
+        let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
+        parse_account_settings(&bytes)
+    }
+
+    /// Update changed whitelisted preferences, then refetch from the server.
+    pub fn update_settings(
+        &self,
+        id: u64,
+        changes: &serde_json::Value,
+        auth: Auth<'_>,
+    ) -> Result<AccountSettings, Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let form = patch_form(changes)?;
+        if !form.is_empty() {
+            let req = self
+                .http
+                .patch(format!("{SITE}/users/{id}.json"))
+                .form(&form);
+            let body = self.send(req, Some(auth))?.bytes().map_err(network)?;
+            ensure_not_rejected(&body)?;
+        }
+        let settings = self.settings(auth)?;
+        if settings.id != id {
+            return Err(Error::Rejected);
+        }
+        Ok(settings)
     }
 
     /// List a Blep user's favorites. With no user ID, Blep uses the authenticated account.
@@ -1008,6 +1034,17 @@ struct TagCountEntry {
     post_count: Option<i64>,
 }
 
+fn ensure_not_rejected(body: &[u8]) -> Result<(), Error> {
+    if body.is_empty() {
+        return Ok(());
+    }
+    let value: serde_json::Value = serde_json::from_slice(body)?;
+    if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+        return Err(Error::Rejected);
+    }
+    Ok(())
+}
+
 fn parse_identity(body: &[u8]) -> Result<Identity, Error> {
     let value: serde_json::Value = serde_json::from_slice(body)?;
     let id = value
@@ -1104,5 +1141,31 @@ mod tests {
         assert_eq!(Error::AuthenticationFailed.status(), Some(401));
         assert_eq!(Error::Status(503).status(), Some(503));
         assert_eq!(Error::Invalid.status(), None);
+    }
+
+    #[test]
+    fn settings_requests_validate_before_sending() {
+        let client = Client::new("Exyz/0.1.0 (test)").unwrap();
+        let empty = Auth {
+            username: "",
+            api_key: "",
+        };
+        assert!(matches!(client.settings(empty), Err(Error::Invalid)));
+        let auth = Auth {
+            username: "blep-user",
+            api_key: "key",
+        };
+        assert!(matches!(
+            client.update_settings(0, &serde_json::json!({}), auth),
+            Err(Error::Invalid)
+        ));
+        assert!(matches!(
+            client.update_settings(1, &serde_json::json!([]), auth),
+            Err(Error::Invalid)
+        ));
+        assert!(matches!(
+            client.update_settings(1, &serde_json::json!({"profile_about": null}), auth),
+            Err(Error::Invalid)
+        ));
     }
 }
