@@ -21,7 +21,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
@@ -63,6 +62,7 @@ import net.exyz.app.ui.media.FullscreenVideo
 @Composable
 internal fun PostDetailScreen(
     post: Post,
+    wideLayout: Boolean,
     saved: Boolean,
     favoritePending: Boolean,
     thread: CommentThread,
@@ -92,7 +92,6 @@ internal fun PostDetailScreen(
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val link = post.site.postUrl(post.id)
-    val wideLayout = LocalConfiguration.current.screenWidthDp >= 720
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     val localRecord = downloadRecords[Downloads.key(post)]?.takeIf {

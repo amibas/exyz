@@ -20,7 +20,7 @@ import androidx.compose.animation.core.tween
 import kotlinx.coroutines.launch
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -153,8 +153,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
-    val useRail = configuration.screenWidthDp >= 600
+    val windowSize = LocalWindowInfo.current.containerDpSize
+    val adaptiveLayout = remember(windowSize) { AdaptiveLayout(windowSize) }
+    val useRail = adaptiveLayout.useNavigationRail
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { Downloads.initialize(context) }
     }
@@ -596,6 +597,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             SearchScreen(
                 model = model,
                 searchState = matches,
+                adaptiveLayout = adaptiveLayout,
                 safeOnly = safe,
                 openMenu = openMenu,
                 showMenu = !useRail,
@@ -769,7 +771,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                 val mainSwitch = targetState.destination != initialState.destination &&
                     targetState.destination in mainDestinations &&
                     initialState.destination in mainDestinations
-                if (useRail && configuration.screenWidthDp > configuration.screenHeightDp && mainSwitch) {
+                if (useRail && mainSwitch) {
                     slideInVertically(tween(320, easing = ExyzMotion.Emphasized)) {
                         if (forward) it else -it
                     } togetherWith slideOutVertically(tween(320, easing = ExyzMotion.Emphasized)) {
@@ -820,6 +822,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         }
                         PostDetailScreen(
                             post = targetPost,
+                            wideLayout = adaptiveLayout.useArtworkTwoPaneLayout,
                             saved = targetPost.id in savedIds,
                             favoritePending = targetPost.id in account.pendingFavoriteIds,
                             thread = model.comments,
