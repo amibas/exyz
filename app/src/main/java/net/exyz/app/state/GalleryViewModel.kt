@@ -62,11 +62,12 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     private var suggestionsJob: Job? = null
 
     private val favoritesPager = Paginator<Post>(viewModelScope) { it.id }
-    private val _safeOnly = MutableStateFlow(initialSettings.safeOnly)
+    private val initialContent = initialSettings.contentFor(site)
+    private val _safeOnly = MutableStateFlow(initialContent.safeOnly)
     internal val safeOnly = _safeOnly.asStateFlow()
     internal val discovery = createFeed(GalleryPage.BROWSE, queryRequired = false)
     internal val searchResults = createFeed(GalleryPage.SEARCH, queryRequired = true)
-    private val _tagDisplay = MutableStateFlow(initialSettings.tagDisplay)
+    private val _tagDisplay = MutableStateFlow(initialContent.tagDisplay)
     private val _mediaPreferences = MutableStateFlow(initialSettings.mediaPreferences)
     internal val mediaPreferences = _mediaPreferences.asStateFlow()
     internal val tagDisplay = _tagDisplay.asStateFlow()
@@ -90,7 +91,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal fun setTagDisplay(display: TagDisplay) {
         _tagDisplay.value = display
-        settingsStore.edit { it.copy(tagDisplay = display) }
+        settingsStore.edit { settings -> settings.updateContent(site) { it.copy(tagDisplay = display) } }
     }
 
     internal fun setGlobalGalleryDisplay(display: GalleryDisplaySettings) {
@@ -365,7 +366,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     fun setSafeOnly(enabled: Boolean) {
         if (_safeOnly.value == enabled) return
-        settingsStore.edit { it.copy(safeOnly = enabled) }
+        settingsStore.edit { settings -> settings.updateContent(site) { it.copy(safeOnly = enabled) } }
         _account.update { it.copy(avatarUrl = null) }
         comments.reset()
         popular.invalidate()

@@ -141,6 +141,12 @@ internal fun AccountScreen(
                 SettingsSection.Content -> {
                     PreferenceSections(preferences, account.signedIn, site = site)
                     HorizontalDivider()
+                    Text(
+                        stringResource(R.string.site_content_on_device, site.title),
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     TagDisplaySettings(tagDisplay, updateTags)
                     ListItem(
                         content = { Text(stringResource(R.string.safe)) },
@@ -179,7 +185,7 @@ internal fun AccountScreen(
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text(stringResource(R.string.confirm_title)) },
+        title = { Text(stringResource(R.string.confirm_title, site.title)) },
         text = { Text(stringResource(R.string.confirm_text)) },
         confirmButton = {
             TextButton({ confirm = false; setSafeOnly(false) }) { Text(stringResource(R.string.confirm)) }

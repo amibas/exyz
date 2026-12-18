@@ -35,6 +35,7 @@ import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Site
+import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.model.VideoQuality
@@ -56,7 +57,6 @@ private val CORNER_RADIUS_SCALE = floatPreferencesKey("corner_radius_scale")
 private val BOTTOM_BAR_BLUR = booleanPreferencesKey("bottom_bar_blur")
 private val BOTTOM_BAR_SHOW_LABELS = booleanPreferencesKey("bottom_bar_show_labels")
 private val SHOW_BOTTOM_BAR = booleanPreferencesKey("show_bottom_bar")
-private val SAFE_ONLY = booleanPreferencesKey("safe_only")
 private val CHECK_UPDATES = booleanPreferencesKey("check_updates_on_startup")
 private val CARD_BOOKMARK = stringPreferencesKey("card_bookmark")
 private val CARD_FAVORITE = stringPreferencesKey("card_favorite")
@@ -64,11 +64,6 @@ private val DOWNLOAD_MAX_CONCURRENT = intPreferencesKey("download_max_concurrent
 private val DOWNLOAD_LOCATION = stringPreferencesKey("download_location")
 private val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
 private val DOWNLOAD_NOTIFICATION = booleanPreferencesKey("download_notification")
-private val TAG_GROUPED = booleanPreferencesKey("group_tags")
-private val TAG_EXPANDED = booleanPreferencesKey("expand_tags")
-private val TAG_COUNTS = booleanPreferencesKey("tag_counts")
-private val TAG_ACTIONS = booleanPreferencesKey("tag_actions")
-private val TAG_COLORS = booleanPreferencesKey("tag_colors")
 private val IMAGE_QUALITY = stringPreferencesKey("image_quality")
 private val VIDEO_QUALITY = stringPreferencesKey("video_quality")
 private val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
@@ -106,7 +101,9 @@ private const val LOCAL_PREFERENCES_SCOPE = "local_preferences"
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "exyz_preferences",
-    produceMigrations = { context -> listOf(LegacySettingsMigration(context), ScopedSettingsMigration(context)) },
+    produceMigrations = { context ->
+        listOf(LegacySettingsMigration(context), ScopedSettingsMigration(context), SiteContentMigration)
+    },
 )
 
 private fun scopedKey(prefix: String, site: Site, account: String?): Preferences.Key<String> =
@@ -230,6 +227,65 @@ private class ScopedSettingsMigration(private val context: Context) : DataMigrat
     override suspend fun cleanUp() = Unit
 }
 
+private class ContentKeys(private val site: Site?) {
+    fun key(name: String) = booleanPreferencesKey(if (site == null) name else "$name:${site.id}")
+    val safe = key("safe_only")
+    val grouped = key("group_tags")
+    val expanded = key("expand_tags")
+    val counts = key("tag_counts")
+    val actions = key("tag_actions")
+    val colors = key("tag_colors")
+}
+
+private val contentKeys = Site.entries.associateWith(::ContentKeys)
+
+internal object SiteContentMigration : DataMigration<Preferences> {
+    private val legacy = with(ContentKeys(null)) { listOf(safe, grouped, expanded, counts, actions, colors) }
+
+    override suspend fun shouldMigrate(currentData: Preferences) = legacy.any { it in currentData }
+
+    override suspend fun migrate(currentData: Preferences): Preferences {
+        // Never carry a disabled safety switch over to a second site.
+        val previous = currentData[ACTIVE_SITE]?.let(Site::fromId) ?: Site.E621
+        val result = currentData.toMutablePreferences()
+        val target = contentKeys.getValue(previous)
+        for (key in legacy) {
+            val old = currentData[key] ?: continue
+            val scoped = target.key(key.name)
+            if (scoped !in result) result[scoped] = old
+            result.remove(key)
+        }
+        return result.toPreferences()
+    }
+
+    override suspend fun cleanUp() = Unit
+}
+
+internal fun Preferences.readSiteContent(): Map<Site, SiteContentSettings> = contentKeys.mapValues { (_, keys) ->
+    SiteContentSettings(
+        safeOnly = this[keys.safe] ?: true,
+        tagDisplay = TagDisplay(
+            grouped = this[keys.grouped] ?: true,
+            expanded = this[keys.expanded] ?: true,
+            counts = this[keys.counts] ?: true,
+            actions = this[keys.actions] ?: true,
+            colors = this[keys.colors] ?: true,
+        ),
+    )
+}
+
+internal fun MutablePreferences.writeSiteContent(content: Map<Site, SiteContentSettings>) {
+    for ((site, value) in content) {
+        val keys = contentKeys.getValue(site)
+        this[keys.safe] = value.safeOnly
+        this[keys.grouped] = value.tagDisplay.grouped
+        this[keys.expanded] = value.tagDisplay.expanded
+        this[keys.counts] = value.tagDisplay.counts
+        this[keys.actions] = value.tagDisplay.actions
+        this[keys.colors] = value.tagDisplay.colors
+    }
+}
+
 private fun Preferences.toAppSettings(): AppSettings {
     val sites = buildMap {
         for ((key, value) in asMap()) {
@@ -256,7 +312,7 @@ private fun Preferences.toAppSettings(): AppSettings {
         bottomBarBlur = this[BOTTOM_BAR_BLUR] ?: false,
         bottomBarShowLabels = this[BOTTOM_BAR_SHOW_LABELS] ?: true,
         showBottomBar = this[SHOW_BOTTOM_BAR] ?: true,
-        safeOnly = this[SAFE_ONLY] ?: true,
+        siteContent = readSiteContent(),
         checkUpdatesOnStartup = this[CHECK_UPDATES] ?: false,
         downloadPreferences = DownloadPreferences(
             maxConcurrent = this[DOWNLOAD_MAX_CONCURRENT]
@@ -266,13 +322,6 @@ private fun Preferences.toAppSettings(): AppSettings {
                 ?: DownloadLocation.DOWNLOADS,
             wifiOnly = this[DOWNLOAD_WIFI_ONLY] ?: false,
             showNotification = this[DOWNLOAD_NOTIFICATION] ?: true,
-        ),
-        tagDisplay = TagDisplay(
-            grouped = this[TAG_GROUPED] ?: true,
-            expanded = this[TAG_EXPANDED] ?: true,
-            counts = this[TAG_COUNTS] ?: true,
-            actions = this[TAG_ACTIONS] ?: true,
-            colors = this[TAG_COLORS] ?: true,
         ),
         mediaPreferences = MediaPreferences(
             image = ImageQuality.entries.firstOrNull { it.name == this[IMAGE_QUALITY] } ?: ImageQuality.SAMPLE,
@@ -318,7 +367,7 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[BOTTOM_BAR_BLUR] = settings.bottomBarBlur
     this[BOTTOM_BAR_SHOW_LABELS] = settings.bottomBarShowLabels
     this[SHOW_BOTTOM_BAR] = settings.showBottomBar
-    this[SAFE_ONLY] = settings.safeOnly
+    writeSiteContent(settings.siteContent)
     this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
     remove(CARD_BOOKMARK)
     remove(CARD_FAVORITE)
@@ -326,11 +375,6 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[DOWNLOAD_LOCATION] = settings.downloadPreferences.location.name
     this[DOWNLOAD_WIFI_ONLY] = settings.downloadPreferences.wifiOnly
     this[DOWNLOAD_NOTIFICATION] = settings.downloadPreferences.showNotification
-    this[TAG_GROUPED] = settings.tagDisplay.grouped
-    this[TAG_EXPANDED] = settings.tagDisplay.expanded
-    this[TAG_COUNTS] = settings.tagDisplay.counts
-    this[TAG_ACTIONS] = settings.tagDisplay.actions
-    this[TAG_COLORS] = settings.tagDisplay.colors
     this[IMAGE_QUALITY] = settings.mediaPreferences.image.name
     this[VIDEO_QUALITY] = settings.mediaPreferences.video.name
     this[FULLSCREEN_ORIENTATION] = settings.mediaPreferences.fullscreenOrientation.name

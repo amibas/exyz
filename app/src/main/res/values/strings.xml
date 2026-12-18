@@ -249,9 +249,10 @@
     <string name="api_key">API key</string>
     <string name="key_help">How to get an API key</string>
     <string name="account_help">Sign in with your API key to sync favorites. Bookmarks stay on this device.</string>
+    <string name="site_content_on_device">%1$s on this device</string>
     <string name="safe">Safe posts only</string>
     <string name="safe_hint">Show only posts rated S, including bookmarks and favorites.</string>
-    <string name="confirm_title">Show all ratings?</string>
+    <string name="confirm_title">Turn off safe mode for %1$s on this device?</string>
     <string name="confirm_text">Other ratings may include adult content. Only continue if you are 18 or older.</string>
     <string name="confirm">I am 18 or older</string>
     <string name="cancel">Cancel</string>

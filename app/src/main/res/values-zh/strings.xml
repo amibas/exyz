@@ -247,9 +247,10 @@
     <string name="api_key">API Key</string>
     <string name="key_help">如何获取 API Key</string>
     <string name="account_help">使用 API Key 登录即可同步收藏。书签仅保存在本机。</string>
+    <string name="site_content_on_device">%1$s 本机设置</string>
     <string name="safe">仅显示安全分级作品</string>
     <string name="safe_hint">仅展示 S 级作品，此设置也适用于书签和收藏。</string>
-    <string name="confirm_title">显示全部分级？</string>
+    <string name="confirm_title">关闭本机的 %1$s 安全模式？</string>
     <string name="confirm_text">其他分级可能包含成人内容。请仅在年满 18 岁后继续。</string>
     <string name="confirm">我已年满 18 岁</string>
     <string name="cancel">取消</string>
