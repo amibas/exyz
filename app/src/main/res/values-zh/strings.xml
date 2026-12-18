@@ -38,7 +38,7 @@
     <string name="gallery_image_height_hint">预览图高度相对于宽度的比例。</string>
     <string name="gallery_percent_value">%1$d%%</string>
     <string name="gallery_page_size">每次加载作品数</string>
-    <string name="gallery_page_size_hint">修改后会重新加载当前画廊。</string>
+    <string name="gallery_page_size_hint">修改后会重新加载使用该设置的画廊。</string>
     <string name="gallery_page_size_value">%1$d 件</string>
     <string name="gallery_title_mode">缩略图标题</string>
     <string name="gallery_title_artist">作者</string>
@@ -49,6 +49,8 @@
     <string name="gallery_show_uploader">显示上传者</string>
     <string name="gallery_show_tags">显示标签</string>
     <string name="gallery_show_tags_hint">在每件作品下方显示部分标签。</string>
+    <string name="gallery_show_score">显示评分</string>
+    <string name="gallery_show_score_hint">在画廊卡片上显示作品评分。</string>
     <string name="gallery_animate_gifs">播放 GIF 动图</string>
     <string name="gallery_animate_gifs_hint">会加载原始 GIF，增加流量、内存和电量消耗。</string>
     <string name="gallery_view_masonry">瀑布流</string>
@@ -60,6 +62,14 @@
     <string name="gallery_paged">分页</string>
     <string name="gallery_auto_hide_header">下滑时自动隐藏顶部</string>
     <string name="gallery_auto_hide_header_hint">适用于发现和热门页面，上滑时重新显示。</string>
+    <string name="gallery_use_global">使用全局画廊显示设置</string>
+    <string name="gallery_use_global_hint_on">当前页面跟随全局设置；下方修改会同步到所有使用全局设置页面的画廊。关闭后可单独设置此页面。</string>
+    <string name="gallery_use_global_hint_off">当前页面使用独立设置；下方修改只影响此页面。</string>
+    <string name="gallery_page_settings">按页面设置</string>
+    <string name="gallery_page_settings_hint">每个画廊页面都可以沿用全局设置，或单独保存布局、分页和缩略图设置。</string>
+    <string name="gallery_page_settings_unsaved">请先保存或取消当前修改，再打开页面设置。</string>
+    <string name="gallery_using_global">使用全局</string>
+    <string name="gallery_using_custom">自定义</string>
     <string name="gallery_quick_settings">画廊视图</string>
     <string name="gallery_quick_settings_desc">画廊快捷设置</string>
     <string name="gallery_previous_page">上一页</string>

@@ -14,6 +14,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import net.exyz.app.ui.theme.appFullCorner
 
 @Composable
 internal fun <T> ToggleButtonGroup(
@@ -28,6 +29,7 @@ internal fun <T> ToggleButtonGroup(
         Alignment.End -> Alignment.CenterEnd
         else -> Alignment.Center
     }
+    val baseShape = appFullCorner()
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = contentAlignment) {
         SingleChoiceSegmentedButtonRow(
             modifier = Modifier.widthIn(max = (options.size * 116).dp).fillMaxWidth(),
@@ -37,7 +39,11 @@ internal fun <T> ToggleButtonGroup(
                 SegmentedButton(
                     selected = checked,
                     onClick = { onSelect(value) },
-                    shape = SegmentedButtonDefaults.itemShape(index = index, count = options.size),
+                    shape = SegmentedButtonDefaults.itemShape(
+                        index = index,
+                        count = options.size,
+                        baseShape = baseShape,
+                    ),
                     icon = { SegmentedButtonDefaults.Icon(active = checked) },
                     contentPadding = PaddingValues(horizontal = 6.dp),
                     label = {

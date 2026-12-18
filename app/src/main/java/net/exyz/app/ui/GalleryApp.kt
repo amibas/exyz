@@ -60,7 +60,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 import net.exyz.app.R
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -69,8 +68,7 @@ import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.GalleryDisplaySettings
-import net.exyz.app.model.GalleryLayoutMode
-import net.exyz.app.model.ThumbnailTitleMode
+import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Blacklist
 import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
@@ -80,17 +78,18 @@ import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
 import net.exyz.app.ui.account.SettingsSection
-import net.exyz.app.ui.components.GallerySliderSetting
+import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
-import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
 import net.exyz.app.ui.downloads.DownloadsScreen
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
-import net.exyz.app.ui.gallery.GalleryViewSelector
+import net.exyz.app.ui.gallery.galleryPage
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
+import net.exyz.app.ui.gallery.titleRes
 import net.exyz.app.ui.navigation.AppNavigationBar
+import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.BackdropBlurBox
 import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.Destination
@@ -114,12 +113,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val feed by model.discovery.state.collectAsStateWithLifecycle()
     val matches by model.searchResults.state.collectAsStateWithLifecycle()
     val safeOnly by model.safeOnly.collectAsStateWithLifecycle()
-    val actions by model.cardActions.collectAsStateWithLifecycle()
     val tagDisplay by model.tagDisplay.collectAsStateWithLifecycle()
     val mediaPreferences by model.mediaPreferences.collectAsStateWithLifecycle()
     val cornerRadiusScale by model.cornerRadiusScale.collectAsStateWithLifecycle()
     val board by model.popular.state.collectAsStateWithLifecycle()
-    val display by model.galleryDisplay.collectAsStateWithLifecycle()
+    val displays by model.galleryDisplays.collectAsStateWithLifecycle()
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
@@ -129,9 +127,15 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
     val waiting = account.signedIn && prefs.id == 0L
     val safe = safeOnly || prefs.safe
+    val browseDisplay = displays.forPage(GalleryPage.BROWSE)
+    val searchDisplay = displays.forPage(GalleryPage.SEARCH)
+    val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
     var destination by rememberSaveable { mutableStateOf(Destination.Browse) }
+    val activePage = destination.galleryPage
+    val activeDisplay = activePage?.let(displays::forPage) ?: displays.global
     var primary by rememberSaveable { mutableStateOf(Destination.Browse) }
     var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
+    var galleryPage by rememberSaveable { mutableStateOf<GalleryPage?>(null) }
     var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
     val searchHistory = remember { mutableStateListOf<SearchHistoryEntry>() }
     var pendingSearchRestore by remember { mutableStateOf<SearchHistoryEntry?>(null) }
@@ -237,6 +241,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (target in mainDestinations) primary = target
         destination = target
         settingsSection = null
+        galleryPage = null
         opened = null
         openedExternal = null
         closePool()
@@ -251,7 +256,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         val detailOpen = opened != null || openedExternal != null
         if (!searchActive && !detailOpen) return
         val (index, offset) = if (searchActive) {
-            searchGrid.position(display.layoutMode)
+            searchGrid.position(searchDisplay.layoutMode)
         } else {
             0 to 0
         }
@@ -281,6 +286,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         primary = entry.primary
         destination = entry.destination
         settingsSection = null
+        galleryPage = null
         openPoolId = null
         openPoolStartPost = null
         openedExternal = entry.openedExternal
@@ -316,7 +322,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             about -> about = false
             openPoolId != null -> closePool()
             post != null -> closePost()
-            settingsSection != null -> settingsSection = null
+            settingsSection != null -> {
+                if (galleryPage != null) galleryPage = null else settingsSection = null
+            }
             searchHistory.isNotEmpty() && destination == Destination.Search ->
                 restoreSearch(searchHistory.removeAt(searchHistory.lastIndex))
             destination != primary -> navigate(primary)
@@ -325,6 +333,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     val resources = LocalResources.current
     val appSettings by remember(context) { SettingsRepository.get(context) }.settings.collectAsStateWithLifecycle()
+    val bottomBarHeight = appBottomBarHeight(appSettings.bottomBarShowLabels)
     val bottomBarBlur = appSettings.bottomBarBlur && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
     val downloadLabel = stringResource(R.string.update_download)
@@ -345,26 +354,26 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     LaunchedEffect(feed.loading, feed.page) {
         if (feed.loading) feedGrid.reset()
-        else if (display.paginated && feed.page > 0) {
-            feedGrid.animateScrollToTop(display.layoutMode)
+        else if (browseDisplay.paginated && feed.page > 0) {
+            feedGrid.animateScrollToTop(browseDisplay.layoutMode)
         }
     }
     LaunchedEffect(matches.loading, matches.query, matches.filters, matches.page, searchRestoreToken) {
         val restore = pendingSearchRestore
         if (restore != null) {
             pendingSearchRestore = null
-            searchGrid.restorePosition(display.layoutMode, restore.scrollIndex, restore.scrollOffset)
+            searchGrid.restorePosition(searchDisplay.layoutMode, restore.scrollIndex, restore.scrollOffset)
             return@LaunchedEffect
         }
         if (matches.loading) searchGrid.reset()
-        else if (display.paginated && matches.page > 0) {
-            searchGrid.animateScrollToTop(display.layoutMode)
+        else if (searchDisplay.paginated && matches.page > 0) {
+            searchGrid.animateScrollToTop(searchDisplay.layoutMode)
         }
     }
     LaunchedEffect(account.favoritesLoading, account.favoritesPage) {
         if (account.favoritesLoading) favoritesGrid.reset()
-        else if (display.paginated && account.favoritesPage > 0) {
-            favoritesGrid.animateScrollToTop(display.layoutMode)
+        else if (favoritesDisplay.paginated && account.favoritesPage > 0) {
+            favoritesGrid.animateScrollToTop(favoritesDisplay.layoutMode)
         }
     }
 
@@ -388,10 +397,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         Destination.Favorites -> favoritesGrid
         Destination.Downloads, Destination.Account, Destination.Login -> null
     }
-    LaunchedEffect(activeGridState, display.layoutMode) {
+    LaunchedEffect(activeGridState, activeDisplay.layoutMode) {
         val grid = activeGridState ?: return@LaunchedEffect
-        var (previousIndex, previousOffset) = grid.position(display.layoutMode)
-        snapshotFlow { grid.position(display.layoutMode) }
+        var (previousIndex, previousOffset) = grid.position(activeDisplay.layoutMode)
+        snapshotFlow { grid.position(activeDisplay.layoutMode) }
             .collect { (index, offset) ->
                 if (index != previousIndex) {
                     bottomBarHidden = index > previousIndex
@@ -402,16 +411,30 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 previousOffset = offset
             }
     }
-    LaunchedEffect(destination, overlay, display.layoutMode, display.autoHideHeader, settingsSection) {
+    LaunchedEffect(destination, overlay, activeDisplay.layoutMode, activeDisplay.autoHideHeader, settingsSection) {
         bottomBarHidden = false
     }
     val showBottomBar = barVisible && !bottomBarHidden
-    val shell: @Composable (Destination, SettingsSection?, Boolean) -> Unit = { target, section, preview ->
+    val shell: @Composable (Destination, SettingsSection?, GalleryPage?, Boolean) -> Unit = {
+            target, section, settingsPage, preview ->
+        val targetDisplay = target.galleryPage?.let(displays::forPage) ?: displays.global
+        val targetUseGlobal = target.galleryPage?.let(displays::usesGlobal) ?: true
+        val targetUpdateDisplay: (GalleryDisplaySettings) -> Unit = { updated ->
+            val page = target.galleryPage
+            if (!preview && page != null) {
+                if (targetUseGlobal) model.setGlobalGalleryDisplay(updated)
+                else model.setGalleryPageDisplay(page, updated)
+            }
+        }
+        val targetUpdateUseGlobal: (Boolean) -> Unit = { enabled ->
+            val page = target.galleryPage
+            if (!preview && page != null) model.setGalleryPageUsesGlobal(page, enabled)
+        }
         val browse = target == Destination.Browse
         val searchPage = target == Destination.Search
         val popular = target == Destination.Popular
         val hideableHeader = (browse || popular) && section == null
-        val headerHidden = hideableHeader && display.autoHideHeader && !preview && bottomBarHidden
+        val headerHidden = hideableHeader && targetDisplay.autoHideHeader && !preview && bottomBarHidden
         val remote = target == Destination.Favorites
         val loginPage = target == Destination.Login
         val accountPage = loginPage || target == Destination.Account || remote && !account.signedIn
@@ -455,16 +478,24 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             if (!preview) {
                                 transitionForward = next != null
                                 settingsSection = next
+                                galleryPage = null
                             }
                         },
                         model::login, model::logout, model::setSafeOnly,
-                        actions, model::setCardActions,
                         tagDisplay, model::setTagDisplay,
                         mediaPreferences, model::setMediaPreferences,
                         cornerRadiusScale, model::previewCornerRadiusScale, model::persistCornerRadiusScale,
                         model.preferences,
-                        galleryDisplay = display,
-                        updateGalleryDisplay = model::setGalleryDisplay,
+                        galleryDisplays = displays,
+                        galleryPage = settingsPage,
+                        openGalleryPage = { next ->
+                            if (!preview) {
+                                transitionForward = next != null
+                                galleryPage = next
+                            }
+                        },
+                        updateGlobalGalleryDisplay = model::setGlobalGalleryDisplay,
+                        saveGalleryPageDisplay = model::saveGalleryPageDisplay,
                         checkOnStartup = checkOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
                         about = { transitionForward = true; about = true },
@@ -485,7 +516,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     }
                     PostGrid(
                         posts = visiblePosts, saved = savedIds, states = grid,
-                        display = display,
+                        display = targetDisplay,
                         loading = when {
                             popular -> board.needsLoad || board.loading
                             hasGallery -> galleryState.loading
@@ -505,13 +536,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         },
                         more = { if (!preview) { if (hasGallery) gallery.loadMore() else model.loadMoreFavorites() } },
                         previousPage = when {
-                            !display.paginated -> null
+                            !targetDisplay.paginated -> null
                             hasGallery -> { { if (!preview) gallery.previousPage() } }
                             remote -> { { if (!preview) model.previousFavoritesPage() } }
                             else -> null
                         },
                         goToPage = when {
-                            !display.paginated -> null
+                            !targetDisplay.paginated -> null
                             hasGallery -> { { if (!preview) gallery.goToPage(it) } }
                             remote -> { { if (!preview) model.goToFavoritesPage(it) } }
                             else -> null
@@ -523,14 +554,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             relatedStack = emptyList()
                             opened = it.id
                         }, bookmark = model::toggleBookmark,
-                        actions = actions,
                         pendingFavorites = account.pendingFavoriteIds,
                         showStats = prefs.showStats,
                         filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
                         favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
-                        toolbarBottomPadding = if (showBottomBar) 96.dp else 24.dp,
+                        toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = !useRail && appSettings.showBottomBar &&
                             target != Destination.Account && target != Destination.Downloads && !loginPage,
+                        bottomBarHeight = bottomBarHeight,
                     )
                 }
             }
@@ -545,8 +576,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                 safeOnly = safe,
                 openMenu = openMenu,
                 showMenu = !useRail,
-                display = display,
-                updateDisplay = model::setGalleryDisplay,
+                display = targetDisplay,
+                useGlobal = targetUseGlobal,
+                updateDisplay = targetUpdateDisplay,
+                updateUseGlobal = targetUpdateUseGlobal,
                 onBeforeSearch = ::recordSearchHistory,
                 sidePaneVisible = searchSidePaneVisible,
                 onSidePaneVisibleChange = { searchSidePaneVisible = it },
@@ -581,8 +614,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                                     showMenu = !useRail,
                                     today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                                     refresh = refresh,
-                                    display = display,
-                                    updateDisplay = model::setGalleryDisplay,
+                                    display = targetDisplay,
+                                    useGlobal = targetUseGlobal,
+                                    updateDisplay = targetUpdateDisplay,
+                                    updateUseGlobal = targetUpdateUseGlobal,
                                 )
                             }
                         }
@@ -593,11 +628,17 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                             openDrawer = openMenu,
                             showMenu = !useRail,
                             section = section,
-                            closeSection = { transitionForward = false; settingsSection = null },
+                            settingsPage = settingsPage,
+                            closeSection = {
+                                transitionForward = false
+                                if (galleryPage != null) galleryPage = null else settingsSection = null
+                            },
                             today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                             refresh = refresh,
-                            display = display,
-                            updateDisplay = model::setGalleryDisplay,
+                            display = targetDisplay,
+                            useGlobal = targetUseGlobal,
+                            updateDisplay = targetUpdateDisplay,
+                            updateUseGlobal = targetUpdateUseGlobal,
                         )
                     }
                 },
@@ -613,7 +654,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             }
         }
     }
-    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection)
+    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection, galleryPage)
     val immersiveUi = remember { ImmersiveUiState() }
     CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi) {
     ModalNavigationDrawer(
@@ -688,7 +729,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         back = ::goBack,
                         preview = {
                             if (overlay || settingsSection != null || destination != previous) {
-                                shell(previous, if (overlay) settingsSection else null, true)
+                                shell(
+                                    previous,
+                                    if (overlay) settingsSection else null,
+                                    if (overlay) galleryPage else null,
+                                    true,
+                                )
                             }
                         },
                     ) {
@@ -800,7 +846,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         )
                     }
                 }
-                else -> shell(target.destination, target.settingsSection, false)
+                else -> shell(target.destination, target.settingsSection, target.settingsPage, false)
             }
         }
                     }
@@ -848,6 +894,7 @@ private data class PageTarget(
     val postId: Long?,
     val poolId: Long? = null,
     val settingsSection: SettingsSection? = null,
+    val settingsPage: GalleryPage? = null,
 ) {
     val overlay: Boolean get() = about || postId != null || poolId != null
 }
@@ -861,11 +908,17 @@ private fun CompactGalleryTopBar(
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
     display: GalleryDisplaySettings,
+    useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
+    updateUseGlobal: (Boolean) -> Unit,
 ) {
     var showQuickSettings by remember { mutableStateOf(false) }
-    if (showQuickSettings) GalleryQuickSettingsDialog(
+    val page = destination.galleryPage
+    if (showQuickSettings && page != null) GalleryQuickSettingsDialog(
+        page = page,
+        useGlobal = useGlobal,
         display = display,
+        setUseGlobal = updateUseGlobal,
         updateDisplay = updateDisplay,
         dismiss = { showQuickSettings = false },
     )
@@ -912,15 +965,14 @@ private fun CompactGalleryTopBar(
 
 @Composable
 internal fun GalleryQuickSettingsDialog(
+    page: GalleryPage,
+    useGlobal: Boolean,
     display: GalleryDisplaySettings,
+    setUseGlobal: (Boolean) -> Unit,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
     dismiss: () -> Unit,
 ) {
-    var draft by remember(display) { mutableStateOf(display) }
-    fun apply(updated: GalleryDisplaySettings) {
-        draft = updated
-        updateDisplay(updated)
-    }
+    var draft by remember(page, useGlobal, display) { mutableStateOf(display) }
     AlertDialog(
         onDismissRequest = dismiss,
         modifier = Modifier.widthIn(max = 420.dp),
@@ -930,117 +982,22 @@ internal fun GalleryQuickSettingsDialog(
                 Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                GalleryViewSelector(
-                    mode = draft.layoutMode,
-                    onSelect = { apply(draft.copy(layoutMode = it)) },
-                    modifier = Modifier.fillMaxWidth(),
-                    alignment = Alignment.Start,
-                )
-                if (draft.layoutMode != GalleryLayoutMode.LIST) GallerySliderSetting(
-                    title = stringResource(R.string.gallery_columns),
-                    hint = stringResource(R.string.gallery_columns_hint),
-                    value = draft.columns.toFloat(),
-                    valueLabel = if (draft.columns == GalleryDisplaySettings.AUTO_COLUMNS)
-                        stringResource(R.string.gallery_auto_columns)
-                    else stringResource(R.string.gallery_columns_value, draft.columns),
-                    range = GalleryDisplaySettings.AUTO_COLUMNS.toFloat()..
-                        GalleryDisplaySettings.MAX_COLUMNS.toFloat(),
-                    steps = GalleryDisplaySettings.MAX_COLUMNS - 1,
-                    onChange = { draft = draft.copy(columns = it.roundToInt()) },
-                    onValueChangeFinished = { if (draft != display) updateDisplay(draft) },
-                )
-                if (draft.layoutMode == GalleryLayoutMode.MASONRY) GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_uniform_height),
-                    hint = stringResource(R.string.gallery_uniform_height_hint),
-                    checked = draft.uniformImageHeight,
-                    onChange = { apply(draft.copy(uniformImageHeight = it)) },
-                )
-                if (draft.layoutMode == GalleryLayoutMode.GRID ||
-                    draft.layoutMode == GalleryLayoutMode.MASONRY && draft.uniformImageHeight) {
-                    GallerySliderSetting(
-                        title = stringResource(R.string.gallery_image_height),
-                        hint = stringResource(R.string.gallery_image_height_hint),
-                        value = draft.imageHeightPercent.toFloat(),
-                        valueLabel = stringResource(
-                            R.string.gallery_percent_value,
-                            draft.imageHeightPercent,
-                        ),
-                        range = GalleryDisplaySettings.MIN_IMAGE_HEIGHT_PERCENT.toFloat()..
-                            GalleryDisplaySettings.MAX_IMAGE_HEIGHT_PERCENT.toFloat(),
-                        steps = (GalleryDisplaySettings.MAX_IMAGE_HEIGHT_PERCENT -
-                            GalleryDisplaySettings.MIN_IMAGE_HEIGHT_PERCENT) / 5 - 1,
-                        onChange = { draft = draft.copy(imageHeightPercent = it.roundToInt()) },
-                        onValueChangeFinished = { if (draft != display) updateDisplay(draft) },
-                    )
-                }
-                Text(stringResource(R.string.gallery_paging), style = MaterialTheme.typography.titleSmall)
-                ToggleButtonGroup(
-                    options = listOf(
-                        false to stringResource(R.string.gallery_infinite_scroll),
-                        true to stringResource(R.string.gallery_paged),
-                    ),
-                    selected = draft.paginated,
-                    onSelect = { apply(draft.copy(paginated = it)) },
-                    alignment = Alignment.Start,
-                )
                 GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_auto_hide_header),
-                    hint = stringResource(R.string.gallery_auto_hide_header_hint),
-                    checked = draft.autoHideHeader,
-                    onChange = { apply(draft.copy(autoHideHeader = it)) },
-                )
-                GallerySliderSetting(
-                    title = stringResource(R.string.gallery_page_size),
-                    value = draft.pageSize.toFloat(),
-                    valueLabel = stringResource(R.string.gallery_page_size_value, draft.pageSize),
-                    range = GalleryDisplaySettings.MIN_PAGE_SIZE.toFloat()..
-                        GalleryDisplaySettings.MAX_PAGE_SIZE.toFloat(),
-                    steps = (GalleryDisplaySettings.MAX_PAGE_SIZE -
-                        GalleryDisplaySettings.MIN_PAGE_SIZE) / 5 - 1,
-                    onChange = {
-                        draft = draft.copy(
-                            pageSize = ((it / 5f).roundToInt() * 5).coerceIn(
-                                GalleryDisplaySettings.MIN_PAGE_SIZE,
-                                GalleryDisplaySettings.MAX_PAGE_SIZE,
-                            ),
-                        )
-                    },
-                    onValueChangeFinished = { if (draft != display) updateDisplay(draft) },
+                    title = stringResource(R.string.gallery_use_global),
+                    hint = stringResource(
+                        if (useGlobal) R.string.gallery_use_global_hint_on
+                        else R.string.gallery_use_global_hint_off,
+                    ),
+                    checked = useGlobal,
+                    onChange = setUseGlobal,
                 )
                 HorizontalDivider()
-                Text(stringResource(R.string.gallery_title_mode), style = MaterialTheme.typography.titleSmall)
-                ToggleButtonGroup(
-                    options = listOf(
-                        ThumbnailTitleMode.ARTIST to stringResource(R.string.gallery_title_artist),
-                        ThumbnailTitleMode.ID to stringResource(R.string.gallery_title_id),
-                        ThumbnailTitleMode.HIDDEN to stringResource(R.string.gallery_title_hidden),
-                    ),
-                    selected = draft.titleMode,
-                    onSelect = { apply(draft.copy(titleMode = it)) },
-                    alignment = Alignment.Start,
-                )
-                if (draft.titleMode == ThumbnailTitleMode.ID) GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_show_artist),
-                    hint = stringResource(R.string.gallery_show_artist_hint),
-                    checked = draft.showArtist,
-                    onChange = { apply(draft.copy(showArtist = it)) },
-                )
-                GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_show_uploader),
-                    checked = draft.showUploader,
-                    onChange = { apply(draft.copy(showUploader = it)) },
-                )
-                GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_show_tags),
-                    hint = stringResource(R.string.gallery_show_tags_hint),
-                    checked = draft.showTags,
-                    onChange = { apply(draft.copy(showTags = it)) },
-                )
-                GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_animate_gifs),
-                    hint = stringResource(R.string.gallery_animate_gifs_hint),
-                    checked = draft.animateGifs,
-                    onChange = { apply(draft.copy(animateGifs = it)) },
+                GalleryDisplaySettingsForm(
+                    draft = draft,
+                    page = page,
+                    onChange = { draft = it },
+                    onCommit = { if (it != display) updateDisplay(it) },
+                    contentAlignment = Alignment.Start,
                 )
             }
         },
@@ -1058,23 +1015,35 @@ private fun GalleryTopBar(
     openDrawer: () -> Unit,
     showMenu: Boolean,
     section: SettingsSection?,
+    settingsPage: GalleryPage?,
     closeSection: () -> Unit,
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
     display: GalleryDisplaySettings,
+    useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
+    updateUseGlobal: (Boolean) -> Unit,
 ) {
     var showQuickSettings by remember { mutableStateOf(false) }
-    val showQuickSettingsButton = refresh != null && section == null &&
-        (destination == Destination.Bookmarks || destination == Destination.Favorites)
-    if (showQuickSettings) GalleryQuickSettingsDialog(
+    val showQuickSettingsButton = section == null && when (destination) {
+        Destination.Bookmarks -> true
+        Destination.Favorites -> refresh != null
+        else -> false
+    }
+    val page = destination.galleryPage
+    if (showQuickSettings && page != null) GalleryQuickSettingsDialog(
+        page = page,
+        useGlobal = useGlobal,
         display = display,
+        setUseGlobal = updateUseGlobal,
         updateDisplay = updateDisplay,
         dismiss = { showQuickSettings = false },
     )
     TopAppBar(
         title = {
             if (section == null) PageTitle(stringResource(destination.label), hint)
+            else if (section == SettingsSection.Gallery && settingsPage != null)
+                Text(stringResource(settingsPage.titleRes))
             else Text(stringResource(section.title))
         },
         navigationIcon = {

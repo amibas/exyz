@@ -33,8 +33,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
 import net.exyz.app.R
-import net.exyz.app.model.CardActions
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryDisplayState
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
@@ -66,8 +68,6 @@ internal fun AccountScreen(
     login: (String, String) -> Unit,
     logout: () -> Unit,
     setSafeOnly: (Boolean) -> Unit,
-    actions: CardActions,
-    setActions: (CardActions) -> Unit,
     tagDisplay: TagDisplay,
     updateTags: (TagDisplay) -> Unit,
     mediaPreferences: MediaPreferences,
@@ -76,14 +76,31 @@ internal fun AccountScreen(
     updateCornerRadiusScale: (Float) -> Unit,
     persistCornerRadiusScale: () -> Unit,
     preferences: PreferenceController,
-    galleryDisplay: GalleryDisplaySettings,
-    updateGalleryDisplay: (GalleryDisplaySettings) -> Unit,
+    galleryDisplays: GalleryDisplayState,
+    galleryPage: GalleryPage?,
+    openGalleryPage: (GalleryPage?) -> Unit,
+    updateGlobalGalleryDisplay: (GalleryDisplaySettings) -> Unit,
+    saveGalleryPageDisplay: (GalleryPage, GalleryDisplaySettings, GalleryPageDisplay) -> Unit,
     checkOnStartup: Boolean,
     setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
 ) {
     if (section == SettingsSection.Gallery) {
-        GalleryThumbnailSettings(galleryDisplay, updateGalleryDisplay, actions, setActions, done = { openSection(null) })
+        if (galleryPage != null) {
+            GalleryPageSettings(
+                page = galleryPage,
+                display = galleryDisplays,
+                save = saveGalleryPageDisplay,
+                done = { openGalleryPage(null) },
+            )
+        } else {
+            GalleryThumbnailSettings(
+                display = galleryDisplays,
+                updateGlobal = updateGlobalGalleryDisplay,
+                openPage = { openGalleryPage(it) },
+                done = { openSection(null) },
+            )
+        }
         return
     }
 

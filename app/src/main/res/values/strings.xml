@@ -39,7 +39,7 @@
     <string name="gallery_image_height_hint">Preview height relative to its width.</string>
     <string name="gallery_percent_value">%1$d%%</string>
     <string name="gallery_page_size">Posts per request</string>
-    <string name="gallery_page_size_hint">Changing this reloads active feeds.</string>
+    <string name="gallery_page_size_hint">Changing this reloads galleries that use this setting.</string>
     <string name="gallery_page_size_value">%1$d posts</string>
     <string name="gallery_title_mode">Thumbnail title</string>
     <string name="gallery_title_artist">Artist</string>
@@ -50,6 +50,8 @@
     <string name="gallery_show_uploader">Show uploader</string>
     <string name="gallery_show_tags">Show tags</string>
     <string name="gallery_show_tags_hint">Show a short tag preview on each artwork.</string>
+    <string name="gallery_show_score">Show score</string>
+    <string name="gallery_show_score_hint">Show the post score on gallery cards.</string>
     <string name="gallery_animate_gifs">Play GIF animations</string>
     <string name="gallery_animate_gifs_hint">Loads original GIFs and can use more data, memory, and battery.</string>
     <string name="gallery_view_masonry">Masonry</string>
@@ -61,6 +63,14 @@
     <string name="gallery_paged">Pages</string>
     <string name="gallery_auto_hide_header">Hide header while scrolling</string>
     <string name="gallery_auto_hide_header_hint">Applies to Discover and Popular. Scroll up to show it again.</string>
+    <string name="gallery_use_global">Use global gallery display settings</string>
+    <string name="gallery_use_global_hint_on">This page follows the global settings. Changes below apply to every page using them. Turn this off to set this page separately.</string>
+    <string name="gallery_use_global_hint_off">This page has its own settings. Changes below only affect this page.</string>
+    <string name="gallery_page_settings">Per-page settings</string>
+    <string name="gallery_page_settings_hint">Each gallery page can follow the global settings or keep its own layout, paging, and thumbnail preferences.</string>
+    <string name="gallery_page_settings_unsaved">Save or cancel your changes before opening a page.</string>
+    <string name="gallery_using_global">Using global</string>
+    <string name="gallery_using_custom">Custom</string>
     <string name="gallery_quick_settings">Gallery view</string>
     <string name="gallery_quick_settings_desc">Gallery quick settings</string>
     <string name="gallery_previous_page">Previous</string>

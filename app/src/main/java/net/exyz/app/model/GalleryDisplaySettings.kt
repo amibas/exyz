@@ -25,6 +25,9 @@ internal data class GalleryDisplaySettings(
     val showUploader: Boolean = false,
     val showArtist: Boolean = true,
     val showTags: Boolean = false,
+    val showScore: Boolean = true,
+    val bookmarkPlacement: ActionPlacement = ActionPlacement.TITLE,
+    val favoritePlacement: ActionPlacement = ActionPlacement.TITLE,
 ) {
     fun normalized() = copy(
         columns = columns.coerceIn(AUTO_COLUMNS, MAX_COLUMNS),
@@ -41,5 +44,40 @@ internal data class GalleryDisplaySettings(
         const val MAX_IMAGE_HEIGHT_PERCENT = 180
         const val MIN_PAGE_SIZE = 20
         const val MAX_PAGE_SIZE = 100
+    }
+}
+
+internal enum class GalleryPage {
+    BROWSE,
+    SEARCH,
+    POPULAR,
+    BOOKMARKS,
+    FAVORITES;
+
+    val supportsPaging: Boolean
+        get() = this == BROWSE || this == SEARCH || this == FAVORITES
+
+    val supportsAutoHideHeader: Boolean
+        get() = this == BROWSE || this == POPULAR
+}
+
+internal data class GalleryPageDisplay(
+    val useGlobal: Boolean = true,
+    val custom: GalleryDisplaySettings? = null,
+)
+
+internal data class GalleryDisplayState(
+    val global: GalleryDisplaySettings = GalleryDisplaySettings(),
+    val pages: Map<GalleryPage, GalleryPageDisplay> = emptyMap(),
+) {
+    fun entry(page: GalleryPage): GalleryPageDisplay = pages[page] ?: GalleryPageDisplay()
+
+    fun usesGlobal(page: GalleryPage): Boolean = entry(page).useGlobal
+
+    fun forPage(page: GalleryPage): GalleryDisplaySettings {
+        val value = pages[page]
+        val custom = value?.custom
+        return if (value == null || value.useGlobal || custom == null) global
+        else custom
     }
 }
