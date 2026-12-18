@@ -57,7 +57,7 @@ Exyz is an unofficial Android client for e621 and Blep. Kotlin and Jetpack Compo
 - Set the default image and video quality and the default fullscreen orientation.
 - Check for updates in About or enable startup checks in Settings. When an update is available, open its GitHub Release page to download it.
 
-Safe-only browsing is enabled by default. If either the device or account requires safe mode, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
+Tag display and the local safe-mode switch in Content preferences are saved separately for each site and shared by guests and accounts on that site. Upgrades retain your old settings for the last site you used. Other sites start with safe mode on. If either the local or account switch is on, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
 
 ## Modules and projects used
 
@@ -101,8 +101,29 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 
 ## Roadmap
 
-- [ ] Add tag translations.
-- [ ] Add artist subscriptions so users can follow specific artists and browse their new works in one place.
+### Top priorities
+
+- [ ] **Image notes:** Tap annotated regions in artwork details and the pool reader to read community notes or translations. Keep annotations aligned while zooming and panning.
+- [ ] **Pool browser:** Add a dedicated page to search pools by name or description, filter by series or collection, and sort by last update.
+- [ ] **Artist subscriptions:** Follow artist tags and browse new work from those artists in one feed.
+
+### Reading and library management
+
+- [ ] Bookmark entire pools, track reading progress and resume from the last page viewed.
+- [ ] Optionally save image notes with downloads for offline reading.
+- [ ] View browsing history, organize local bookmarks into folders, and back up and restore local data.
+
+### Users and community
+
+- [ ] Browse user profiles, uploads and public favorites. Keep artist galleries separate from uploader profiles.
+- [ ] Vote on posts and comments, see your current vote and undo it.
+- [ ] Quote comments in replies and edit or delete your own comments.
+
+### Tags and search
+
+- [ ] Add tag translations and support searching in Chinese.
+- [ ] Browse tags by category, explore aliases and implications, and add tags to a search or blacklist from tag details.
+- [ ] Follow tags and enable new-post notifications for saved searches.
 
 ## Licensing
 
