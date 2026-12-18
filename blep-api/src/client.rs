@@ -1,12 +1,14 @@
 use crate::model::{
-    Comment, CommentVoteResult, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate,
-    PopularScale, Post, PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts,
-    Single, Tag, TagOrder, TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult,
-    User, VoteResult,
+    Comment, CommentVoteResult, Identity, Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery,
+    PoolUpdate, PopularScale, Post, PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate,
+    Posts, Single, Tag, TagOrder, TagQuery, TagRelation, TagRelationQuery, UploadDraft,
+    UploadResult, User, VoteResult,
 };
 use reqwest::blocking::multipart::Form;
 use reqwest::blocking::{Client as Http, RequestBuilder};
 use serde::de::DeserializeOwned;
+use serde::Deserialize;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -20,6 +22,8 @@ pub enum Error {
     Invalid,
     #[error("Blep returned HTTP {0}")]
     Status(u16),
+    #[error("Blep authentication failed")]
+    AuthenticationFailed,
     #[error("Blep rejected the operation")]
     Rejected,
     #[error("invalid Blep response")]
@@ -34,6 +38,16 @@ pub enum Error {
         location: Option<String>,
         post_id: Option<u64>,
     },
+}
+
+impl Error {
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Error::Status(status) => Some(*status),
+            Error::AuthenticationFailed => Some(401),
+            _ => None,
+        }
+    }
 }
 
 fn network(e: reqwest::Error) -> Error {
@@ -411,13 +425,16 @@ impl Client {
         limit: u32,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<Comment>, Error> {
+        if post_id == 0 {
+            return Err(Error::Invalid);
+        }
         let req = self
             .http
             .get(format!("{SITE}/comments.json"))
             .query(&[("group_by", "comment")])
             .query(&[("search[post_id]", post_id)])
             .query(&[("page", page.max(1)), ("limit", limit.clamp(1, 100))]);
-        self.json(req, auth)
+        self.list(req, auth, "comments")
     }
 
     pub fn create_comment(
@@ -433,7 +450,13 @@ impl Client {
             ("comment[post_id]", post_id.to_string()),
             ("comment[body]", body.trim().to_string()),
         ]);
-        self.json(req, Some(auth))
+        let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
+        let value: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let comment = parse_comment_value(value)?;
+        if comment.post_id != post_id || comment.id == 0 {
+            return Err(Error::Rejected);
+        }
+        Ok(comment)
     }
 
     pub fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, Error> {
@@ -504,6 +527,13 @@ impl Client {
         self.json(req, auth)
     }
 
+    /// Verify the authenticated account through the protected `/users/me.json` endpoint.
+    pub fn verify(&self, auth: Auth<'_>) -> Result<Identity, Error> {
+        let req = self.http.get(format!("{SITE}/users/me.json"));
+        let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
+        parse_identity(&bytes)
+    }
+
     /// List a Blep user's favorites. With no user ID, Blep uses the authenticated account.
     pub fn favorites(
         &self,
@@ -523,7 +553,39 @@ impl Client {
             Some(id) => req.query(&[("user_id", id)]),
             None => req,
         };
-        Ok(self.json::<Posts>(req, auth)?.posts)
+        self.list(req, auth, "posts")
+    }
+
+    /// Look up public post totals for one batch of exact tag names.
+    pub fn tag_counts(&self, names: &[String]) -> Result<HashMap<String, u64>, Error> {
+        if names.is_empty() {
+            return Ok(HashMap::new());
+        }
+        if names.len() > 100 {
+            return Err(Error::Invalid);
+        }
+        let query = names.join(",");
+        let req = self
+            .http
+            .get(format!("{SITE}/tags.json"))
+            .query(&[("search[name]", query.as_str()), ("limit", "100")]);
+        let entries: Vec<TagCountEntry> = self.list(req, None, "tags")?;
+        Ok(entries
+            .into_iter()
+            .filter_map(|entry| {
+                let name = entry.name?;
+                let count = entry.post_count?;
+                (count >= 0).then_some((name, count as u64))
+            })
+            .collect())
+    }
+
+    pub fn pool(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Pool, Error> {
+        if id == 0 {
+            return Err(Error::Invalid);
+        }
+        let req = self.http.get(format!("{SITE}/pools/{id}.json"));
+        self.json(req, auth)
     }
 
     pub fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), Error> {
@@ -938,6 +1000,45 @@ impl Client {
     }
 }
 
+#[derive(Deserialize)]
+struct TagCountEntry {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    post_count: Option<i64>,
+}
+
+fn parse_identity(body: &[u8]) -> Result<Identity, Error> {
+    let value: serde_json::Value = serde_json::from_slice(body)?;
+    let id = value
+        .get("id")
+        .and_then(serde_json::Value::as_u64)
+        .filter(|id| *id > 0);
+    let name = value
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    match id {
+        Some(id) if !name.is_empty() && !name.eq_ignore_ascii_case("anonymous") => Ok(Identity {
+            id,
+            name: name.to_owned(),
+        }),
+        _ => Err(Error::AuthenticationFailed),
+    }
+}
+
+fn parse_comment_value(value: serde_json::Value) -> Result<Comment, Error> {
+    if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
+        return Err(Error::Rejected);
+    }
+    let target = match value.get("comment") {
+        Some(inner) if !inner.is_null() => inner.clone(),
+        _ => value,
+    };
+    Ok(serde_json::from_value(target)?)
+}
+
 fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
@@ -948,4 +1049,60 @@ fn encode_path_segment(value: &str) -> String {
         }
     }
     encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identity_requires_numeric_non_anonymous_user() {
+        let identity = parse_identity(br#"{"id": 34, "name": "someone"}"#).unwrap();
+        assert_eq!(identity.id, 34);
+        assert_eq!(identity.name, "someone");
+        for body in [
+            &br#"{"id": null, "name": "Anonymous"}"#[..],
+            &br#"{"id": 0, "name": "someone"}"#[..],
+            &br#"{"id": 12, "name": "anonymous"}"#[..],
+            &br#"{"id": 12, "name": " "}"#[..],
+            &br#"{"name": "someone"}"#[..],
+        ] {
+            assert!(matches!(
+                parse_identity(body),
+                Err(Error::AuthenticationFailed)
+            ));
+        }
+        assert!(matches!(parse_identity(b"not json"), Err(Error::Decode(_))));
+    }
+
+    #[test]
+    fn comment_response_accepts_direct_enveloped_and_rejected_shapes() {
+        let comment = r#"{"id": 5, "post_id": 9, "creator_id": 7, "creator_name": "a", "created_at": "now", "score": 1, "is_hidden": false, "body": "hi"}"#;
+        let direct: serde_json::Value = serde_json::from_str(comment).unwrap();
+        assert_eq!(parse_comment_value(direct).unwrap().id, 5);
+        let enveloped: serde_json::Value =
+            serde_json::from_str(&format!(r#"{{"comment": {comment}}}"#)).unwrap();
+        assert_eq!(parse_comment_value(enveloped).unwrap().id, 5);
+        let rejected: serde_json::Value =
+            serde_json::from_str(r#"{"success": false, "reason": "nope"}"#).unwrap();
+        assert!(matches!(
+            parse_comment_value(rejected),
+            Err(Error::Rejected)
+        ));
+    }
+
+    #[test]
+    fn tag_counts_validate_batch_before_sending() {
+        let client = Client::new("Exyz/0.1.0 (test)").unwrap();
+        assert!(client.tag_counts(&[]).unwrap().is_empty());
+        let too_many = vec!["tag".to_owned(); 101];
+        assert!(matches!(client.tag_counts(&too_many), Err(Error::Invalid)));
+    }
+
+    #[test]
+    fn authentication_error_reports_401() {
+        assert_eq!(Error::AuthenticationFailed.status(), Some(401));
+        assert_eq!(Error::Status(503).status(), Some(503));
+        assert_eq!(Error::Invalid.status(), None);
+    }
 }
