@@ -8,7 +8,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.PreferencesGateway
-import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
 
 internal data class PreferenceState(
@@ -22,7 +21,6 @@ internal data class PreferenceState(
 
 internal class PreferenceController(
     private val scope: CoroutineScope,
-    private val site: Site,
     private val gateway: PreferencesGateway,
     private val credentials: () -> Credentials,
     private val session: () -> Long,
@@ -68,10 +66,9 @@ internal class PreferenceController(
                     gateway.save(auth, before.value, change)
                 }
                 if (requestSession != session() || requestGeneration != generation) return@launch
-                val ready = if (auth.isSignedIn && site.supportsRemotePreferences) settings.id > 0L else true
                 current.value = PreferenceState(
                     value = settings,
-                    ready = ready,
+                    ready = true,
                     saved = before.saved + if (change == null) 0 else 1,
                 )
                 applied(settings)

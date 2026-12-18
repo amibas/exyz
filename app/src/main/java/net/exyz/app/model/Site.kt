@@ -6,11 +6,10 @@ enum class Site(
     val title: String,
     val origin: String,
     val revision: String,
-    val supportsRemotePreferences: Boolean,
     val supportsAvatars: Boolean,
 ) {
-    E621("e621", "e621", "https://e621.net", "2026-11-02", true, true),
-    BLEP("blep", "Blep", "https://blep.art", "2026-11-04", false, false);
+    E621("e621", "e621", "https://e621.net", "2026-11-02", true),
+    BLEP("blep", "Blep", "https://blep.art", "2026-11-04", false);
 
     val host: String get() = origin.removePrefix("https://")
     val apiKeyHelp: String get() = "$origin/help/api#basics"
