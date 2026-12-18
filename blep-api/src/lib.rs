@@ -5,9 +5,10 @@ mod model;
 
 pub use client::{Auth, Client, Error};
 pub use model::{
-    Comment, CommentVoteResult, File, Identity, Media, MediaAlternates, Note, NoteEdit, NoteQuery,
-    Pool, PoolCategory, PoolDraft, PoolOrder, PoolQuery, PoolUpdate, PopularScale, Post, PostFlag,
-    PostFlagDraft, PostFlagQuery, PostFlags, PostPage, PostRelationships, PostUpdate, Score, Tag,
-    TagCategory, TagOrder, TagQuery, TagRelation, TagRelationOrder, TagRelationQuery, UploadDraft,
-    UploadResult, User, VideoRendition, VoteResult,
+    AccountSettings, Comment, CommentVoteResult, File, Identity, Media, MediaAlternates, Note,
+    NoteEdit, NoteQuery, Pool, PoolCategory, PoolDraft, PoolOrder, PoolQuery, PoolUpdate,
+    PopularScale, Post, PostFlag, PostFlagDraft, PostFlagQuery, PostFlags, PostPage,
+    PostRelationships, PostUpdate, Score, Tag, TagCategory, TagOrder, TagQuery, TagRelation,
+    TagRelationOrder, TagRelationQuery, UploadDraft, UploadResult, User, VideoRendition,
+    VoteResult,
 };
