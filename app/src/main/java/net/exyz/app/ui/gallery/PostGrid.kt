@@ -57,7 +57,6 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import net.exyz.app.R
-import net.exyz.app.model.CardActions
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
@@ -137,13 +136,13 @@ internal fun PostGrid(
     refresh: (() -> Unit)?,
     open: (Post) -> Unit,
     bookmark: (Post) -> Unit,
-    actions: CardActions,
     pendingFavorites: Set<Long>,
     showStats: Boolean,
     filtered: Boolean,
     favorite: (Post) -> Unit,
     toolbarBottomPadding: Dp = 24.dp,
     reserveBottomBar: Boolean = false,
+    bottomBarHeight: Dp = 0.dp,
 ) {
     val reveal = animateFloatAsState(if (loading && posts.isEmpty()) 0f else 1f,
         tween(180, easing = ExyzMotion.EmphasizedDecelerate), label = "gallery reveal")
@@ -151,23 +150,23 @@ internal fun PostGrid(
     val rankOffset = if (ranked && previousPage != null && display.paginated) {
         (page - 1).coerceAtLeast(0) * display.pageSize
     } else 0
+    val showScore = showStats && display.showScore
     val card: @Composable (Int, DpSize?) -> Unit = { index, previewSize ->
         val post = posts[index]
         PostCard(
             post = post,
             saved = post.id in saved,
             rank = if (ranked) rankOffset + index + 1 else null,
-            actions = actions,
             display = display,
             previewSize = previewSize,
             favoritePending = post.id in pendingFavorites,
-            showStats = showStats,
+            showStats = showScore,
             open = { open(post) },
             bookmark = { bookmark(post) },
             favorite = { favorite(post) },
         )
     }
-    val padding = galleryContentPadding(reserveBottomBar)
+    val padding = galleryContentPadding(reserveBottomBar, bottomBarHeight)
     val infiniteMore = previousPage == null && hasMore
     val bottomPageVisible by remember(states, display.layoutMode) {
         derivedStateOf {
@@ -290,10 +289,9 @@ internal fun PostGrid(
                                 rank = if (ranked) rankOffset + index + 1 else null,
                                 post = post,
                                 saved = post.id in saved,
-                                actions = actions,
                                 display = display,
                                 favoritePending = post.id in pendingFavorites,
-                                showStats = showStats,
+                                showStats = showScore,
                                 open = { open(post) },
                                 bookmark = { bookmark(post) },
                                 favorite = { favorite(post) },
@@ -428,11 +426,11 @@ private fun AlignedGrid(
     }
 }
 
-private fun galleryContentPadding(reserveBottomBar: Boolean) = PaddingValues(
+private fun galleryContentPadding(reserveBottomBar: Boolean, bottomBarHeight: Dp) = PaddingValues(
     start = 12.dp,
     top = 12.dp,
     end = 12.dp,
-    bottom = if (reserveBottomBar) 96.dp else 12.dp,
+    bottom = if (reserveBottomBar) bottomBarHeight + 12.dp else 12.dp,
 )
 
 @Composable

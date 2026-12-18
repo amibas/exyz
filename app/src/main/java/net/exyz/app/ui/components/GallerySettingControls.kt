@@ -27,7 +27,7 @@ internal fun GallerySliderSetting(
     range: ClosedFloatingPointRange<Float>,
     steps: Int,
     onChange: (Float) -> Unit,
-    onValueChangeFinished: (() -> Unit)? = null,
+    onValueChangeFinished: ((Float) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -50,7 +50,10 @@ internal fun GallerySliderSetting(
         Slider(
             state = state,
             onValueChange = onChange,
-            onValueChangeFinished = onValueChangeFinished,
+            onValueChangeFinished = {
+                val callback = onValueChangeFinished
+                if (callback != null) callback(state.value)
+            },
             modifier = Modifier.semantics { contentDescription = title },
         )
     }

@@ -24,13 +24,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.AppSettings
-import net.exyz.app.model.CardActions
 import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.FullscreenOrientation
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.TagDisplay
@@ -38,6 +39,7 @@ import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.model.VideoQuality
 import net.exyz.app.model.normalizeCornerRadiusScale
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 
 private const val LEGACY_LOCAL_PREFS = "e621_local"
@@ -81,6 +83,12 @@ private val GALLERY_TITLE_MODE = stringPreferencesKey("gallery_title_mode")
 private val GALLERY_SHOW_UPLOADER = booleanPreferencesKey("gallery_show_uploader")
 private val GALLERY_SHOW_ARTIST = booleanPreferencesKey("gallery_show_artist")
 private val GALLERY_SHOW_TAGS = booleanPreferencesKey("gallery_show_tags")
+private val GALLERY_SHOW_SCORE = booleanPreferencesKey("gallery_show_score")
+private val GALLERY_SHOW_BOOKMARK = booleanPreferencesKey("gallery_show_bookmark")
+private val GALLERY_SHOW_FAVORITE = booleanPreferencesKey("gallery_show_favorite")
+private val GALLERY_BOOKMARK_PLACEMENT = stringPreferencesKey("gallery_bookmark_placement")
+private val GALLERY_FAVORITE_PLACEMENT = stringPreferencesKey("gallery_favorite_placement")
+private val GALLERY_PAGE_DISPLAYS = stringPreferencesKey("gallery_page_displays")
 private val RECENT_SEARCHES = stringPreferencesKey("recent_searches")
 private val SAVED_SEARCHES = stringPreferencesKey("saved_searches")
 private val GUEST_PREFERENCES = stringPreferencesKey("guest_preferences")
@@ -197,6 +205,16 @@ private fun Preferences.toAppSettings(): AppSettings {
             }
         }
     }
+    val bookmarkPlacement = resolveGalleryPlacement(
+        explicit = this[GALLERY_BOOKMARK_PLACEMENT],
+        legacyPlacement = this[CARD_BOOKMARK],
+        legacyVisible = this[GALLERY_SHOW_BOOKMARK],
+    )
+    val favoritePlacement = resolveGalleryPlacement(
+        explicit = this[GALLERY_FAVORITE_PLACEMENT],
+        legacyPlacement = this[CARD_FAVORITE],
+        legacyVisible = this[GALLERY_SHOW_FAVORITE],
+    )
     return AppSettings(
         themeMode = this[THEME_MODE] ?: AppCompatDelegate.MODE_NIGHT_YES,
         demoTheme = this[DEMO_THEME] ?: "E621",
@@ -206,10 +224,6 @@ private fun Preferences.toAppSettings(): AppSettings {
         showBottomBar = this[SHOW_BOTTOM_BAR] ?: true,
         safeOnly = this[SAFE_ONLY] ?: true,
         checkUpdatesOnStartup = this[CHECK_UPDATES] ?: false,
-        cardActions = CardActions(
-            bookmark = placement(this[CARD_BOOKMARK]),
-            favorite = placement(this[CARD_FAVORITE]),
-        ),
         downloadPreferences = DownloadPreferences(
             maxConcurrent = this[DOWNLOAD_MAX_CONCURRENT]
                 ?.takeIf { it in DownloadPreferences.MAX_CONCURRENT_OPTIONS }
@@ -247,7 +261,11 @@ private fun Preferences.toAppSettings(): AppSettings {
             showUploader = this[GALLERY_SHOW_UPLOADER] ?: false,
             showArtist = this[GALLERY_SHOW_ARTIST] ?: true,
             showTags = this[GALLERY_SHOW_TAGS] ?: false,
+            showScore = this[GALLERY_SHOW_SCORE] ?: true,
+            bookmarkPlacement = bookmarkPlacement,
+            favoritePlacement = favoritePlacement,
         ).normalized(),
+        galleryPageDisplays = parseGalleryPageDisplays(this[GALLERY_PAGE_DISPLAYS]),
         recentSearches = parseStringList(this[RECENT_SEARCHES]),
         savedSearches = parseStringList(this[SAVED_SEARCHES]),
         guestPreferences = this[GUEST_PREFERENCES],
@@ -267,8 +285,8 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[SHOW_BOTTOM_BAR] = settings.showBottomBar
     this[SAFE_ONLY] = settings.safeOnly
     this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
-    this[CARD_BOOKMARK] = settings.cardActions.bookmark.name
-    this[CARD_FAVORITE] = settings.cardActions.favorite.name
+    remove(CARD_BOOKMARK)
+    remove(CARD_FAVORITE)
     this[DOWNLOAD_MAX_CONCURRENT] = settings.downloadPreferences.maxConcurrent
     this[DOWNLOAD_LOCATION] = settings.downloadPreferences.location.name
     this[DOWNLOAD_WIFI_ONLY] = settings.downloadPreferences.wifiOnly
@@ -294,6 +312,13 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[GALLERY_SHOW_UPLOADER] = gallery.showUploader
     this[GALLERY_SHOW_ARTIST] = gallery.showArtist
     this[GALLERY_SHOW_TAGS] = gallery.showTags
+    this[GALLERY_SHOW_SCORE] = gallery.showScore
+    this[GALLERY_BOOKMARK_PLACEMENT] = gallery.bookmarkPlacement.name
+    this[GALLERY_FAVORITE_PLACEMENT] = gallery.favoritePlacement.name
+    remove(GALLERY_SHOW_BOOKMARK)
+    remove(GALLERY_SHOW_FAVORITE)
+    val pageDisplays = encodeGalleryPageDisplays(settings.galleryPageDisplays)
+    if (pageDisplays == null) remove(GALLERY_PAGE_DISPLAYS) else this[GALLERY_PAGE_DISPLAYS] = pageDisplays
     this[RECENT_SEARCHES] = JSONArray(settings.recentSearches).toString()
     this[SAVED_SEARCHES] = JSONArray(settings.savedSearches).toString()
     if (settings.guestPreferences == null) remove(GUEST_PREFERENCES) else this[GUEST_PREFERENCES] = settings.guestPreferences
@@ -311,8 +336,90 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
 private fun placement(value: String?): ActionPlacement =
     ActionPlacement.entries.firstOrNull { it.name == value } ?: ActionPlacement.TITLE
 
+private fun resolveGalleryPlacement(
+    explicit: String?,
+    legacyPlacement: String?,
+    legacyVisible: Boolean?,
+): ActionPlacement = when {
+    explicit != null -> placement(explicit)
+    legacyVisible == false -> ActionPlacement.HIDDEN
+    else -> placement(legacyPlacement)
+}
+
+private fun parseStoredPlacement(value: JSONObject, placementKey: String, legacyVisibleKey: String): ActionPlacement =
+    when {
+        value.has(placementKey) -> placement(value.optString(placementKey))
+        value.has(legacyVisibleKey) && !value.optBoolean(legacyVisibleKey, true) -> ActionPlacement.HIDDEN
+        else -> ActionPlacement.TITLE
+    }
+
 private fun parseStringList(raw: String?): List<String> =
     if (raw.isNullOrEmpty()) emptyList() else runCatching { PostJson.parseStrings(raw) }.getOrDefault(emptyList())
+
+private fun parseGalleryPageDisplays(raw: String?): Map<GalleryPage, GalleryPageDisplay> {
+    if (raw.isNullOrEmpty()) return emptyMap()
+    return runCatching {
+        val root = JSONObject(raw)
+        buildMap {
+            for (page in GalleryPage.entries) {
+                val value = root.optJSONObject(page.name) ?: continue
+                val entry = GalleryPageDisplay(
+                    useGlobal = value.optBoolean("useGlobal", true),
+                    custom = value.optJSONObject("custom")?.let(::parseGalleryDisplay),
+                )
+                if (entry != GalleryPageDisplay()) put(page, entry)
+            }
+        }
+    }.getOrDefault(emptyMap())
+}
+
+private fun parseGalleryDisplay(value: JSONObject): GalleryDisplaySettings = GalleryDisplaySettings(
+    layoutMode = GalleryLayoutMode.entries.firstOrNull { it.name == value.optString("layoutMode") }
+        ?: GalleryLayoutMode.MASONRY,
+    columns = value.optInt("columns", GalleryDisplaySettings.AUTO_COLUMNS),
+    imageHeightPercent = value.optInt("imageHeightPercent", GalleryDisplaySettings.DEFAULT_IMAGE_HEIGHT_PERCENT),
+    uniformImageHeight = value.optBoolean("uniformImageHeight", false),
+    pageSize = value.optInt("pageSize", GalleryDisplaySettings.DEFAULT_PAGE_SIZE),
+    paginated = value.optBoolean("paginated", false),
+    autoHideHeader = value.optBoolean("autoHideHeader", true),
+    animateGifs = value.optBoolean("animateGifs", false),
+    titleMode = ThumbnailTitleMode.entries.firstOrNull { it.name == value.optString("titleMode") }
+        ?: ThumbnailTitleMode.ARTIST,
+    showUploader = value.optBoolean("showUploader", false),
+    showArtist = value.optBoolean("showArtist", true),
+    showTags = value.optBoolean("showTags", false),
+    showScore = value.optBoolean("showScore", true),
+    bookmarkPlacement = parseStoredPlacement(value, "bookmarkPlacement", "showBookmark"),
+    favoritePlacement = parseStoredPlacement(value, "favoritePlacement", "showFavorite"),
+).normalized()
+
+private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay>): String? {
+    val root = JSONObject()
+    for ((page, entry) in pages) {
+        if (entry == GalleryPageDisplay()) continue
+        val value = JSONObject().put("useGlobal", entry.useGlobal)
+        entry.custom?.let { value.put("custom", encodeGalleryDisplay(it)) }
+        root.put(page.name, value)
+    }
+    return if (root.length() == 0) null else root.toString()
+}
+
+private fun encodeGalleryDisplay(display: GalleryDisplaySettings): JSONObject = JSONObject()
+    .put("layoutMode", display.layoutMode.name)
+    .put("columns", display.columns)
+    .put("imageHeightPercent", display.imageHeightPercent)
+    .put("uniformImageHeight", display.uniformImageHeight)
+    .put("pageSize", display.pageSize)
+    .put("paginated", display.paginated)
+    .put("autoHideHeader", display.autoHideHeader)
+    .put("animateGifs", display.animateGifs)
+    .put("titleMode", display.titleMode.name)
+    .put("showUploader", display.showUploader)
+    .put("showArtist", display.showArtist)
+    .put("showTags", display.showTags)
+    .put("showScore", display.showScore)
+    .put("bookmarkPlacement", display.bookmarkPlacement.name)
+    .put("favoritePlacement", display.favoritePlacement.name)
 
 internal class SettingsRepository private constructor(context: Context) {
     private val dataStore = context.applicationContext.settingsDataStore

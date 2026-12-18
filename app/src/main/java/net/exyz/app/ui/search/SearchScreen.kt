@@ -53,6 +53,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryPage
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.isMetatagPrefix
@@ -70,7 +71,9 @@ internal fun SearchScreen(
     openMenu: () -> Unit,
     showMenu: Boolean = true,
     display: GalleryDisplaySettings,
+    useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
+    updateUseGlobal: (Boolean) -> Unit,
     sidePaneVisible: Boolean,
     onSidePaneVisibleChange: (Boolean) -> Unit,
     gesturesEnabled: Boolean,
@@ -164,7 +167,10 @@ internal fun SearchScreen(
         onSidePaneVisibleChange(currentQuery.isEmpty() && filters.isEmpty())
     }
     if (quickSettings) GalleryQuickSettingsDialog(
+        page = GalleryPage.SEARCH,
+        useGlobal = useGlobal,
         display = display,
+        setUseGlobal = updateUseGlobal,
         updateDisplay = updateDisplay,
         dismiss = { quickSettings = false },
     )

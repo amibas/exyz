@@ -35,8 +35,12 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+
+private val BottomBarContentHeight = 64.dp
+private val BottomBarLabelTopPadding = 4.dp
 
 internal enum class Destination(
     @param:StringRes val label: Int,
@@ -56,6 +60,14 @@ internal enum class Destination(
 internal val mainDestinations = listOf(Destination.Browse, Destination.Search, Destination.Popular)
 
 @Composable
+internal fun appBottomBarHeight(showLabels: Boolean): Dp {
+    val windowInsets = NavigationBarDefaults.windowInsets
+    val bottomPadding = windowInsets.asPaddingValues().calculateBottomPadding().coerceAtLeast(0.dp)
+    val labelTopPadding = if (showLabels) BottomBarLabelTopPadding else 0.dp
+    return BottomBarContentHeight + labelTopPadding + bottomPadding
+}
+
+@Composable
 internal fun AppNavigationBar(
     selected: Destination,
     navigate: (Destination) -> Unit,
@@ -67,15 +79,15 @@ internal fun AppNavigationBar(
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
     val windowInsets = NavigationBarDefaults.windowInsets
-    val bottomPadding = (windowInsets.asPaddingValues().calculateBottomPadding() - 8.dp)
-        .coerceAtLeast(0.dp)
+    val bottomPadding = windowInsets.asPaddingValues().calculateBottomPadding().coerceAtLeast(0.dp)
+    val labelTopPadding = if (showLabels) BottomBarLabelTopPadding else 0.dp
     val compactInsets = WindowInsets(
         left = windowInsets.getLeft(density, layoutDirection),
-        top = 0,
+        top = with(density) { labelTopPadding.roundToPx() },
         right = windowInsets.getRight(density, layoutDirection),
         bottom = with(density) { bottomPadding.roundToPx() },
     )
-    val barHeight = 64.dp + bottomPadding
+    val barHeight = BottomBarContentHeight + labelTopPadding + bottomPadding
     NavigationBar(
         modifier = (if (blurActive) Modifier.glassBackdrop(backdrop, true, cornerRadius = 0.dp) else Modifier)
             .height(barHeight),

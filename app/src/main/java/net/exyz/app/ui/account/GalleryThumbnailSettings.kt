@@ -1,5 +1,6 @@
 package net.exyz.app.ui.account
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,8 +10,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -22,145 +26,85 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
-import net.exyz.app.model.CardActions
 import net.exyz.app.model.GalleryDisplaySettings
-import net.exyz.app.model.GalleryLayoutMode
-import net.exyz.app.model.ThumbnailTitleMode
-import net.exyz.app.ui.components.GallerySliderSetting
-import net.exyz.app.ui.components.GalleryToggleSetting
-import net.exyz.app.ui.components.ToggleButtonGroup
-import net.exyz.app.ui.gallery.GalleryViewSelector
-import kotlin.math.roundToInt
+import net.exyz.app.model.GalleryDisplayState
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.ui.components.GalleryDisplaySettingsForm
+import net.exyz.app.ui.gallery.titleRes
 
 @Composable
 internal fun GalleryThumbnailSettings(
-    settings: GalleryDisplaySettings,
-    update: (GalleryDisplaySettings) -> Unit,
-    actions: CardActions,
-    updateActions: (CardActions) -> Unit,
+    display: GalleryDisplayState,
+    updateGlobal: (GalleryDisplaySettings) -> Unit,
+    openPage: (GalleryPage) -> Unit,
     done: () -> Unit,
 ) {
+    val settings = display.global
     var draft by remember(settings) { mutableStateOf(settings) }
-    var draftActions by remember(actions) { mutableStateOf(actions) }
+    val dirty = draft != settings
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(
             Modifier.weight(1f).widthIn(max = 440.dp).fillMaxWidth()
                 .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            GalleryViewSelector(draft.layoutMode, onSelect = { draft = draft.copy(layoutMode = it) },
-                modifier = Modifier.fillMaxWidth(), alignment = Alignment.CenterHorizontally)
-            if (draft.layoutMode != GalleryLayoutMode.LIST) GallerySliderSetting(
-                title = stringResource(R.string.gallery_columns),
-                hint = stringResource(R.string.gallery_columns_hint),
-                value = draft.columns.toFloat(),
-                valueLabel = if (draft.columns == GalleryDisplaySettings.AUTO_COLUMNS)
-                    stringResource(R.string.gallery_auto_columns) else stringResource(R.string.gallery_columns_value, draft.columns),
-                range = GalleryDisplaySettings.AUTO_COLUMNS.toFloat()..GalleryDisplaySettings.MAX_COLUMNS.toFloat(),
-                steps = GalleryDisplaySettings.MAX_COLUMNS - 1,
-                onChange = { draft = draft.copy(columns = it.roundToInt()) },
+            GalleryDisplaySettingsForm(
+                draft = draft,
+                page = null,
+                onChange = { draft = it },
             )
-            if (draft.layoutMode == GalleryLayoutMode.MASONRY) GalleryToggleSetting(
-                title = stringResource(R.string.gallery_uniform_height),
-                hint = stringResource(R.string.gallery_uniform_height_hint),
-                checked = draft.uniformImageHeight,
-                onChange = { draft = draft.copy(uniformImageHeight = it) },
+            HorizontalDivider()
+            Text(
+                stringResource(R.string.gallery_page_settings),
+                Modifier.padding(top = 8.dp),
+                style = MaterialTheme.typography.titleSmall,
             )
-            if (draft.layoutMode == GalleryLayoutMode.GRID ||
-                draft.layoutMode == GalleryLayoutMode.MASONRY && draft.uniformImageHeight) {
-                GallerySliderSetting(
-                    title = stringResource(R.string.gallery_image_height),
-                    hint = stringResource(R.string.gallery_image_height_hint),
-                    value = draft.imageHeightPercent.toFloat(),
-                    valueLabel = stringResource(R.string.gallery_percent_value, draft.imageHeightPercent),
-                    range = GalleryDisplaySettings.MIN_IMAGE_HEIGHT_PERCENT.toFloat()..
-                        GalleryDisplaySettings.MAX_IMAGE_HEIGHT_PERCENT.toFloat(),
-                    steps = (GalleryDisplaySettings.MAX_IMAGE_HEIGHT_PERCENT -
-                        GalleryDisplaySettings.MIN_IMAGE_HEIGHT_PERCENT) / 5 - 1,
-                    onChange = { draft = draft.copy(imageHeightPercent = it.roundToInt()) },
-                )
+            Text(
+                stringResource(
+                    if (dirty) R.string.gallery_page_settings_unsaved
+                    else R.string.gallery_page_settings_hint,
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            for (page in GalleryPage.entries) {
+                Row(
+                    Modifier.fillMaxWidth()
+                        .clickable(enabled = !dirty, role = Role.Button) { openPage(page) }
+                        .padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(stringResource(page.titleRes))
+                        Text(
+                            stringResource(
+                                if (display.usesGlobal(page)) R.string.gallery_using_global
+                                else R.string.gallery_using_custom,
+                            ),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null)
+                }
             }
-            Text(stringResource(R.string.gallery_paging), Modifier.padding(top = 8.dp),
-                style = MaterialTheme.typography.titleSmall)
-            ToggleButtonGroup(
-                options = listOf(
-                    false to stringResource(R.string.gallery_infinite_scroll),
-                    true to stringResource(R.string.gallery_paged),
-                ),
-                selected = draft.paginated,
-                onSelect = { draft = draft.copy(paginated = it) },
-                alignment = Alignment.CenterHorizontally,
-            )
-            GalleryToggleSetting(
-                title = stringResource(R.string.gallery_auto_hide_header),
-                hint = stringResource(R.string.gallery_auto_hide_header_hint),
-                checked = draft.autoHideHeader,
-                onChange = { draft = draft.copy(autoHideHeader = it) },
-            )
-            GallerySliderSetting(
-                title = stringResource(R.string.gallery_page_size),
-                hint = stringResource(R.string.gallery_page_size_hint),
-                value = draft.pageSize.toFloat(),
-                valueLabel = stringResource(R.string.gallery_page_size_value, draft.pageSize),
-                range = GalleryDisplaySettings.MIN_PAGE_SIZE.toFloat()..
-                    GalleryDisplaySettings.MAX_PAGE_SIZE.toFloat(),
-                steps = (GalleryDisplaySettings.MAX_PAGE_SIZE - GalleryDisplaySettings.MIN_PAGE_SIZE) / 5 - 1,
-                onChange = { draft = draft.copy(pageSize = it.roundToInt()) },
-            )
-            HorizontalDivider()
-            Text(stringResource(R.string.gallery_title_mode), Modifier.padding(top = 8.dp),
-                style = MaterialTheme.typography.titleSmall)
-            ToggleButtonGroup(
-                options = listOf(
-                    ThumbnailTitleMode.ARTIST to stringResource(R.string.gallery_title_artist),
-                    ThumbnailTitleMode.ID to stringResource(R.string.gallery_title_id),
-                    ThumbnailTitleMode.HIDDEN to stringResource(R.string.gallery_title_hidden),
-                ),
-                selected = draft.titleMode,
-                onSelect = { draft = draft.copy(titleMode = it) },
-                alignment = Alignment.CenterHorizontally,
-            )
-            if (draft.titleMode == ThumbnailTitleMode.ID) GalleryToggleSetting(
-                title = stringResource(R.string.gallery_show_artist),
-                hint = stringResource(R.string.gallery_show_artist_hint),
-                checked = draft.showArtist,
-                onChange = { draft = draft.copy(showArtist = it) },
-            )
-            GalleryToggleSetting(
-                title = stringResource(R.string.gallery_show_uploader),
-                checked = draft.showUploader,
-                onChange = { draft = draft.copy(showUploader = it) },
-            )
-            GalleryToggleSetting(
-                title = stringResource(R.string.gallery_show_tags),
-                hint = stringResource(R.string.gallery_show_tags_hint),
-                checked = draft.showTags,
-                onChange = { draft = draft.copy(showTags = it) },
-            )
-            GalleryToggleSetting(
-                title = stringResource(R.string.gallery_animate_gifs),
-                hint = stringResource(R.string.gallery_animate_gifs_hint),
-                checked = draft.animateGifs,
-                onChange = { draft = draft.copy(animateGifs = it) },
-            )
-            HorizontalDivider()
-            ShortcutSettings(draftActions) { draftActions = it }
         }
-        if (draft != settings || draftActions != actions) {
+        if (dirty) {
             HorizontalDivider()
-            Row(Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            Row(
+                Modifier.widthIn(max = 440.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            ) {
                 TextButton(done) { Text(stringResource(R.string.cancel)) }
                 Button(onClick = {
-                    if (draft != settings) update(draft)
-                    if (draftActions != actions) updateActions(draftActions)
+                    if (draft != settings) updateGlobal(draft)
                     done()
                 }) { Text(stringResource(R.string.gallery_apply)) }
             }
         }
     }
 }
-
-

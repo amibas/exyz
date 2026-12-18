@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.exyz.app.R
 import net.exyz.app.model.ActionPlacement
-import net.exyz.app.model.CardActions
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.ThumbnailTitleMode
@@ -37,7 +36,6 @@ internal fun PostCard(
     post: Post,
     saved: Boolean,
     rank: Int?,
-    actions: CardActions,
     display: GalleryDisplaySettings,
     previewSize: DpSize?,
     favoritePending: Boolean,
@@ -56,10 +54,12 @@ internal fun PostCard(
             val cellWidth = previewSize?.width ?: maxWidth
             val compact = cellWidth < 164.dp
             val narrow = cellWidth < 116.dp
-            val bookmarkOnImage = !compact && actions.bookmark == ActionPlacement.IMAGE
-            val favoriteOnImage = !compact && actions.favorite == ActionPlacement.IMAGE
-            val bookmarkInFooter = !bookmarkOnImage && actions.bookmark != ActionPlacement.HIDDEN
-            val favoriteInFooter = !favoriteOnImage && actions.favorite != ActionPlacement.HIDDEN
+            val bookmarkPlacement = display.bookmarkPlacement
+            val favoritePlacement = display.favoritePlacement
+            val bookmarkOnImage = !compact && bookmarkPlacement == ActionPlacement.IMAGE
+            val favoriteOnImage = !compact && favoritePlacement == ActionPlacement.IMAGE
+            val bookmarkInFooter = !bookmarkOnImage && bookmarkPlacement != ActionPlacement.HIDDEN
+            val favoriteInFooter = !favoriteOnImage && favoritePlacement != ActionPlacement.HIDDEN
             val actionsInFooter = bookmarkInFooter || favoriteInFooter
             val footerPadding = when {
                 narrow -> 4.dp
@@ -78,6 +78,10 @@ internal fun PostCard(
                 else 1f
                 Modifier.aspectRatio(ratio)
             }
+            val inlineTitle = title?.takeUnless { compact }
+            val hasMetadata = display.showArtist && display.titleMode == ThumbnailTitleMode.ID ||
+                display.showUploader || display.showTags
+            val hasFooter = title != null || showStats || actionsInFooter || hasMetadata
 
             Column {
                 Box(Modifier.fillMaxWidth().then(frame).background(MaterialTheme.colorScheme.surfaceVariant)) {
@@ -100,13 +104,12 @@ internal fun PostCard(
                         }
                     }
                 }
-                Column(
+                if (hasFooter) Column(
                     Modifier.fillMaxWidth().padding(horizontal = footerPadding, vertical = 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (compact && title != null) CardTitle(title)
                     if (scoreOnOwnLine) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
-                    val inlineTitle = title?.takeUnless { compact }
                     if (inlineTitle != null || showStats || actionsInFooter) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
@@ -154,7 +157,6 @@ internal fun PostListRow(
     post: Post,
     saved: Boolean,
     rank: Int?,
-    actions: CardActions,
     display: GalleryDisplaySettings,
     favoritePending: Boolean,
     showStats: Boolean,
@@ -163,8 +165,10 @@ internal fun PostListRow(
     favorite: () -> Unit,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
-    val bookmarkOnImage = actions.bookmark == ActionPlacement.IMAGE
-    val favoriteOnImage = actions.favorite == ActionPlacement.IMAGE
+    val bookmarkPlacement = display.bookmarkPlacement
+    val favoritePlacement = display.favoritePlacement
+    val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE
+    val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE
     Card(onClick = open, modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(), shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
@@ -188,9 +192,13 @@ internal fun PostListRow(
                     if (showStats) Score(post.score)
                 }
                 ThumbnailMetadata(post, display, tagLimit = 10)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Shortcuts(actions.bookmark == ActionPlacement.TITLE, actions.favorite == ActionPlacement.TITLE,
-                        saved, post.favorited, favoritePending, false, bookmark, favorite)
+                val showBookmarkTitle = bookmarkPlacement == ActionPlacement.TITLE
+                val showFavoriteTitle = favoritePlacement == ActionPlacement.TITLE
+                if (showBookmarkTitle || showFavoriteTitle) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Shortcuts(showBookmarkTitle, showFavoriteTitle,
+                            saved, post.favorited, favoritePending, false, bookmark, favorite)
+                    }
                 }
             }
         }

@@ -18,8 +18,10 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
-import net.exyz.app.model.CardActions
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryDisplayState
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.normalizeCornerRadiusScale
 import net.exyz.app.model.TagDisplay
@@ -32,8 +34,10 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val credentialStore = CredentialStore(application)
     private val settingsStore = SettingsRepository.get(application)
     private val initialSettings = settingsStore.settings.value
-    private val _galleryDisplay = MutableStateFlow(initialSettings.galleryDisplay)
-    internal val galleryDisplay = _galleryDisplay.asStateFlow()
+    private val _galleryDisplays = MutableStateFlow(
+        GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
+    )
+    internal val galleryDisplays = _galleryDisplays.asStateFlow()
     private val bookmarkRepository = BookmarkRepository(application)
     private val gateway = GalleryGateway()
     internal val popular = PopularBoard(viewModelScope, gateway)
@@ -49,10 +53,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     private val favoritesPager = Paginator<Post>(viewModelScope) { it.id }
     private val _safeOnly = MutableStateFlow(initialSettings.safeOnly)
     internal val safeOnly = _safeOnly.asStateFlow()
-    internal val discovery = createFeed(queryRequired = false)
-    internal val searchResults = createFeed(queryRequired = true)
-    private val _cardActions = MutableStateFlow(initialSettings.cardActions)
-    internal val cardActions = _cardActions.asStateFlow()
+    internal val discovery = createFeed(GalleryPage.BROWSE, queryRequired = false)
+    internal val searchResults = createFeed(GalleryPage.SEARCH, queryRequired = true)
     private val _tagDisplay = MutableStateFlow(initialSettings.tagDisplay)
     private val _mediaPreferences = MutableStateFlow(initialSettings.mediaPreferences)
     internal val mediaPreferences = _mediaPreferences.asStateFlow()
@@ -80,17 +82,67 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         settingsStore.edit { it.copy(tagDisplay = display) }
     }
 
-    internal fun setGalleryDisplay(display: GalleryDisplaySettings) {
-        val normalized = display.normalized()
-        val previous = _galleryDisplay.value
-        if (previous == normalized) return
-        _galleryDisplay.value = normalized
-        settingsStore.edit { it.copy(galleryDisplay = normalized) }
-        if (previous.pageSize != normalized.pageSize || previous.paginated != normalized.paginated) {
-            refreshFeeds()
-            if (credentials.get().isSignedIn && preferences.state.value.value.id > 0L) {
-                loadFavorites(reset = true)
-            }
+    internal fun setGlobalGalleryDisplay(display: GalleryDisplaySettings) {
+        val previous = _galleryDisplays.value
+        val next = previous.copy(global = display.normalized())
+        commitGalleryDisplays(previous, next)
+    }
+
+    internal fun setGalleryPageUsesGlobal(page: GalleryPage, useGlobal: Boolean) {
+        val previous = _galleryDisplays.value
+        val current = previous.entry(page)
+        val target = if (useGlobal) {
+            current.copy(useGlobal = true)
+        } else {
+            current.copy(useGlobal = false, custom = current.custom ?: previous.forPage(page))
+        }
+        val next = previous.copy(pages = previous.pages.withPage(page, target))
+        commitGalleryDisplays(previous, next)
+    }
+
+    internal fun setGalleryPageDisplay(page: GalleryPage, display: GalleryDisplaySettings) {
+        val previous = _galleryDisplays.value
+        val target = GalleryPageDisplay(useGlobal = false, custom = display.normalized())
+        val next = previous.copy(pages = previous.pages.withPage(page, target))
+        commitGalleryDisplays(previous, next)
+    }
+
+    internal fun saveGalleryPageDisplay(
+        page: GalleryPage,
+        global: GalleryDisplaySettings,
+        entry: GalleryPageDisplay,
+    ) {
+        val normalizedGlobal = global.normalized()
+        val normalizedEntry = entry.copy(custom = entry.custom?.normalized()).let {
+            if (!it.useGlobal && it.custom == null) it.copy(custom = normalizedGlobal) else it
+        }
+        val previous = _galleryDisplays.value
+        val next = previous.copy(
+            global = normalizedGlobal,
+            pages = previous.pages.withPage(page, normalizedEntry),
+        )
+        commitGalleryDisplays(previous, next)
+    }
+
+    private fun commitGalleryDisplays(previous: GalleryDisplayState, next: GalleryDisplayState) {
+        if (previous == next) return
+        _galleryDisplays.value = next
+        settingsStore.edit {
+            it.copy(
+                galleryDisplay = next.global,
+                galleryPageDisplays = next.pages,
+            )
+        }
+        val changed = GalleryPage.entries.filter { page ->
+            val before = previous.forPage(page)
+            val after = next.forPage(page)
+            before.pageSize != after.pageSize || before.paginated != after.paginated
+        }
+        if (GalleryPage.BROWSE in changed) discovery.refresh()
+        if (GalleryPage.SEARCH in changed) searchResults.refresh()
+        if (GalleryPage.FAVORITES in changed && credentials.get().isSignedIn &&
+            preferences.state.value.value.id > 0L) {
+            loadFavorites(reset = true)
         }
     }
 
@@ -104,11 +156,6 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         return buildMap { tags.forEach { tag -> counts.get(tag)?.let { put(tag, it) } } }
-    }
-
-    internal fun setCardActions(value: CardActions) {
-        settingsStore.edit { it.copy(cardActions = value) }
-        _cardActions.value = value
     }
 
     private val _suggestions = MutableStateFlow<List<String>>(emptyList())
@@ -136,12 +183,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private fun effectiveSafe(): Boolean = _safeOnly.value || preferences.state.value.value.safe
 
-    private fun createFeed(queryRequired: Boolean) = GalleryFeed(
+    private fun createFeed(page: GalleryPage, queryRequired: Boolean) = GalleryFeed(
         scope = viewModelScope,
         gateway = gateway,
         credentials = credentials::get,
-        pageSize = { _galleryDisplay.value.pageSize },
-        paginated = { _galleryDisplay.value.paginated },
+        pageSize = { _galleryDisplays.value.forPage(page).pageSize },
+        paginated = { _galleryDisplays.value.forPage(page).paginated },
         session = sessionEpoch::get,
         safeOnly = ::effectiveSafe,
         ready = { !credentials.get().isSignedIn || preferences.state.value.value.id > 0L },
@@ -425,16 +472,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun previousFavoritesPage() {
         val acc = _account.value
-        if (!_galleryDisplay.value.paginated || !acc.signedIn || acc.favoritesLoading ||
-            acc.favoritesLoadingMore || acc.favoritesPage <= 1
+        if (!_galleryDisplays.value.forPage(GalleryPage.FAVORITES).paginated || !acc.signedIn ||
+            acc.favoritesLoading || acc.favoritesLoadingMore || acc.favoritesPage <= 1
         ) return
         loadFavorites(reset = false, step = -1)
     }
 
     internal fun goToFavoritesPage(target: Int) {
         val acc = _account.value
-        if (!_galleryDisplay.value.paginated || !acc.signedIn || acc.favoritesLoading ||
-            acc.favoritesLoadingMore || target < 1 || target == acc.favoritesPage
+        if (!_galleryDisplays.value.forPage(GalleryPage.FAVORITES).paginated || !acc.signedIn ||
+            acc.favoritesLoading || acc.favoritesLoadingMore || target < 1 || target == acc.favoritesPage
         ) return
         loadFavorites(reset = false, targetPage = target)
     }
@@ -458,7 +505,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             append("fav:").append(creds.username)
             if (safeOnly) append(" rating:s")
         }
-        val display = _galleryDisplay.value
+        val display = _galleryDisplays.value.forPage(GalleryPage.FAVORITES)
         val limit = display.pageSize
         favoritesPager.load(
             reset = reset,
@@ -579,3 +626,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         const val SUGGEST_DEBOUNCE_MS = 280L
     }
 }
+
+private fun Map<GalleryPage, GalleryPageDisplay>.withPage(
+    page: GalleryPage,
+    entry: GalleryPageDisplay,
+): Map<GalleryPage, GalleryPageDisplay> =
+    if (entry == GalleryPageDisplay()) this - page else this + (page to entry)
