@@ -2,57 +2,88 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import net.exyz.app.Native
+import net.exyz.app.NativeClient
 import net.exyz.app.model.Post
 import net.exyz.app.model.PopularPeriod
+import net.exyz.app.model.Site
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal data class ArtworkPool(val name: String, val postIds: List<Long>)
 
-internal class GalleryGateway {
+internal data class AccountIdentity(val id: Long, val name: String)
+
+internal class GalleryGateway(private val site: Site) {
     suspend fun search(tags: String, page: Int, limit: Int, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
-            val raw = Native.request(ACTION_SEARCH, tags, page, credentials.username, credentials.key, limit)
-            PostJson.parseList(raw)
+            val raw = NativeClient.request(site, ACTION_SEARCH, tags, page, credentials.username, credentials.key, limit)
+            PostJson.parseList(raw, site)
         }
+
+    suspend fun favorites(
+        page: Int,
+        limit: Int,
+        credentials: Credentials,
+        safeOnly: Boolean,
+    ): List<Post> = withContext(Dispatchers.IO) {
+        val raw = NativeClient.request(
+            site,
+            ACTION_FAVORITES,
+            if (safeOnly) ARG_SAFE else "",
+            page,
+            credentials.username,
+            credentials.key,
+            limit,
+        )
+        PostJson.parseList(raw, site)
+    }
 
     suspend fun popular(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
             val action = if (safeOnly) "popular_safe" else "popular"
             val arg = "${period.scale.name.lowercase()}:${period.date}"
-            PostJson.parseList(Native.request(action, arg, 0, credentials.username, credentials.key))
+            PostJson.parseList(
+                NativeClient.request(site, action, arg, 0, credentials.username, credentials.key),
+                site,
+            )
         }
 
     suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
-        PostJson.fromJson(org.json.JSONObject(Native.request("post", id.toString(), 0, auth.username, auth.key)))
+        PostJson.fromJson(
+            JSONObject(NativeClient.request(site, "post", id.toString(), 0, auth.username, auth.key)),
+            site,
+        )
     }
 
     suspend fun pool(id: Long, auth: Credentials): ArtworkPool = withContext(Dispatchers.IO) {
-        val json = org.json.JSONObject(Native.request("pool", id.toString(), 0, auth.username, auth.key))
+        val json = JSONObject(NativeClient.request(site, "pool", id.toString(), 0, auth.username, auth.key))
         ArtworkPool(json.getString("name"), json.idList("post_ids"))
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> = withContext(Dispatchers.IO) {
-        val raw = Native.request("tag_counts", org.json.JSONArray(tags).toString(), 0, "", "")
-        val result = org.json.JSONObject(raw)
+        val raw = NativeClient.request(site, "tag_counts", JSONArray(tags).toString(), 0, "", "")
+        val result = JSONObject(raw)
         result.keys().asSequence().associateWith { result.getLong(it) }
     }
 
     suspend fun suggestions(prefix: String): List<String> =
         withContext(Dispatchers.IO) {
-            val raw = Native.request(ACTION_SUGGESTIONS, prefix, 0, "", "")
-            PostJson.parseStrings(raw)
+            val raw = NativeClient.request(site, ACTION_SUGGESTIONS, prefix, 0, "", "")
+            parseSuggestions(raw)
         }
 
-    suspend fun accountAvatar(credentials: Credentials, safeOnly: Boolean) = withContext(Dispatchers.IO) {
-        val action = if (safeOnly) "account_avatar_safe" else "account_avatar"
-        Native.request(action, "", 0, credentials.username, credentials.key).ifBlank { null }
-    }
-
-    suspend fun verify(username: String, key: String) {
+    suspend fun accountAvatar(credentials: Credentials, safeOnly: Boolean): String? =
         withContext(Dispatchers.IO) {
-            Native.request(ACTION_VERIFY, "", 0, username, key)
+            if (!site.supportsAvatars) return@withContext null
+            val action = if (safeOnly) "account_avatar_safe" else "account_avatar"
+            NativeClient.request(site, action, "", 0, credentials.username, credentials.key).ifBlank { null }
         }
-    }
+
+    suspend fun verify(username: String, key: String): AccountIdentity =
+        withContext(Dispatchers.IO) {
+            val json = JSONObject(NativeClient.request(site, ACTION_VERIFY, "", 0, username, key))
+            AccountIdentity(id = json.optLong("id", 0L), name = json.optString("name", "").trim())
+        }
 
     suspend fun setFavorite(
         postId: Long,
@@ -62,15 +93,32 @@ internal class GalleryGateway {
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isCurrent()) return@withContext false
         val action = if (favorite) ACTION_FAVORITE else ACTION_UNFAVORITE
-        Native.request(action, postId.toString(), 0, credentials.username, credentials.key)
+        NativeClient.request(site, action, postId.toString(), 0, credentials.username, credentials.key, isCurrent = isCurrent)
         true
+    }
+
+    private fun parseSuggestions(raw: String): List<String> {
+        val array = JSONArray(raw)
+        val result = ArrayList<String>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            val value = when (item) {
+                is JSONObject -> item.optString("name", "")
+                null, JSONObject.NULL -> ""
+                else -> item.toString()
+            }
+            if (value.isNotBlank()) result += value
+        }
+        return result
     }
 
     private companion object {
         const val ACTION_SEARCH = "search"
+        const val ACTION_FAVORITES = "favorites"
         const val ACTION_SUGGESTIONS = "suggestions"
         const val ACTION_VERIFY = "verify"
         const val ACTION_FAVORITE = "favorite"
         const val ACTION_UNFAVORITE = "unfavorite"
+        const val ARG_SAFE = "safe"
     }
 }

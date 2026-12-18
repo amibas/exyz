@@ -246,27 +246,74 @@ pub struct PostUpdate {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct File {
+    #[serde(default)]
     pub url: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
     pub width: u32,
+    #[serde(default, deserialize_with = "null_default")]
     pub height: u32,
+    #[serde(default, deserialize_with = "null_default")]
     pub ext: String,
+    #[serde(default)]
     pub size: Option<u64>,
+    #[serde(default)]
     pub md5: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct VideoRendition {
+    #[serde(default)]
+    pub fps: Option<f64>,
+    #[serde(default)]
+    pub codec: Option<String>,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+pub struct MediaAlternates {
+    #[serde(default)]
+    pub has: Option<bool>,
+    #[serde(default)]
+    pub original: Option<VideoRendition>,
+    #[serde(default)]
+    pub variants: Option<BTreeMap<String, Option<VideoRendition>>>,
+    #[serde(default)]
+    pub samples: Option<BTreeMap<String, Option<VideoRendition>>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Media {
+    #[serde(default)]
+    pub has: Option<bool>,
     pub url: Option<String>,
     pub alt: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(default)]
+    pub alternates: Option<MediaAlternates>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Score {
+    #[serde(default)]
     pub up: i64,
+    #[serde(default)]
     pub down: i64,
+    #[serde(default)]
     pub total: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Identity {
+    pub id: u64,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
@@ -297,36 +344,76 @@ pub struct PostRelationships {
     pub children: Vec<u64>,
 }
 
+fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+fn deserialize_tags<'de, D>(deserializer: D) -> Result<BTreeMap<String, Vec<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<BTreeMap<String, Option<Vec<Option<String>>>>>::deserialize(deserializer)?;
+    Ok(raw
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(category, list)| {
+            let tags = list
+                .unwrap_or_default()
+                .into_iter()
+                .flatten()
+                .filter(|tag| !tag.is_empty())
+                .collect();
+            (category, tags)
+        })
+        .collect())
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Post {
     pub id: u64,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: Option<String>,
-    pub file: Option<File>,
-    pub preview: Option<Media>,
-    pub sample: Option<Media>,
-    pub tags: BTreeMap<String, Vec<String>>,
     #[serde(default)]
+    pub file: Option<File>,
+    #[serde(default)]
+    pub preview: Option<Media>,
+    #[serde(default)]
+    pub sample: Option<Media>,
+    #[serde(default, deserialize_with = "deserialize_tags")]
+    pub tags: BTreeMap<String, Vec<String>>,
+    #[serde(default, deserialize_with = "null_default")]
     pub locked_tags: Vec<String>,
     #[serde(default)]
     pub change_seq: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub flags: PostFlags,
+    #[serde(default, deserialize_with = "null_default")]
     pub score: Score,
+    #[serde(default, deserialize_with = "null_default")]
     pub fav_count: u64,
+    #[serde(default, deserialize_with = "null_default")]
     pub rating: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub sources: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub pools: Vec<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub relationships: PostRelationships,
     #[serde(default)]
     pub approver_id: Option<u64>,
+    #[serde(default)]
     pub uploader_id: Option<u64>,
+    #[serde(default)]
     pub uploader_name: Option<String>,
+    #[serde(default)]
     pub description: Option<String>,
+    #[serde(default, deserialize_with = "null_default")]
     pub comment_count: u64,
     #[serde(default)]
     pub is_favorited: bool,
@@ -409,21 +496,21 @@ pub struct Pool {
     pub name: String,
     #[serde(default)]
     pub creator_id: Option<u64>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub description: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub is_active: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub post_ids: Vec<u64>,
     #[serde(default)]
     pub created_at: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub category: String,
     #[serde(default)]
     pub creator_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub post_count: u64,
 }
 
@@ -546,10 +633,15 @@ pub struct Comment {
     pub id: u64,
     pub post_id: u64,
     pub creator_id: u64,
+    #[serde(default)]
     pub creator_name: String,
+    #[serde(default)]
     pub created_at: String,
+    #[serde(default)]
     pub score: i64,
+    #[serde(default)]
     pub is_hidden: bool,
+    #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
     pub updated_at: Option<String>,

@@ -1,7 +1,7 @@
 <resources>
     <string name="about">About</string>
     <string name="about_hint">App information and source code</string>
-    <string name="about_summary">An independent Android client for e621, built with Jetpack Compose and Rust. Exyz is not affiliated with e621 or Blep.</string>
+    <string name="about_summary">An independent Android client for e621 and Blep, built with Jetpack Compose and Rust. Exyz is not affiliated with either site.</string>
     <string name="app_version">Version %1$s · Build %2$d</string>
     <string name="source_code">Source code</string>
     <string name="update_check">Check for updates</string>
@@ -14,8 +14,8 @@
     <string name="update_available">Version %1$s is available.</string>
     <string name="update_download">Download update</string>
     <string name="site_policies">Site agreements</string>
-    <string name="visit_blep">Visit Blep</string>
-    <string name="in_browser">Opens in your browser</string>
+    <string name="visit_site">Visit %1$s</string>
+    <string name="in_browser">%1$s · Opens in your browser</string>
     <string name="consent_title">Before visiting %1$s</string>
     <string name="consent_body">This site is for adults only and may contain explicit content. Read its terms and privacy policy before continuing.</string>
     <string name="consent_age">I am at least 18 years old.</string>

@@ -131,8 +131,10 @@ dependencies = [
 name = "exyz-bridge"
 version = "0.1.0"
 dependencies = [
+ "blep-api",
  "e621-api",
  "jni",
+ "serde",
  "serde_json",
 ]
 

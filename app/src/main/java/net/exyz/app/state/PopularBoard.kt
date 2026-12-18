@@ -20,27 +20,44 @@ internal data class PopularState(
     val error: Int? = null,
 )
 
-internal class PopularBoard(private val scope: CoroutineScope, private val gateway: GalleryGateway) {
+internal class PopularBoard(
+    private val scope: CoroutineScope,
+    private val gateway: GalleryGateway,
+    private val session: () -> Long,
+) {
     private val current = MutableStateFlow(PopularState())
     val state = current.asStateFlow()
     private var request: Job? = null
+    private var generation = 0L
 
     fun invalidate() {
+        generation++
         request?.cancel()
+        request = null
         current.value = PopularState(current.value.period)
     }
 
     fun load(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials) {
+        val requestSession = session()
+        val requestGeneration = ++generation
         request?.cancel()
         current.value = PopularState(period, needsLoad = false, loading = true)
         request = scope.launch {
             try {
+                if (requestSession != session() || requestGeneration != generation) throw CancellationException()
                 val posts = gateway.popular(period, safeOnly, credentials)
-                current.value = PopularState(period, posts, needsLoad = false)
+                if (requestSession != session() || requestGeneration != generation) return@launch
+                current.value = PopularState(
+                    period,
+                    if (safeOnly) posts.filter { it.rating == "s" } else posts,
+                    needsLoad = false,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                current.value = PopularState(period, needsLoad = false, error = userMessage(e))
+                if (requestSession == session() && requestGeneration == generation) {
+                    current.value = PopularState(period, needsLoad = false, error = userMessage(e))
+                }
             }
         }
     }

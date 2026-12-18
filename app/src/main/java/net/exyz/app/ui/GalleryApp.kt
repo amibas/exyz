@@ -67,6 +67,7 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Blacklist
@@ -88,6 +89,8 @@ import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.gallery.galleryPage
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
 import net.exyz.app.ui.gallery.titleRes
+import net.exyz.app.ui.media.LocalMediaCacheScope
+import net.exyz.app.ui.media.MediaCacheScope
 import net.exyz.app.ui.navigation.AppNavigationBar
 import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.BackdropBlurBox
@@ -105,9 +108,13 @@ import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
 import net.exyz.app.ui.search.SearchScreen
+import net.exyz.app.ui.search.DownloadSearch
+import net.exyz.app.ui.search.FavoriteSearch
+import net.exyz.app.state.DownloadFilter
 
 @Composable
-internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
+internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, selectSite: (Site) -> Unit) {
+    val site = model.site
     val checkOnStartup by updates.checkOnStartup.collectAsStateWithLifecycle()
     val startupNotice by updates.startupNotice.collectAsStateWithLifecycle()
     val feed by model.discovery.state.collectAsStateWithLifecycle()
@@ -122,11 +129,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val saved by model.bookmarks.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
+    var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
+    val favoriteFilter by model.favoriteFilter.collectAsStateWithLifecycle()
     val prefState by model.preferences.state.collectAsStateWithLifecycle()
     val prefs = prefState.value
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
-    val waiting = account.signedIn && prefs.id == 0L
-    val safe = safeOnly || prefs.safe
+    val waiting = !prefState.ready
+    val safe = safeOnly || prefs.safe || waiting
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)
     val searchDisplay = displays.forPage(GalleryPage.SEARCH)
     val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
@@ -137,8 +146,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     var settingsSection by rememberSaveable { mutableStateOf<SettingsSection?>(null) }
     var galleryPage by rememberSaveable { mutableStateOf<GalleryPage?>(null) }
     var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
-    val searchHistory = remember { mutableStateListOf<SearchHistoryEntry>() }
-    var pendingSearchRestore by remember { mutableStateOf<SearchHistoryEntry?>(null) }
+    val searchHistory = remember(account.username) { mutableStateListOf<SearchHistoryEntry>() }
+    var pendingSearchRestore by remember(account.username) { mutableStateOf<SearchHistoryEntry?>(null) }
     var searchRestoreToken by remember { mutableStateOf(0) }
     var transitionForward by remember { mutableStateOf(true) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -167,11 +176,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
     }
     var about by rememberSaveable { mutableStateOf(false) }
-    var opened by rememberSaveable { mutableStateOf<Long?>(null) }
-    var openedExternal by remember { mutableStateOf<Post?>(null) }
+    var opened by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
+    var openedExternal by remember(account.username) { mutableStateOf<Post?>(null) }
     var loadingDetails by remember { mutableStateOf(false) }
-    var openPoolId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var openPoolStartPost by rememberSaveable { mutableStateOf<Long?>(null) }
+    var openPoolId by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
+    var openPoolStartPost by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
     val poolCache = remember(scope, safe, account.username) { ArtworkConnectionsCache(scope) }
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberPostGridScrollStates()
@@ -180,8 +189,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     val favoritesGrid = rememberPostGridScrollStates()
     val popular = destination == Destination.Popular
     val remote = destination == Destination.Favorites
-    LaunchedEffect(popular, board.needsLoad, waiting) {
-        if (popular && board.needsLoad && !waiting) model.loadPopular(board.period)
+    LaunchedEffect(popular, board.needsLoad, prefState.ready) {
+        if (popular && board.needsLoad && prefState.ready) model.loadPopular(board.period)
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
     val login = destination == Destination.Login
@@ -195,11 +204,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
     val source = sourceFor(destination)
-    val posts = remember(source, safe, rules, waiting) {
-        if (waiting) emptyList() else source.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+    val posts = remember(source, safe, rules, prefState.ready) {
+        if (!prefState.ready) emptyList() else source.filter { (!safe || it.rating == "s") && !rules.hides(it) }
     }
     val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
-    val rootPost = opened?.let { id -> posts.find { it.id == id } ?: openedExternal?.takeIf { it.id == id } }
+    val externalPost = openedExternal?.takeIf { prefState.ready && (!safe || it.rating == "s") && !rules.hides(it) }
+    val rootPost = opened?.let { id -> posts.find { it.id == id } ?: externalPost?.takeIf { it.id == id } }
     val visibleRelated = remember(relatedStack, safe, rules, waiting) {
         if (waiting) emptyList() else relatedStack.filter { (!safe || it.rating == "s") && !rules.hides(it) }
     }
@@ -301,7 +311,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
         searchSidePaneVisible = normalizeSearchQuery(query).isEmpty()
     }
     fun openDownloadDetails(record: DownloadRecord) {
-        if (loadingDetails) return
+        if (loadingDetails || record.site != site.id || waiting) return
         loadingDetails = true
         scope.launch {
             val details = model.artworkDetails(record.postId)
@@ -450,12 +460,17 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
             else -> null
         }
         val rawPosts = if (target == destination) source else sourceFor(target)
-        val visiblePosts = if (target == destination) posts else remember(rawPosts, safe, rules, waiting) {
-            if (waiting) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+        val visiblePosts = if (target == destination) posts else remember(rawPosts, safe, rules, prefState.ready) {
+            if (!prefState.ready) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
         }
         val pageContent: @Composable () -> Unit = {
             if (target == Destination.Downloads) {
+                DownloadSearch(downloadFilter) { downloadFilter = it }
                 DownloadsScreen(
+                    site = site,
+                    filter = downloadFilter,
+                    safeOnly = safe || waiting,
+                    rules = rules,
                     snackbar = snacks,
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, startPostId ->
@@ -472,6 +487,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     feed.sort, feed.rankingPeriod, model.discovery::setSort, model.discovery::setRankingPeriod,
                 )
                 if (popular) PopularCalendar(board.period, model::loadPopular)
+                if (remote && account.signedIn && !waiting) {
+                    FavoriteSearch(site, safe, favoriteFilter, model::setFavoriteFilter)
+                }
                 if (accountPage) {
                     AccountScreen(
                         account, safeOnly, remote || loginPage, section, { next ->
@@ -499,6 +517,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         checkOnStartup = checkOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
                         about = { transitionForward = true; about = true },
+                        site = site,
                     )
                 } else if (waiting) {
                     if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
@@ -556,7 +575,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                         }, bookmark = model::toggleBookmark,
                         pendingFavorites = account.pendingFavoriteIds,
                         showStats = prefs.showStats,
-                        filtered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
+                        filtered = visiblePosts.isEmpty() && (rawPosts.isNotEmpty() || when {
+                            hasGallery -> galleryState.page > 0 && !galleryState.endReached
+                            remote -> account.favoritesPage > 0 && !account.favoritesEndReached
+                            else -> false
+                        }),
                         favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
                         toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = !useRail && appSettings.showBottomBar &&
@@ -656,13 +679,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
     }
     val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection, galleryPage)
     val immersiveUi = remember { ImmersiveUiState() }
-    CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi) {
+    val mediaScope = remember(site, account.username) { MediaCacheScope(site, account.username) }
+    CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {
     ModalNavigationDrawer(
         drawerState = drawer,
         gesturesEnabled = !overlay && settingsSection == null,
         drawerContent = {
-            LibraryDrawer(drawer, destination, account, saved.size,
-                downloading = downloadRecords.values.count { it.state == DownloadState.DOWNLOADING },
+            LibraryDrawer(drawer, site, selectSite, destination, account, saved.size,
+                downloading = downloadRecords.values.count { it.site == site.id && it.state == DownloadState.DOWNLOADING },
                 about = {
                     scope.launch { drawer.close(); transitionForward = true; about = true }
                 }, navigate = ::navigate)
@@ -768,9 +792,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     val startPost = openPoolStartPost
                     if (startPost != null) {
                         ArtworkPoolReader(
+                            site = site,
                             poolId = target.poolId,
                             currentPost = startPost,
-                            safe = safe,
+                            safe = safe || waiting,
                             rules = rules,
                             media = mediaPreferences,
                             cache = poolCache,
@@ -784,7 +809,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel) {
                     val targetPost = post?.takeIf { it.id == target.postId }
                         ?: visibleRelated.find { it.id == target.postId }
                         ?: posts.find { it.id == target.postId }
-                        ?: openedExternal?.takeIf { it.id == target.postId }
+                        ?: externalPost?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
                         val detailIndex = posts.indexOfFirst { it.id == targetPost.id }
                         val previousPost = if (detailIndex > 0) posts[detailIndex - 1] else null

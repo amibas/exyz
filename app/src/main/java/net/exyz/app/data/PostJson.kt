@@ -1,13 +1,14 @@
 package net.exyz.app.data
 
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 import net.exyz.app.model.VideoSource
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 internal object PostJson {
-    fun fromJson(obj: JSONObject): Post = Post(
+    fun fromJson(obj: JSONObject, site: Site = Site.E621): Post = Post(
         id = obj.optLong("id", 0L),
         uploaderId = obj.optLong("uploader_id", 0L),
         uploaderName = obj.string("uploader_name"),
@@ -51,6 +52,7 @@ internal object PostJson {
         parentId = obj.optLong("parent_id").takeIf { it > 0 },
         childIds = obj.idList("child_ids"),
         relationshipsKnown = obj.has("pool_ids"),
+        site = site,
     )
 
     fun toJson(post: Post): JSONObject = JSONObject().apply {
@@ -90,14 +92,15 @@ internal object PostJson {
             put("parent_id", post.parentId)
             put("child_ids", JSONArray(post.childIds))
         }
+        put("site", post.site.id)
     }
 
-    fun parseList(raw: String): List<Post> {
+    fun parseList(raw: String, site: Site = Site.E621): List<Post> {
         val array = JSONArray(raw)
         val result = ArrayList<Post>(array.length())
         for (i in 0 until array.length()) {
             val item = array.optJSONObject(i) ?: continue
-            result += fromJson(item)
+            result += fromJson(item, site)
         }
         return result
     }
@@ -108,7 +111,7 @@ internal object PostJson {
         return array.toString()
     }
 
-    fun decodeList(raw: String?): List<Post> {
+    fun decodeList(raw: String?, site: Site = Site.E621): List<Post> {
         if (raw.isNullOrEmpty()) return emptyList()
         return try {
             val array = JSONArray(raw)
@@ -116,7 +119,7 @@ internal object PostJson {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 try {
-                    result += fromJson(item)
+                    result += fromJson(item, site)
                 } catch (_: JSONException) {
                     // Skip a corrupt stored entry rather than losing all bookmarks.
                 }

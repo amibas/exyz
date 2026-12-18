@@ -6,7 +6,6 @@ import androidx.room3.Database
 import androidx.room3.Entity
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
-import androidx.room3.PrimaryKey
 import androidx.room3.Query
 import androidx.room3.Room
 import androidx.room3.RoomDatabase
@@ -14,9 +13,10 @@ import androidx.room3.Transaction
 import androidx.room3.migration.Migration
 import androidx.sqlite.SQLiteConnection
 
-@Entity(tableName = "bookmarks")
+@Entity(tableName = "bookmarks", primaryKeys = ["site", "postId"])
 internal data class BookmarkEntity(
-    @PrimaryKey val postId: Long,
+    val site: String,
+    val postId: Long,
     val position: Int,
     val payload: String,
 )
@@ -43,25 +43,28 @@ internal data class DownloadEntity(
     val poolId: Long? = null,
     val poolName: String? = null,
     val poolPosition: Int? = null,
+    val rating: String? = null,
+    val tags: String? = null,
 )
 
 @Dao
 internal abstract class BookmarkDao {
-    @Query("SELECT * FROM bookmarks ORDER BY position ASC")
-    abstract suspend fun loadAll(): List<BookmarkEntity>
+    @Query("SELECT * FROM bookmarks WHERE site = :site ORDER BY position ASC")
+    abstract suspend fun loadAll(site: String): List<BookmarkEntity>
 
-    @Query("SELECT COUNT(*) FROM bookmarks")
-    abstract suspend fun count(): Int
+    @Query("SELECT COUNT(*) FROM bookmarks WHERE site = :site")
+    abstract suspend fun count(site: String): Int
 
-    @Query("DELETE FROM bookmarks")
-    abstract suspend fun clear()
+    @Query("DELETE FROM bookmarks WHERE site = :site")
+    abstract suspend fun clear(site: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertAll(items: List<BookmarkEntity>)
 
     @Transaction
-    open suspend fun replaceAll(items: List<BookmarkEntity>) {
-        clear()
+    open suspend fun replaceAll(site: String, items: List<BookmarkEntity>) {
+        require(items.all { it.site == site })
+        clear(site)
         insertAll(items)
     }
 }
@@ -84,6 +87,15 @@ internal abstract class DownloadDao {
     }
 }
 
+private fun SQLiteConnection.execute(sql: String) {
+    val statement = prepare(sql)
+    try {
+        statement.step()
+    } finally {
+        statement.close()
+    }
+}
+
 private val MIGRATION_1_2 = object : Migration(1, 2) {
     override suspend fun migrate(connection: SQLiteConnection) {
         for (sql in listOf(
@@ -91,17 +103,33 @@ private val MIGRATION_1_2 = object : Migration(1, 2) {
             "ALTER TABLE downloads ADD COLUMN poolName TEXT",
             "ALTER TABLE downloads ADD COLUMN poolPosition INTEGER",
         )) {
-            val statement = connection.prepare(sql)
-            try {
-                statement.step()
-            } finally {
-                statement.close()
-            }
+            connection.execute(sql)
         }
     }
 }
 
-@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 2, exportSchema = false)
+private val MIGRATION_2_3 = object : Migration(2, 3) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        for (sql in listOf(
+            "ALTER TABLE downloads ADD COLUMN rating TEXT",
+            "ALTER TABLE downloads ADD COLUMN tags TEXT",
+            "CREATE TABLE bookmarks_new (" +
+                "site TEXT NOT NULL, " +
+                "postId INTEGER NOT NULL, " +
+                "position INTEGER NOT NULL, " +
+                "payload TEXT NOT NULL, " +
+                "PRIMARY KEY(site, postId))",
+            "INSERT INTO bookmarks_new (site, postId, position, payload) " +
+                "SELECT 'e621', postId, position, payload FROM bookmarks",
+            "DROP TABLE bookmarks",
+            "ALTER TABLE bookmarks_new RENAME TO bookmarks",
+        )) {
+            connection.execute(sql)
+        }
+    }
+}
+
+@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 3, exportSchema = false)
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun downloadDao(): DownloadDao
@@ -113,7 +141,7 @@ internal abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { instance = it }
             }

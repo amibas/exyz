@@ -4,6 +4,8 @@ import android.app.Activity
 import android.os.Build
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -40,6 +42,7 @@ import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
+import net.exyz.app.model.Site
 import kotlin.math.roundToInt
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
@@ -47,6 +50,7 @@ import net.exyz.app.state.PreferenceController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.theme.DemoTheme
+import net.exyz.app.ui.theme.paletteFor
 import net.exyz.app.ui.theme.appFullShape
 
 internal enum class SettingsSection(val title: Int) {
@@ -84,6 +88,7 @@ internal fun AccountScreen(
     checkOnStartup: Boolean,
     setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
+    site: Site,
 ) {
     if (section == SettingsSection.Gallery) {
         if (galleryPage != null) {
@@ -113,9 +118,9 @@ internal fun AccountScreen(
                     ListItem(content = { Text(account.username) }, trailingContent = {
                         OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
                     })
-                    if (!loginOnly) PreferenceSections(preferences, signedIn = true, profileOnly = true)
+                    if (!loginOnly) PreferenceSections(preferences, signedIn = true, profileOnly = true, site = site)
                 } else {
-                    SignInForm(account, login)
+                    SignInForm(account, login, site)
                 }
             } else when (section) {
                 null -> SettingsSection.entries.forEach { entry ->
@@ -134,8 +139,14 @@ internal fun AccountScreen(
                     CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
-                    PreferenceSections(preferences, account.signedIn)
+                    PreferenceSections(preferences, account.signedIn, site = site)
                     HorizontalDivider()
+                    Text(
+                        stringResource(R.string.site_content_on_device, site.title),
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     TagDisplaySettings(tagDisplay, updateTags)
                     ListItem(
                         content = { Text(stringResource(R.string.safe)) },
@@ -174,7 +185,7 @@ internal fun AccountScreen(
     }
     if (confirm) AlertDialog(
         onDismissRequest = { confirm = false },
-        title = { Text(stringResource(R.string.confirm_title)) },
+        title = { Text(stringResource(R.string.confirm_title, site.title)) },
         text = { Text(stringResource(R.string.confirm_text)) },
         confirmButton = {
             TextButton({ confirm = false; setSafeOnly(false) }) { Text(stringResource(R.string.confirm)) }
@@ -184,7 +195,7 @@ internal fun AccountScreen(
 }
 
 @Composable
-private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit) {
+private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit, site: Site) {
     var name by rememberSaveable { mutableStateOf("") }
     var secret by remember { mutableStateOf("") }
     val uri = LocalUriHandler.current
@@ -203,7 +214,7 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit)
             if (account.busy) ExpressiveLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
             else Text(stringResource(R.string.sign_in))
         }
-        TextButton({ uri.openUri("https://e621.net/users/home") }) { Text(stringResource(R.string.key_help)) }
+        TextButton({ uri.openUri(site.apiKeyHelp) }) { Text(stringResource(R.string.key_help)) }
     }
 }
 
@@ -239,12 +250,9 @@ private fun ThemePaletteSetting() {
     val context = LocalContext.current
     val store = remember(context) { SettingsRepository.get(context) }
     val dark = isSystemInDarkTheme()
-    val options = DemoTheme.entries.filter { dark || it != DemoTheme.E621 }
     var show by remember { mutableStateOf(false) }
-    var current by remember(dark) {
-        val stored = DemoTheme.entries.firstOrNull { it.name == store.settings.value.demoTheme }
-        mutableStateOf(stored?.takeIf { it in options } ?: if (dark) DemoTheme.E621 else DemoTheme.AURORA)
-    }
+    val settings by store.settings.collectAsState()
+    val current = DemoTheme.entries.firstOrNull { it.name == settings.demoTheme } ?: DemoTheme.E621
     Row(
         modifier = Modifier.fillMaxWidth().clickable { show = true }
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -275,16 +283,20 @@ private fun ThemePaletteSetting() {
         onDismissRequest = { show = false },
         title = { Text(stringResource(R.string.demo_theme)) },
         text = {
-            Column(Modifier.selectableGroup()) {
-                for (theme in options) {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                for (theme in DemoTheme.entries) {
+                    val colors = paletteFor(theme, dark)
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(theme == current, role = Role.RadioButton) {
                         show = false
-                        current = theme
                         store.setDemoTheme(theme.name)
-                        (context as? Activity)?.recreate()
                     }, verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(theme == current, onClick = null)
-                        Text(stringResource(theme.label), Modifier.padding(start = 12.dp))
+                        Text(stringResource(theme.label), Modifier.weight(1f).padding(horizontal = 12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Spacer(Modifier.size(16.dp).background(colors.primary, CircleShape))
+                            Spacer(Modifier.size(16.dp).background(colors.secondary, CircleShape))
+                            Spacer(Modifier.size(16.dp).background(colors.tertiary, CircleShape))
+                        }
                     }
                 }
             }

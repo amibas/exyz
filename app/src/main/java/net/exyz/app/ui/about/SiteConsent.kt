@@ -24,19 +24,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.Site
 import net.exyz.app.ui.theme.appFullShape
 
-internal enum class Site(val title: String, val origin: String, val revision: String) {
-    E621("e621", "https://e621.net", "2026-11-02"),
-    Blep("Blep", "https://blep.art", "2026-11-04");
-
-    fun accepted(context: Context): Boolean =
-        SettingsRepository.get(context).settings.value.siteRevisions[origin] == revision
-
-    fun accept(context: Context) {
-        SettingsRepository.get(context).acceptSite(origin, revision)
-    }
-}
+internal fun Site.accepted(context: Context): Boolean =
+    SettingsRepository.get(context).settings.value.siteRevisions[origin] == revision
 
 internal fun Context.openWeb(url: String) {
     try {
@@ -47,7 +39,7 @@ internal fun Context.openWeb(url: String) {
 }
 
 @Composable
-internal fun SiteConsent(site: Site, decline: () -> Unit, proceed: () -> Unit) {
+internal fun SiteConsent(site: Site, exitOnDecline: Boolean = false, decline: () -> Unit, proceed: (() -> Unit)? = null) {
     val context = LocalContext.current
     val resources = LocalResources.current
     var adult by rememberSaveable(site) { mutableStateOf(false) }
@@ -71,13 +63,13 @@ internal fun SiteConsent(site: Site, decline: () -> Unit, proceed: () -> Unit) {
                 Confirmation(stringResource(R.string.consent_age), adult) { adult = it }
                 Confirmation(stringResource(R.string.consent_terms, site.title), agreed) { agreed = it }
                 Button(
-                    onClick = { site.accept(context); proceed() },
+                    onClick = { SettingsRepository.get(context).acceptSite(site.origin, site.revision); proceed?.invoke() },
                     enabled = adult && agreed,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = appFullShape(),
                 ) { Text(stringResource(R.string.consent_accept)) }
                 TextButton(decline, Modifier.fillMaxWidth()) {
-                    Text(stringResource(if (site == Site.E621) R.string.consent_exit else R.string.consent_back))
+                    Text(stringResource(if (exitOnDecline) R.string.consent_exit else R.string.consent_back))
                 }
                 Text(stringResource(R.string.consent_local), style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)

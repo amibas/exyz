@@ -13,49 +13,61 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.BookmarkRepository
+import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.scopeId
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
-import net.exyz.app.model.normalizeCornerRadiusScale
-import net.exyz.app.model.TagDisplay
-import net.exyz.app.model.Post
 import net.exyz.app.model.PopularPeriod
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import net.exyz.app.model.TagDisplay
+import net.exyz.app.model.normalizeCornerRadiusScale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
-class GalleryViewModel(application: Application) : AndroidViewModel(application) {
-    private val credentialStore = CredentialStore(application)
+class GalleryViewModel(application: Application, val site: Site) : AndroidViewModel(application) {
+    private val credentialStore = CredentialStore(application, site)
     private val settingsStore = SettingsRepository.get(application)
     private val initialSettings = settingsStore.settings.value
     private val _galleryDisplays = MutableStateFlow(
         GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
     )
     internal val galleryDisplays = _galleryDisplays.asStateFlow()
-    private val bookmarkRepository = BookmarkRepository(application)
-    private val gateway = GalleryGateway()
-    internal val popular = PopularBoard(viewModelScope, gateway)
-
+    private val bookmarkRepository = BookmarkRepository(application, site)
+    private val gateway = GalleryGateway(site)
     private val credentials = AtomicReference(Credentials.ANONYMOUS)
-    internal val comments = CommentThread(viewModelScope, credentials::get) { effectiveSafe() }
     private val sessionEpoch = AtomicLong(0)
     private val loginEpoch = AtomicLong(0)
     private val suggestionEpoch = AtomicLong(0)
+    private val recentLoadEpoch = AtomicLong(0)
+    private val savedLoadEpoch = AtomicLong(0)
+    private val commentGateway = CommentGateway(site)
+    internal val comments = CommentThread(
+        viewModelScope,
+        commentGateway,
+        credentials::get,
+        { effectiveSafe() },
+        sessionEpoch::get,
+    )
+    internal val popular = PopularBoard(viewModelScope, gateway, sessionEpoch::get)
 
     private var suggestionsJob: Job? = null
 
     private val favoritesPager = Paginator<Post>(viewModelScope) { it.id }
-    private val _safeOnly = MutableStateFlow(initialSettings.safeOnly)
+    private val initialContent = initialSettings.contentFor(site)
+    private val _safeOnly = MutableStateFlow(initialContent.safeOnly)
     internal val safeOnly = _safeOnly.asStateFlow()
     internal val discovery = createFeed(GalleryPage.BROWSE, queryRequired = false)
     internal val searchResults = createFeed(GalleryPage.SEARCH, queryRequired = true)
-    private val _tagDisplay = MutableStateFlow(initialSettings.tagDisplay)
+    private val _tagDisplay = MutableStateFlow(initialContent.tagDisplay)
     private val _mediaPreferences = MutableStateFlow(initialSettings.mediaPreferences)
     internal val mediaPreferences = _mediaPreferences.asStateFlow()
     internal val tagDisplay = _tagDisplay.asStateFlow()
@@ -79,7 +91,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     internal fun setTagDisplay(display: TagDisplay) {
         _tagDisplay.value = display
-        settingsStore.edit { it.copy(tagDisplay = display) }
+        settingsStore.edit { settings -> settings.updateContent(site) { it.copy(tagDisplay = display) } }
     }
 
     internal fun setGlobalGalleryDisplay(display: GalleryDisplaySettings) {
@@ -141,7 +153,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (GalleryPage.BROWSE in changed) discovery.refresh()
         if (GalleryPage.SEARCH in changed) searchResults.refresh()
         if (GalleryPage.FAVORITES in changed && credentials.get().isSignedIn &&
-            preferences.state.value.value.id > 0L) {
+            preferences.state.value.ready) {
             loadFavorites(reset = true)
         }
     }
@@ -151,6 +163,8 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         if (missing.isNotEmpty()) {
             try {
                 gateway.tagCounts(missing).forEach { (tag, count) -> counts.put(tag, count) }
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (_: java.io.IOException) {
                 // Retain the cached subset offline.
             }
@@ -166,32 +180,49 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
-    private val _savedSearches = MutableStateFlow(initialSettings.savedSearches)
+    private val _savedSearches = MutableStateFlow<List<String>>(emptyList())
     internal val savedSearches = _savedSearches.asStateFlow()
 
+    private val _favoriteFilter = MutableStateFlow(FavoriteFilter())
+    internal val favoriteFilter = _favoriteFilter.asStateFlow()
     private val _account = MutableStateFlow(AccountUiState())
     val account: StateFlow<AccountUiState> = _account.asStateFlow()
-    internal val preferences = PreferenceController(viewModelScope, PreferencesGateway(application), credentials::get) {
+
+    internal val preferences = PreferenceController(
+        scope = viewModelScope,
+        site = site,
+        gateway = PreferencesGateway(application, site),
+        credentials = credentials::get,
+        session = sessionEpoch::get,
+    ) {
+        onPreferencesApplied()
+    }
+
+    private fun onPreferencesApplied() {
         _account.update { account -> account.copy(avatarUrl = null) }
         comments.reset()
         popular.invalidate()
-        if (credentials.get().isSignedIn) {
-            refreshFeeds()
-            loadFavorites(reset = true)
-        }
+        refreshFeeds()
+        if (credentials.get().isSignedIn) loadFavorites(reset = true)
     }
 
-    private fun effectiveSafe(): Boolean = _safeOnly.value || preferences.state.value.value.safe
+    private fun effectiveSafe(): Boolean {
+        val prefs = preferences.state.value
+        return _safeOnly.value || prefs.value.safe || !prefs.ready
+    }
+
+    private fun preferencesReady(): Boolean = preferences.state.value.ready
 
     private fun createFeed(page: GalleryPage, queryRequired: Boolean) = GalleryFeed(
         scope = viewModelScope,
         gateway = gateway,
+        site = site,
         credentials = credentials::get,
         pageSize = { _galleryDisplays.value.forPage(page).pageSize },
         paginated = { _galleryDisplays.value.forPage(page).paginated },
         session = sessionEpoch::get,
         safeOnly = ::effectiveSafe,
-        ready = { !credentials.get().isSignedIn || preferences.state.value.value.id > 0L },
+        ready = ::preferencesReady,
         onLoaded = { posts -> syncBookmarkFavorites(posts.associate { it.id to it.favorited }) },
         queryRequired = queryRequired,
     )
@@ -202,28 +233,98 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     init {
-        _recentSearches.value = initialSettings.recentSearches
         viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
         val stored = credentialStore.load()
         if (stored != null && stored.isSignedIn) {
             credentials.set(stored)
             _account.value = AccountUiState(username = stored.username, signedIn = true)
         }
-        if (stored != null && stored.isSignedIn) preferences.switchAccount() else discovery.refresh()
+        loadScopedSearches()
+        preferences.switchAccount()
+    }
+
+    private fun accountScope(creds: Credentials): String? =
+        if (creds.isSignedIn) creds.scopeId().takeIf { it.isNotBlank() } else null
+
+    private fun loadScopedSearches() {
+        val account = accountScope(credentials.get())
+        val requestSession = sessionEpoch.get()
+        val requestRecentEpoch = recentLoadEpoch.get()
+        val requestSavedEpoch = savedLoadEpoch.get()
+        viewModelScope.launch {
+            val recent = try {
+                settingsStore.recentSearches(site, account)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val saved = try {
+                settingsStore.savedSearches(site, account)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (requestSession != sessionEpoch.get()) return@launch
+            if (requestRecentEpoch == recentLoadEpoch.get()) _recentSearches.value = recent
+            if (requestSavedEpoch == savedLoadEpoch.get()) _savedSearches.value = saved
+        }
+    }
+
+    private fun resetSearchesForAccount() {
+        _favoriteFilter.value = FavoriteFilter()
+        recentLoadEpoch.incrementAndGet()
+        savedLoadEpoch.incrementAndGet()
+        _recentSearches.value = emptyList()
+        _savedSearches.value = emptyList()
+        loadScopedSearches()
+    }
+
+    private fun persistRecentSearches(queries: List<String>) {
+        val requestSession = sessionEpoch.get()
+        val account = accountScope(credentials.get())
+        viewModelScope.launch {
+            if (requestSession != sessionEpoch.get()) return@launch
+            try {
+                settingsStore.setRecentSearches(site, account, queries)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Search history stays usable in memory if persistence fails.
+            }
+        }
+    }
+
+    private fun persistSavedSearches(queries: List<String>) {
+        val requestSession = sessionEpoch.get()
+        val account = accountScope(credentials.get())
+        viewModelScope.launch {
+            if (requestSession != sessionEpoch.get()) return@launch
+            try {
+                settingsStore.setSavedSearches(site, account, queries)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Saved queries stay usable in memory if persistence fails.
+            }
+        }
     }
 
     fun onQueryChange(text: String) {
         val prefix = currentTagToken(text)
         suggestionsJob?.cancel()
         val epoch = suggestionEpoch.incrementAndGet()
-        val local = metatagSuggestions(prefix, effectiveSafe())
+        val requestSession = sessionEpoch.get()
+        val local = metatagSuggestions(prefix, effectiveSafe(), site)
         _suggestions.value = local
         if (prefix.isEmpty() || ':' in prefix) return
         suggestionsJob = viewModelScope.launch {
-            delay(SUGGEST_DEBOUNCE_MS)
             try {
+                delay(SUGGEST_DEBOUNCE_MS)
+                if (requestSession != sessionEpoch.get()) return@launch
                 val tags = gateway.suggestions(prefix)
-                if (epoch == suggestionEpoch.get()) {
+                if (epoch == suggestionEpoch.get() && requestSession == sessionEpoch.get()) {
                     _suggestions.value = if (local.isEmpty()) tags else local + tags.filterNot { it in local }
                 }
             } catch (ce: CancellationException) {
@@ -265,7 +366,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun setSafeOnly(enabled: Boolean) {
         if (_safeOnly.value == enabled) return
-        settingsStore.edit { it.copy(safeOnly = enabled) }
+        settingsStore.edit { settings -> settings.updateContent(site) { it.copy(safeOnly = enabled) } }
         _account.update { it.copy(avatarUrl = null) }
         comments.reset()
         popular.invalidate()
@@ -276,16 +377,20 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal suspend fun loadDrawerAvatar() {
+        if (!site.supportsAvatars) return
         val auth = credentials.get()
         if (!auth.isSignedIn || _account.value.avatarUrl != null) return
         val safe = effectiveSafe()
+        val requestSession = sessionEpoch.get()
         val avatar = try {
             gateway.accountAvatar(auth, safe)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: java.io.IOException) {
             return // The drawer remains usable offline with the account initial.
         }
-        if (credentials.get() === auth && safe == effectiveSafe()) {
-            _account.update { it.copy(avatarUrl = avatar) }
+        if (requestSession == sessionEpoch.get() && credentials.get() === auth && safe == effectiveSafe()) {
+            _account.update { if (it.signedIn) it.copy(avatarUrl = avatar) else it }
         }
     }
 
@@ -298,33 +403,51 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     internal suspend fun artworkSuggestions(query: String): List<Post> {
         val auth = credentials.get()
         val safe = effectiveSafe()
+        val requestSession = sessionEpoch.get()
         val tags = if (safe) "$query rating:s" else query
         val posts = gateway.search(tags, 1, GalleryDisplaySettings.DEFAULT_PAGE_SIZE, auth)
-        return if (credentials.get() === auth && safe == effectiveSafe()) posts else emptyList()
+        return if (requestSession == sessionEpoch.get() && credentials.get() === auth &&
+            safe == effectiveSafe()
+        ) {
+            posts.filter { it.site == site }
+        } else {
+            emptyList()
+        }
     }
 
     internal suspend fun artworkDetails(id: Long): Post? {
         val auth = credentials.get()
         val safe = effectiveSafe()
+        val requestSession = sessionEpoch.get()
         return try {
             val post = gateway.post(id, auth)
-            if (credentials.get() === auth && safe == effectiveSafe() && (!safe || post.rating == "s")) post else null
+            if (requestSession == sessionEpoch.get() && credentials.get() === auth &&
+                safe == effectiveSafe() && post.site == site && (!safe || post.rating == "s")
+            ) {
+                post
+            } else {
+                null
+            }
         } catch (error: Exception) {
-            if (error is kotlinx.coroutines.CancellationException) throw error
+            if (error is CancellationException) throw error
             null
         }
     }
 
     internal suspend fun restoreTagGroups(id: Long) {
         val auth = credentials.get()
+        val requestSession = sessionEpoch.get()
         val fresh = try {
             gateway.post(id, auth)
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: java.io.IOException) {
             return // Local tags remain searchable when the post is unavailable.
         }
-        if (credentials.get() !== auth || (effectiveSafe() && fresh.rating != "s")) return
+        if (requestSession != sessionEpoch.get() || credentials.get() !== auth) return
+        if (fresh.site != site || (effectiveSafe() && fresh.rating != "s")) return
         updateBookmarks(_bookmarks.value.map {
-            if (it.id != id) it else it.copy(
+            if (it.id != id || it.site != site) it else it.copy(
                 tags = if (fresh.tagGroups.isEmpty()) it.tags else fresh.tags,
                 tagGroups = fresh.tagGroups.ifEmpty { it.tagGroups },
                 uploaderId = fresh.uploaderId,
@@ -338,6 +461,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun toggleBookmark(post: Post) {
+        if (post.site != site) return
         val current = _bookmarks.value
         val next = if (current.any { it.id == post.id }) {
             current.filterNot { it.id == post.id }
@@ -351,14 +475,16 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         val current = _recentSearches.value
         val next = current.filterNot { it == query }
         if (next.size == current.size) return
+        recentLoadEpoch.incrementAndGet()
         _recentSearches.value = next
-        settingsStore.edit { it.copy(recentSearches = next) }
+        persistRecentSearches(next)
     }
 
     fun clearRecentSearches() {
         if (_recentSearches.value.isEmpty()) return
+        recentLoadEpoch.incrementAndGet()
         _recentSearches.value = emptyList()
-        settingsStore.edit { it.copy(recentSearches = emptyList()) }
+        persistRecentSearches(emptyList())
     }
 
     internal fun saveSearch(query: String) {
@@ -375,8 +501,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun updateSavedSearches(queries: List<String>) {
-        settingsStore.edit { it.copy(savedSearches = queries) }
+        savedLoadEpoch.incrementAndGet()
         _savedSearches.value = queries
+        persistSavedSearches(queries)
     }
 
     fun login(rawUsername: String, rawKey: String) {
@@ -391,16 +518,29 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             try {
                 if (attempt != loginEpoch.get()) return@launch
-                gateway.verify(username, key)
+                val identity = gateway.verify(username, key)
                 if (attempt != loginEpoch.get()) return@launch
-                val newCredentials = Credentials(username, key)
+                val canonicalName = if (site == Site.E621) username else identity.name.ifBlank { username }
+                val accountId = if (site == Site.E621) {
+                    null
+                } else {
+                    identity.id.takeIf { it > 0L }?.toString()
+                }
+                val newCredentials = Credentials(canonicalName, key, accountId)
                 credentialStore.save(newCredentials)
-                sessionEpoch.incrementAndGet()
+                if (attempt != loginEpoch.get()) return@launch
                 credentials.set(newCredentials)
+                sessionEpoch.incrementAndGet()
+                dismissSuggestions()
                 comments.reset()
                 popular.invalidate()
-                _account.value = AccountUiState(username = username, signedIn = true)
+                favoritesPager.invalidate()
+                _account.value = AccountUiState(username = newCredentials.username, signedIn = true)
                 clearBookmarkedFavoriteFlags()
+                counts.evictAll()
+                discovery.clearContent()
+                searchResults.clearContent()
+                resetSearchesForAccount()
                 preferences.switchAccount()
             } catch (ce: CancellationException) {
                 throw ce
@@ -414,19 +554,24 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
 
     fun logout() {
         loginEpoch.incrementAndGet()
-        sessionEpoch.incrementAndGet()
+        dismissSuggestions()
         credentials.set(Credentials.ANONYMOUS)
+        sessionEpoch.incrementAndGet()
         comments.reset()
         popular.invalidate()
         credentialStore.clear()
         favoritesPager.invalidate()
         _account.value = AccountUiState()
-        preferences.switchAccount()
         clearBookmarkedFavoriteFlags()
-        refreshFeeds()
+        counts.evictAll()
+        discovery.clearContent()
+        searchResults.clearContent()
+        resetSearchesForAccount()
+        preferences.switchAccount()
     }
 
     fun toggleFavorite(post: Post) {
+        if (post.site != site) return
         val creds = credentials.get()
         if (!_account.value.signedIn || !creds.isSignedIn) {
             _account.update { it.copy(error = R.string.sign_in_first) }
@@ -453,6 +598,14 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+    }
+
+    internal fun setFavoriteFilter(next: FavoriteFilter) {
+        val previous = _favoriteFilter.value
+        if (previous == next || !_account.value.signedIn) return
+        _favoriteFilter.value = next
+        loadFavorites(reset = true, changedFilter = true,
+            debounce = previous.query != next.query && next.query.isNotBlank())
     }
 
     fun refreshFavorites() {
@@ -487,23 +640,30 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
     }
 
     internal fun loadPopular(period: PopularPeriod) {
+        if (!preferencesReady()) return
         popular.load(period, effectiveSafe(), credentials.get())
     }
 
-    private fun loadFavorites(reset: Boolean, step: Int = 1, targetPage: Int? = null) {
+    private fun loadFavorites(
+        reset: Boolean,
+        step: Int = 1,
+        targetPage: Int? = null,
+        changedFilter: Boolean = false,
+        debounce: Boolean = false,
+    ) {
         val creds = credentials.get()
-        if (!creds.isSignedIn) return
+        if (!creds.isSignedIn || !preferences.state.value.ready) return
         val session = sessionEpoch.get()
         val safeOnly = effectiveSafe()
+        if (safeOnly && _favoriteFilter.value.rating.isNotEmpty()) {
+            _favoriteFilter.value = _favoriteFilter.value.copy(rating = "")
+        }
+        val filter = _favoriteFilter.value
         val current = _account.value
         val page = when {
             reset -> 1
             targetPage != null -> targetPage
             else -> current.favoritesPage + step
-        }
-        val tags = buildString {
-            append("fav:").append(creds.username)
-            if (safeOnly) append(" rating:s")
         }
         val display = _galleryDisplays.value.forPage(GalleryPage.FAVORITES)
         val limit = display.pageSize
@@ -515,7 +675,7 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 _account.update { acc ->
                     if (!acc.signedIn) acc
                     else if (reset) {
-                        if (acc.favorites.isNotEmpty()) acc.copy(
+                        if (!changedFilter && acc.favorites.isNotEmpty()) acc.copy(
                             favoritesLoading = true,
                             favoritesLoadingMore = false,
                             error = null,
@@ -530,21 +690,32 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                     } else acc.copy(favoritesLoadingMore = true, error = null)
                 }
             },
-            fetch = { gateway.search(tags, page, limit, creds) },
+            fetch = {
+                if (debounce) delay(400L)
+                if (session != sessionEpoch.get() || !preferences.state.value.ready) {
+                    throw CancellationException()
+                }
+                if (filter.active) {
+                    val tags = filter.searchTags(site, creds.username, creds.accountId, safeOnly)
+                        ?: throw java.io.IOException("bad_request")
+                    gateway.search(tags, page, limit, creds)
+                } else gateway.favorites(page, limit, creds, safeOnly)
+            },
             onSuccess = { loaded, endReached, wasReset ->
+                val visible = if (safeOnly) loaded.filter { it.rating == "s" } else loaded
                 _account.update { acc ->
                     if (!acc.signedIn) acc
                     else if (display.paginated && !wasReset && targetPage == null && step > 0 && loaded.isEmpty()) {
                         acc.copy(favoritesEndReached = true, favoritesLoadingMore = false)
                     } else acc.copy(
-                        favorites = if (wasReset || display.paginated) loaded else favoritesPager.merge(acc.favorites, loaded),
+                        favorites = if (wasReset || display.paginated) visible else favoritesPager.merge(acc.favorites, visible),
                         favoritesPage = page,
                         favoritesEndReached = endReached,
                         favoritesLoading = false,
                         favoritesLoadingMore = false,
                     )
                 }
-                syncBookmarkFavorites(loaded.associate { it.id to true })
+                syncBookmarkFavorites(visible.associate { it.id to true })
             },
             onFailure = { e ->
                 _account.update { acc ->
@@ -566,7 +737,12 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
         searchResults.updateFavorite(id, favorited)
         val marks = _bookmarks.value
         if (marks.any { it.id == id && it.favorited != favorited }) {
-            updateBookmarks(marks.map { if (it.id == id) it.copy(favorited = favorited) else it })
+            _bookmarks.value = marks.map { if (it.id == id) it.copy(favorited = favorited) else it }
+        }
+        // Only the server knows whether a new favorite matches aliases and where it ranks.
+        if (favorited && _favoriteFilter.value.active) {
+            loadFavorites(reset = true)
+            return
         }
         _account.update { acc ->
             if (!acc.signedIn) return@update acc
@@ -598,18 +774,18 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
                 post
             }
         }
-        if (changed) updateBookmarks(updated)
+        if (changed) _bookmarks.value = updated
     }
 
     private fun clearBookmarkedFavoriteFlags() {
         val current = _bookmarks.value
         if (current.none { it.favorited }) return
-        updateBookmarks(current.map { if (it.favorited) it.copy(favorited = false) else it })
+        _bookmarks.value = current.map { if (it.favorited) it.copy(favorited = false) else it }
     }
 
     private fun updateBookmarks(posts: List<Post>) {
         _bookmarks.value = posts
-        viewModelScope.launch { bookmarkRepository.replaceAll(posts) }
+        bookmarkRepository.replaceAll(posts)
     }
 
     private fun addRecentSearch(query: String) {
@@ -617,8 +793,9 @@ class GalleryViewModel(application: Application) : AndroidViewModel(application)
             normalizeSearchQuery(it).equals(query, ignoreCase = true)
         })
             .take(MAX_RECENT_SEARCHES)
+        recentLoadEpoch.incrementAndGet()
         _recentSearches.value = next
-        settingsStore.edit { it.copy(recentSearches = next) }
+        persistRecentSearches(next)
     }
 
     private companion object {

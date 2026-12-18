@@ -1,4 +1,17 @@
 <resources>
+    <string name="search_downloads">搜索文件、作者、标签、作品集或 ID</string>
+    <string name="search_favorites">搜索收藏中的标签、作者或作品 ID</string>
+    <string name="download_status">下载状态</string>
+    <string name="library_media">媒体类型</string>
+    <string name="library_images">图片</string>
+    <string name="library_videos">视频</string>
+    <string name="library_grouping">分组</string>
+    <string name="library_singles">单件作品</string>
+    <string name="library_reset">重置</string>
+    <string name="library_default_order">默认排序</string>
+    <string name="download_no_matches">没有匹配的下载</string>
+    <string name="download_change_filters">试试其他关键词，或重置筛选条件。</string>
+    <string name="download_pool_matches">匹配 %1$d / %2$d 件作品</string>
     <string name="download">下载</string>
     <string name="downloading">正在下载…</string>
     <string name="downloading_percent">正在下载 %1$d%%</string>

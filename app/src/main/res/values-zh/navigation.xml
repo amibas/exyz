@@ -1,5 +1,6 @@
 <resources>
     <string name="open_menu">打开侧栏</string>
+    <string name="switch_site">切换站点</string>
     <string name="visitor">未登录</string>
     <string name="visitor_action">点击头像登录，同步收藏</string>
     <string name="manage_account">管理账号</string>
@@ -11,9 +12,9 @@
     <string name="hint_weekly">自然周榜单 · 周一开始</string>
     <string name="hint_monthly">自然月榜单 · 点日期跳转</string>
     <string name="hint_local">书签仅保存在本机</string>
-    <string name="hint_remote">与 e621 账号同步</string>
+    <string name="hint_remote">与当前站点的账号同步</string>
     <string name="hint_settings">账号、快捷按钮与语言</string>
-    <string name="hint_login">使用 e621 API Key 登录</string>
+    <string name="hint_login">使用当前站点的 API Key 登录</string>
     <string name="hint_post">点标签搜索相关作品</string>
     <string name="hint_comments">按评论时间从新到旧</string>
     <string name="hint_zoom">双指缩放或双击放大</string>

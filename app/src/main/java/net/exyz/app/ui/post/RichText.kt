@@ -19,11 +19,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.model.Site
 
 @Composable
-internal fun RichText(body: String) {
+internal fun RichText(body: String, site: Site = Site.E621) {
     val link = MaterialTheme.colorScheme.primary
-    val blocks = remember(body, link) { parseDText(body, link) }
+    val blocks = remember(body, link, site) { parseDText(body, link, site) }
     DTextBlocks(blocks, MaterialTheme.colorScheme.onSurface)
 }
 
@@ -102,22 +103,28 @@ private sealed interface DTextBlock {
 
 private val userMentionPattern =
     Regex("@[A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_])?")
-private val quotedUserPattern =
-    Regex("\"([^\"\\n]{1,80})\"\\s*:\\s*(?:https?://e621\\.net)?/users/(?:show/)?\\d+")
+private fun quotedUserPattern(site: Site) =
+    Regex("\"([^\"\\n]{1,80})\"\\s*:\\s*(?:https?://(?:www\\.)?${Regex.escape(site.host)})?/users/(?:show/)?\\d+",
+        RegexOption.IGNORE_CASE)
 
-private fun parseDText(body: String, linkColor: Color): List<DTextBlock> {
+private fun parseDText(body: String, linkColor: Color, site: Site): List<DTextBlock> {
     if (body.isBlank()) return emptyList()
     val linkStyle = SpanStyle(color = linkColor, fontWeight = FontWeight.SemiBold)
-    return parseBlocks(body, 0, linkStyle)
+    return parseBlocks(body, 0, linkStyle, quotedUserPattern(site))
 }
 
 private val blockTag = Regex("""\[(/?)(quote|section|spoiler)(,expanded)?(?:=([^\]]*))?\]""", RegexOption.IGNORE_CASE)
 private val externalLink = Regex("""(?:"([^"\n]+)":)?(https?://[^\s<>\[\]]+)""")
 
-private fun parseBlocks(text: String, depth: Int, linkStyle: SpanStyle): List<DTextBlock> {
+private fun parseBlocks(
+    text: String,
+    depth: Int,
+    linkStyle: SpanStyle,
+    quotedUser: Regex,
+): List<DTextBlock> {
     val blocks = mutableListOf<DTextBlock>()
     fun plain(value: String) {
-        if (value.isNotBlank()) blocks += DTextBlock.Paragraph(buildInline(value.trim(), linkStyle))
+        if (value.isNotBlank()) blocks += DTextBlock.Paragraph(buildInline(value.trim(), linkStyle, quotedUser))
     }
     var start = 0
     var opened: MatchResult? = null
@@ -128,7 +135,7 @@ private fun parseBlocks(text: String, depth: Int, linkStyle: SpanStyle): List<DT
         if (depth >= 5) {
             plain(inner)
         } else {
-            val nested = parseBlocks(inner, depth + 1, linkStyle)
+            val nested = parseBlocks(inner, depth + 1, linkStyle, quotedUser)
             val kind = tag.groupValues[2].lowercase()
             blocks += if (kind == "quote") DTextBlock.Quote(nested)
             else DTextBlock.Section(tag.groupValues[4].trim(), tag.groupValues[3].isNotEmpty(), nested)
@@ -152,7 +159,7 @@ private fun parseBlocks(text: String, depth: Int, linkStyle: SpanStyle): List<DT
 
 private data class OpenStyle(val name: String, val start: Int, val style: SpanStyle)
 
-private fun buildInline(text: String, linkStyle: SpanStyle): AnnotatedString = buildAnnotatedString {
+private fun buildInline(text: String, linkStyle: SpanStyle, quotedUser: Regex): AnnotatedString = buildAnnotatedString {
     val open = mutableListOf<OpenStyle>()
     fun close(name: String) {
         val position = open.indexOfLast { it.name == name }
@@ -228,7 +235,7 @@ private fun buildInline(text: String, linkStyle: SpanStyle): AnnotatedString = b
                 }
             }
             char == '"' -> {
-                val match = quotedUserPattern.find(text, index)
+                val match = quotedUser.find(text, index)
                 if (match != null && match.range.first == index) {
                     val label = match.groupValues[1]
                     val start = length

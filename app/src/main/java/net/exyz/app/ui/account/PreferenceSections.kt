@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.Site
 import net.exyz.app.state.PreferenceController
 
 private enum class Section(val title: Int, val hint: Int) {
@@ -28,10 +29,21 @@ private enum class Section(val title: Int, val hint: Int) {
 }
 
 @Composable
-internal fun PreferenceSections(controller: PreferenceController, signedIn: Boolean, profileOnly: Boolean = false) {
+internal fun PreferenceSections(
+    controller: PreferenceController,
+    signedIn: Boolean,
+    site: Site,
+    profileOnly: Boolean = false,
+) {
     val state by controller.state.collectAsStateWithLifecycle()
-    var section by rememberSaveable(signedIn) { mutableStateOf<Section?>(null) }
-    var saved by rememberSaveable(signedIn) { mutableIntStateOf(state.saved) }
+    val remote = signedIn && site.supportsRemotePreferences
+    val scopeLabel = when {
+        remote -> R.string.pref_remote
+        site.supportsRemotePreferences -> R.string.pref_device
+        else -> R.string.pref_local
+    }
+    var section by rememberSaveable(signedIn, site) { mutableStateOf<Section?>(null) }
+    var saved by rememberSaveable(signedIn, site) { mutableIntStateOf(state.saved) }
     var confirmed by remember { mutableStateOf(false) }
     LaunchedEffect(state.saved) {
         if (saved != state.saved) {
@@ -43,9 +55,9 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(stringResource(if (signedIn) R.string.pref_remote else R.string.pref_device), Modifier.weight(1f),
+        Text(stringResource(scopeLabel), Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (signedIn) IconButton(controller::refresh, enabled = !state.loading && !state.saving) {
+        if (remote) IconButton(controller::refresh, enabled = !state.loading && !state.saving) {
             Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
         }
     }
@@ -54,9 +66,10 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
     if (section == null) state.error?.let {
         Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
     }
-    if (signedIn && state.value.id == 0L) return
+    if (remote && state.value.id == 0L) return
     for (entry in Section.entries) {
         if ((entry == Section.Profile) != profileOnly) continue
+        if (entry == Section.Profile && !site.supportsRemotePreferences) continue
         ListItem(
             content = { Text(stringResource(entry.title)) },
             supportingContent = { Text(stringResource(entry.hint)) },
@@ -76,8 +89,9 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
         var hide by rememberSaveable(editor) { mutableStateOf(data.hideComments) }
         var collapse by rememberSaveable(editor) { mutableStateOf(data.collapseDescription) }
         var stats by rememberSaveable(editor) { mutableStateOf(data.showStats) }
-        val valid = score.toIntOrNull() != null && (avatar.isBlank() || (avatar.toLongOrNull() ?: 0) > 0)
-        val draft = data.copy(avatar = avatar.toLongOrNull(), about = about, artInfo = art,
+        val valid = score.toIntOrNull() != null &&
+            (!site.supportsAvatars || avatar.isBlank() || (avatar.toLongOrNull() ?: 0) > 0)
+        val draft = data.copy(avatar = if (site.supportsAvatars) avatar.toLongOrNull() else null, about = about, artInfo = art,
             blocked = blocked, blockAuthors = authors, safe = safe, threshold = score.toIntOrNull() ?: data.threshold,
             hideComments = hide, collapseDescription = collapse, showStats = stats)
         AlertDialog(
@@ -85,11 +99,11 @@ internal fun PreferenceSections(controller: PreferenceController, signedIn: Bool
             title = { Text(stringResource(editor.title)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(stringResource(if (signedIn) R.string.pref_remote else R.string.pref_device), style = MaterialTheme.typography.bodySmall)
+                    Text(stringResource(scopeLabel), style = MaterialTheme.typography.bodySmall)
                     when (editor) {
                         Section.Profile -> {
                             Text(data.name, style = MaterialTheme.typography.titleMedium)
-                            Field(R.string.pref_avatar, avatar, 1) { avatar = it.trim() }
+                            if (site.supportsAvatars) Field(R.string.pref_avatar, avatar, 1) { avatar = it.trim() }
                             Field(R.string.pref_about, about, 3) { about = it }
                             Field(R.string.pref_art, art, 3) { art = it }
                         }

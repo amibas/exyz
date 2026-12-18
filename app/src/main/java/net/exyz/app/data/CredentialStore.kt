@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import net.exyz.app.model.Site
 import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
@@ -11,7 +12,11 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-class Credentials(val username: String = "", val key: String = "") {
+class Credentials(
+    val username: String = "",
+    val key: String = "",
+    val accountId: String? = null,
+) {
     val isSignedIn: Boolean get() = username.isNotEmpty() && key.isNotEmpty()
 
     companion object {
@@ -19,8 +24,13 @@ class Credentials(val username: String = "", val key: String = "") {
     }
 }
 
-class CredentialStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+internal fun Credentials.scopeId(): String =
+    accountId?.let { "id:$it" } ?: username.trim().lowercase(java.util.Locale.ROOT)
+
+class CredentialStore(context: Context, private val site: Site) {
+    private val prefsName = "${site.id}_credentials"
+    private val keyAlias = "${site.id}_credentials"
+    private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
     fun load(): Credentials? {
         val encrypted = prefs.getString(KEY_DATA, null) ?: return null
@@ -42,6 +52,7 @@ class CredentialStore(context: Context) {
             val credentials = Credentials(
                 username = json.optString("username", ""),
                 key = json.optString("key", ""),
+                accountId = json.optString("accountId", "").takeIf { it.isNotBlank() },
             )
             if (credentials.isSignedIn) credentials else null
         } catch (_: Exception) {
@@ -61,6 +72,7 @@ class CredentialStore(context: Context) {
             val payload = JSONObject()
                 .put("username", credentials.username)
                 .put("key", credentials.key)
+                .apply { credentials.accountId?.takeIf { it.isNotBlank() }?.let { put("accountId", it) } }
                 .toString()
             val ciphertext = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
             val saved = prefs.edit()
@@ -80,7 +92,7 @@ class CredentialStore(context: Context) {
 
     private fun existingKey(): SecretKey? {
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return (keyStore.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+        return (keyStore.getEntry(keyAlias, null) as? KeyStore.SecretKeyEntry)?.secretKey
     }
 
     private fun getOrCreateKey(): SecretKey {
@@ -88,7 +100,7 @@ class CredentialStore(context: Context) {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         generator.init(
             KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
+                keyAlias,
                 KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -102,8 +114,6 @@ class CredentialStore(context: Context) {
 
     private companion object {
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        const val KEY_ALIAS = "e621_credentials"
-        const val PREFS_NAME = "e621_credentials"
         const val KEY_DATA = "data"
         const val KEY_IV = "iv"
         const val TRANSFORMATION = "AES/GCM/NoPadding"

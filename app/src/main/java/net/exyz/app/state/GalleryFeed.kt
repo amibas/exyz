@@ -1,5 +1,6 @@
 package net.exyz.app.state
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -7,10 +8,12 @@ import kotlinx.coroutines.flow.update
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 
 internal class GalleryFeed(
     scope: CoroutineScope,
     private val gateway: GalleryGateway,
+    private val site: Site,
     private val credentials: () -> Credentials,
     private val pageSize: () -> Int,
     private val paginated: () -> Boolean,
@@ -29,6 +32,11 @@ internal class GalleryFeed(
     fun restore(state: GalleryUiState) {
         pager.invalidate()
         current.value = state.copy(loading = false, loadingMore = false)
+    }
+
+    fun clearContent() {
+        pager.invalidate()
+        current.value = GalleryUiState()
     }
 
     fun submit(query: String, filters: Map<String, String> = current.value.filters) {
@@ -80,6 +88,7 @@ internal class GalleryFeed(
     private fun load(reset: Boolean, step: Int = 1, targetPage: Int? = null) {
         val state = current.value
         if ((queryRequired && !state.hasSearch) || !ready()) return
+        val requestSession = session()
         val page = when {
             reset -> 1
             targetPage != null -> targetPage
@@ -87,9 +96,9 @@ internal class GalleryFeed(
         }
         val keepContent = reset && state.posts.isNotEmpty()
         val replacePage = paginated()
-        val tags = buildSearchTags(state.query, safeOnly(), state.sort, state.rankingPeriod, state.filters)
+        val safe = safeOnly()
+        val tags = buildSearchTags(state.query, safe, state.sort, state.rankingPeriod, state.filters, site)
         val auth = credentials()
-        val requestSession = session()
         val limit = pageSize()
         pager.load(
             reset = reset,
@@ -104,14 +113,18 @@ internal class GalleryFeed(
                     } else it.copy(loadingMore = true, error = null)
                 }
             },
-            fetch = { gateway.search(tags, page, limit, auth) },
+            fetch = {
+                if (requestSession != session() || !ready()) throw CancellationException()
+                gateway.search(tags, page, limit, auth)
+            },
             onSuccess = { loaded, endReached, wasReset ->
+                val visible = if (safe) loaded.filter { it.rating == "s" } else loaded
                 current.update {
                     if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.isEmpty()) {
                         it.copy(endReached = true, loadingMore = false)
                     } else {
                         it.copy(
-                            posts = if (wasReset || replacePage) loaded else pager.merge(it.posts, loaded),
+                            posts = if (wasReset || replacePage) visible else pager.merge(it.posts, visible),
                             page = page,
                             endReached = endReached,
                             loading = false,
@@ -119,7 +132,7 @@ internal class GalleryFeed(
                         )
                     }
                 }
-                onLoaded(loaded)
+                onLoaded(visible)
             },
             onFailure = { error ->
                 current.update { it.copy(loading = false, loadingMore = false, error = userMessage(error)) }

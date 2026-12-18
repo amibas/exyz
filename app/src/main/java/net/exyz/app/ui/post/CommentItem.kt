@@ -36,6 +36,9 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import net.exyz.app.R
 import net.exyz.app.model.Comment
+import net.exyz.app.model.Site
+import net.exyz.app.ui.media.LocalMediaCacheScope
+import net.exyz.app.ui.media.scopedMedia
 import java.time.DateTimeException
 import java.time.Instant
 import java.time.OffsetDateTime
@@ -45,7 +48,7 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun CommentItem(comment: Comment) {
+internal fun CommentItem(comment: Comment, site: Site) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
     val scoreLabel = stringResource(R.string.comment_score, comment.score)
     val locale = LocalConfiguration.current.locales[0]
@@ -100,7 +103,7 @@ internal fun CommentItem(comment: Comment) {
                 if (comment.hidden) {
                     HiddenCommentNotice()
                 } else {
-                    RichText(comment.body)
+                    RichText(comment.body, site)
                 }
             }
         }
@@ -148,7 +151,7 @@ private fun CommentAvatar(avatarUrl: String?, author: String) {
         if (!avatarUrl.isNullOrBlank()) {
             AsyncImage(
                 model = ImageRequest.Builder(LocalContext.current)
-                    .data(avatarUrl)
+                    .scopedMedia(avatarUrl, LocalMediaCacheScope.current)
                     .crossfade(true)
                     .build(),
                 contentDescription = null,

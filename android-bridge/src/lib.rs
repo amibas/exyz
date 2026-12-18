@@ -1,25 +1,148 @@
-use e621_api::{Client, PopularScale};
+use blep_api::{Auth as BlepAuth, Client as BlepClient, Error as BlepError, Post as BlepPost};
+use e621_api::{
+    Client as E621Client, Error as E621Error, PopularScale as E621Scale, Post as E621Post,
+    VideoSource as E621VideoSource,
+};
 use jni::objects::{JObject, JString};
 use jni::sys::{jint, jstring};
 use jni::JNIEnv;
-use std::sync::OnceLock;
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
-static CLIENT: OnceLock<Result<Client, e621_api::Error>> = OnceLock::new();
+const USER_AGENT: &str = concat!(
+    "Exyz/",
+    env!("CARGO_PKG_VERSION"),
+    " (native Android client)"
+);
+const TAG_ORDER: [&str; 9] = [
+    "general",
+    "artist",
+    "contributor",
+    "copyright",
+    "character",
+    "species",
+    "invalid",
+    "meta",
+    "lore",
+];
 
-fn translate(error: e621_api::Error) -> &'static str {
-    match error.status() {
-        Some(401) => "auth",
-        Some(403) => "denied",
-        Some(404) => "not_found",
-        Some(410) => "page_limit",
-        Some(400 | 422) => "bad_request",
-        Some(429 | 503) => "limited",
-        Some(_) => "network",
-        None => "network",
+static E621_CLIENT: LazyLock<Result<E621Client, E621Error>> =
+    LazyLock::new(|| E621Client::new(USER_AGENT));
+static BLEP_CLIENT: LazyLock<Result<BlepClient, BlepError>> =
+    LazyLock::new(|| BlepClient::new(USER_AGENT));
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Site {
+    E621,
+    Blep,
+}
+
+impl Site {
+    fn from_id(value: &str) -> Result<Self, &'static str> {
+        match value {
+            "e621" => Ok(Self::E621),
+            "blep" => Ok(Self::Blep),
+            _ => Err("bad_request"),
+        }
     }
 }
 
+fn parse_auth<'a>(user: &'a str, key: &'a str) -> Result<Option<(&'a str, &'a str)>, &'static str> {
+    match (user.trim().is_empty(), key.trim().is_empty()) {
+        (true, true) => Ok(None),
+        (false, false) => Ok(Some((user, key))),
+        _ => Err("auth"),
+    }
+}
+
+fn blep_auth<'a>(auth: Option<(&'a str, &'a str)>) -> Option<BlepAuth<'a>> {
+    auth.map(|(username, api_key)| BlepAuth { username, api_key })
+}
+
+fn translate_e621(error: E621Error) -> &'static str {
+    match error {
+        E621Error::AuthenticationFailed => "auth",
+        E621Error::Status { status } => match status {
+            401 => "auth",
+            403 => "denied",
+            404 => "not_found",
+            410 => "page_limit",
+            400 | 412 | 422 => "bad_request",
+            429 | 503 => "limited",
+            _ => "network",
+        },
+        E621Error::InvalidUserAgent | E621Error::RequestRejected => "bad_request",
+        E621Error::Json { .. } => "decode",
+        E621Error::Http { .. } | E621Error::Io(_) | E621Error::UploadRejected { .. } => "network",
+    }
+}
+
+fn translate_blep(error: BlepError) -> &'static str {
+    match error {
+        BlepError::AuthenticationFailed => "auth",
+        BlepError::Status(status) => match status {
+            401 => "auth",
+            403 => "denied",
+            404 => "not_found",
+            410 => "page_limit",
+            400 | 412 | 422 => "bad_request",
+            429 | 503 => "limited",
+            _ => "network",
+        },
+        BlepError::Invalid | BlepError::Rejected => "bad_request",
+        BlepError::Decode(_) => "decode",
+        BlepError::Network(_) | BlepError::Io(_) | BlepError::UploadRejected { .. } => "network",
+    }
+}
+
+fn e621_client() -> Result<&'static E621Client, &'static str> {
+    E621_CLIENT.as_ref().map_err(|_| "network")
+}
+
+fn blep_client() -> Result<&'static BlepClient, &'static str> {
+    BLEP_CLIENT.as_ref().map_err(|_| "network")
+}
+
+fn page_u32(page: i32) -> Result<u32, &'static str> {
+    u32::try_from(page).map_err(|_| "bad_request")
+}
+
+fn limit_u32(limit: i32) -> Result<u32, &'static str> {
+    u32::try_from(limit).map_err(|_| "bad_request")
+}
+
+fn parse_id(arg: &str) -> Result<u64, &'static str> {
+    arg.parse().map_err(|_| "bad_request")
+}
+
+fn parse_popular(arg: &str) -> Result<(&str, &str), &'static str> {
+    let (scale, date) = arg.split_once(':').ok_or("bad_request")?;
+    if !matches!(scale, "day" | "week" | "month") {
+        return Err("bad_request");
+    }
+    Ok((scale, date))
+}
+
+fn favorite_safe_arg(arg: &str) -> Result<bool, &'static str> {
+    match arg {
+        "" => Ok(false),
+        "safe" => Ok(true),
+        _ => Err("bad_request"),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct IdentityJson {
+    id: u64,
+    name: String,
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<String, &'static str> {
+    serde_json::to_string(value).map_err(|_| "decode")
+}
+
 fn request(
+    site: &str,
     action: &str,
     arg: &str,
     page: i32,
@@ -27,87 +150,92 @@ fn request(
     key: &str,
     limit: i32,
 ) -> Result<String, &'static str> {
-    let client = CLIENT
-        .get_or_init(|| {
-            Client::new(concat!(
-                "Exyz/",
-                env!("CARGO_PKG_VERSION"),
-                " (native Android client)"
-            ))
-        })
-        .as_ref()
-        .map_err(|_| "network")?;
-    let auth = match (user.is_empty(), key.is_empty()) {
-        (true, true) => None,
-        (false, false) => Some((user, key)),
-        _ => return Err("auth"),
-    };
-    let required = || auth.ok_or("auth");
+    let site = Site::from_id(site)?;
+    let auth = parse_auth(user, key)?;
+    match site {
+        Site::E621 => request_e621(action, arg, page, auth, limit),
+        Site::Blep => request_blep(action, arg, page, auth, limit),
+    }
+}
+
+fn request_e621(
+    action: &str,
+    arg: &str,
+    page: i32,
+    auth: Option<(&str, &str)>,
+    limit: i32,
+) -> Result<String, &'static str> {
+    let client = e621_client()?;
     match action {
         "search" => {
-            let page = u32::try_from(page).map_err(|_| "bad_request")?;
-            let limit = u32::try_from(limit).map_err(|_| "bad_request")?;
-            let posts = client.search(arg, page, limit, auth).map_err(translate)?;
-            serde_json::to_string(&posts)
+            let posts = client
+                .search(arg, page_u32(page)?, limit_u32(limit)?, auth)
+                .map_err(translate_e621)?;
+            to_json(&posts)
         }
         "popular" | "popular_safe" => {
-            let (scale, date) = arg.split_once(':').ok_or("bad_request")?;
+            let (scale, date) = parse_popular(arg)?;
             let scale = match scale {
-                "day" => PopularScale::Day,
-                "week" => PopularScale::Week,
-                "month" => PopularScale::Month,
-                _ => return Err("bad_request"),
+                "day" => E621Scale::Day,
+                "week" => E621Scale::Week,
+                _ => E621Scale::Month,
             };
             let posts = client
                 .popular(date, scale, action == "popular_safe", auth)
-                .map_err(translate)?;
-            serde_json::to_string(&posts)
+                .map_err(translate_e621)?;
+            to_json(&posts)
         }
         "account_avatar" | "account_avatar_safe" => {
+            let auth = auth.ok_or("auth")?;
             let avatar = client
-                .account_avatar(required()?, action == "account_avatar_safe")
-                .map_err(translate)?;
-            return Ok(avatar.unwrap_or_default());
+                .account_avatar(auth, action == "account_avatar_safe")
+                .map_err(translate_e621)?;
+            Ok(avatar.unwrap_or_default())
         }
         "avatars" | "avatars_safe" => {
             let ids: Vec<u64> = serde_json::from_str(arg).map_err(|_| "bad_request")?;
             let previews = client
                 .avatar_previews(&ids, action == "avatars_safe")
-                .map_err(translate)?;
-            serde_json::to_string(&previews)
+                .map_err(translate_e621)?;
+            to_json(&previews)
         }
         "tag_counts" => {
             let tags: Vec<String> = serde_json::from_str(arg).map_err(|_| "bad_request")?;
-            serde_json::to_string(&client.tag_counts(&tags).map_err(translate)?)
+            let counts = client.tag_counts(&tags).map_err(translate_e621)?;
+            to_json(&counts)
         }
         "post" => {
-            let id = arg.parse().map_err(|_| "bad_request")?;
-            serde_json::to_string(&client.post(id, auth).map_err(translate)?)
+            let post = client.post(parse_id(arg)?, auth).map_err(translate_e621)?;
+            to_json(&post)
         }
         "pool" => {
-            let id = arg.parse().map_err(|_| "bad_request")?;
-            serde_json::to_string(&client.pool(id, auth).map_err(translate)?)
+            let pool = client.pool(parse_id(arg)?, auth).map_err(translate_e621)?;
+            to_json(&pool)
         }
         "comments" => {
-            let post_id = arg.parse().map_err(|_| "bad_request")?;
-            let page = u32::try_from(page).map_err(|_| "bad_request")?;
+            let post_id = parse_id(arg)?;
             let comments = client
-                .comments(post_id, page, 10, auth)
-                .map_err(translate)?;
-            serde_json::to_string(&comments)
+                .comments(post_id, page_u32(page)?, 10, auth)
+                .map_err(translate_e621)?;
+            to_json(&comments)
         }
         "create_comment" => {
             let (id, body) = arg.split_once(':').ok_or("bad_request")?;
-            let post_id = id.parse().map_err(|_| "bad_request")?;
+            let post_id = parse_id(id)?;
+            let auth = auth.ok_or("auth")?;
             let comment = client
-                .create_comment(post_id, body, required()?)
-                .map_err(translate)?;
-            serde_json::to_string(&comment)
+                .create_comment(post_id, body, auth)
+                .map_err(translate_e621)?;
+            to_json(&comment)
         }
-        "suggestions" => serde_json::to_string(&client.suggestions(arg).map_err(translate)?),
+        "suggestions" => {
+            let suggestions = client.suggestions(arg).map_err(translate_e621)?;
+            to_json(&suggestions)
+        }
         "settings" => {
-            let settings = client.settings(required()?).map_err(translate)?;
-            serde_json::to_string(&settings)
+            let auth = auth.ok_or("auth")?;
+            let settings = client.settings(auth).map_err(translate_e621)?;
+            to_json(&settings)
         }
         "save_settings" => {
             let payload: serde_json::Value =
@@ -120,31 +248,484 @@ fn request(
                 .get("changes")
                 .filter(|value| value.is_object())
                 .ok_or("bad_request")?;
+            let auth = auth.ok_or("auth")?;
             let settings = client
-                .update_settings(id, changes, required()?)
-                .map_err(translate)?;
-            serde_json::to_string(&settings)
+                .update_settings(id, changes, auth)
+                .map_err(translate_e621)?;
+            to_json(&settings)
         }
-        "verify" => {
-            client.verify(required()?).map_err(translate)?;
-            return Ok("{}".into());
+        "verify" | "identity" => {
+            let auth = auth.ok_or("auth")?;
+            let settings = client.settings(auth).map_err(translate_e621)?;
+            if settings.id == 0 || settings.name.eq_ignore_ascii_case("anonymous") {
+                return Err("auth");
+            }
+            to_json(&IdentityJson {
+                id: settings.id,
+                name: settings.name,
+            })
+        }
+        "favorites" => {
+            let safe = favorite_safe_arg(arg)?;
+            let auth = auth.ok_or("auth")?;
+            let mut query = format!("fav:{}", auth.0);
+            if safe {
+                query.push_str(" rating:s");
+            }
+            let posts = client
+                .search(&query, page_u32(page)?, limit_u32(limit)?, Some(auth))
+                .map_err(translate_e621)?;
+            to_json(&posts)
         }
         "favorite" | "unfavorite" => {
-            let id = arg.parse().map_err(|_| "bad_request")?;
+            let auth = auth.ok_or("auth")?;
             client
-                .set_favorite(id, action == "favorite", required()?)
-                .map_err(translate)?;
-            return Ok("{}".into());
+                .set_favorite(parse_id(arg)?, action == "favorite", auth)
+                .map_err(translate_e621)?;
+            Ok("{}".into())
         }
-        _ => return Err("bad_request"),
+        _ => Err("bad_request"),
     }
-    .map_err(|_| "decode")
+}
+
+fn request_blep(
+    action: &str,
+    arg: &str,
+    page: i32,
+    auth: Option<(&str, &str)>,
+    limit: i32,
+) -> Result<String, &'static str> {
+    match action {
+        "account_avatar"
+        | "account_avatar_safe"
+        | "avatars"
+        | "avatars_safe"
+        | "settings"
+        | "save_settings" => return Err("unsupported"),
+        _ => {}
+    }
+    let client = blep_client()?;
+    match action {
+        "search" => {
+            let posts = client
+                .search(arg, page_u32(page)?, limit_u32(limit)?, blep_auth(auth))
+                .map_err(translate_blep)?;
+            let posts: Vec<E621Post> = posts.into_iter().map(flatten_blep_post).collect();
+            to_json(&posts)
+        }
+        "popular" | "popular_safe" => {
+            let (scale, date) = parse_popular(arg)?;
+            let scale = match scale {
+                "day" => blep_api::PopularScale::Day,
+                "week" => blep_api::PopularScale::Week,
+                _ => blep_api::PopularScale::Month,
+            };
+            let posts = client
+                .popular(date, scale, blep_auth(auth))
+                .map_err(translate_blep)?;
+            let mut posts: Vec<E621Post> = posts.into_iter().map(flatten_blep_post).collect();
+            if action == "popular_safe" {
+                posts.retain(|post| post.rating == "s");
+            }
+            to_json(&posts)
+        }
+        "tag_counts" => {
+            let tags: Vec<String> = serde_json::from_str(arg).map_err(|_| "bad_request")?;
+            let counts = client.tag_counts(&tags).map_err(translate_blep)?;
+            to_json(&counts)
+        }
+        "post" => {
+            let post = client
+                .post(parse_id(arg)?, blep_auth(auth))
+                .map_err(translate_blep)?;
+            to_json(&flatten_blep_post(post))
+        }
+        "pool" => {
+            let pool = client
+                .pool(parse_id(arg)?, blep_auth(auth))
+                .map_err(translate_blep)?;
+            to_json(&pool)
+        }
+        "comments" => {
+            let post_id = parse_id(arg)?;
+            let comments = client
+                .comments(post_id, page_u32(page)?, 10, blep_auth(auth))
+                .map_err(translate_blep)?;
+            let comments: Vec<e621_api::Comment> =
+                comments.into_iter().map(flatten_blep_comment).collect();
+            to_json(&comments)
+        }
+        "create_comment" => {
+            let (id, body) = arg.split_once(':').ok_or("bad_request")?;
+            let post_id = parse_id(id)?;
+            let auth = auth.ok_or("auth")?;
+            let comment = client
+                .create_comment(
+                    post_id,
+                    body,
+                    BlepAuth {
+                        username: auth.0,
+                        api_key: auth.1,
+                    },
+                )
+                .map_err(translate_blep)?;
+            to_json(&flatten_blep_comment(comment))
+        }
+        "suggestions" => {
+            let suggestions = client.suggestions(arg, 20).map_err(translate_blep)?;
+            let names: Vec<String> = suggestions.into_iter().map(|tag| tag.name).collect();
+            to_json(&names)
+        }
+        "verify" | "identity" => {
+            let auth = auth.ok_or("auth")?;
+            let identity = client
+                .verify(BlepAuth {
+                    username: auth.0,
+                    api_key: auth.1,
+                })
+                .map_err(translate_blep)?;
+            to_json(&IdentityJson {
+                id: identity.id,
+                name: identity.name,
+            })
+        }
+        "favorites" => {
+            let _ = favorite_safe_arg(arg)?;
+            let auth = auth.ok_or("auth")?;
+            let posts = client
+                .favorites(
+                    None,
+                    page_u32(page)?,
+                    limit_u32(limit)?,
+                    Some(BlepAuth {
+                        username: auth.0,
+                        api_key: auth.1,
+                    }),
+                )
+                .map_err(translate_blep)?;
+            let posts: Vec<E621Post> = posts.into_iter().map(flatten_blep_post).collect();
+            to_json(&posts)
+        }
+        "favorite" | "unfavorite" => {
+            let auth = auth.ok_or("auth")?;
+            client
+                .set_favorite(
+                    parse_id(arg)?,
+                    action == "favorite",
+                    BlepAuth {
+                        username: auth.0,
+                        api_key: auth.1,
+                    },
+                )
+                .map_err(translate_blep)?;
+            Ok("{}".into())
+        }
+        _ => Err("bad_request"),
+    }
+}
+
+fn non_empty(value: Option<&str>) -> Option<&str> {
+    value.filter(|text| !text.is_empty())
+}
+
+fn clamp_u32(value: u32) -> i32 {
+    value.min(i32::MAX as u32) as i32
+}
+
+fn clamp_i64(value: i64) -> i32 {
+    value.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+}
+
+fn clamp_u64(value: u64) -> i32 {
+    value.min(i32::MAX as u64) as i32
+}
+
+fn is_video_ext(ext: &str) -> bool {
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "webm" | "mp4" | "mov" | "mkv" | "m4v"
+    )
+}
+
+fn sample_height(key: &str) -> u64 {
+    key.trim_end_matches(|c: char| !c.is_ascii_digit())
+        .parse::<u64>()
+        .ok()
+        .unwrap_or(0)
+}
+
+fn sample_dimension(key: &str) -> Option<u32> {
+    u32::try_from(sample_height(key)).ok()
+}
+
+fn media_url(media: Option<&blep_api::Media>) -> String {
+    media
+        .and_then(|media| {
+            non_empty(media.url.as_deref()).or_else(|| non_empty(media.alt.as_deref()))
+        })
+        .unwrap_or("")
+        .to_owned()
+}
+
+fn video_source(
+    kind: &str,
+    url: &str,
+    width: Option<u32>,
+    height: Option<u32>,
+    codec: Option<&str>,
+    size: Option<u64>,
+) -> E621VideoSource {
+    E621VideoSource {
+        kind: kind.to_owned(),
+        url: url.to_owned(),
+        width: width.map(clamp_u32).unwrap_or(0),
+        height: height.map(clamp_u32).unwrap_or(0),
+        codec: codec.unwrap_or_default().to_owned(),
+        size: size.unwrap_or(0),
+    }
+}
+
+fn blep_video_url(original_url: &str, ext: &str, sample: Option<&blep_api::Media>) -> String {
+    if let Some(alternates) = sample.and_then(|sample| sample.alternates.as_ref()) {
+        if let Some(url) = alternates
+            .variants
+            .as_ref()
+            .and_then(|variants| variants.get("mp4"))
+            .and_then(|variant| variant.as_ref())
+            .and_then(|variant| non_empty(variant.url.as_deref()))
+        {
+            return url.to_owned();
+        }
+        for key in ["720p", "480p"] {
+            if let Some(url) = alternates
+                .samples
+                .as_ref()
+                .and_then(|samples| samples.get(key))
+                .and_then(|sample| sample.as_ref())
+                .and_then(|sample| non_empty(sample.url.as_deref()))
+            {
+                return url.to_owned();
+            }
+        }
+        if let Some(url) = alternates
+            .original
+            .as_ref()
+            .and_then(|original| non_empty(original.url.as_deref()))
+        {
+            return url.to_owned();
+        }
+    }
+    if is_video_ext(ext) && !original_url.is_empty() {
+        return original_url.to_owned();
+    }
+    String::new()
+}
+
+fn blep_video_sources(
+    file: Option<&blep_api::File>,
+    sample: Option<&blep_api::Media>,
+    original_url: &str,
+    ext: &str,
+) -> Vec<E621VideoSource> {
+    let alternates = sample.and_then(|sample| sample.alternates.as_ref());
+    let original_variant = alternates.and_then(|alternates| alternates.original.as_ref());
+    let mut result = Vec::new();
+    if is_video_ext(ext) || original_variant.is_some() {
+        let url = original_variant
+            .and_then(|variant| non_empty(variant.url.as_deref()))
+            .map(str::to_owned)
+            .or_else(|| non_empty(Some(original_url)).map(str::to_owned));
+        if let Some(url) = url.as_deref() {
+            let width = original_variant
+                .and_then(|variant| variant.width)
+                .or_else(|| file.map(|file| file.width));
+            let height = original_variant
+                .and_then(|variant| variant.height)
+                .or_else(|| file.map(|file| file.height));
+            let codec = original_variant
+                .and_then(|variant| variant.codec.as_deref())
+                .or_else(|| (!ext.is_empty()).then_some(ext));
+            let size = original_variant
+                .and_then(|variant| variant.size)
+                .or_else(|| file.and_then(|file| file.size));
+            result.push(video_source("original", url, width, height, codec, size));
+        }
+    }
+    let Some(alternates) = alternates else {
+        return result;
+    };
+    if let Some(variants) = &alternates.variants {
+        for (kind, variant) in variants {
+            let Some(variant) = variant.as_ref() else {
+                continue;
+            };
+            let Some(url) = non_empty(variant.url.as_deref()) else {
+                continue;
+            };
+            result.push(video_source(
+                kind,
+                url,
+                variant.width,
+                variant.height,
+                variant.codec.as_deref(),
+                variant.size,
+            ));
+        }
+    }
+    if let Some(samples) = &alternates.samples {
+        let mut samples: Vec<_> = samples.iter().collect();
+        samples.sort_by(|(a_key, a), (b_key, b)| {
+            let a_height = a
+                .as_ref()
+                .and_then(|sample| sample.height)
+                .map(u64::from)
+                .unwrap_or_else(|| sample_height(a_key));
+            let b_height = b
+                .as_ref()
+                .and_then(|sample| sample.height)
+                .map(u64::from)
+                .unwrap_or_else(|| sample_height(b_key));
+            b_height.cmp(&a_height).then_with(|| a_key.cmp(b_key))
+        });
+        for (kind, sample) in samples {
+            let Some(sample) = sample.as_ref() else {
+                continue;
+            };
+            let Some(url) = non_empty(sample.url.as_deref()) else {
+                continue;
+            };
+            result.push(video_source(
+                kind,
+                url,
+                sample.width.or_else(|| sample_dimension(kind)),
+                sample.height.or_else(|| sample_dimension(kind)),
+                sample.codec.as_deref(),
+                sample.size,
+            ));
+        }
+    }
+    result
+}
+
+fn flatten_tags(tags: BTreeMap<String, Vec<String>>) -> (Vec<String>, Vec<(String, usize)>) {
+    let mut tags = tags;
+    let mut result = Vec::new();
+    let mut groups = Vec::new();
+    let mut append = |category: String, list: Vec<String>| {
+        let start = result.len();
+        result.extend(list.into_iter().filter(|tag| !tag.is_empty()));
+        if result.len() > start {
+            groups.push((category, result.len() - start));
+        }
+    };
+    for key in TAG_ORDER {
+        if let Some(list) = tags.remove(key) {
+            append(key.to_owned(), list);
+        }
+    }
+    for (category, list) in tags {
+        append(category, list);
+    }
+    (result, groups)
+}
+
+fn flatten_blep_post(post: BlepPost) -> E621Post {
+    let BlepPost {
+        id,
+        file,
+        preview,
+        sample,
+        tags,
+        score,
+        fav_count,
+        rating,
+        pools,
+        relationships,
+        uploader_id,
+        uploader_name,
+        description,
+        is_favorited,
+        ..
+    } = post;
+    let ext = file
+        .as_ref()
+        .map(|file| file.ext.as_str())
+        .unwrap_or_default();
+    let original_url = file
+        .as_ref()
+        .and_then(|file| non_empty(file.url.as_deref()))
+        .unwrap_or_default()
+        .to_owned();
+    let preview_url = media_url(preview.as_ref());
+    let sample_url = match sample.as_ref() {
+        Some(sample) if sample.has != Some(false) => non_empty(sample.url.as_deref())
+            .or_else(|| non_empty(sample.alt.as_deref()))
+            .unwrap_or("")
+            .to_owned(),
+        _ => String::new(),
+    };
+    let video = blep_video_url(&original_url, ext, sample.as_ref());
+    let video_sources = blep_video_sources(file.as_ref(), sample.as_ref(), &original_url, ext);
+    let artists = tags
+        .get("artist")
+        .map(|list| list.iter().filter(|tag| !tag.is_empty()).cloned().collect())
+        .unwrap_or_default();
+    let (tags, tag_groups) = flatten_tags(tags);
+    E621Post {
+        id,
+        uploader_id: uploader_id.unwrap_or_default(),
+        uploader_name: uploader_name.unwrap_or_default(),
+        preview: preview_url,
+        sample: sample_url,
+        original: original_url,
+        video,
+        video_sources,
+        ext: ext.to_owned(),
+        width: file.as_ref().map(|file| clamp_u32(file.width)).unwrap_or(0),
+        height: file
+            .as_ref()
+            .map(|file| clamp_u32(file.height))
+            .unwrap_or(0),
+        score: clamp_i64(score.total),
+        favorites: clamp_u64(fav_count),
+        rating,
+        artists,
+        tags,
+        tag_groups,
+        description: description.unwrap_or_default(),
+        favorited: is_favorited,
+        pool_ids: pools,
+        parent_id: relationships.parent_id,
+        child_ids: relationships.children,
+    }
+}
+
+fn flatten_blep_comment(comment: blep_api::Comment) -> e621_api::Comment {
+    e621_api::Comment {
+        id: comment.id,
+        post_id: comment.post_id,
+        creator_id: comment.creator_id,
+        creator_name: comment.creator_name,
+        created_at: comment.created_at,
+        score: clamp_i64(comment.score),
+        is_hidden: comment.is_hidden,
+        body: comment.body.unwrap_or_default(),
+        updated_at: comment.updated_at,
+        updater_id: comment.updater_id,
+        updater_name: comment.updater_name,
+        do_not_bump_post: comment.do_not_bump_post,
+        is_sticky: comment.is_sticky,
+        warning_type: comment.warning_type,
+        warning_user_id: comment.warning_user_id,
+        vote: comment.vote,
+    }
 }
 
 #[no_mangle]
 pub extern "system" fn Java_net_exyz_app_Native_request(
     mut env: JNIEnv,
     _this: JObject,
+    site: JString,
     action: JString,
     arg: JString,
     page: jint,
@@ -159,6 +740,7 @@ pub extern "system" fn Java_net_exyz_app_Native_request(
                 .map_err(|_| "bad_request")
         };
         let json = request(
+            &read(&site)?,
             &read(&action)?,
             &read(&arg)?,
             page,
@@ -177,4 +759,311 @@ pub extern "system" fn Java_net_exyz_app_Native_request(
         }
         std::ptr::null_mut()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blep_api::Comment as BlepComment;
+
+    fn parse_blep_post(json: &str) -> BlepPost {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn site_dispatch_is_explicit_and_validated() {
+        assert_eq!(Site::from_id("e621"), Ok(Site::E621));
+        assert_eq!(Site::from_id("blep"), Ok(Site::Blep));
+        assert_eq!(Site::from_id(""), Err("bad_request"));
+        assert_eq!(Site::from_id("E621"), Err("bad_request"));
+        assert_eq!(Site::from_id("other"), Err("bad_request"));
+        assert_eq!(
+            request("other", "search", "", 1, "user", "key", 10),
+            Err("bad_request")
+        );
+    }
+
+    #[test]
+    fn auth_parsing_requires_both_or_neither_credential() {
+        assert_eq!(parse_auth("", ""), Ok(None));
+        assert_eq!(parse_auth(" ", ""), Ok(None));
+        assert_eq!(parse_auth("user", "key"), Ok(Some(("user", "key"))));
+        assert_eq!(parse_auth("user", ""), Err("auth"));
+        assert_eq!(parse_auth("", "key"), Err("auth"));
+        assert_eq!(request("e621", "favorites", "", 1, "", "", 10), Err("auth"));
+        assert_eq!(
+            request("blep", "favorites", "", 1, "user", "", 10),
+            Err("auth")
+        );
+    }
+
+    #[test]
+    fn unsupported_blep_operations_are_rejected_without_network() {
+        for action in [
+            "account_avatar",
+            "account_avatar_safe",
+            "avatars",
+            "avatars_safe",
+            "settings",
+            "save_settings",
+        ] {
+            assert_eq!(
+                request("blep", action, "", 0, "", "", 0),
+                Err("unsupported"),
+                "{action}"
+            );
+        }
+        assert_eq!(
+            request("blep", "favorites", "other", 1, "user", "key", 10),
+            Err("bad_request")
+        );
+    }
+
+    #[test]
+    fn status_errors_map_to_android_messages() {
+        assert_eq!(translate_e621(E621Error::Status { status: 401 }), "auth");
+        assert_eq!(translate_e621(E621Error::Status { status: 403 }), "denied");
+        assert_eq!(
+            translate_e621(E621Error::Status { status: 404 }),
+            "not_found"
+        );
+        assert_eq!(
+            translate_e621(E621Error::Status { status: 410 }),
+            "page_limit"
+        );
+        assert_eq!(
+            translate_e621(E621Error::Status { status: 422 }),
+            "bad_request"
+        );
+        assert_eq!(translate_e621(E621Error::Status { status: 429 }), "limited");
+        assert_eq!(translate_e621(E621Error::RequestRejected), "bad_request");
+        assert_eq!(
+            translate_e621(E621Error::Json {
+                kind: "syntax error"
+            }),
+            "decode"
+        );
+        assert_eq!(translate_blep(BlepError::AuthenticationFailed), "auth");
+        assert_eq!(translate_blep(BlepError::Status(404)), "not_found");
+        assert_eq!(translate_blep(BlepError::Status(503)), "limited");
+        assert_eq!(translate_blep(BlepError::Invalid), "bad_request");
+        assert_eq!(translate_blep(BlepError::Rejected), "bad_request");
+        assert_eq!(
+            translate_blep(BlepError::Decode(
+                serde_json::from_str::<u8>("x").unwrap_err()
+            )),
+            "decode"
+        );
+    }
+
+    #[test]
+    fn blep_null_media_and_relationships_flatten_to_android_shape() {
+        let post = parse_blep_post(
+            r#"{
+                "id": 9,
+                "file": null,
+                "preview": null,
+                "sample": null,
+                "tags": null,
+                "relationships": null,
+                "description": null,
+                "uploader_id": null,
+                "uploader_name": null
+            }"#,
+        );
+        let flat = flatten_blep_post(post);
+        assert_eq!(flat.id, 9);
+        assert_eq!(flat.preview, "");
+        assert_eq!(flat.sample, "");
+        assert_eq!(flat.original, "");
+        assert_eq!(flat.video, "");
+        assert!(flat.video_sources.is_empty());
+        assert_eq!(flat.ext, "");
+        assert_eq!(flat.width, 0);
+        assert_eq!(flat.height, 0);
+        assert_eq!(flat.score, 0);
+        assert_eq!(flat.favorites, 0);
+        assert_eq!(flat.rating, "");
+        assert!(flat.artists.is_empty());
+        assert!(flat.tags.is_empty());
+        assert!(flat.tag_groups.is_empty());
+        assert_eq!(flat.description, "");
+        assert!(!flat.favorited);
+        assert!(flat.pool_ids.is_empty());
+        assert_eq!(flat.parent_id, None);
+        assert!(flat.child_ids.is_empty());
+
+        let value = serde_json::to_value(&flat).unwrap();
+        assert!(value.get("pool_ids").unwrap().is_array());
+        assert!(value.get("parent_id").unwrap().is_null());
+        assert!(value.get("child_ids").unwrap().is_array());
+        assert_eq!(value["tag_groups"], serde_json::json!([]));
+        assert_eq!(value["artists"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn blep_post_flattens_media_tags_relationships_and_counts() {
+        let post = parse_blep_post(
+            r#"{
+                "id": 200513,
+                "file": {"width": 2560, "height": 1440, "ext": "png", "size": 4443117, "md5": "f01bd46b0317a065bac4b3a8131e257a", "url": "https://cdn.blep.art/data/f0/1b/f01bd46b0317a065bac4b3a8131e257a.png"},
+                "preview": {"width": 455, "height": 256, "url": "https://cdn.blep.art/data/preview/f0/1b/f01bd46b0317a065bac4b3a8131e257a.jpg", "alt": "https://cdn.blep.art/data/preview/f0/1b/f01bd46b0317a065bac4b3a8131e257a.webp"},
+                "sample": {"has": true, "width": 1511, "height": 850, "url": "https://cdn.blep.art/data/sample/f0/1b/f01bd46b0317a065bac4b3a8131e257a.jpg", "alt": "https://cdn.blep.art/data/sample/f0/1b/f01bd46b0317a065bac4b3a8131e257a.webp", "alternates": {}},
+                "score": {"up": 9, "down": 0, "total": 9},
+                "tags": {
+                    "general": ["fluffy", "", "solo"],
+                    "artist": ["commander_(director)"],
+                    "species": ["fox"],
+                    "meta": ["hi_res"],
+                    "lore": null,
+                    "unknown": ["extra", null]
+                },
+                "rating": "s",
+                "fav_count": 14,
+                "pools": [12, 34],
+                "relationships": {"parent_id": 11, "children": [22, 33]},
+                "uploader_id": 173,
+                "uploader_name": "Commander",
+                "description": "hello",
+                "is_favorited": true
+            }"#,
+        );
+        let flat = flatten_blep_post(post);
+        assert_eq!(flat.id, 200513);
+        assert_eq!(flat.uploader_id, 173);
+        assert_eq!(flat.uploader_name, "Commander");
+        assert_eq!(
+            flat.preview,
+            "https://cdn.blep.art/data/preview/f0/1b/f01bd46b0317a065bac4b3a8131e257a.jpg"
+        );
+        assert_eq!(
+            flat.sample,
+            "https://cdn.blep.art/data/sample/f0/1b/f01bd46b0317a065bac4b3a8131e257a.jpg"
+        );
+        assert_eq!(
+            flat.original,
+            "https://cdn.blep.art/data/f0/1b/f01bd46b0317a065bac4b3a8131e257a.png"
+        );
+        assert_eq!(flat.video, "");
+        assert!(flat.video_sources.is_empty());
+        assert_eq!(flat.ext, "png");
+        assert_eq!(flat.width, 2560);
+        assert_eq!(flat.height, 1440);
+        assert_eq!(flat.score, 9);
+        assert_eq!(flat.favorites, 14);
+        assert_eq!(flat.rating, "s");
+        assert_eq!(flat.artists, vec!["commander_(director)"]);
+        assert_eq!(
+            flat.tags,
+            vec![
+                "fluffy",
+                "solo",
+                "commander_(director)",
+                "fox",
+                "hi_res",
+                "extra"
+            ]
+        );
+        assert_eq!(
+            flat.tag_groups,
+            vec![
+                ("general".to_owned(), 2),
+                ("artist".to_owned(), 1),
+                ("species".to_owned(), 1),
+                ("meta".to_owned(), 1),
+                ("unknown".to_owned(), 1),
+            ]
+        );
+        assert_eq!(flat.description, "hello");
+        assert!(flat.favorited);
+        assert_eq!(flat.pool_ids, vec![12, 34]);
+        assert_eq!(flat.parent_id, Some(11));
+        assert_eq!(flat.child_ids, vec![22, 33]);
+    }
+
+    #[test]
+    fn blep_media_uses_provided_preview_but_respects_missing_original() {
+        let post = parse_blep_post(
+            r#"{
+                "id": 42,
+                "file": {"width": 100, "height": 50, "ext": "gif", "md5": "abcdef0123456789abcdef0123456789", "url": null},
+                "preview": {"url": null, "alt": "https://cdn.blep.art/preview.webp"},
+                "sample": {"has": false, "url": "https://cdn.blep.art/sample.jpg"}
+            }"#,
+        );
+        let flat = flatten_blep_post(post);
+        assert_eq!(flat.preview, "https://cdn.blep.art/preview.webp");
+        assert_eq!(flat.sample, "");
+        assert_eq!(flat.original, "");
+    }
+
+    #[test]
+    fn blep_video_post_maps_alternates_to_video_and_sources() {
+        let post = parse_blep_post(
+            r#"{
+                "id": 200336,
+                "file": {"width": 1280, "height": 720, "ext": "webm", "size": 2509017, "md5": "ded327046fc7215b36e89426ce701a63", "url": "https://cdn.blep.art/data/de/d3/ded327046fc7215b36e89426ce701a63.webm"},
+                "preview": {"url": "https://cdn.blep.art/data/preview/de/d3/ded327046fc7215b36e89426ce701a63.jpg"},
+                "sample": {
+                    "has": true,
+                    "url": "https://cdn.blep.art/data/sample/de/d3/ded327046fc7215b36e89426ce701a63.jpg",
+                    "alternates": {
+                        "has": true,
+                        "original": {"codec": "vp9", "size": 2509017, "width": 1280, "height": 720, "url": "https://cdn.blep.art/data/de/d3/ded327046fc7215b36e89426ce701a63.webm"},
+                        "variants": {"mp4": {"codec": "h264", "size": 2106267, "width": 1280, "height": 720, "url": "https://cdn.blep.art/alt.mp4"}},
+                        "samples": {
+                            "480p": {"codec": "h264", "size": 100, "width": 854, "height": 480, "url": "https://cdn.blep.art/480.mp4"},
+                            "720p": {"codec": "h264", "size": 200, "width": 1280, "height": 720, "url": "https://cdn.blep.art/720.mp4"}
+                        }
+                    }
+                }
+            }"#,
+        );
+        let flat = flatten_blep_post(post);
+        assert_eq!(flat.video, "https://cdn.blep.art/alt.mp4");
+        let kinds: Vec<&str> = flat
+            .video_sources
+            .iter()
+            .map(|source| source.kind.as_str())
+            .collect();
+        assert_eq!(kinds, vec!["original", "mp4", "720p", "480p"]);
+        assert_eq!(
+            flat.video_sources[0].url,
+            "https://cdn.blep.art/data/de/d3/ded327046fc7215b36e89426ce701a63.webm"
+        );
+        assert_eq!(flat.video_sources[0].codec, "vp9");
+        assert_eq!(flat.video_sources[0].size, 2509017);
+        assert_eq!(flat.video_sources[2].height, 720);
+        assert_eq!(flat.video_sources[3].height, 480);
+        assert_eq!(flat.video_sources[2].codec, "h264");
+    }
+
+    #[test]
+    fn blep_comment_normalizes_null_body_and_large_score() {
+        let comment: BlepComment = serde_json::from_str(
+            r#"{"id": 5, "post_id": 9, "creator_id": 7, "creator_name": "a", "created_at": "now", "score": 5000000000, "is_hidden": false, "body": null}"#,
+        )
+        .unwrap();
+        let flat = flatten_blep_comment(comment);
+        assert_eq!(flat.body, "");
+        assert_eq!(flat.score, i32::MAX);
+        let value = serde_json::to_value(&flat).unwrap();
+        assert_eq!(value["body"], "");
+        assert_eq!(value["is_hidden"], false);
+        assert_eq!(value["creator_id"], 7);
+    }
+
+    #[test]
+    fn identity_serializes_id_and_name() {
+        let identity = IdentityJson {
+            id: 12,
+            name: "alice".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&identity).unwrap(),
+            serde_json::json!({"id": 12, "name": "alice"})
+        );
+        assert_eq!(request("e621", "verify", "", 0, "", "", 0), Err("auth"));
+        assert_eq!(request("blep", "verify", "", 0, "", "", 0), Err("auth"));
+    }
 }

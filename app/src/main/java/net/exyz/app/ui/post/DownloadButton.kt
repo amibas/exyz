@@ -65,7 +65,7 @@ internal fun DownloadButton(
     val scope = rememberCoroutineScope()
     val records by Downloads.records.collectAsStateWithLifecycle()
     val speeds by Downloads.speeds.collectAsStateWithLifecycle()
-    val record = records[Downloads.key(post.id)]
+    val record = records[Downloads.key(post)]
     var showPoolPrompt by remember { mutableStateOf(false) }
     var pendingPoolId by remember { mutableStateOf<Long?>(null) }
     var loadingPool by remember { mutableStateOf(false) }
@@ -148,7 +148,7 @@ internal fun DownloadButton(
         if (poolId != null) showPoolPrompt = true else requestSingle()
     }
 
-    LaunchedEffect(post.id) {
+    LaunchedEffect(post.site, post.id) {
         withContext(Dispatchers.IO) { Downloads.sync(context) }
     }
 

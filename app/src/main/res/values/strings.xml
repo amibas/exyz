@@ -17,6 +17,7 @@
     <string name="demo_theme_aurora">Aurora Iris</string>
     <string name="demo_theme_peach">Peach Bloom</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
+    <string name="demo_theme_blep">Blep Bloodlust</string>
     <string name="corner_radius">Corner radius</string>
     <string name="corner_radius_value">%1$d%%</string>
     <string name="corner_radius_hint" formatted="false">Adjust corners across the interface. 0% is square; 100% is the default.</string>
@@ -83,7 +84,7 @@
     <string name="previous_artwork">Previous artwork</string>
     <string name="next_artwork">Next artwork</string>
     <string name="local_bookmark">Local bookmark</string>
-    <string name="remote_favorite">e621 favorite</string>
+    <string name="remote_favorite">Online favorite</string>
     <string name="beside_title">Beside the title</string>
     <string name="over_image">Top right of image</string>
     <string name="hide_shortcut">Hide on cards</string>
@@ -212,14 +213,14 @@
     <string name="limited">Too many requests. Try again shortly.</string>
     <string name="storage_error">Could not securely store your sign-in details.</string>
     <string name="decode_error">Could not read the server response.</string>
-    <string name="network_error">Cannot reach e621. Check your connection and try again.</string>
+    <string name="network_error">Cannot reach the site. Check your connection and try again.</string>
     <string name="generic_error">Something went wrong. Try again.</string>
     <string name="retry">Retry</string>
     <string name="back">Back</string>
     <string name="save">Bookmark on device</string>
     <string name="unsave">Remove bookmark</string>
-    <string name="favorite">Add to e621 favorites</string>
-    <string name="unfavorite">Remove from e621 favorites</string>
+    <string name="favorite">Add to online favorites</string>
+    <string name="unfavorite">Remove from online favorites</string>
     <string name="post">Post #%1$d</string>
     <string name="unavailable">Media unavailable</string>
     <string name="image_network_error">Network error: couldn\'t load image.</string>
@@ -233,7 +234,7 @@
     <string name="collapse_actions">Collapse actions</string>
     <string name="share">Share post</string>
     <string name="view_original">View original</string>
-    <string name="view_web">Open on e621</string>
+    <string name="view_web">Open on website</string>
     <string name="tags">Tags</string>
     <string name="tag_show_more">Show more (+%1$d)</string>
     <string name="tag_show_less">Show less</string>
@@ -246,11 +247,12 @@
     <string name="sign_out">Sign out</string>
     <string name="username">Username</string>
     <string name="api_key">API key</string>
-    <string name="key_help">Get your API key on e621</string>
-    <string name="account_help">Sign in with your e621 API key to sync favorites. Bookmarks stay on this device.</string>
+    <string name="key_help">How to get an API key</string>
+    <string name="account_help">Sign in with your API key to sync favorites. Bookmarks stay on this device.</string>
+    <string name="site_content_on_device">%1$s on this device</string>
     <string name="safe">Safe posts only</string>
     <string name="safe_hint">Show only posts rated S, including bookmarks and favorites.</string>
-    <string name="confirm_title">Show all ratings?</string>
+    <string name="confirm_title">Turn off safe mode for %1$s on this device?</string>
     <string name="confirm_text">Other ratings may include adult content. Only continue if you are 18 or older.</string>
     <string name="confirm">I am 18 or older</string>
     <string name="cancel">Cancel</string>

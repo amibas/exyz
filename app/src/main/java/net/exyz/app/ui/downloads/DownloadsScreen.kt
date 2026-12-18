@@ -12,8 +12,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
@@ -39,49 +39,69 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.DownloadKey
+import net.exyz.app.data.DownloadPoolKey
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import net.exyz.app.state.DownloadFilter
 import net.exyz.app.ui.media.ImageViewer
 
 private data class DownloadPoolGroup(
+    val site: Site,
     val poolId: Long,
     val name: String?,
     val records: List<DownloadRecord>,
+    val startPostId: Long,
+    val matchCount: Int,
 )
 
 @Composable
 internal fun DownloadsScreen(
+    site: Site,
+    filter: DownloadFilter,
+    safeOnly: Boolean,
+    rules: Blacklist,
     snackbar: SnackbarHostState,
     onOpenDetails: (DownloadRecord) -> Unit,
     onOpenPool: (Long, Long) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val records by Downloads.records.collectAsStateWithLifecycle()
+    val allRecords by Downloads.records.collectAsStateWithLifecycle()
     val speeds by Downloads.speeds.collectAsStateWithLifecycle()
-    val sorted = remember(records) {
-        records.values.sortedWith(
-            compareBy<DownloadRecord> { stateOrder(it.state) }.thenByDescending { it.updatedAt },
-        )
+    val siteRecords = remember(allRecords, site) {
+        allRecords.values.filter { it.siteValue == site }
     }
-    val poolGroups = remember(records) {
-        records.values
-            .filter { it.poolId != null }
-            .groupBy { it.poolId!! }
-            .map { (poolId, items) ->
-                val ordered = items.sortedWith(
-                    compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
-                )
-                DownloadPoolGroup(
-                    poolId = poolId,
-                    name = ordered.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) },
-                    records = ordered,
-                )
-            }
-            .sortedBy { it.poolId }
+    val list = rememberLazyListState()
+    LaunchedEffect(filter) { list.scrollToItem(0) }
+    val singles = remember(siteRecords, filter) {
+        siteRecords.filter { it.poolId == null && filter.matches(it) }
+            .sortedWith(compareBy<DownloadRecord> { stateOrder(it.state) }.thenByDescending { it.updatedAt })
+    }
+    val pools = remember(siteRecords) {
+        siteRecords.filter { it.poolId != null }.groupBy { it.poolId!! }.toSortedMap()
+            .mapValues { (_, items) -> items.sortedWith(
+                compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
+            ) }
+    }
+    val poolGroups = remember(pools, filter) {
+        pools.mapNotNull { (poolId, records) ->
+            val matches = if (filter.active) records.filter(filter::matches) else records
+            val start = matches.firstOrNull { it.state == DownloadState.DONE } ?: matches.firstOrNull()
+                ?: return@mapNotNull null
+            DownloadPoolGroup(
+                site = site,
+                poolId = poolId,
+                name = records.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) },
+                records = records,
+                startPostId = start.postId,
+                matchCount = matches.size,
+            )
+        }
     }
     val openFailed = stringResource(R.string.download_open_failed)
     var deleteTarget by remember { mutableStateOf<DownloadRecord?>(null) }
@@ -106,13 +126,17 @@ internal fun DownloadsScreen(
         }
     }
 
+    fun mediaAllowed(record: DownloadRecord): Boolean = record.passesContentFilter(safeOnly, rules)
+
     fun openExternal(record: DownloadRecord) {
+        if (!mediaAllowed(record)) return
         if (!Downloads.open(context, record)) {
             scope.launch { snackbar.showSnackbar(openFailed) }
         }
     }
 
     fun open(record: DownloadRecord) {
+        if (!mediaAllowed(record)) return
         if (record.state == DownloadState.DONE && record.isImage && !record.localUri.isNullOrBlank()) {
             viewingRecord = record
         } else {
@@ -124,7 +148,7 @@ internal fun DownloadsScreen(
         withContext(Dispatchers.IO) { Downloads.sync(context) }
     }
 
-    if (sorted.isEmpty()) {
+    if (singles.isEmpty() && poolGroups.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
@@ -133,9 +157,10 @@ internal fun DownloadsScreen(
                     Modifier.size(52.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(stringResource(R.string.download_empty_title), style = MaterialTheme.typography.titleMedium)
+                Text(stringResource(if (filter.active) R.string.download_no_matches else R.string.download_empty_title),
+                    style = MaterialTheme.typography.titleMedium)
                 Text(
-                    stringResource(R.string.download_empty_hint),
+                    stringResource(if (filter.active) R.string.download_change_filters else R.string.download_empty_hint),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -144,6 +169,7 @@ internal fun DownloadsScreen(
         }
     } else {
         LazyColumn(
+            state = list,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -162,21 +188,17 @@ internal fun DownloadsScreen(
                         color = MaterialTheme.colorScheme.primary,
                     )
                 }
-                items(poolGroups, key = { "pool_${it.poolId}" }) { group ->
+                items(poolGroups, key = { "pool_${it.site.id}_${it.poolId}" }) { group ->
                     DownloadPoolRow(
                         group = group,
                         speed = group.records.sumOf { speeds[it.key] ?: 0L },
-                        onOpen = {
-                            val startPost = group.records.firstOrNull { it.state == DownloadState.DONE }?.postId
-                                ?: group.records.first().postId
-                            onOpenPool(group.poolId, startPost)
-                        },
+                        onOpen = { onOpenPool(group.poolId, group.startPostId) },
                         onDelete = { deletePoolTarget = group },
                     )
                 }
             }
             for ((states, title) in sections) {
-                val section = sorted.filter { it.state in states && it.poolId == null }
+                val section = singles.filter { it.state in states }
                 if (section.isEmpty()) continue
                 item(key = "header_${states.first().name}") {
                     Text(
@@ -189,6 +211,7 @@ internal fun DownloadsScreen(
                 items(section, key = { "${it.site}_${it.postId}" }) { record ->
                     DownloadRow(
                         record = record,
+                        mediaAllowed = mediaAllowed(record),
                         speed = speeds[record.key] ?: 0L,
                         onDetails = { onOpenDetails(record) },
                         onCancel = { scope.launch(Dispatchers.IO) { Downloads.cancel(context, record.key) } },
@@ -203,8 +226,8 @@ internal fun DownloadsScreen(
         }
     }
 
-    viewingRecord?.let { record ->
-        val viewerPost = remember(record.postId) { record.toViewerPost() }
+    viewingRecord?.takeIf { mediaAllowed(it) }?.let { record ->
+        val viewerPost = remember(record) { record.toViewerPost() }
         Dialog(
             onDismissRequest = { viewingRecord = null },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -227,7 +250,9 @@ internal fun DownloadsScreen(
             confirmButton = {
                 TextButton({
                     deletePoolTarget = null
-                    scope.launch(Dispatchers.IO) { Downloads.deletePool(context, target.poolId) }
+                    scope.launch(Dispatchers.IO) {
+                        Downloads.deletePool(context, DownloadPoolKey(target.site, target.poolId))
+                    }
                 }) { Text(stringResource(R.string.download_delete)) }
             },
             dismissButton = {
@@ -258,7 +283,9 @@ internal fun DownloadsScreen(
 private fun DownloadPoolRow(group: DownloadPoolGroup, speed: Long, onOpen: () -> Unit, onDelete: () -> Unit) {
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
-    val summary = stringResource(R.string.download_pool_summary, done, group.records.size)
+    val summary = if (group.matchCount < group.records.size) {
+        stringResource(R.string.download_pool_matches, group.matchCount, group.records.size)
+    } else stringResource(R.string.download_pool_summary, done, group.records.size)
     val speedLabel = downloadSpeedLabel(speed)
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
@@ -304,6 +331,7 @@ private fun DownloadPoolRow(group: DownloadPoolGroup, speed: Long, onOpen: () ->
 @Composable
 private fun DownloadRow(
     record: DownloadRecord,
+    mediaAllowed: Boolean,
     speed: Long,
     onDetails: () -> Unit,
     onCancel: () -> Unit,
@@ -326,7 +354,7 @@ private fun DownloadRow(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DownloadThumbnail(record, Modifier.size(60.dp))
+                DownloadThumbnail(record, mediaAllowed, Modifier.size(60.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -388,20 +416,22 @@ private fun DownloadRow(
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                         when (record.state) {
                             DownloadState.DONE -> {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.download_view)) },
-                                    onClick = {
-                                        menuOpen = false
-                                        onOpen()
-                                    },
-                                )
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.download_open_external)) },
-                                    onClick = {
-                                        menuOpen = false
-                                        onOpenExternal()
-                                    },
-                                )
+                                if (mediaAllowed) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.download_view)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onOpen()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.download_open_external)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onOpenExternal()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.download_view_details)) },
                                     onClick = {
@@ -475,11 +505,11 @@ private fun downloadSpeedLabel(speed: Long): String? {
 }
 
 @Composable
-private fun DownloadThumbnail(record: DownloadRecord, modifier: Modifier) {
+private fun DownloadThumbnail(record: DownloadRecord, mediaAllowed: Boolean, modifier: Modifier) {
     val context = LocalContext.current
-    val localUri = Downloads.displayUri(context, record)
+    val localUri = if (mediaAllowed) Downloads.displayUri(context, record) else null
     val shape = MaterialTheme.shapes.small
-    if (record.state == DownloadState.DONE && localUri != null) {
+    if (mediaAllowed && record.state == DownloadState.DONE && localUri != null) {
         when {
             record.isImage -> AsyncImage(
                 model = localUri,
@@ -563,11 +593,12 @@ private fun DownloadRecord.toViewerPost(): Post = Post(
     height = 0,
     score = 0,
     favorites = 0,
-    rating = "s",
+    rating = rating?.trim().orEmpty(),
     artists = artists,
-    tags = emptyList(),
+    tags = tags,
     description = "",
     favorited = false,
+    site = siteValue,
 )
 
 private fun stateOrder(state: DownloadState): Int = when (state) {
