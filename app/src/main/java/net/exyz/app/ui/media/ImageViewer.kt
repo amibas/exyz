@@ -62,6 +62,9 @@ internal fun ImageViewer(
         }
         val local = localUri?.takeIf { it.isNotBlank() }
         val target = local ?: post.resolveImage(quality)
+        val urls = remember(post, quality, local) {
+            if (local != null) post.artworkLocalCandidates(local, quality) else post.artworkRemoteCandidates(quality)
+        }
         val context = LocalContext.current
         val cache = LocalMediaCacheScope.current
         val preview = remember(context, cache, post, target, local) {
@@ -81,12 +84,11 @@ internal fun ImageViewer(
                 }
             }
         }
-        ArtworkImage(target, post.id,
+        ArtworkImage(urls, post.id,
             Modifier.fillMaxSize().transformable(transform).pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; pan = Offset.Zero })
             }.graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y },
-            preview = preview,
-            fallbackUrl = if (local != null) post.resolveImage(quality) else null)
+            preview = preview)
         AnimatedVisibility(
             visible = showTip && scale == 1f,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),

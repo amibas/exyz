@@ -37,6 +37,7 @@ internal data class DownloadEntity(
     val totalBytes: Long,
     val downloadId: Long?,
     val localUri: String?,
+    val relativePath: String? = null,
     val permissionDenied: Boolean,
     val createdAt: Long,
     val updatedAt: Long,
@@ -129,7 +130,13 @@ private val MIGRATION_2_3 = object : Migration(2, 3) {
     }
 }
 
-@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 3, exportSchema = false)
+private val MIGRATION_3_4 = object : Migration(3, 4) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE downloads ADD COLUMN relativePath TEXT")
+    }
+}
+
+@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 4, exportSchema = false)
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun downloadDao(): DownloadDao
@@ -141,7 +148,7 @@ internal abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

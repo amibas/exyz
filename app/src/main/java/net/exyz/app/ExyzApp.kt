@@ -21,6 +21,13 @@ internal val exyzHttpClient: OkHttpClient by lazy {
     }.build()
 }
 
+internal val exyzImageHttpClient: OkHttpClient by lazy {
+    exyzHttpClient.newBuilder()
+        .retryOnConnectionFailure(false)
+        .addInterceptor(imageFetchCancellationInterceptor)
+        .build()
+}
+
 class ExyzApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
@@ -28,8 +35,9 @@ class ExyzApp : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .okHttpClient(exyzHttpClient)
+        .okHttpClient(exyzImageHttpClient)
         .components {
+            add(RetryingImageFetcher.Factory)
             if (Build.VERSION.SDK_INT >= 28) add(ImageDecoderDecoder.Factory())
             else add(GifDecoder.Factory())
         }

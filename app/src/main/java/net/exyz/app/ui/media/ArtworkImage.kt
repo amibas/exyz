@@ -1,10 +1,11 @@
 package net.exyz.app.ui.media
 
+import android.content.Context
+import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -14,8 +15,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,55 +26,62 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.decode.BitmapFactoryDecoder
+import coil.fetch.Fetcher
 import coil.request.ImageRequest
 import net.exyz.app.R
 import net.exyz.app.ResumableGifFetcherFactory
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 @Composable
 internal fun ArtworkImage(
-    url: String,
+    urls: List<String>,
     id: Long,
     modifier: Modifier,
     scale: ContentScale = ContentScale.Fit,
     preview: String? = null,
     staticFrame: Boolean = false,
-    fallbackUrl: String? = null,
 ) {
-    var useFallback by remember(url, fallbackUrl) { mutableStateOf(false) }
-    val canFallback = !useFallback && !fallbackUrl.isNullOrBlank() && fallbackUrl != url
-    val effectiveUrl = if (useFallback && !fallbackUrl.isNullOrBlank()) fallbackUrl else url
+    val candidates = remember(urls) { cleanArtworkCandidates(urls) }
+    var candidate by remember(candidates) { mutableStateOf(ArtworkCandidateState(candidates)) }
+    val current = candidate.current
+    val retry = { candidate = candidate.retry() }
+    if (current == null) {
+        Box(modifier, contentAlignment = Alignment.Center) {
+            ArtworkInlineError(Modifier.fillMaxSize())
+        }
+        return
+    }
     if (preview == null) {
         ArtworkImageContent(
-            url = effectiveUrl,
+            url = current,
             id = id,
             modifier = modifier,
             scale = scale,
             staticFrame = staticFrame,
-            onError = if (canFallback) ({ useFallback = true }) else null,
+            attempt = candidate.attempt,
+            onAdvance = if (candidate.canAdvance) ({ candidate = candidate.advance() }) else null,
+            onRetry = retry,
         )
         return
     }
     val context = LocalContext.current
     val cache = LocalMediaCacheScope.current
     val description = stringResource(R.string.post, id)
-    var attempt by remember(effectiveUrl) { mutableIntStateOf(0) }
-    val request = remember(context, cache, effectiveUrl, attempt) {
-        ImageRequest.Builder(context)
-            .scopedMedia(effectiveUrl, cache)
-            .fetcherFactory(ResumableGifFetcherFactory)
-            .setParameter("retry", attempt, memoryCacheKey = null)
-            .build()
+    val request = remember(context, cache, current, staticFrame, candidate.attempt) {
+        artworkRequest(context, cache, current, staticFrame, candidate.attempt).build()
     }
-    val hasPreview = preview.isNotBlank() && preview != effectiveUrl
+    val hasPreview = preview.isNotBlank() && preview != current
     val previewRequest = remember(context, cache, preview, hasPreview) {
         if (hasPreview) ImageRequest.Builder(context).scopedMedia(preview, cache).crossfade(160).build() else null
     }
@@ -101,8 +110,8 @@ internal fun ArtworkImage(
             onLoading = { state = it },
             onSuccess = { state = it },
             onError = { errorState ->
-                if (canFallback) {
-                    useFallback = true
+                if (candidate.canAdvance) {
+                    candidate = candidate.advance()
                 } else {
                     state = errorState
                 }
@@ -110,7 +119,7 @@ internal fun ArtworkImage(
         )
         when (state) {
             is AsyncImagePainter.State.Success -> Unit
-            is AsyncImagePainter.State.Error -> ArtworkError(onRetry = { attempt++ })
+            is AsyncImagePainter.State.Error -> ArtworkRetryButton(onRetry = retry)
             else -> ArtworkLoadingIndicator()
         }
     }
@@ -123,44 +132,69 @@ private fun ArtworkImageContent(
     modifier: Modifier,
     scale: ContentScale,
     staticFrame: Boolean,
-    onError: (() -> Unit)? = null,
+    attempt: Int,
+    onAdvance: (() -> Unit)?,
+    onRetry: () -> Unit,
 ) {
     val context = LocalContext.current
     val cache = LocalMediaCacheScope.current
-    val request = remember(context, cache, url, staticFrame) {
-        ImageRequest.Builder(context)
-            .scopedMedia(url, cache, staticFrame)
-            .fetcherFactory(ResumableGifFetcherFactory)
-            .apply {
-                if (staticFrame) {
-                    decoderFactory(BitmapFactoryDecoder.Factory())
-                    setParameter("static_frame", true)
-                }
-            }
-            .crossfade(160)
-            .build()
+    val request = remember(context, cache, url, staticFrame, attempt) {
+        artworkRequest(context, cache, url, staticFrame, attempt).crossfade(160).build()
     }
-    SubcomposeAsyncImage(
-        model = request,
-        contentDescription = stringResource(R.string.post, id),
-        modifier = modifier,
-        contentScale = scale,
-        error = {
-            if (onError != null) {
-                androidx.compose.runtime.LaunchedEffect(Unit) { onError() }
-                ArtworkLoadingIndicator()
-            } else {
-                Box(Modifier.fillMaxSize().padding(12.dp), contentAlignment = Alignment.Center) {
-                    Text(
-                        stringResource(R.string.image_network_error),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.Center,
-                    )
+    key(url, attempt) {
+        SubcomposeAsyncImage(
+            model = request,
+            contentDescription = stringResource(R.string.post, id),
+            modifier = modifier,
+            contentScale = scale,
+            error = {
+                if (onAdvance != null) {
+                    LaunchedEffect(Unit) { onAdvance() }
+                    ArtworkLoadingIndicator()
+                } else {
+                    ArtworkRetryButton(onRetry = onRetry, modifier = Modifier.fillMaxSize())
                 }
-            }
-        },
-    )
+            },
+        )
+    }
+}
+
+// Coil maps request data to Android URIs before selecting a fetcher.
+private val artworkGifFetcherFactory = Fetcher.Factory<Uri> { data, options, imageLoader ->
+    if (data.encodedPath?.endsWith(".gif", ignoreCase = true) == true) {
+        data.toString().toHttpUrlOrNull()?.let { ResumableGifFetcherFactory.create(it, options, imageLoader) }
+    } else {
+        null
+    }
+}
+
+private fun artworkRequest(
+    context: Context,
+    cache: MediaCacheScope,
+    url: String,
+    staticFrame: Boolean,
+    attempt: Int,
+): ImageRequest.Builder = ImageRequest.Builder(context)
+    .scopedMedia(url, cache, staticFrame)
+    .fetcherFactory(artworkGifFetcherFactory)
+    .setParameter("retry", attempt, memoryCacheKey = null)
+    .apply {
+        if (staticFrame) {
+            decoderFactory(BitmapFactoryDecoder.Factory())
+            setParameter("static_frame", true)
+        }
+    }
+
+@Composable
+private fun ArtworkInlineError(modifier: Modifier = Modifier) {
+    Box(modifier.padding(12.dp), contentAlignment = Alignment.Center) {
+        Text(
+            stringResource(R.string.image_network_error),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+        )
+    }
 }
 
 @Composable
@@ -181,27 +215,24 @@ private fun ArtworkLoadingIndicator() {
 }
 
 @Composable
-private fun ArtworkError(onRetry: () -> Unit) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-        tonalElevation = 3.dp,
-        shadowElevation = 2.dp,
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+private fun ArtworkRetryButton(
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val description = stringResource(R.string.retry_image)
+    Box(modifier, contentAlignment = Alignment.Center) {
+        FilledTonalButton(
+            onClick = onRetry,
+            modifier = Modifier.semantics { contentDescription = description },
+            shape = appFullShape(),
+            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
         ) {
             Text(
-                text = stringResource(R.string.image_network_error),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
+                text = stringResource(R.string.retry),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                softWrap = false,
             )
-            FilledTonalButton(onClick = onRetry, shape = appFullShape()) {
-                Text(stringResource(R.string.retry))
-            }
         }
     }
 }
