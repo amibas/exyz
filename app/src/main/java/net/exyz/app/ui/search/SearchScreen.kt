@@ -1,6 +1,5 @@
 package net.exyz.app.ui.search
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -47,10 +46,8 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
@@ -61,6 +58,8 @@ import net.exyz.app.state.isMetatagPrefix
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.AdaptiveLayout
 import net.exyz.app.ui.GalleryQuickSettingsDialog
+import net.exyz.app.ui.navigation.EndModalDrawer
+import net.exyz.app.ui.navigation.rememberEndDrawerState
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
@@ -98,7 +97,7 @@ internal fun SearchScreen(
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val direction = LocalLayoutDirection.current
-    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawer = rememberEndDrawerState()
     val scope = rememberCoroutineScope()
     val draftText = textFieldState.text.toString()
     val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }
@@ -121,7 +120,7 @@ internal fun SearchScreen(
     }
 
     fun closeDrawer() {
-        scope.launch { drawer.close() }
+        drawer.close(scope)
     }
 
     fun finishEditing(text: String) {
@@ -179,56 +178,50 @@ internal fun SearchScreen(
         dismiss = { quickSettings = false },
     )
 
-    // Material's drawer opens from Start. Mirror the drawer while keeping its content in the app direction.
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-        ModalNavigationDrawer(
-            modifier = Modifier.fillMaxSize(),
-            drawerState = drawer,
-            gesturesEnabled = gesturesEnabled,
-            drawerContent = {
-                ModalDrawerSheet(drawerState = drawer, modifier = Modifier.widthIn(max = 360.dp).fillMaxWidth(.94f)) {
-                    CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                        SavedSearches(
-                            searches = searches,
-                            currentQuery = currentQuery,
-                            save = { model.saveSearch(currentQuery) },
-                            remove = model::removeSavedSearch,
-                            close = ::closeDrawer,
-                            search = {
-                                search(it)
-                                closeDrawer()
-                            },
-                        )
-                    }
-                }
-            },
-        ) {
-            CompositionLocalProvider(LocalLayoutDirection provides direction) {
-                Scaffold(
-                    modifier = Modifier.fillMaxSize().imePadding(),
-                    topBar = {
-                        TopAppBar(
-                            title = { Text(stringResource(R.string.search_page)) },
-                            navigationIcon = {
-                                if (showMenu) IconButton(openMenu) {
-                                    Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
-                                }
-                            },
-                            actions = {
-                                if (twoPane && !sidePaneVisible) IconButton({ onSidePaneVisibleChange(true) }) {
-                                    Icon(Icons.Default.Search, stringResource(R.string.show_search_pane))
-                                }
-                                IconButton({ quickSettings = true }) {
-                                    Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
-                                }
-                                IconButton({ scope.launch { drawer.open() } }) {
-                                    Icon(Icons.Outlined.Star, stringResource(R.string.open_saved_searches))
-                                }
-                            },
-                        )
+    EndModalDrawer(
+        modifier = Modifier.fillMaxSize(),
+        drawerState = drawer,
+        gesturesEnabled = gesturesEnabled,
+        closeContentDescription = stringResource(R.string.close_saved_searches),
+        drawerContent = {
+            SavedSearches(
+                searches = searches,
+                currentQuery = currentQuery,
+                save = { model.saveSearch(currentQuery) },
+                remove = model::removeSavedSearch,
+                close = ::closeDrawer,
+                search = {
+                    search(it)
+                    closeDrawer()
+                },
+            )
+        },
+    ) {
+        Scaffold(
+            modifier = Modifier.fillMaxSize().imePadding(),
+            topBar = {
+                TopAppBar(
+                    title = { Text(stringResource(R.string.search_page)) },
+                    navigationIcon = {
+                        if (showMenu) IconButton(openMenu) {
+                            Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
+                        }
                     },
-                    snackbarHost = snackbarHost,
-                ) { padding ->
+                    actions = {
+                        if (twoPane && !sidePaneVisible) IconButton({ onSidePaneVisibleChange(true) }) {
+                            Icon(Icons.Default.Search, stringResource(R.string.show_search_pane))
+                        }
+                        IconButton({ quickSettings = true }) {
+                            Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
+                        }
+                        IconButton({ drawer.open(scope) }) {
+                            Icon(Icons.Outlined.Star, stringResource(R.string.open_saved_searches))
+                        }
+                    },
+                )
+            },
+            snackbarHost = snackbarHost,
+        ) { padding ->
                     val contentModifier = Modifier.fillMaxSize().padding(
                         start = padding.calculateStartPadding(direction),
                         top = padding.calculateTopPadding(),
@@ -340,12 +333,7 @@ internal fun SearchScreen(
                             }
                         }
                     }
-                }
-            }
         }
-    }
-    BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
-        closeDrawer()
     }
 }
 
