@@ -70,7 +70,11 @@ internal fun DownloadSettings() {
     )
     Option(
         title = R.string.download_location,
-        hint = R.string.download_location_hint,
+        hint = if (preferences.location == DownloadLocation.PRIVATE) {
+            R.string.download_location_private_hint
+        } else {
+            R.string.download_location_public_hint
+        },
         options = DownloadLocation.entries,
         selected = preferences.location,
         label = { downloadLocationLabel(it) },

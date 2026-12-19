@@ -1,24 +1,31 @@
 package net.exyz.app.ui.downloads
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.Settings
 import android.text.format.Formatter
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,6 +33,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,6 +46,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
+import net.exyz.app.data.DownloadExportResult
 import net.exyz.app.data.DownloadKey
 import net.exyz.app.data.DownloadPoolKey
 import net.exyz.app.data.DownloadRecord
@@ -49,8 +58,9 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import net.exyz.app.state.DownloadFilter
 import net.exyz.app.ui.media.ImageViewer
+import net.exyz.app.ui.navigation.PredictivePage
 
-private data class DownloadPoolGroup(
+internal data class DownloadPoolGroup(
     val site: Site,
     val poolId: Long,
     val name: String?,
@@ -58,6 +68,11 @@ private data class DownloadPoolGroup(
     val startPostId: Long,
     val matchCount: Int,
 )
+
+private sealed interface ExportTarget {
+    data class File(val key: DownloadKey) : ExportTarget
+    data class Pool(val key: DownloadPoolKey) : ExportTarget
+}
 
 @Composable
 internal fun DownloadsScreen(
@@ -70,6 +85,8 @@ internal fun DownloadsScreen(
     onOpenPool: (Long, Long) -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
+    val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val allRecords by Downloads.records.collectAsStateWithLifecycle()
     val speeds by Downloads.speeds.collectAsStateWithLifecycle()
@@ -107,22 +124,111 @@ internal fun DownloadsScreen(
     var deleteTarget by remember { mutableStateOf<DownloadRecord?>(null) }
     var deletePoolTarget by remember { mutableStateOf<DownloadPoolGroup?>(null) }
     var pendingRetry by remember { mutableStateOf<DownloadKey?>(null) }
+    var pendingPoolRetry by remember { mutableStateOf<DownloadPoolKey?>(null) }
+    var detailsPoolId by rememberSaveable(site.id) { mutableStateOf<Long?>(null) }
     var viewingRecord by remember { mutableStateOf<DownloadRecord?>(null) }
+    var pendingExport by remember { mutableStateOf<ExportTarget?>(null) }
+    var showExportPermissionRationale by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+    val exportEnabled = !exporting && pendingExport == null
+    val storagePermission = Manifest.permission.WRITE_EXTERNAL_STORAGE
+
+    fun showExportPermissionDenied(showSettings: Boolean = false) {
+        scope.launch {
+            val result = snackbar.showSnackbar(
+                message = resources.getString(R.string.download_export_permission_denied),
+                actionLabel = if (showSettings) resources.getString(R.string.settings) else null,
+                withDismissAction = showSettings,
+                duration = SnackbarDuration.Long,
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                activity?.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)),
+                )
+            }
+        }
+    }
+
+    fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
+        if (exporting) return
+        exporting = true
+        scope.launch {
+            val result = try {
+                when (target) {
+                    is ExportTarget.File -> Downloads.exportDownload(context, target.key)
+                    is ExportTarget.Pool -> Downloads.exportPool(context, target.key)
+                }
+            } finally {
+                exporting = false
+            }
+            when (result) {
+                DownloadExportResult.PermissionDenied -> onPermissionRequired()
+                is DownloadExportResult.Copies -> snackbar.showSnackbar(result.message(context))
+            }
+        }
+    }
+
+    val exportPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val target = pendingExport
+        pendingExport = null
+        if (target != null) {
+            if (granted) {
+                export(target) { showExportPermissionDenied() }
+            } else {
+                showExportPermissionDenied(activity?.shouldShowRequestPermissionRationale(storagePermission) == false)
+            }
+        }
+    }
+
+    fun requestExport(target: ExportTarget) {
+        if (pendingExport != null) return
+        export(target) {
+            pendingExport = target
+            if (activity?.shouldShowRequestPermissionRationale(storagePermission) == true) {
+                showExportPermissionRationale = true
+            } else {
+                exportPermissionLauncher.launch(storagePermission)
+            }
+        }
+    }
+
+    fun exportFile(record: DownloadRecord) = requestExport(ExportTarget.File(record.key))
+
+    fun exportPool(site: Site, poolId: Long) = requestExport(ExportTarget.Pool(DownloadPoolKey(site, poolId)))
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val key = pendingRetry
+        val pool = pendingPoolRetry
         pendingRetry = null
-        if (key != null) scope.launch(Dispatchers.IO) {
+        pendingPoolRetry = null
+        if (pool != null) scope.launch(Dispatchers.IO) {
+            // Missing permission is recorded as permission-denied by the engine.
+            Downloads.retryPoolFailed(context, pool.site, pool.poolId)
+        } else if (key != null) scope.launch(Dispatchers.IO) {
             if (granted) Downloads.retry(context, key) else Downloads.permissionDenied(context, key)
         }
     }
 
     fun retry(record: DownloadRecord) {
-        if (Downloads.needsStoragePermission(context)) {
+        if (Downloads.needsStoragePermission(context, record.location)) {
             pendingRetry = record.key
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             scope.launch(Dispatchers.IO) { Downloads.retry(context, record.key) }
+        }
+    }
+
+    fun retryPoolFailed(site: Site, poolId: Long, records: List<DownloadRecord>) {
+        val needsPermission = records.any { record ->
+            record.state == DownloadState.FAILED &&
+                record.sourceUrl.startsWith("https://", ignoreCase = true) &&
+                Downloads.needsStoragePermission(context, record.location)
+        }
+        if (needsPermission) {
+            pendingPoolRetry = DownloadPoolKey(site, poolId)
+            permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else {
+            scope.launch(Dispatchers.IO) { Downloads.retryPoolFailed(context, site, poolId) }
         }
     }
 
@@ -132,6 +238,13 @@ internal fun DownloadsScreen(
         if (!mediaAllowed(record)) return
         if (!Downloads.open(context, record)) {
             scope.launch { snackbar.showSnackbar(openFailed) }
+        }
+    }
+
+    fun share(record: DownloadRecord) {
+        if (!mediaAllowed(record)) return
+        scope.launch {
+            if (!Downloads.share(context, record)) snackbar.showSnackbar(resources.getString(R.string.download_share_failed))
         }
     }
 
@@ -148,7 +261,42 @@ internal fun DownloadsScreen(
         withContext(Dispatchers.IO) { Downloads.sync(context) }
     }
 
-    if (singles.isEmpty() && poolGroups.isEmpty()) {
+    val detailsId = detailsPoolId
+    val detailsRecords = detailsId?.let { pools[it] }.orEmpty()
+    LaunchedEffect(detailsId, detailsRecords.isEmpty()) {
+        if (detailsId != null && detailsRecords.isEmpty()) detailsPoolId = null
+    }
+
+    if (detailsId != null && detailsRecords.isNotEmpty()) {
+        val detailsTitle = detailsRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }
+            ?.replace('_', ' ')
+            ?: stringResource(R.string.artwork_pool_id, detailsId)
+        val startPostId = (detailsRecords.firstOrNull { it.state == DownloadState.DONE }
+            ?: detailsRecords.first()).postId
+        PredictivePage(enabled = true, back = { detailsPoolId = null }) {
+            PoolDownloadDetailsView(
+                title = detailsTitle,
+                records = detailsRecords,
+                speeds = speeds,
+                mediaAllowed = ::mediaAllowed,
+                onBack = { detailsPoolId = null },
+                onReadPool = { onOpenPool(detailsId, startPostId) },
+                onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
+                onExportPool = { exportPool(site, detailsId) },
+                onExport = ::exportFile,
+                exportEnabled = exportEnabled,
+                onShare = ::share,
+                onRetry = ::retry,
+                onCancel = { record ->
+                    scope.launch(Dispatchers.IO) { Downloads.cancel(context, record.key) }
+                },
+                onOpen = ::open,
+                onOpenExternal = ::openExternal,
+                onDetails = { onOpenDetails(it) },
+                onDelete = { deleteTarget = it },
+            )
+        }
+    } else if (singles.isEmpty() && poolGroups.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(
@@ -193,6 +341,10 @@ internal fun DownloadsScreen(
                         group = group,
                         speed = group.records.sumOf { speeds[it.key] ?: 0L },
                         onOpen = { onOpenPool(group.poolId, group.startPostId) },
+                        onRetryFailed = { retryPoolFailed(group.site, group.poolId, group.records) },
+                        onViewDetails = { detailsPoolId = group.poolId },
+                        onExport = { exportPool(group.site, group.poolId) },
+                        exportEnabled = exportEnabled,
                         onDelete = { deletePoolTarget = group },
                     )
                 }
@@ -219,11 +371,35 @@ internal fun DownloadsScreen(
                         onRemove = { scope.launch(Dispatchers.IO) { Downloads.delete(context, record.key) } },
                         onOpen = { open(record) },
                         onOpenExternal = { openExternal(record) },
+                        onShare = { share(record) },
+                        onExport = { exportFile(record) },
+                        exportEnabled = exportEnabled,
                         onDelete = { deleteTarget = record },
                     )
                 }
             }
         }
+    }
+
+    if (showExportPermissionRationale) {
+        val dismissRationale = {
+            showExportPermissionRationale = false
+            pendingExport = null
+        }
+        AlertDialog(
+            onDismissRequest = dismissRationale,
+            title = { Text(stringResource(R.string.download_export)) },
+            text = { Text(stringResource(R.string.download_export_permission_rationale)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExportPermissionRationale = false
+                    exportPermissionLauncher.launch(storagePermission)
+                }) { Text(stringResource(R.string.download_export_permission_continue)) }
+            },
+            dismissButton = {
+                TextButton(onClick = dismissRationale) { Text(stringResource(R.string.cancel)) }
+            },
+        )
     }
 
     viewingRecord?.takeIf { mediaAllowed(it) }?.let { record ->
@@ -279,50 +455,220 @@ internal fun DownloadsScreen(
     }
 }
 
+private fun DownloadExportResult.Copies.message(context: Context): String = when {
+    exported == 0 && failed > 0 -> context.getString(R.string.download_export_failed)
+    exported == 0 -> context.getString(R.string.download_export_empty)
+    failed > 0 || unavailable > 0 -> context.getString(R.string.download_export_partial, exported, exported + failed + unavailable)
+    else -> context.resources.getQuantityString(R.plurals.download_export_success, exported, exported)
+}
+
 @Composable
-private fun DownloadPoolRow(group: DownloadPoolGroup, speed: Long, onOpen: () -> Unit, onDelete: () -> Unit) {
+internal fun DownloadPoolRow(
+    group: DownloadPoolGroup,
+    speed: Long,
+    onOpen: () -> Unit,
+    onViewDetails: () -> Unit,
+    onRetryFailed: () -> Unit,
+    onExport: () -> Unit,
+    exportEnabled: Boolean,
+    onDelete: () -> Unit,
+) {
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
-    val summary = if (group.matchCount < group.records.size) {
-        stringResource(R.string.download_pool_matches, group.matchCount, group.records.size)
-    } else stringResource(R.string.download_pool_summary, done, group.records.size)
+    val failed = group.records.count { it.state == DownloadState.FAILED }
+    val summary = when {
+        failed > 0 -> stringResource(
+            R.string.download_pool_summary_failed,
+            done,
+            group.records.size,
+            failed,
+        )
+        group.matchCount < group.records.size -> stringResource(
+            R.string.download_pool_matches,
+            group.matchCount,
+            group.records.size,
+        )
+        else -> stringResource(R.string.download_pool_summary, done, group.records.size)
+    }
     val speedLabel = downloadSpeedLabel(speed)
+    val pausedReason = remember(group.records) {
+        val active = group.records.filter { it.state == DownloadState.DOWNLOADING }
+        if (active.isNotEmpty() && active.all { it.pauseReason != null }) {
+            active.firstNotNullOfOrNull { it.pauseReason }
+        } else {
+            null
+        }
+    }
+    val pausedLabel = pausedReason?.let { downloadPauseLabel(it) }
+    val statusLine = when {
+        speedLabel != null -> "$summary · $speedLabel"
+        pausedLabel != null -> "$summary · $pausedLabel"
+        else -> summary
+    }
     var menuOpen by remember { mutableStateOf(false) }
     Surface(
-        onClick = onOpen,
         modifier = Modifier.fillMaxWidth(),
         shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Column {
+            Row(
+                Modifier.fillMaxWidth().clickable(onClick = onOpen)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        statusLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Default.MoreVert, stringResource(R.string.more_actions))
+                    }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.download_view)) },
+                            onClick = {
+                                menuOpen = false
+                                onOpen()
+                            },
+                        )
+                        if (failed > 0) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.download_pool_retry_failed_action)) },
+                                onClick = {
+                                    menuOpen = false
+                                    onRetryFailed()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.download_view_details)) },
+                            onClick = {
+                                menuOpen = false
+                                onViewDetails()
+                            },
+                        )
+                        if (group.records.any(DownloadRecord::isCompletedPrivate)) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.download_export)) },
+                                enabled = exportEnabled,
+                                onClick = {
+                                    menuOpen = false
+                                    onExport()
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.download_delete)) },
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            },
+                        )
+                    }
+                }
+            }
+            if (failed > 0) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onRetryFailed) {
+                        Text(stringResource(R.string.download_pool_retry_failed, failed))
+                    }
+                    TextButton(onClick = onViewDetails) {
+                        Text(stringResource(R.string.download_view_details))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PoolDownloadDetailsView(
+    title: String,
+    records: List<DownloadRecord>,
+    speeds: Map<DownloadKey, Long>,
+    mediaAllowed: (DownloadRecord) -> Boolean,
+    onBack: () -> Unit,
+    onReadPool: () -> Unit,
+    onRetryAllFailed: () -> Unit,
+    onExportPool: () -> Unit,
+    onExport: (DownloadRecord) -> Unit,
+    exportEnabled: Boolean,
+    onShare: (DownloadRecord) -> Unit,
+    onRetry: (DownloadRecord) -> Unit,
+    onCancel: (DownloadRecord) -> Unit,
+    onOpen: (DownloadRecord) -> Unit,
+    onOpenExternal: (DownloadRecord) -> Unit,
+    onDetails: (DownloadRecord) -> Unit,
+    onDelete: (DownloadRecord) -> Unit,
+) {
+    val failed = records.count { it.state == DownloadState.FAILED }
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+            }
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    if (speedLabel != null) "$summary · $speedLabel" else summary,
+                    stringResource(R.string.download_pool_details_title),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Box {
-                IconButton(onClick = { menuOpen = true }) {
-                    Icon(Icons.Default.MoreVert, stringResource(R.string.more_actions))
+        }
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FilledTonalButton(onClick = onReadPool) {
+                Text(stringResource(R.string.download_pool_read))
+            }
+            if (failed > 0) {
+                TextButton(onClick = onRetryAllFailed) {
+                    Text(stringResource(R.string.download_pool_retry_all_failed))
                 }
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.download_view)) },
-                        onClick = {
-                            menuOpen = false
-                            onOpen()
-                        },
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.download_delete)) },
-                        onClick = {
-                            menuOpen = false
-                            onDelete()
-                        },
-                    )
+            }
+            if (records.any(DownloadRecord::isCompletedPrivate)) {
+                TextButton(onClick = onExportPool, enabled = exportEnabled) {
+                    Text(stringResource(R.string.download_export))
                 }
+            }
+        }
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(records, key = { "${it.site}_${it.postId}" }) { record ->
+                DownloadRow(
+                    record = record,
+                    mediaAllowed = mediaAllowed(record),
+                    speed = speeds[record.key] ?: 0L,
+                    onDetails = { onDetails(record) },
+                    onCancel = { onCancel(record) },
+                    onRetry = { onRetry(record) },
+                    onRemove = { onDelete(record) },
+                    onOpen = { onOpen(record) },
+                    onOpenExternal = { onOpenExternal(record) },
+                    onShare = { onShare(record) },
+                    onExport = { onExport(record) },
+                    exportEnabled = exportEnabled,
+                    onDelete = { onDelete(record) },
+                )
             }
         }
     }
@@ -339,6 +685,9 @@ private fun DownloadRow(
     onRemove: () -> Unit,
     onOpen: () -> Unit,
     onOpenExternal: () -> Unit,
+    onShare: () -> Unit,
+    onExport: () -> Unit,
+    exportEnabled: Boolean,
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -373,7 +722,21 @@ private fun DownloadRow(
                         )
                         DownloadState.DOWNLOADING -> {
                             val progress = record.progress
-                            if (progress != null) {
+                            val pauseReason = record.pauseReason
+                            if (pauseReason != null) {
+                                if (progress != null) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
+                                    )
+                                }
+                                val pauseText = downloadPauseLabel(pauseReason)
+                                Text(
+                                    if (progress != null) "$pauseText · ${(progress * 100).toInt()}%" else pauseText,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            } else if (progress != null) {
                                 LinearProgressIndicator(
                                     progress = { progress },
                                     modifier = Modifier.fillMaxWidth().padding(top = 3.dp),
@@ -396,8 +759,15 @@ private fun DownloadRow(
                         }
                         DownloadState.DONE -> {
                             val size = maxOf(record.bytesDownloaded, record.totalBytes)
-                            if (size > 0) Text(
-                                Formatter.formatShortFileSize(context, size),
+                            Text(
+                                if (size > 0) {
+                                    stringResource(
+                                        R.string.download_status_done_with_size,
+                                        Formatter.formatShortFileSize(context, size),
+                                    )
+                                } else {
+                                    stringResource(R.string.download_status_done)
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -429,6 +799,23 @@ private fun DownloadRow(
                                         onClick = {
                                             menuOpen = false
                                             onOpenExternal()
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.download_share_file)) },
+                                        onClick = {
+                                            menuOpen = false
+                                            onShare()
+                                        },
+                                    )
+                                }
+                                if (record.isCompletedPrivate) {
+                                    DropdownMenuItem(
+                                        text = { Text(stringResource(R.string.download_export)) },
+                                        enabled = exportEnabled,
+                                        onClick = {
+                                            menuOpen = false
+                                            onExport()
                                         },
                                     )
                                 }

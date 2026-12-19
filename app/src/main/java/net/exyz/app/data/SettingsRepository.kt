@@ -286,6 +286,11 @@ internal fun MutablePreferences.writeSiteContent(content: Map<Site, SiteContentS
     }
 }
 
+internal fun Preferences.readDownloadLocation(): DownloadLocation {
+    val name = this[DOWNLOAD_LOCATION]
+    return DownloadLocation.entries.firstOrNull { it.name == name } ?: DownloadLocation.PRIVATE
+}
+
 private fun Preferences.toAppSettings(): AppSettings {
     val sites = buildMap {
         for ((key, value) in asMap()) {
@@ -318,8 +323,7 @@ private fun Preferences.toAppSettings(): AppSettings {
             maxConcurrent = this[DOWNLOAD_MAX_CONCURRENT]
                 ?.takeIf { it in DownloadPreferences.MAX_CONCURRENT_OPTIONS }
                 ?: DownloadPreferences.DEFAULT_MAX_CONCURRENT,
-            location = DownloadLocation.entries.firstOrNull { it.name == this[DOWNLOAD_LOCATION] }
-                ?: DownloadLocation.DOWNLOADS,
+            location = readDownloadLocation(),
             wifiOnly = this[DOWNLOAD_WIFI_ONLY] ?: false,
             showNotification = this[DOWNLOAD_NOTIFICATION] ?: true,
         ),

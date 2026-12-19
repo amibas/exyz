@@ -38,7 +38,6 @@ import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.VideoSource
 import net.exyz.app.model.displayVideoSources
-import net.exyz.app.model.resolveImage
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.Blacklist
@@ -52,6 +51,7 @@ import net.exyz.app.ui.gallery.IconActionToggle
 import net.exyz.app.ui.gallery.SavedStarColor
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
+import net.exyz.app.ui.media.artworkLocalCandidates
 import net.exyz.app.ui.media.VideoPlayer
 import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
@@ -100,8 +100,8 @@ internal fun PostDetailScreen(
     val localUri = localRecord?.let { Downloads.displayUri(context, it) }
     val localVideo = localRecord?.isVideo == true
     val localImageUri = localUri?.takeIf { !localVideo }
-    val imageUrl = remember(post, mediaPreferences.image, localImageUri) {
-        localImageUri ?: post.resolveImage(mediaPreferences.image)
+    val imageUrls = remember(post, mediaPreferences.image, localImageUri) {
+        post.artworkLocalCandidates(localImageUri, mediaPreferences.image)
     }
     val mediaRatio = (if (post.height > 0) post.width.toFloat() / post.height else 1f).coerceIn(.65f, 2f)
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
@@ -188,11 +188,10 @@ internal fun PostDetailScreen(
                 fullscreen = it
             }
         } else {
-            ArtworkImage(imageUrl, post.id, modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
+            ArtworkImage(imageUrls, post.id, modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
                 zoomOriginal = false
                 zoom = true
-            }, preview = if (localImageUri != null) null else post.preview,
-                fallbackUrl = if (localImageUri != null) post.resolveImage(mediaPreferences.image) else null)
+            }, preview = if (localImageUri != null) null else post.preview)
         }
     }
     val videoActions: @Composable () -> Unit = {

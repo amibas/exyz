@@ -33,12 +33,13 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
-import net.exyz.app.model.resolveImage
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.ui.downloads.toLocalPost
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
+import net.exyz.app.ui.media.artworkLocalCandidates
+import net.exyz.app.ui.media.artworkRemoteCandidates
 import net.exyz.app.ui.media.VideoPlayer
 import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
@@ -216,19 +217,21 @@ private fun PoolPageMedia(
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview, previewBitmap = localPreview)
         }
     } else if (localUri != null) {
-        val fallback = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
-        ArtworkImage(localUri, post.id,
+        val urls = remember(post, media.image, localUri) {
+            post.artworkLocalCandidates(localUri, media.image)
+        }
+        ArtworkImage(urls, post.id,
             Modifier.fillMaxSize().clickable(onClickLabel = openLabel) { onOpenZoom(post, localUri) },
-            preview = null,
-            fallbackUrl = fallback.takeIf { it != localUri })
+            preview = null)
     } else {
         val video = post.resolveVideoSource(media.video)
         if (video != null && active) {
             val player = rememberVideoPlayer(post.site.id to post.id, video.url)
             VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
         } else {
-            val image = post.resolveImage(media.image).ifBlank { post.sample.ifBlank { post.preview } }
-            ArtworkImage(image, post.id,
+            val urls = remember(post, media.image) { post.artworkRemoteCandidates(media.image) }
+            val image = urls.firstOrNull()
+            ArtworkImage(urls, post.id,
                 Modifier.fillMaxSize().clickable(onClickLabel = openLabel) { onOpenZoom(post, null) },
                 preview = post.preview.takeIf { it != image })
         }

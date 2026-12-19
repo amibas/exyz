@@ -1,10 +1,10 @@
 package net.exyz.app.model
 
-internal enum class DownloadLocation { DOWNLOADS, PICTURES, MOVIES }
+internal enum class DownloadLocation { PRIVATE, DOWNLOADS, PICTURES, MOVIES }
 
 internal data class DownloadPreferences(
     val maxConcurrent: Int = DEFAULT_MAX_CONCURRENT,
-    val location: DownloadLocation = DownloadLocation.DOWNLOADS,
+    val location: DownloadLocation = DownloadLocation.PRIVATE,
     val wifiOnly: Boolean = false,
     val showNotification: Boolean = true,
 ) {

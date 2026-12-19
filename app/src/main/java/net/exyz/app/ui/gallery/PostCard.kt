@@ -30,6 +30,7 @@ import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.ui.media.ArtworkImage
+import net.exyz.app.ui.media.artworkThumbnail
 
 @Composable
 internal fun PostCard(
@@ -240,16 +241,14 @@ private fun thumbnailTitle(post: Post, mode: ThumbnailTitleMode): String? = when
 
 @Composable
 private fun PostThumbnail(post: Post, animateGifs: Boolean) {
-    val isGif = post.ext.equals("gif", ignoreCase = true)
-    val thumbnail = post.preview.ifBlank { post.sample }.ifBlank { if (isGif) post.original else "" }
-    val animate = isGif && animateGifs && post.original.isNotBlank()
+    val thumbnail = post.artworkThumbnail(animateGifs)
     ArtworkImage(
-        url = if (animate) post.original else thumbnail,
+        urls = thumbnail.urls,
         id = post.id,
         modifier = Modifier.fillMaxSize(),
         scale = ContentScale.Crop,
-        preview = thumbnail.takeIf { animate },
-        staticFrame = isGif && !animateGifs,
+        preview = thumbnail.preview,
+        staticFrame = thumbnail.staticFrame,
     )
 }
 

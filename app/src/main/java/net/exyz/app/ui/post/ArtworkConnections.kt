@@ -25,6 +25,7 @@ import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.ui.media.ArtworkImage
+import net.exyz.app.ui.media.artworkCandidates
 
 internal class ArtworkConnectionsCache(scope: CoroutineScope) {
     val searches = ConnectionRequests<String, List<Post>>(scope)
@@ -186,7 +187,7 @@ private fun ArtworkRow(
                     .semantics { contentDescription = label },
                 shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainer) {
                 Column {
-                    ArtworkImage(post.preview.ifBlank { post.sample }, post.id,
+                    ArtworkImage(artworkCandidates(post.preview.ifBlank { post.sample }), post.id,
                         Modifier.padding(6.dp).fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.small),
                         ContentScale.Crop)
                     Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {

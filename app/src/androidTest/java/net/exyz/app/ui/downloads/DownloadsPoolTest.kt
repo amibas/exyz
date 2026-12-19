@@ -1,0 +1,326 @@
+package net.exyz.app.ui.downloads
+
+import android.text.format.Formatter
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.test.platform.app.InstrumentationRegistry
+import net.exyz.app.R
+import net.exyz.app.data.DownloadPauseReason
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
+import net.exyz.app.model.DownloadLocation
+import net.exyz.app.model.Site
+import net.exyz.app.ui.theme.ExyzTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class DownloadsPoolTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun poolCardShowsFailureCountAndInlineActionsWhileBodyOpensReader() {
+        val records = listOf(
+            record(101L, DownloadState.DONE, "First", 0).copy(location = DownloadLocation.PRIVATE),
+            record(102L, DownloadState.FAILED, "Second", 1),
+            record(103L, DownloadState.DONE, "Third", 2),
+        )
+        val group = DownloadPoolGroup(
+            site = Site.E621,
+            poolId = 48L,
+            name = "Forest Walk",
+            records = records,
+            startPostId = 101L,
+            matchCount = records.size,
+        )
+        var opened = 0
+        var details = 0
+        var retried = 0
+        var exported = 0
+        var deleted = 0
+        compose.setContent {
+            ExyzTheme {
+                DownloadPoolRow(
+                    group = group,
+                    speed = 0L,
+                    onOpen = { opened++ },
+                    onViewDetails = { details++ },
+                    onRetryFailed = { retried++ },
+                    onExport = { exported++ },
+                    exportEnabled = true,
+                    onDelete = { deleted++ },
+                )
+            }
+        }
+
+        compose.onNodeWithText(context.getString(R.string.download_pool_summary_failed, 2, 3, 1))
+            .assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed, 1)).performClick()
+        compose.runOnIdle { assertEquals(1, retried) }
+        compose.onNodeWithText(context.getString(R.string.download_view_details)).performClick()
+        compose.runOnIdle { assertEquals(1, details) }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.runOnIdle { assertEquals(1, opened) }
+
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNode(hasText(context.getString(R.string.download_pool_retry_failed_action)))
+            .assertIsDisplayed()
+        compose.onNode(
+            hasText(context.getString(R.string.download_view_details)) and hasAnyAncestor(isPopup()),
+        ).performClick()
+        compose.runOnIdle { assertEquals(2, details) }
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action)).performClick()
+        compose.runOnIdle {
+            assertEquals(2, retried)
+            assertEquals(0, deleted)
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNodeWithText(context.getString(R.string.download_export)).performClick()
+        compose.runOnIdle { assertEquals(1, exported) }
+    }
+
+    @Test
+    fun poolCardOverflowAlwaysIncludesViewDetailsWithoutFailures() {
+        val records = listOf(
+            record(101L, DownloadState.DONE, "First", 0),
+            record(102L, DownloadState.DONE, "Second", 1),
+        )
+        val group = DownloadPoolGroup(
+            site = Site.E621,
+            poolId = 48L,
+            name = "Forest Walk",
+            records = records,
+            startPostId = 101L,
+            matchCount = records.size,
+        )
+        compose.setContent {
+            ExyzTheme {
+                DownloadPoolRow(
+                    group, 0L, onOpen = {}, onViewDetails = {}, onRetryFailed = {},
+                    onExport = {}, exportEnabled = true, onDelete = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText(context.getString(R.string.download_pool_summary, 2, 2))
+            .assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action))
+            .assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_view_details)).assertDoesNotExist()
+
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNode(
+            hasText(context.getString(R.string.download_view_details)) and hasAnyAncestor(isPopup()),
+        ).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action))
+            .assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+    }
+
+    @Test
+    fun poolDetailsListsItemsInOrderAndTriggersHeaderAndPerItemActions() {
+        var records by mutableStateOf(
+            listOf(
+                record(101L, DownloadState.DONE, "First", 0).copy(location = DownloadLocation.PRIVATE),
+                record(102L, DownloadState.FAILED, "Second", 1).copy(location = DownloadLocation.PRIVATE),
+                record(103L, DownloadState.DOWNLOADING, "Third", 2),
+            ),
+        )
+        var readPool = 0
+        var retryAll = 0
+        var exportedPool = 0
+        var exportedId: Long? = null
+        var sharedId: Long? = null
+        var retriedId: Long? = null
+        var cancelledId: Long? = null
+        var deletedId: Long? = null
+        compose.setContent {
+            ExyzTheme {
+                PoolDownloadDetailsView(
+                    title = "Forest Walk",
+                    records = records,
+                    speeds = emptyMap(),
+                    mediaAllowed = { true },
+                    onBack = {},
+                    onReadPool = { readPool++ },
+                    onRetryAllFailed = { retryAll++ },
+                    onExportPool = { exportedPool++ },
+                    onExport = { exportedId = it.postId },
+                    exportEnabled = true,
+                    onShare = { sharedId = it.postId },
+                    onRetry = { retriedId = it.postId },
+                    onCancel = { cancelledId = it.postId },
+                    onOpen = {},
+                    onOpenExternal = {},
+                    onDetails = {},
+                    onDelete = { removed ->
+                        deletedId = removed.postId
+                        records = records.filterNot { it.key == removed.key }
+                    },
+                )
+            }
+        }
+
+        compose.onNodeWithText(context.getString(R.string.download_pool_details_title))
+            .assertIsDisplayed()
+        val tops = listOf("First", "Second", "Third").map { title ->
+            compose.onNodeWithText(title).assertIsDisplayed()
+            compose.onNodeWithText(title).fetchSemanticsNode().boundsInRoot.top
+        }
+        assertTrue(tops == tops.sorted())
+        compose.onNodeWithText(context.getString(R.string.download_status_done)).assertIsDisplayed()
+
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).performClick()
+        compose.runOnIdle { assertEquals(1, readPool) }
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_all_failed)).performClick()
+        compose.runOnIdle { assertEquals(1, retryAll) }
+        val exportLabel = context.getString(R.string.download_export)
+        compose.onNodeWithText(exportLabel).performClick()
+        compose.runOnIdle { assertEquals(1, exportedPool) }
+
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[0].performClick()
+        compose.onNode(hasText(exportLabel) and hasAnyAncestor(isPopup())).performClick()
+        compose.runOnIdle { assertEquals(101L, exportedId) }
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[0].performClick()
+        compose.onNodeWithText(context.getString(R.string.download_share_file)).performClick()
+        compose.runOnIdle { assertEquals(101L, sharedId) }
+
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[1].performClick()
+        compose.onNodeWithText(context.getString(R.string.download_retry)).performClick()
+        compose.runOnIdle { assertEquals(102L, retriedId) }
+
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[0].performClick()
+        compose.onNodeWithText(context.getString(R.string.download_delete)).performClick()
+        compose.runOnIdle { assertEquals(101L, deletedId) }
+        compose.waitForIdle()
+        compose.onNodeWithText("First").assertDoesNotExist()
+
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[1].performClick()
+        compose.onNodeWithText(context.getString(R.string.cancel)).performClick()
+        compose.runOnIdle { assertEquals(103L, cancelledId) }
+    }
+
+    @Test
+    fun publicOnlyPoolOffersShareForCompletedMembersAndNoExportOrRetry() {
+        var sharedId: Long? = null
+        val size = 1_200_000L
+        compose.setContent {
+            ExyzTheme {
+                PoolDownloadDetailsView(
+                    title = "Forest Walk",
+                    records = listOf(record(101L, DownloadState.DONE, "First", 0).copy(totalBytes = size)),
+                    speeds = emptyMap(),
+                    mediaAllowed = { true },
+                    onBack = {},
+                    onReadPool = {},
+                    onRetryAllFailed = {},
+                    onExportPool = {},
+                    onExport = {},
+                    exportEnabled = true,
+                    onShare = { sharedId = it.postId },
+                    onRetry = {},
+                    onCancel = {},
+                    onOpen = {},
+                    onOpenExternal = {},
+                    onDetails = {},
+                    onDelete = {},
+                )
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_all_failed)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsDisplayed()
+        val completed = context.getString(R.string.download_status_done)
+        val formattedSize = Formatter.formatShortFileSize(context, size)
+        compose.onNodeWithText("$completed · $formattedSize").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_share_file)).performClick()
+        compose.runOnIdle { assertEquals(101L, sharedId) }
+    }
+
+    @Test
+    fun pausedDownloadsShowWaitingToRetryInPoolDetailsAndPoolCard() {
+        val paused = record(101L, DownloadState.DOWNLOADING, "First", 0).copy(
+            progress = 0.81f,
+            pauseReason = DownloadPauseReason.WAITING_TO_RETRY,
+        )
+        val group = DownloadPoolGroup(
+            site = Site.E621,
+            poolId = 48L,
+            name = "Forest Walk",
+            records = listOf(paused),
+            startPostId = 101L,
+            matchCount = 1,
+        )
+        compose.setContent {
+            ExyzTheme {
+                androidx.compose.foundation.layout.Column {
+                    DownloadPoolRow(
+                        group = group,
+                        speed = 0L,
+                        onOpen = {},
+                        onViewDetails = {},
+                        onRetryFailed = {},
+                        onExport = {},
+                        exportEnabled = true,
+                        onDelete = {},
+                    )
+                    PoolDownloadDetailsView(
+                        title = "Forest Walk",
+                        records = listOf(paused),
+                        speeds = emptyMap(),
+                        mediaAllowed = { true },
+                        onBack = {},
+                        onReadPool = {},
+                        onRetryAllFailed = {},
+                        onExportPool = {},
+                        onExport = {},
+                        exportEnabled = true,
+                        onShare = {},
+                        onRetry = {},
+                        onCancel = {},
+                        onOpen = {},
+                        onOpenExternal = {},
+                        onDetails = {},
+                        onDelete = {},
+                    )
+                }
+            }
+        }
+        val retryLabel = context.getString(R.string.download_paused_retry)
+        val summary = context.getString(R.string.download_pool_summary, 0, 1)
+        compose.onNodeWithText("$summary · $retryLabel").assertIsDisplayed()
+        compose.onNodeWithText("$retryLabel · 81%").assertIsDisplayed()
+    }
+
+    private fun record(
+        postId: Long,
+        state: DownloadState,
+        artist: String,
+        position: Int,
+    ) = DownloadRecord(
+        site = "e621",
+        postId = postId,
+        filename = "00${position + 1}_e621_${postId}_${artist.lowercase()}.jpg",
+        mime = "image/jpeg",
+        sourceUrl = "https://static.example.org/$postId.jpg",
+        artists = listOf(artist),
+        ext = "jpg",
+        location = DownloadLocation.DOWNLOADS,
+        state = state,
+        relativePath = "pools/e621_48_Forest_Walk/00${position + 1}_e621_${postId}_${artist.lowercase()}.jpg",
+        createdAt = postId,
+        updatedAt = postId,
+        poolId = 48L,
+        poolName = "Forest Walk",
+        poolPosition = position,
+    )
+}
