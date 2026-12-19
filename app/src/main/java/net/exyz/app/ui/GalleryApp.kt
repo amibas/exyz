@@ -699,7 +699,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {
     ModalNavigationDrawer(
         drawerState = drawer,
-        gesturesEnabled = !overlay && settingsSection == null,
+        gesturesEnabled = !overlay && settingsSection == null && !searchDrawerOpen,
         drawerContent = {
             LibraryDrawer(drawer, site, selectSite, destination, account, saved.size,
                 downloading = downloadRecords.values.count { it.site == site.id && it.state == DownloadState.DOWNLOADING },
