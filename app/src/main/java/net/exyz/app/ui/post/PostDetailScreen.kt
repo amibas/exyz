@@ -36,6 +36,7 @@ import net.exyz.app.data.NotesCache
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.Note
+import net.exyz.app.model.supportsNotes
 import net.exyz.app.model.Post
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
@@ -123,7 +124,7 @@ internal fun PostDetailScreen(
     LaunchedEffect(post.site, post.id, retryNotes) {
         selectedNoteId = null
         noteError = false
-        if (post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) {
+        if (!post.supportsNotes) {
             loadedNotes = emptyList()
         } else {
             try {
@@ -135,6 +136,7 @@ internal fun PostDetailScreen(
             }
         }
     }
+    LaunchedEffect(showNotes) { if (!showNotes) selectedNoteId = null }
     val notes = loadedNotes.orEmpty()
     val notesAvailable = notes.isNotEmpty() || noteError
     val selectedNote = notes.firstOrNull { it.id == selectedNoteId }
@@ -241,10 +243,10 @@ internal fun PostDetailScreen(
                 ArtworkImage(
                     imageUrls,
                     post.id,
-                    if (notes.isEmpty()) Modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
+                    Modifier.fillMaxSize().then(if (!showNotes || notes.isEmpty()) Modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
                         zoomOriginal = false
                         zoom = true
-                    } else Modifier,
+                    } else Modifier),
                     preview = if (localImageUri != null) null else post.preview,
                 )
                 if (showNotes && notes.isNotEmpty()) {
