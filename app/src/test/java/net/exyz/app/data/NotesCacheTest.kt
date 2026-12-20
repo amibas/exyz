@@ -9,15 +9,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NotesCacheTest {
-    private fun post(hasNotes: Boolean = true, video: String = "") = Post(
+    private fun post(
+        hasNotes: Boolean = true,
+        video: String = "",
+        site: Site = Site.E621,
+        videoSources: List<net.exyz.app.model.VideoSource> = emptyList(),
+        width: Int = 100,
+        height: Int = 100,
+    ) = Post(
         id = 7,
         preview = "preview",
         sample = "sample",
         original = "original",
         video = video,
+        videoSources = videoSources,
         ext = "jpg",
-        width = 100,
-        height = 100,
+        width = width,
+        height = height,
         score = 0,
         favorites = 0,
         rating = "s",
@@ -25,7 +33,7 @@ class NotesCacheTest {
         tags = emptyList(),
         description = "",
         favorited = false,
-        site = Site.E621,
+        site = site,
         hasNotes = hasNotes,
     )
 
@@ -61,5 +69,25 @@ class NotesCacheTest {
         assertEquals(listOf(1L, 3L), second.map { it.id })
         assertEquals(second, cache.get(post()) { error("cache miss") })
         assertEquals(2, calls)
+    }
+
+    @Test
+    fun cacheIsolatedBySiteAndBlankVideoSourcesBlockNotes() = runBlocking {
+        val cache = NotesCache()
+        var calls = 0
+        val loader = suspend { calls++; listOf(Note(1, 7, 0, 0, 10, 10, true, "body")) }
+        assertEquals(1, cache.get(post(site = Site.E621), loader).size)
+        assertEquals(1, cache.get(post(site = Site.BLEP), loader).size)
+        assertTrue(cache.get(post(videoSources = listOf(net.exyz.app.model.VideoSource("", "source", 1, 1, "", 0))), loader).isEmpty())
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun invalidDimensionsAreNotCached() = runBlocking {
+        val cache = NotesCache()
+        var calls = 0
+        assertTrue(cache.get(post(width = 0, height = 0)) { calls++; listOf(Note(1, 7, 0, 0, 1, 1, true, "")) }.isEmpty())
+        assertTrue(cache.get(post(width = 100, height = 100)) { calls++; emptyList() }.isEmpty())
+        assertEquals(1, calls)
     }
 }

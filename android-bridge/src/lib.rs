@@ -118,6 +118,11 @@ fn parse_id(arg: &str) -> Result<u64, &'static str> {
     arg.parse().map_err(|_| "bad_request")
 }
 
+fn parse_post_id(arg: &str) -> Result<u64, &'static str> {
+    let id = parse_id(arg)?;
+    (id > 0).then_some(id).ok_or("bad_request")
+}
+
 fn parse_popular(arg: &str) -> Result<(&str, &str), &'static str> {
     let (scale, date) = arg.split_once(':').ok_or("bad_request")?;
     if !matches!(scale, "day" | "week" | "month") {
@@ -221,7 +226,7 @@ fn request_e621(
             let notes = client
                 .notes(
                     &E621NoteQuery {
-                        post_id: Some(parse_id(arg)?),
+                        post_id: Some(parse_post_id(arg)?),
                         is_active: Some(true),
                         limit: Some(320),
                         ..Default::default()
@@ -356,7 +361,7 @@ fn request_blep(
             let notes = client
                 .notes(
                     &BlepNoteQuery {
-                        post_id: Some(parse_id(arg)?),
+                        post_id: Some(parse_post_id(arg)?),
                         is_active: Some(true),
                         limit: Some(320),
                         ..Default::default()

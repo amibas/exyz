@@ -474,4 +474,5 @@ internal fun PostDetailScreen(
     }
 }
 }
+}
 

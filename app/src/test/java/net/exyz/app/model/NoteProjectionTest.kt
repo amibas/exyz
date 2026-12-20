@@ -30,4 +30,11 @@ class NoteProjectionTest {
         assertEquals(2f * (base.left - 500f) + 500f + 10f, transformed.left, 0.001f)
         assertEquals(2f * (base.top - 500f) + 500f - 5f, transformed.top, 0.001f)
     }
+
+    @Test
+    fun invalidPostDimensionsProduceNoProjection() {
+        val note = Note(1, 1, 0, 0, 10, 10, true, "")
+        assertTrue(projectNotes(0, 100, 100f, 100f, listOf(note)).isEmpty())
+        assertTrue(projectNotes(100, -1, 100f, 100f, listOf(note)).isEmpty())
+    }
 }

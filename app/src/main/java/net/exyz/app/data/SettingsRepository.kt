@@ -292,6 +292,8 @@ internal fun Preferences.readDownloadLocation(): DownloadLocation {
     return DownloadLocation.entries.firstOrNull { it.name == name } ?: DownloadLocation.PRIVATE
 }
 
+internal fun Preferences.readShowNotes(): Boolean = this[SHOW_NOTES] ?: true
+
 private fun Preferences.toAppSettings(): AppSettings {
     val sites = buildMap {
         for ((key, value) in asMap()) {

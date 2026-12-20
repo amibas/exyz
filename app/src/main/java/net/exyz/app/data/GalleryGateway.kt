@@ -61,26 +61,9 @@ internal class GalleryGateway(private val site: Site) {
         credentials: Credentials,
         isCurrent: () -> Boolean = { true },
     ): List<Note> = withContext(Dispatchers.IO) {
-        val array = JSONArray(
-            NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key,
-                isCurrent = isCurrent),
-        )
-        (0 until array.length()).mapNotNull { index ->
-            array.optJSONObject(index)?.let { json ->
-                Note(
-                    id = json.optLong("id", 0L),
-                    postId = json.optLong("post_id", postId),
-                    x = json.optInt("x", 0),
-                    y = json.optInt("y", 0),
-                    width = json.optInt("width", 0),
-                    height = json.optInt("height", 0),
-                    isActive = json.optBoolean("is_active", false),
-                    body = json.optString("body", ""),
-                    creatorName = json.opt("creator_name")?.takeUnless { it === JSONObject.NULL }
-                        ?.toString()?.takeIf { it.isNotBlank() },
-                )
-            }
-        }
+        val raw = NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key,
+            isCurrent = isCurrent)
+        parseNotes(raw, postId)
     }
 
     suspend fun pool(id: Long, auth: Credentials): ArtworkPool = withContext(Dispatchers.IO) {
@@ -140,13 +123,32 @@ internal class GalleryGateway(private val site: Site) {
         return result
     }
 
-    private companion object {
-        const val ACTION_SEARCH = "search"
-        const val ACTION_FAVORITES = "favorites"
-        const val ACTION_SUGGESTIONS = "suggestions"
-        const val ACTION_VERIFY = "verify"
-        const val ACTION_FAVORITE = "favorite"
-        const val ACTION_UNFAVORITE = "unfavorite"
-        const val ARG_SAFE = "safe"
+}
+
+internal fun parseNotes(raw: String, defaultPostId: Long = 0L): List<Note> {
+    val array = JSONArray(raw)
+    return (0 until array.length()).mapNotNull { index ->
+        array.optJSONObject(index)?.let { json ->
+            Note(
+                id = json.optLong("id", 0L),
+                postId = json.optLong("post_id", defaultPostId),
+                x = json.optInt("x", 0),
+                y = json.optInt("y", 0),
+                width = json.optInt("width", 0),
+                height = json.optInt("height", 0),
+                isActive = json.optBoolean("is_active", false),
+                body = json.optString("body", ""),
+                creatorName = json.opt("creator_name")?.takeUnless { it === JSONObject.NULL }
+                    ?.toString()?.takeIf { it.isNotBlank() },
+            )
+        }
     }
 }
+
+private const val ACTION_SEARCH = "search"
+private const val ACTION_FAVORITES = "favorites"
+private const val ACTION_SUGGESTIONS = "suggestions"
+private const val ACTION_VERIFY = "verify"
+private const val ACTION_FAVORITE = "favorite"
+private const val ACTION_UNFAVORITE = "unfavorite"
+private const val ARG_SAFE = "safe"
