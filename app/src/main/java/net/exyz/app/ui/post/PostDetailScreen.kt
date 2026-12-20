@@ -96,6 +96,8 @@ internal fun PostDetailScreen(
     previousPost: Post?,
     nextPost: Post?,
     openPost: (Post) -> Unit,
+    subscribedArtists: Set<String> = emptySet(),
+    onToggleArtistSubscription: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -434,11 +436,11 @@ internal fun PostDetailScreen(
                         key(post.site, post.id, safe, accountName) {
                             ArtworkConnections(
                                 post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
-                                artworkConnectionsCache,
+                                artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
                             )
                         }
                     }
-                    postTags(tags, query, tagDisplay, updateTags, search)
+                    postTags(tags, query, tagDisplay, updateTags, search, subscribedArtists, onToggleArtistSubscription)
                 }
             }
         } else {
@@ -454,11 +456,11 @@ internal fun PostDetailScreen(
                     key(post.site, post.id, safe, accountName) {
                         ArtworkConnections(
                             post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
-                            artworkConnectionsCache,
+                            artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
                         )
                     }
                 }
-                postTags(tags, query, tagDisplay, updateTags, search)
+                postTags(tags, query, tagDisplay, updateTags, search, subscribedArtists, onToggleArtistSubscription)
             }
         }
     }

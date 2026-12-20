@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.exyz.app.R
+import net.exyz.app.data.AppDatabase
+import net.exyz.app.data.ArtistSubscriptionRepository
 import net.exyz.app.data.BookmarkRepository
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
@@ -19,8 +21,10 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.RoomArtistSubscriptionStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
+import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
@@ -44,6 +48,12 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     )
     internal val galleryDisplays = _galleryDisplays.asStateFlow()
     private val bookmarkRepository = BookmarkRepository(application, site)
+    private val subscriptionRepository = ArtistSubscriptionRepository(
+        RoomArtistSubscriptionStore(AppDatabase.get(application).artistSubscriptionDao()),
+        site,
+    )
+    val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
+    val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
     private val gateway = GalleryGateway(site)
     internal val notesCache = NotesCache()
     private val credentials = AtomicReference(Credentials.ANONYMOUS)
@@ -253,6 +263,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     init {
         viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
+        viewModelScope.launch { subscriptionRepository.load() }
         val stored = credentialStore.load()
         if (stored != null && stored.isSignedIn) {
             credentials.set(stored)
@@ -526,6 +537,18 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             listOf(post) + current
         }
         updateBookmarks(next)
+    }
+
+    fun subscribeArtist(tag: String) {
+        viewModelScope.launch { subscriptionRepository.subscribe(tag) }
+    }
+
+    fun unsubscribeArtist(tag: String) {
+        viewModelScope.launch { subscriptionRepository.unsubscribe(tag) }
+    }
+
+    fun toggleArtistSubscription(tag: String) {
+        viewModelScope.launch { subscriptionRepository.toggle(tag) }
     }
 
     fun removeRecentSearch(query: String) {

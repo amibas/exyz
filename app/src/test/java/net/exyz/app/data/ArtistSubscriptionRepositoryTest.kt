@@ -1,0 +1,156 @@
+package net.exyz.app.data
+
+import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.Site
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ArtistSubscriptionRepositoryTest {
+    private class FakeStore(initial: List<ArtistSubscriptionEntity> = emptyList()) : ArtistSubscriptionStore {
+        val rows = linkedMapOf<Pair<String, String>, ArtistSubscriptionEntity>()
+
+        init {
+            initial.forEach { rows[it.site to it.artistTag] = it }
+        }
+
+        override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> =
+            rows.values.filter { it.site == site }
+                .sortedWith(compareByDescending<ArtistSubscriptionEntity> { it.createdAt }.thenBy { it.artistTag })
+
+        override suspend fun insert(item: ArtistSubscriptionEntity) {
+            rows.putIfAbsent(item.site to item.artistTag, item)
+        }
+
+        override suspend fun delete(site: String, artistTag: String) {
+            rows.remove(site to artistTag)
+        }
+    }
+
+    @Test
+    fun subscribesWithNormalizedTagAndIsIdempotent() = runBlocking {
+        var tick = 100L
+        val store = FakeStore()
+        val repository = ArtistSubscriptionRepository(store, Site.E621, now = { tick++ })
+
+        assertTrue(repository.subscribe("  Some   Artist "))
+        val first = repository.subscriptions.value.single()
+        assertEquals(Site.E621, first.site)
+        assertEquals("some_artist", first.artistTag)
+        assertEquals(100L, first.createdAt)
+        assertEquals(setOf("some_artist"), repository.subscribedArtistTags.value)
+
+        assertTrue(repository.subscribe("some_artist"))
+        assertEquals(1, repository.subscriptions.value.size)
+        assertEquals(100L, repository.subscriptions.value.single().createdAt)
+        assertEquals(1, store.rows.size)
+    }
+
+    @Test
+    fun rejectsBlankInvalidAndPlaceholderTags() = runBlocking {
+        val store = FakeStore()
+        val repository = ArtistSubscriptionRepository(store, Site.E621)
+
+        for (raw in listOf("", "   ", "unknown_artist", "Anonymous_Artist", "rating:s", "-excluded", "wild*card")) {
+            assertFalse("expected rejection for '$raw'", repository.subscribe(raw))
+        }
+        assertTrue(store.rows.isEmpty())
+        assertTrue(repository.subscriptions.value.isEmpty())
+        assertTrue(repository.subscribedArtistTags.value.isEmpty())
+    }
+
+    @Test
+    fun unsubscribeIsIdempotentAndRemovesPersistedRow() = runBlocking {
+        var tick = 10L
+        val store = FakeStore()
+        val repository = ArtistSubscriptionRepository(store, Site.E621, now = { tick++ })
+        assertTrue(repository.subscribe("artist_one"))
+        assertTrue(repository.subscribe("artist_two"))
+
+        assertFalse(repository.unsubscribe("unknown_artist"))
+        assertTrue(repository.unsubscribe("artist_one"))
+        assertTrue(repository.unsubscribe("ARTIST_ONE"))
+        assertEquals(listOf("artist_two"), repository.subscriptions.value.map { it.artistTag })
+        assertEquals(setOf("artist_two"), repository.subscribedArtistTags.value)
+        assertEquals(setOf("e621" to "artist_two"), store.rows.keys)
+    }
+
+    @Test
+    fun toggleFlipsMembershipAndPersists() = runBlocking {
+        var tick = 1L
+        val store = FakeStore()
+        val repository = ArtistSubscriptionRepository(store, Site.BLEP, now = { tick++ })
+
+        assertTrue(repository.toggle("Some Artist"))
+        assertEquals("some_artist", repository.subscriptions.value.single().artistTag)
+        assertEquals(1, store.rows.size)
+
+        assertFalse(repository.toggle("some_artist"))
+        assertTrue(repository.subscriptions.value.isEmpty())
+        assertTrue(store.rows.isEmpty())
+
+        assertFalse(repository.toggle("unknown_artist"))
+        assertTrue(store.rows.isEmpty())
+    }
+
+    @Test
+    fun isolatesSubscriptionsStrictlyPerSite() = runBlocking {
+        val store = FakeStore(
+            listOf(
+                ArtistSubscriptionEntity("e621", "shared_artist", 100),
+                ArtistSubscriptionEntity("blep", "shared_artist", 200),
+            ),
+        )
+        val e621 = ArtistSubscriptionRepository(store, Site.E621)
+        val blep = ArtistSubscriptionRepository(store, Site.BLEP)
+
+        assertEquals(100L, e621.load().single().createdAt)
+        assertEquals(200L, blep.load().single().createdAt)
+        assertEquals(Site.E621, e621.subscriptions.value.single().site)
+        assertEquals(Site.BLEP, blep.subscriptions.value.single().site)
+
+        assertTrue(e621.unsubscribe("shared_artist"))
+        assertTrue(e621.subscriptions.value.isEmpty())
+        assertEquals(listOf("shared_artist"), blep.subscriptions.value.map { it.artistTag })
+        assertEquals(setOf("blep" to "shared_artist"), store.rows.keys)
+
+        assertTrue(blep.subscribe("blep_only"))
+        assertTrue(e621.subscribe("e621_only"))
+        assertEquals(setOf("e621_only"), e621.subscribedArtistTags.value)
+        assertEquals(setOf("shared_artist", "blep_only"), blep.subscribedArtistTags.value)
+    }
+
+    @Test
+    fun loadOrdersNewestFirstThenArtistTagAndSurvivesRestart() = runBlocking {
+        var tick = 1_000L
+        val store = FakeStore()
+        val first = ArtistSubscriptionRepository(store, Site.E621, now = { tick })
+        assertTrue(first.subscribe("zeta"))
+        tick = 2_000L
+        assertTrue(first.subscribe("beta"))
+        tick = 2_000L
+        assertTrue(first.subscribe("alpha"))
+
+        val restarted = ArtistSubscriptionRepository(store, Site.E621)
+        val loaded = restarted.load()
+        assertEquals(listOf("alpha", "beta", "zeta"), loaded.map { it.artistTag })
+        assertEquals(listOf("alpha", "beta", "zeta"), restarted.subscriptions.value.map { it.artistTag })
+        assertEquals(setOf("alpha", "beta", "zeta"), restarted.subscribedArtistTags.value)
+    }
+
+    @Test
+    fun loadIgnoresRowsForOtherSitesAndIneligibleTags() = runBlocking {
+        val store = FakeStore(
+            listOf(
+                ArtistSubscriptionEntity("e621", "artist_one", 10),
+                ArtistSubscriptionEntity("blep", "artist_two", 20),
+                ArtistSubscriptionEntity("e621", "unknown_artist", 30),
+            ),
+        )
+        val repository = ArtistSubscriptionRepository(store, Site.E621)
+        val loaded = repository.load()
+        assertEquals(listOf("artist_one"), loaded.map { it.artistTag })
+        assertEquals(setOf("artist_one"), repository.subscribedArtistTags.value)
+    }
+}

@@ -1,0 +1,88 @@
+package net.exyz.app.data
+
+import android.database.sqlite.SQLiteDatabase
+import androidx.room3.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.Site
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class AppDatabaseMigrationTest {
+    @Test
+    fun v4DatabaseMigratesToV5PreservingBookmarksAndDownloads() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-4-5-${System.nanoTime()}.db"
+        val file = context.getDatabasePath(name)
+        file.parentFile?.mkdirs()
+        context.deleteDatabase(name)
+
+        SQLiteDatabase.openOrCreateDatabase(file, null).use { database ->
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS `bookmarks` (`site` TEXT NOT NULL, `postId` INTEGER NOT NULL, " +
+                    "`position` INTEGER NOT NULL, `payload` TEXT NOT NULL, PRIMARY KEY(`site`, `postId`))",
+            )
+            database.execSQL(
+                "CREATE TABLE IF NOT EXISTS `downloads` (`site` TEXT NOT NULL, `postId` INTEGER NOT NULL, " +
+                    "`filename` TEXT NOT NULL, `mime` TEXT NOT NULL, `sourceUrl` TEXT NOT NULL, `artists` TEXT NOT NULL, " +
+                    "`ext` TEXT NOT NULL, `location` TEXT NOT NULL, `state` TEXT NOT NULL, `progress` REAL, " +
+                    "`bytesDownloaded` INTEGER NOT NULL, `totalBytes` INTEGER NOT NULL, `downloadId` INTEGER, " +
+                    "`localUri` TEXT, `relativePath` TEXT, `permissionDenied` INTEGER NOT NULL, " +
+                    "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `poolId` INTEGER, `poolName` TEXT, " +
+                    "`poolPosition` INTEGER, `rating` TEXT, `tags` TEXT, PRIMARY KEY(`site`, `postId`))",
+            )
+            database.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+            database.execSQL("INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'v4-identity')")
+            database.execSQL(
+                "INSERT INTO bookmarks (site, postId, position, payload) VALUES ('e621', 42, 0, 'bookmark payload')",
+            )
+            database.execSQL(
+                "INSERT INTO downloads (site, postId, filename, mime, sourceUrl, artists, ext, location, state, " +
+                    "progress, bytesDownloaded, totalBytes, downloadId, localUri, relativePath, permissionDenied, " +
+                    "createdAt, updatedAt, poolId, poolName, poolPosition, rating, tags) VALUES " +
+                    "('e621', 7, 'saved.png', 'image/png', 'https://e621.net/posts/7', 'artist_one', 'png', " +
+                    "'downloads', 'DONE', 1.0, 10, 10, NULL, 'content://local/7', 'downloads/saved.png', 0, " +
+                    "1000, 2000, NULL, NULL, NULL, 's', 'artist_one')",
+            )
+            database.version = 4
+        }
+
+        val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(MIGRATION_4_5)
+            .build()
+        try {
+            val bookmarks = database.bookmarkDao().loadAll(Site.E621.id)
+            assertEquals(1, bookmarks.size)
+            assertEquals(42L, bookmarks.single().postId)
+            assertEquals(0, bookmarks.single().position)
+            assertEquals("bookmark payload", bookmarks.single().payload)
+
+            val downloads = database.downloadDao().loadAll()
+            assertEquals(1, downloads.size)
+            val download = downloads.single()
+            assertEquals(Site.E621.id, download.site)
+            assertEquals(7L, download.postId)
+            assertEquals("saved.png", download.filename)
+            assertEquals("downloads/saved.png", download.relativePath)
+            assertEquals("artist_one", download.tags)
+
+            database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("e621", "artist_one", 100L))
+            database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("e621", "artist_one", 999L))
+            assertEquals(1, database.artistSubscriptionDao().count("e621"))
+            assertEquals(100L, database.artistSubscriptionDao().loadAll("e621").single().createdAt)
+
+            database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("blep", "artist_two", 200L))
+            assertEquals(1, database.artistSubscriptionDao().count(Site.BLEP.id))
+            assertEquals("artist_two", database.artistSubscriptionDao().loadAll(Site.BLEP.id).single().artistTag)
+
+            database.artistSubscriptionDao().delete("e621", "artist_one")
+            assertEquals(0, database.artistSubscriptionDao().count("e621"))
+
+            assertEquals(1, database.bookmarkDao().count(Site.E621.id))
+            assertEquals(1, database.downloadDao().loadAll().size)
+        } finally {
+            database.close()
+            context.deleteDatabase(name)
+        }
+    }
+}

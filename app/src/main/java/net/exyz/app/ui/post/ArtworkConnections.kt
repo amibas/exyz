@@ -24,8 +24,11 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
+import net.exyz.app.model.isEligibleArtistTag
+import net.exyz.app.model.normalizeArtistTag
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.artworkCandidates
+import net.exyz.app.ui.theme.appFullShape
 
 internal class ArtworkConnectionsCache(scope: CoroutineScope) {
     val searches = ConnectionRequests<String, List<Post>>(scope)
@@ -65,11 +68,13 @@ internal fun ArtworkConnections(
     open: (Post) -> Unit,
     search: (String) -> Unit,
     cache: ArtworkConnectionsCache,
+    subscribedArtists: Set<String> = emptySet(),
+    onToggleArtistSubscription: (String) -> Unit = {},
 ) {
     val relatedIds = remember(post.parentId, post.childIds, post.id) {
         (listOfNotNull(post.parentId) + post.childIds).distinct().filter { it != post.id }
     }
-    val artist = post.artists.firstOrNull { it != "unknown_artist" && it != "anonymous_artist" }
+    val artist = post.artists.firstOrNull(::isEligibleArtistTag)?.let(::normalizeArtistTag)
     val fromArtist = post.relationshipsKnown
     if (post.poolIds.isEmpty() && relatedIds.isEmpty() && (!fromArtist || artist == null)) return
     val visible: (Post) -> Boolean = { (!safe || it.rating == "s") && !rules.hides(it) }
@@ -88,9 +93,25 @@ internal fun ArtworkConnections(
     }
     if (fromArtist && artist != null) {
         val query = "$artist -id:${post.id}"
+        val subscribed = artist in subscribedArtists
         LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
             DetailCard {
-                ConnectionHeading(stringResource(R.string.artwork_same_artist))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ConnectionHeading(stringResource(R.string.artwork_same_artist), Modifier.weight(1f))
+                    if (subscribed) {
+                        FilledTonalButton(
+                            onClick = { onToggleArtistSubscription(artist) },
+                            modifier = Modifier.padding(end = 12.dp),
+                            shape = appFullShape(),
+                        ) { Text(stringResource(R.string.artist_subscribed)) }
+                    } else {
+                        OutlinedButton(
+                            onClick = { onToggleArtistSubscription(artist) },
+                            modifier = Modifier.padding(end = 12.dp),
+                            shape = appFullShape(),
+                        ) { Text(stringResource(R.string.artist_subscribe)) }
+                    }
+                }
                 content()
                 TextButton({ search(artist) }, Modifier.padding(horizontal = 8.dp)) {
                     Text(stringResource(R.string.artwork_view_artist))
@@ -211,8 +232,8 @@ private fun ArtworkRow(
 }
 
 @Composable
-private fun ConnectionHeading(title: String) {
-    Text(title, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp).semantics { heading() },
+private fun ConnectionHeading(title: String, modifier: Modifier = Modifier) {
+    Text(title, modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.titleMedium)
 }
 

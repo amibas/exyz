@@ -35,6 +35,8 @@ import net.exyz.app.R
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import net.exyz.app.model.TagDisplay
+import net.exyz.app.model.isEligibleArtistTag
+import net.exyz.app.model.normalizeArtistTag
 import net.exyz.app.ui.account.TagDisplayDialog
 import net.exyz.app.ui.theme.ExyzMotion
 import java.util.Locale
@@ -85,6 +87,8 @@ internal fun LazyListScope.postTags(
     display: TagDisplay,
     update: (TagDisplay) -> Unit,
     search: (String) -> Unit,
+    subscribedArtists: Set<String> = emptySet(),
+    onToggleArtistSubscription: (String) -> Unit = {},
 ) {
     val total = state.sections.sumOf { it.tags.size }
     if (total == 0) return
@@ -115,13 +119,21 @@ internal fun LazyListScope.postTags(
                     FoldHeader(categoryLabel(category), tags.size, !folded, Modifier.fillMaxWidth()) {
                         state.folded.value = if (folded) state.folded.value - category else state.folded.value + category
                     }
-                    if (!folded) TagSectionContent(tags, category, state, display, query, search)
+                    if (!folded) {
+                        TagSectionContent(
+                            tags, category, state, display, query, search,
+                            subscribedArtists, onToggleArtistSubscription,
+                        )
+                    }
                 }
             }
         } else {
             item(key = "section:${category}") {
                 DetailCard {
-                    TagSectionContent(tags, category, state, display, query, search)
+                    TagSectionContent(
+                        tags, category, state, display, query, search,
+                        subscribedArtists, onToggleArtistSubscription,
+                    )
                 }
             }
         }
@@ -136,6 +148,8 @@ private fun TagSectionContent(
     display: TagDisplay,
     query: String,
     search: (String) -> Unit,
+    subscribedArtists: Set<String>,
+    onToggleArtistSubscription: (String) -> Unit,
 ) {
     val key = category.ifBlank { "" }
     val showAll = key in state.revealed.value
@@ -171,7 +185,10 @@ private fun TagSectionContent(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             for (tag in visible) {
-                TagChip(tag, category, state.site, display, if (display.counts) state.counts[tag] else null, query, search)
+                TagChip(
+                    tag, category, state.site, display, if (display.counts) state.counts[tag] else null, query, search,
+                    subscribedArtists, onToggleArtistSubscription,
+                )
             }
         }
     }
@@ -210,11 +227,15 @@ private fun TagChip(
     count: Long?,
     query: String,
     search: (String) -> Unit,
+    subscribedArtists: Set<String>,
+    onToggleArtistSubscription: (String) -> Unit,
 ) {
     val uri = LocalUriHandler.current
     val name = tag.replace('_', ' ')
     val color = if (display.colors) categoryColor(category) else MaterialTheme.colorScheme.onSurface
     var menuOpen by remember { mutableStateOf(false) }
+    val eligibleArtist = category == "artist" && isEligibleArtistTag(tag)
+    val artistSubscribed = eligibleArtist && normalizeArtistTag(tag) in subscribedArtists
     Box {
         Box(
             Modifier.clip(MaterialTheme.shapes.small)
@@ -250,6 +271,20 @@ private fun TagChip(
                         menuOpen = false
                         search(combine(query, tag, true))
                     }
+                }
+                if (eligibleArtist) {
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = {
+                            Text(stringResource(
+                                if (artistSubscribed) R.string.artist_unsubscribe else R.string.artist_subscribe_tag,
+                            ))
+                        },
+                        onClick = {
+                            menuOpen = false
+                            onToggleArtistSubscription(tag)
+                        },
+                    )
                 }
             }
         }

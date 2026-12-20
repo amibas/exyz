@@ -136,6 +136,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val displays by model.galleryDisplays.collectAsStateWithLifecycle()
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
+    val subscribedArtists by model.subscribedArtistTags.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
@@ -894,6 +895,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                                 openedExternal = neighbor
                                 opened = neighbor.id
                             },
+                            subscribedArtists = subscribedArtists,
+                            onToggleArtistSubscription = model::toggleArtistSubscription,
                         )
                     }
                 }
