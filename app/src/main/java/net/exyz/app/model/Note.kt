@@ -95,7 +95,7 @@ fun normalizeNotes(postWidth: Int, postHeight: Int, notes: List<Note>): List<Not
             val left = note.x.coerceIn(0, postWidth)
             val top = note.y.coerceIn(0, postHeight)
             val right = (note.x.toLong() + note.width).coerceIn(0L, postWidth.toLong()).toInt()
-            val bottom = (note.y.toLong() + note.height).coerceIn(0L, postHeight).toInt()
+            val bottom = (note.y.toLong() + note.height).coerceIn(0L, postHeight.toLong()).toInt()
             if (right <= left || bottom <= top) null else note.copy(
                 x = left, y = top, width = right - left, height = bottom - top,
             )

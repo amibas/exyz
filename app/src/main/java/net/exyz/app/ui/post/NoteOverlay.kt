@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.matchParentSize
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -84,7 +84,7 @@ internal fun NoteOverlay(
         val latestOnSelect by rememberUpdatedState(onSelect)
         val latestOnOutside by rememberUpdatedState(onOutside)
         val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
-        Box(Modifier.matchParentSize().pointerInput(Unit) {
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
             detectTapGestures(onDoubleTap = { latestOnDoubleTap?.invoke() }) { position ->
                 if (latestProjected.none { it.hitRect.contains(position.x, position.y) }) latestOnOutside()
             }
@@ -104,6 +104,7 @@ private fun NoteHitTarget(
     val density = LocalDensity.current
     val hit = projectedNote.hitRect
     val visual = projectedNote.rect
+    val noteDescription = stringResource(R.string.note_item, projectedNote.note.id)
     with(density) {
         Box(
             Modifier
@@ -111,7 +112,7 @@ private fun NoteHitTarget(
                 .size(hit.width.toDp(), hit.height.toDp())
                 .zIndex(1f)
                 .semantics {
-                    contentDescription = stringResource(R.string.note_item, projectedNote.note.id)
+                    contentDescription = noteDescription
                     role = Role.Button
                 }
                 .clickable { onSelect(projectedNote.note) }
