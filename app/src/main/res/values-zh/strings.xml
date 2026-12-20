@@ -87,6 +87,7 @@
     <string name="show_notes">显示注释</string>
     <string name="hide_notes">隐藏注释</string>
     <string name="retry_notes">重试注释</string>
+    <string name="note_item">注释 %1$d</string>
     <string name="local_bookmark">本地书签</string>
     <string name="remote_favorite">在线收藏</string>
     <string name="beside_title">标题旁</string>
