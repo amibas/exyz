@@ -3,6 +3,7 @@ package net.exyz.app.data
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.exyz.app.NativeClient
+import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
@@ -53,6 +54,25 @@ internal class GalleryGateway(private val site: Site) {
             JSONObject(NativeClient.request(site, "post", id.toString(), 0, auth.username, auth.key)),
             site,
         )
+    }
+
+    suspend fun notes(postId: Long, credentials: Credentials): List<Note> = withContext(Dispatchers.IO) {
+        val array = JSONArray(NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key))
+        (0 until array.length()).mapNotNull { index ->
+            array.optJSONObject(index)?.let { json ->
+                Note(
+                    id = json.optLong("id", 0L),
+                    postId = json.optLong("post_id", postId),
+                    x = json.optInt("x", 0),
+                    y = json.optInt("y", 0),
+                    width = json.optInt("width", 0),
+                    height = json.optInt("height", 0),
+                    isActive = json.optBoolean("is_active", false),
+                    body = json.optString("body", ""),
+                    creatorName = json.optString("creator_name").takeIf { it.isNotBlank() },
+                )
+            }
+        }
     }
 
     suspend fun pool(id: Long, auth: Credentials): ArtworkPool = withContext(Dispatchers.IO) {

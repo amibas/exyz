@@ -860,6 +860,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             accountName = account.username,
                             loadRelated = model::artworkSuggestions,
                             loadPool = model::artworkPool,
+                            loadNotes = model::artworkNotes,
                             openRelated = { related ->
                                 val index = relatedStack.indexOfFirst { it.id == related.id }
                                 when {

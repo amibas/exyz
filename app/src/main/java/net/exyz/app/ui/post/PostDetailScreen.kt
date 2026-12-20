@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -33,6 +34,7 @@ import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
+import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
@@ -84,6 +86,7 @@ internal fun PostDetailScreen(
     accountName: String,
     loadRelated: suspend (String) -> List<Post>,
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
+    loadNotes: suspend (Post) -> List<Note>,
     openRelated: (Post) -> Unit,
     previousPost: Post?,
     nextPost: Post?,
@@ -109,6 +112,24 @@ internal fun PostDetailScreen(
     val artworkConnectionsCache = remember(post.site, post.id, safe, accountName) {
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
+    var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
+    var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(post.site, post.id) {
+        selectedNoteId = null
+        if (post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) {
+            loadedNotes = emptyList()
+        } else {
+            try {
+                loadedNotes = loadNotes(post)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                loadedNotes = emptyList()
+            }
+        }
+    }
+    val notes = loadedNotes.orEmpty()
+    val selectedNote = notes.firstOrNull { it.id == selectedNoteId }
+    val selectedNoteIndex = notes.indexOfFirst { it.id == selectedNoteId }
     val list = rememberLazyListState()
     var readingPool by rememberSaveable(post.site, post.id, safe, accountName) { mutableStateOf<Long?>(null) }
     readingPool?.let { poolId ->
@@ -188,10 +209,33 @@ internal fun PostDetailScreen(
                 fullscreen = it
             }
         } else {
-            ArtworkImage(imageUrls, post.id, modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
-                zoomOriginal = false
-                zoom = true
-            }, preview = if (localImageUri != null) null else post.preview)
+            Box(modifier) {
+                ArtworkImage(
+                    imageUrls,
+                    post.id,
+                    if (notes.isEmpty()) Modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
+                        zoomOriginal = false
+                        zoom = true
+                    } else Modifier,
+                    preview = if (localImageUri != null) null else post.preview,
+                )
+                if (notes.isNotEmpty()) {
+                    NoteOverlay(
+                        postWidth = post.width,
+                        postHeight = post.height,
+                        notes = notes,
+                        selectedId = selectedNoteId,
+                        onSelect = { selectedNoteId = it.id },
+                        onOutside = {
+                            if (selectedNoteId != null) selectedNoteId = null else {
+                                zoomOriginal = false
+                                zoom = true
+                            }
+                        },
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+            }
         }
     }
     val videoActions: @Composable () -> Unit = {
@@ -315,8 +359,9 @@ internal fun PostDetailScreen(
             }
         })
     }) { padding ->
-        if (wideLayout) {
-            Row(Modifier.padding(padding).fillMaxSize()) {
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            if (wideLayout) {
+            Row(Modifier.fillMaxSize()) {
                 Column(
                     Modifier.weight(1.1f).fillMaxHeight().padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -355,7 +400,7 @@ internal fun PostDetailScreen(
                 }
             }
         } else {
-            LazyColumn(Modifier.padding(padding).fillMaxSize(), state = list,
+            LazyColumn(Modifier.fillMaxSize(), state = list,
                 contentPadding = PaddingValues(bottom = 88.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 item {
                     media(Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(mediaRatio))
@@ -374,6 +419,18 @@ internal fun PostDetailScreen(
                 postTags(tags, query, tagDisplay, updateTags, search)
             }
         }
+        selectedNote?.let { note ->
+            NoteReadingCard(
+                note = note,
+                index = selectedNoteIndex,
+                count = notes.size,
+                onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = notes[selectedNoteIndex - 1].id },
+                onNext = { if (selectedNoteIndex < notes.lastIndex) selectedNoteId = notes[selectedNoteIndex + 1].id },
+                onClose = { selectedNoteId = null },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
+}
 }
 

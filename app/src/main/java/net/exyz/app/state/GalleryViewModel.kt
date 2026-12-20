@@ -17,6 +17,7 @@ import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.NotesCache
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
@@ -43,6 +44,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal val galleryDisplays = _galleryDisplays.asStateFlow()
     private val bookmarkRepository = BookmarkRepository(application, site)
     private val gateway = GalleryGateway(site)
+    internal val notesCache = NotesCache()
     private val credentials = AtomicReference(Credentials.ANONYMOUS)
     private val sessionEpoch = AtomicLong(0)
     private val loginEpoch = AtomicLong(0)
@@ -398,6 +400,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal suspend fun artworkPool(id: Long) = gateway.pool(id, credentials.get())
+
+    internal suspend fun artworkNotes(post: Post): List<net.exyz.app.model.Note> {
+        if (post.site != site || post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) return emptyList()
+        val auth = credentials.get()
+        val requestSession = sessionEpoch.get()
+        val loaded = notesCache.get(post) { gateway.notes(post.id, auth) }
+        return if (requestSession == sessionEpoch.get() && credentials.get() === auth) loaded else emptyList()
+    }
 
     internal suspend fun artworkSuggestions(query: String): List<Post> {
         val auth = credentials.get()

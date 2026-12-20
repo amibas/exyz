@@ -258,6 +258,9 @@
     <string name="language">界面语言</string>
     <string name="system">跟随系统</string>
     <string name="close">关闭</string>
+    <string name="note_card_title">注释</string>
+    <string name="previous_note">上一个</string>
+    <string name="next_note">下一个</string>
     <string name="open_image">放大图片</string>
     <string name="playback_failed">无法播放该视频。</string>
     <string name="video_loop">循环播放</string>

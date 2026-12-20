@@ -48,6 +48,7 @@ internal object PostJson {
         }.orEmpty(),
         description = obj.string("description"),
         favorited = obj.optBoolean("favorited", false),
+        hasNotes = obj.optBoolean("has_notes", false),
         poolIds = obj.idList("pool_ids"),
         parentId = obj.optLong("parent_id").takeIf { it > 0 },
         childIds = obj.idList("child_ids"),
@@ -87,6 +88,7 @@ internal object PostJson {
         })
         put("description", post.description)
         put("favorited", post.favorited)
+        put("has_notes", post.hasNotes)
         if (post.relationshipsKnown) {
             put("pool_ids", JSONArray(post.poolIds))
             put("parent_id", post.parentId)

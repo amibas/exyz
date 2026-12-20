@@ -260,6 +260,9 @@
     <string name="language">Language</string>
     <string name="system">System default</string>
     <string name="close">Close</string>
+    <string name="note_card_title">Note</string>
+    <string name="previous_note">Previous</string>
+    <string name="next_note">Next</string>
     <string name="open_image">Zoom image</string>
     <string name="playback_failed">Cannot play this video.</string>
     <string name="video_loop">Loop video</string>

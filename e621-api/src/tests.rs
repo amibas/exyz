@@ -80,6 +80,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
             },
             "stats": {"score": {"up": 7, "down": 0, "total": 7}, "fav_count": 7, "is_favorited": false},
             "rating": "s",
+            "has": {"notes": true},
             "description": "",
             "tags": {
                 "general": ["ambiguous_gender", "brown_body"],
@@ -118,6 +119,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
     assert_eq!(post.score, 7);
     assert_eq!(post.favorites, 7);
     assert_eq!(post.rating, "s");
+    assert!(post.has_notes);
     assert_eq!(post.artists, vec!["t72b"]);
     assert_eq!(
         post.tags,
@@ -161,6 +163,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
         "pool_ids",
         "parent_id",
         "child_ids",
+        "has_notes",
     ];
     expected.sort_unstable();
     assert_eq!(keys, expected);
@@ -224,6 +227,12 @@ fn handles_null_and_missing_files_fields() {
     assert_eq!(minimal.tags, Vec::<String>::new());
     assert_eq!(minimal.description, "");
     assert!(!minimal.favorited);
+    assert!(!minimal.has_notes);
+
+    let fallback = parse_post(r#"{"id": 8, "files": null, "has_notes": true}"#).unwrap();
+    assert!(fallback.has_notes);
+    let explicit_false = parse_post(r#"{"id": 9, "files": null, "has": {"notes": false}, "has_notes": true}"#).unwrap();
+    assert!(!explicit_false.has_notes);
 
     let value = serde_json::to_value(&minimal).unwrap();
     assert_eq!(value["tag_groups"], serde_json::json!([]));

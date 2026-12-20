@@ -1,7 +1,7 @@
-use blep_api::{Auth as BlepAuth, Client as BlepClient, Error as BlepError, Post as BlepPost};
+use blep_api::{Auth as BlepAuth, Client as BlepClient, Error as BlepError, NoteQuery as BlepNoteQuery, Post as BlepPost};
 use e621_api::{
-    Client as E621Client, Error as E621Error, PopularScale as E621Scale, Post as E621Post,
-    VideoSource as E621VideoSource,
+    Client as E621Client, Error as E621Error, NoteQuery as E621NoteQuery,
+    PopularScale as E621Scale, Post as E621Post, VideoSource as E621VideoSource,
 };
 use jni::objects::{JObject, JString};
 use jni::sys::{jint, jstring};
@@ -217,6 +217,20 @@ fn request_e621(
             let post = client.post(parse_id(arg)?, auth).map_err(translate_e621)?;
             to_json(&post)
         }
+        "notes" => {
+            let notes = client
+                .notes(
+                    &E621NoteQuery {
+                        post_id: Some(parse_id(arg)?),
+                        is_active: Some(true),
+                        limit: Some(320),
+                        ..Default::default()
+                    },
+                    auth,
+                )
+                .map_err(translate_e621)?;
+            to_json(&notes)
+        }
         "pool" => {
             let pool = client.pool(parse_id(arg)?, auth).map_err(translate_e621)?;
             to_json(&pool)
@@ -337,6 +351,20 @@ fn request_blep(
                 .post(parse_id(arg)?, blep_auth(auth))
                 .map_err(translate_blep)?;
             to_json(&flatten_blep_post(post))
+        }
+        "notes" => {
+            let notes = client
+                .notes(
+                    &BlepNoteQuery {
+                        post_id: Some(parse_id(arg)?),
+                        is_active: Some(true),
+                        limit: Some(320),
+                        ..Default::default()
+                    },
+                    blep_auth(auth),
+                )
+                .map_err(translate_blep)?;
+            to_json(&notes)
         }
         "pool" => {
             let pool = client
@@ -657,6 +685,7 @@ fn flatten_blep_post(post: BlepPost) -> E621Post {
         uploader_name,
         description,
         is_favorited,
+        has_notes,
         ..
     } = post;
     let ext = file
@@ -709,6 +738,7 @@ fn flatten_blep_post(post: BlepPost) -> E621Post {
         pool_ids: pools,
         parent_id: relationships.parent_id,
         child_ids: relationships.children,
+        has_notes,
     }
 }
 
@@ -916,6 +946,7 @@ mod tests {
         assert!(flat.tag_groups.is_empty());
         assert_eq!(flat.description, "");
         assert!(!flat.favorited);
+        assert!(!flat.has_notes);
         assert!(flat.pool_ids.is_empty());
         assert_eq!(flat.parent_id, None);
         assert!(flat.child_ids.is_empty());
@@ -952,7 +983,8 @@ mod tests {
                 "uploader_id": 173,
                 "uploader_name": "Commander",
                 "description": "hello",
-                "is_favorited": true
+                "is_favorited": true,
+                "has_notes": true
             }"#,
         );
         let flat = flatten_blep_post(post);
@@ -1003,6 +1035,7 @@ mod tests {
         );
         assert_eq!(flat.description, "hello");
         assert!(flat.favorited);
+        assert!(flat.has_notes);
         assert_eq!(flat.pool_ids, vec![12, 34]);
         assert_eq!(flat.parent_id, Some(11));
         assert_eq!(flat.child_ids, vec![22, 33]);
