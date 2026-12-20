@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import net.exyz.app.model.Site
 import net.exyz.app.state.AccountUiState
 import org.junit.Assert.assertEquals
@@ -21,7 +22,7 @@ class PoolNavigationTest {
     val composeRule = createComposeRule()
 
     @Test
-    fun drawerShowsPoolsAndBottomBarKeepsThreePrimaryItems() {
+    fun drawerShowsPoolsAndSubscriptionsAndBottomBarKeepsThreePrimaryItems() {
         composeRule.setContent {
             MaterialTheme {
                 LibraryDrawer(
@@ -38,12 +39,41 @@ class PoolNavigationTest {
             }
         }
         composeRule.onNodeWithText("Pools").assertIsDisplayed()
+        composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
     }
 
     @Test
-    fun wideScreenNavigationRailIncludesPoolsAlongsideMainDestinations() {
+    fun drawerNavigatesToSubscriptions() {
+        var navigated: Destination? = null
+        composeRule.setContent {
+            MaterialTheme {
+                LibraryDrawer(
+                    drawer = rememberDrawerState(DrawerValue.Closed),
+                    site = Site.E621,
+                    selectSite = {},
+                    selected = Destination.Pools,
+                    account = AccountUiState(),
+                    bookmarks = 0,
+                    downloading = 0,
+                    about = {},
+                    navigate = { navigated = it },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Subscriptions").performClick()
+        composeRule.runOnIdle { assertEquals(Destination.Subscriptions, navigated) }
+    }
+
+    @Test
+    fun wideScreenNavigationRailIncludesPoolsAndSubscriptionsAlongsideMainDestinations() {
         assertEquals(
-            listOf(Destination.Browse, Destination.Search, Destination.Popular, Destination.Pools),
+            listOf(
+                Destination.Browse,
+                Destination.Search,
+                Destination.Popular,
+                Destination.Pools,
+                Destination.Subscriptions,
+            ),
             railDestinations,
         )
         composeRule.setContent {
@@ -59,6 +89,7 @@ class PoolNavigationTest {
         composeRule.onNodeWithText("Search").assertIsDisplayed()
         composeRule.onNodeWithText("Popular").assertIsDisplayed()
         composeRule.onNodeWithText("Pools").assertIsDisplayed()
+        composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
     }
 
     @Test
@@ -74,5 +105,6 @@ class PoolNavigationTest {
         composeRule.onAllNodesWithText("Search").assertCountEquals(1)
         composeRule.onAllNodesWithText("Popular").assertCountEquals(1)
         composeRule.onAllNodesWithText("Pools").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Subscriptions").assertCountEquals(0)
     }
 }

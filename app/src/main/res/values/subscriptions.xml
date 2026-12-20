@@ -3,4 +3,11 @@
     <string name="artist_subscribed">Subscribed</string>
     <string name="artist_subscribe_tag">Subscribe to artist</string>
     <string name="artist_unsubscribe">Unsubscribe</string>
+    <string name="subscriptions">Subscriptions</string>
+    <string name="hint_subscriptions">Recent posts from artists you follow</string>
+    <string name="subscriptions_all_artists">All</string>
+    <string name="subscriptions_empty_title">No subscribed artists yet</string>
+    <string name="subscriptions_empty_hint">Follow artists on this site to see their recent posts together. Subscribe from an artwork or manage your artist list.</string>
+    <string name="subscriptions_add_artist">Add artist</string>
+    <string name="subscriptions_empty">No recent posts from your subscribed artists.</string>
 </resources>

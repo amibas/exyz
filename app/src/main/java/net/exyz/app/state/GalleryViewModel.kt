@@ -9,6 +9,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.exyz.app.R
@@ -25,6 +26,7 @@ import net.exyz.app.data.RoomArtistSubscriptionStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
 import net.exyz.app.model.ArtistSubscription
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
@@ -182,6 +184,9 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
         if (GalleryPage.BROWSE in changed) discovery.refresh()
         if (GalleryPage.SEARCH in changed) searchResults.refresh()
+        if (previous.global.pageSize != next.global.pageSize) {
+            subscriptionsFeed.refresh(keepContent = true)
+        }
         if (GalleryPage.FAVORITES in changed && credentials.get().isSignedIn &&
             preferences.state.value.ready) {
             loadFavorites(reset = true)
@@ -227,6 +232,21 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         onPreferencesApplied()
     }
 
+    internal val subscriptionsFeed = SubscriptionsFeed(
+        scope = viewModelScope,
+        site = site,
+        searchPosts = { tags, page, limit ->
+            sessionScoped { auth, current ->
+                gateway.search(tags, page, limit, auth, isCurrent = current)
+            }
+        },
+        pageSize = { _galleryDisplays.value.global.pageSize },
+        safeOnly = ::effectiveSafe,
+        rules = { Blacklist(preferences.state.value.value.blocked) },
+        ready = ::preferencesReady,
+        onLoaded = { posts -> syncBookmarkFavorites(posts.associate { it.id to it.favorited }) },
+    )
+
     private fun onPreferencesApplied() {
         _account.update { account -> account.copy(avatarUrl = null) }
         comments.reset()
@@ -259,11 +279,17 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     private fun refreshFeeds() {
         discovery.refresh()
         searchResults.refresh()
+        subscriptionsFeed.refresh()
     }
 
     init {
         viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
         viewModelScope.launch { subscriptionRepository.load() }
+        viewModelScope.launch {
+            subscriptions.collect { items ->
+                subscriptionsFeed.onSubscriptionsChanged(items.map { it.artistTag })
+            }
+        }
         val stored = credentialStore.load()
         if (stored != null && stored.isSignedIn) {
             credentials.set(stored)
@@ -615,6 +641,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 comments.reset()
                 popular.invalidate()
                 pools.resetForSite()
+                subscriptionsFeed.reset()
                 favoritesPager.invalidate()
                 _account.value = AccountUiState(username = newCredentials.username, signedIn = true)
                 clearBookmarkedFavoriteFlags()
@@ -642,6 +669,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         comments.reset()
         popular.invalidate()
         pools.resetForSite()
+        subscriptionsFeed.reset()
         credentialStore.clear()
         favoritesPager.invalidate()
         _account.value = AccountUiState()
@@ -819,6 +847,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         popular.updateFavorite(id, favorited)
         discovery.updateFavorite(id, favorited)
         searchResults.updateFavorite(id, favorited)
+        subscriptionsFeed.updateFavorite(id, favorited)
         val marks = _bookmarks.value
         if (marks.any { it.id == id && it.favorited != favorited }) {
             _bookmarks.value = marks.map { if (it.id == id) it.copy(favorited = favorited) else it }

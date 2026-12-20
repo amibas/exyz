@@ -119,6 +119,7 @@ import net.exyz.app.ui.pools.PoolDetailScreen
 import net.exyz.app.ui.search.SearchScreen
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
+import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.state.DownloadFilter
 
 @Composable
@@ -137,6 +138,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
     val subscribedArtists by model.subscribedArtistTags.collectAsStateWithLifecycle()
+    val subscriptions by model.subscriptions.collectAsStateWithLifecycle()
+    val subscriptionFeed by model.subscriptionsFeed.state.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
@@ -216,6 +219,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val searchGrid = rememberPostGridScrollStates()
     val bookmarksGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
+    val subscriptionsGrid = rememberPostGridScrollStates()
     val popular = destination == Destination.Popular
     val remote = destination == Destination.Favorites
     LaunchedEffect(popular, board.needsLoad, prefState.ready) {
@@ -230,6 +234,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
         Destination.Favorites -> account.favorites
+        Destination.Subscriptions -> subscriptionFeed.posts
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
     val source = sourceFor(destination)
@@ -443,6 +448,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Popular -> popularGrid
         Destination.Bookmarks -> bookmarksGrid
         Destination.Favorites -> favoritesGrid
+        Destination.Subscriptions -> subscriptionsGrid
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> null
     }
     LaunchedEffect(activeGridState, activeDisplay.layoutMode) {
@@ -494,6 +500,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             hasGallery -> gallery::refresh
             popular -> { { model.loadPopular(board.period) } }
             remote && account.signedIn -> model::refreshFavorites
+            target == Destination.Subscriptions -> { { model.subscriptionsFeed.refresh(keepContent = true) } }
             target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { Downloads.sync(context) } } }
             else -> null
         }
@@ -586,6 +593,34 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
                         Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp), shape = appFullShape()) { Text(stringResource(R.string.retry)) }
                     }
+                } else if (target == Destination.Subscriptions) {
+                    SubscriptionsScreen(
+                        subscriptions = subscriptions.map { it.artistTag },
+                        state = subscriptionFeed,
+                        posts = visiblePosts,
+                        rawPosts = rawPosts,
+                        saved = savedIds,
+                        states = subscriptionsGrid,
+                        display = targetDisplay,
+                        showStats = prefs.showStats,
+                        pendingFavorites = account.pendingFavoriteIds,
+                        onSelectArtist = { if (!preview) model.subscriptionsFeed.selectArtist(it) },
+                        onRefresh = { if (!preview) model.subscriptionsFeed.refresh(keepContent = true) },
+                        onLoadMore = { if (!preview) model.subscriptionsFeed.loadMore() },
+                        onRetry = { if (!preview) model.subscriptionsFeed.retry() },
+                        onOpen = {
+                            if (!preview) {
+                                transitionForward = true
+                                relatedStack = emptyList()
+                                opened = it.id
+                            }
+                        },
+                        onBookmark = model::toggleBookmark,
+                        onFavorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                        toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
+                        reserveBottomBar = !useRail && appSettings.showBottomBar,
+                        bottomBarHeight = bottomBarHeight,
+                    )
                 } else {
                     val grid = when (target) {
                         Destination.Browse -> feedGrid
@@ -753,7 +788,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                 downloading = downloadRecords.values.count { it.site == site.id && it.state == DownloadState.DOWNLOADING },
                 about = {
                     scope.launch { drawer.close(); transitionForward = true; about = true }
-                }, navigate = ::navigate)
+                }, navigate = ::navigate, subscriptions = subscriptions.size)
         },
     ) {
         Row(Modifier.fillMaxSize()) {

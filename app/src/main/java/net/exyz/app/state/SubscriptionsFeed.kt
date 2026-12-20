@@ -1,0 +1,270 @@
+package net.exyz.app.state
+
+import androidx.annotation.StringRes
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import net.exyz.app.model.ArtistTagValidation
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import net.exyz.app.model.validateArtistTag
+
+internal data class SubscriptionsFeedUiState(
+    val selectedArtist: String? = null,
+    val posts: List<Post> = emptyList(),
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val endReached: Boolean = false,
+    @StringRes val error: Int? = null,
+    val hasLoaded: Boolean = false,
+    val page: Int = 0,
+)
+
+internal class SubscriptionsFeed(
+    private val scope: CoroutineScope,
+    private val site: Site,
+    private val searchPosts: suspend (tags: String, page: Int, limit: Int) -> List<Post>,
+    private val pageSize: () -> Int = { GalleryDisplaySettings.DEFAULT_PAGE_SIZE },
+    private val safeOnly: () -> Boolean = { false },
+    private val rules: () -> Blacklist = { Blacklist("") },
+    private val ready: () -> Boolean = { true },
+    private val onLoaded: (List<Post>) -> Unit = {},
+) {
+    private class Batch(
+        val artists: List<String>,
+        val query: String,
+        var nextPage: Int = 1,
+        var exhausted: Boolean = false,
+        val buffer: ArrayDeque<Post> = ArrayDeque(),
+    )
+
+    private val _state = MutableStateFlow(SubscriptionsFeedUiState())
+    val state: StateFlow<SubscriptionsFeedUiState> = _state.asStateFlow()
+
+    private var artists: List<String> = emptyList()
+    private var batches: List<Batch> = emptyList()
+    private var seenIds: MutableSet<Long> = emptySet<Long>().toMutableSet()
+    private var generation = 0L
+    private var job: Job? = null
+    private var failedRequestWasLoadMore = false
+
+    fun onSubscriptionsChanged(subscribed: List<String>) {
+        val normalized = subscribed.mapNotNull { raw ->
+            (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
+        }.distinct().sorted()
+        val previousSelected = _state.value.selectedArtist
+        val selected = previousSelected?.takeIf { it in normalized }
+        val changed = normalized != artists || selected != previousSelected
+        artists = normalized
+        if (!changed) return
+        if (normalized.isEmpty()) {
+            cancel()
+            resetBatches()
+            _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
+            return
+        }
+        _state.value = _state.value.copy(selectedArtist = selected)
+        refresh(keepContent = false)
+    }
+
+    fun refresh(keepContent: Boolean = _state.value.posts.isNotEmpty()) {
+        val token = ++generation
+        job?.cancel()
+        resetBatches()
+        seenIds.clear()
+        failedRequestWasLoadMore = false
+        if (artists.isEmpty()) {
+            _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
+            return
+        }
+        if (!ready()) return
+        val current = _state.value
+        val keep = keepContent && current.posts.isNotEmpty()
+        _state.value = if (keep) {
+            current.copy(loading = true, loadingMore = false, error = null)
+        } else {
+            current.copy(
+                posts = emptyList(),
+                page = 0,
+                endReached = false,
+                loading = true,
+                loadingMore = false,
+                error = null,
+                hasLoaded = false,
+            )
+        }
+        batches = buildBatches(_state.value.selectedArtist)
+        job = scope.launch { request(token, more = false, keepContent = keep) }
+    }
+
+    fun selectArtist(artistTag: String?) {
+        val normalized = artistTag?.let { raw ->
+            (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
+        }
+        if (normalized == _state.value.selectedArtist) return
+        _state.value = _state.value.copy(selectedArtist = normalized)
+        refresh(keepContent = false)
+    }
+
+    fun loadMore(allowRetry: Boolean = false) {
+        val current = _state.value
+        if (current.loading || current.loadingMore || current.endReached || current.page == 0) return
+        if (current.error != null && !allowRetry) return
+        if (artists.isEmpty() || !ready()) return
+        val token = generation
+        _state.value = current.copy(
+            loadingMore = true,
+            error = if (allowRetry) null else current.error,
+        )
+        job = scope.launch { request(token, more = true, keepContent = true) }
+    }
+
+    fun retry() {
+        val current = _state.value
+        if (current.posts.isEmpty() || !failedRequestWasLoadMore) {
+            refresh(keepContent = current.posts.isNotEmpty())
+        } else {
+            loadMore(allowRetry = true)
+        }
+    }
+
+    fun reset() {
+        cancel()
+        resetBatches()
+        seenIds.clear()
+        _state.value = SubscriptionsFeedUiState()
+    }
+
+    fun updateFavorite(postId: Long, favorited: Boolean) {
+        _state.update { state ->
+            if (state.posts.none { it.id == postId }) state
+            else state.copy(posts = state.posts.map {
+                if (it.id == postId) it.copy(favorited = favorited) else it
+            })
+        }
+    }
+
+    private fun cancel() {
+        generation++
+        job?.cancel()
+        job = null
+    }
+
+    private fun resetBatches() {
+        batches = emptyList()
+    }
+
+    private suspend fun request(token: Long, more: Boolean, keepContent: Boolean) {
+        val collected = ArrayList<Post>()
+        try {
+            val limit = pageSize().coerceAtLeast(1)
+            val end = fillPage(token, limit, collected)
+            if (token != generation) return
+            failedRequestWasLoadMore = false
+            val current = _state.value
+            val merged = if (more) {
+                val mergedIds = current.posts.mapTo(HashSet()) { it.id }
+                current.posts + collected.filter { mergedIds.add(it.id) }
+            } else {
+                collected
+            }
+            _state.value = current.copy(
+                posts = merged,
+                page = if (more) current.page + 1 else 1,
+                loading = false,
+                loadingMore = false,
+                endReached = end,
+                error = null,
+                hasLoaded = true,
+            )
+            onLoaded(collected)
+        } catch (error: Throwable) {
+            if (error is CancellationException) {
+                if (token == generation) {
+                    _state.value = _state.value.copy(loading = false, loadingMore = false)
+                }
+                throw error
+            }
+            if (token == generation) {
+                failedRequestWasLoadMore = more
+                val current = _state.value
+                val retained = when {
+                    more -> {
+                        val ids = current.posts.mapTo(HashSet()) { it.id }
+                        current.posts + collected.filter { ids.add(it.id) }
+                    }
+                    keepContent && current.posts.isNotEmpty() -> current.posts
+                    else -> collected
+                }
+                _state.value = current.copy(
+                    posts = retained,
+                    loading = false,
+                    loadingMore = false,
+                    error = userMessage(error),
+                    hasLoaded = true,
+                )
+            }
+        }
+    }
+
+    private suspend fun fillPage(token: Long, limit: Int, out: MutableList<Post>): Boolean {
+        val safe = safeOnly()
+        val rules = rules()
+        while (out.size < limit) {
+            if (token != generation) throw CancellationException()
+            for (batch in batches) {
+                if (!batch.exhausted && batch.buffer.isEmpty()) {
+                    val page = batch.nextPage
+                    val loaded = searchPosts(batch.query, page, limit)
+                    if (token != generation) throw CancellationException()
+                    batch.nextPage = page + 1
+                    if (loaded.size < limit) batch.exhausted = true
+                    if (loaded.isNotEmpty()) batch.buffer.addAll(loaded.sortedByDescending { it.id })
+                }
+            }
+            if (token != generation) throw CancellationException()
+            var best: Batch? = null
+            for (batch in batches) {
+                val head = batch.buffer.firstOrNull() ?: continue
+                val bestHead = best?.buffer?.firstOrNull()
+                if (bestHead == null || head.id > bestHead.id) best = batch
+            }
+            if (best == null) return batches.all { it.exhausted }
+            val post = best.buffer.removeFirst()
+            if (!seenIds.add(post.id)) continue
+            if ((safe && post.rating != "s") || rules.hides(post)) continue
+            out += post
+        }
+        return batches.all { it.exhausted && it.buffer.isEmpty() }
+    }
+
+    private fun buildBatches(selectedArtist: String?): List<Batch> {
+        val safe = safeOnly()
+        val modifiers = buildList {
+            if (safe) add("rating:s")
+            if (site == Site.BLEP) add("order:id_desc")
+        }
+        fun queryFor(tags: List<String>): String {
+            val artistTerms = if (tags.size == 1) tags[0] else tags.joinToString(" ") { "~$it" }
+            return (listOf(artistTerms) + modifiers).joinToString(" ")
+        }
+        return if (selectedArtist != null) {
+            listOf(Batch(listOf(selectedArtist), queryFor(listOf(selectedArtist))))
+        } else {
+            artists.chunked(MAX_ARTISTS_PER_BATCH).map { chunk ->
+                Batch(chunk, queryFor(chunk))
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_ARTISTS_PER_BATCH = 30
+    }
+}
