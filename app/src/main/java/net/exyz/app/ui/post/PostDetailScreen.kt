@@ -463,6 +463,7 @@ internal fun PostDetailScreen(
                 postTags(tags, query, tagDisplay, updateTags, search, subscribedArtists, onToggleArtistSubscription)
             }
         }
+        }
     }
     if (showNotes && !localVideo) selectedNote?.let { note ->
         NoteReadingCard(
@@ -475,7 +476,6 @@ internal fun PostDetailScreen(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
-}
-}
+    }
 }
 

@@ -476,18 +476,9 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal suspend fun artworkNotes(post: Post): List<net.exyz.app.model.Note> {
         if (post.site != site || !post.supportsNotes) return emptyList()
-        val auth = credentials.get()
-        val requestSession = sessionEpoch.get()
-        val loaded = notesCache.get(post) {
-            val notes = gateway.notes(post.id, auth) {
-                requestSession == sessionEpoch.get() && credentials.get() === auth
-            }
-            if (requestSession != sessionEpoch.get() || credentials.get() !== auth) {
-                throw CancellationException()
-            }
-            notes
+        return sessionScoped { auth, current ->
+            gateway.notes(post.id, auth, current)
         }
-        return loaded
     }
 
     internal suspend fun poolPosts(query: String): List<Post> =

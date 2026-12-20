@@ -262,7 +262,7 @@ private fun PoolCard(pool: PoolSummary, coverUrl: String?, onOpenPool: (PoolSumm
     Card(onClick = { onOpenPool(pool) }, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
-                Modifier.fillMaxWidth().height(120.dp).clip(appFullShape())
+                Modifier.fillMaxWidth().height(120.dp).clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
