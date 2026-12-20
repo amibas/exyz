@@ -690,6 +690,9 @@ impl Client {
         if let Some(limit) = query.limit {
             params.push(("limit", limit.clamp(1, MAX_SEARCH_LIMIT).to_string()));
         }
+        if let Some(page) = Self::page_param(query.page)? {
+            params.push(("page", page));
+        }
         self.get_list("/pools.json", &params, auth, "pools")
     }
 

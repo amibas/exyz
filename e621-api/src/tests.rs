@@ -631,6 +631,16 @@ fn validates_new_request_parameters_before_sending() {
         Err(Error::RequestRejected)
     ));
     assert!(matches!(
+        client.pools(
+            &PoolQuery {
+                page: Page::Before(0),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
         client.create_pool(
             &PoolDraft {
                 name: " ".into(),

@@ -78,6 +78,13 @@ internal fun LibraryDrawer(
                     shape = appFullShape(),
                 )
             }
+            NavigationDrawerItem(
+                selected = selected == Destination.Pools,
+                onClick = { navigate(Destination.Pools) },
+                label = { Text(stringResource(Destination.Pools.label)) },
+                icon = { Icon(if (selected == Destination.Pools) Destination.Pools.selectedIcon else Destination.Pools.icon, null) },
+                shape = appFullShape(),
+            )
             HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             for (item in listOf(Destination.Bookmarks, Destination.Favorites, Destination.Downloads, Destination.Account)) {
                 NavigationDrawerItem(

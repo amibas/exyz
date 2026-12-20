@@ -13,6 +13,7 @@
     <string name="hint_monthly">Calendar month · Tap date to jump</string>
     <string name="hint_local">Saved only on this device</string>
     <string name="hint_remote">Synced with your account on this site</string>
+    <string name="hint_pools">Browse site pools</string>
     <string name="hint_settings">Account, shortcuts and language</string>
     <string name="hint_login">Use your API key for this site</string>
     <string name="hint_post">Tap a tag to search</string>
@@ -20,6 +21,13 @@
     <string name="hint_zoom">Pinch or double-tap to zoom</string>
     <string name="loading_art">Loading artwork</string>
     <string name="artwork_pools">Pools</string>
+    <string name="pools">Pools</string>
+    <string name="pools_series">Series</string>
+    <string name="pools_collection">Collection</string>
+    <string name="pools_post_count">%1$d posts</string>
+    <string name="pools_cover_placeholder">Pool cover</string>
+    <string name="pools_empty">No pools found.</string>
+    <string name="pools_end">End of pools</string>
     <string name="artwork_pool_id">Pool #%1$d</string>
     <string name="artwork_related">Related artwork</string>
     <string name="artwork_same_artist">From the artist</string>

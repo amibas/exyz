@@ -107,6 +107,7 @@ import net.exyz.app.ui.navigation.mainDestinations
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
+import net.exyz.app.ui.pools.PoolBrowserScreen
 import net.exyz.app.ui.search.SearchScreen
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
@@ -202,7 +203,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
         Destination.Favorites -> account.favorites
-        Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
+        Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
     val source = sourceFor(destination)
     val posts = remember(source, safe, rules, prefState.ready) {
@@ -406,7 +407,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Popular -> popularGrid
         Destination.Bookmarks -> bookmarksGrid
         Destination.Favorites -> favoritesGrid
-        Destination.Downloads, Destination.Account, Destination.Login -> null
+        Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> null
     }
     LaunchedEffect(activeGridState, activeDisplay.layoutMode) {
         val grid = activeGridState ?: return@LaunchedEffect
@@ -465,7 +466,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             if (!prefState.ready) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
         }
         val pageContent: @Composable () -> Unit = {
-            if (target == Destination.Downloads) {
+            if (target == Destination.Pools) {
+                PoolBrowserScreen(model.pools) {}
+            } else if (target == Destination.Downloads) {
                 DownloadSearch(downloadFilter) { downloadFilter = it }
                 DownloadsScreen(
                     site = site,
@@ -718,7 +721,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         }
                     },
                 ) {
-                    mainDestinations.forEach { item ->
+                    (mainDestinations + Destination.Pools).forEach { item ->
                         val selected = destination == item
                         NavigationRailItem(
                             selected = selected,

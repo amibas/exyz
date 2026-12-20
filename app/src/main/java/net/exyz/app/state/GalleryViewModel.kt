@@ -61,6 +61,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         sessionEpoch::get,
     )
     internal val popular = PopularBoard(viewModelScope, gateway, sessionEpoch::get)
+    internal val pools = PoolBrowserController(viewModelScope, loadPools = { query, page, limit ->
+        val auth = credentials.get()
+        val epoch = sessionEpoch.get()
+        val current = { epoch == sessionEpoch.get() && credentials.get() === auth }
+        val loaded = gateway.pools(query, page, limit, auth, isCurrent = current)
+        if (!current()) throw CancellationException()
+        loaded
+    })
 
     private var suggestionsJob: Job? = null
 

@@ -206,6 +206,7 @@ pub struct PoolQuery {
     pub category: Option<PoolCategory>,
     pub order: Option<PoolOrder>,
     pub limit: Option<u32>,
+    pub page: PostPage,
 }
 
 #[derive(Debug, Clone)]

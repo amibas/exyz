@@ -28,6 +28,7 @@ internal fun Destination.hint(sort: SortMode, scale: PopularScale): Int = when (
     Destination.Search -> R.string.hint
     Destination.Bookmarks -> R.string.hint_local
     Destination.Favorites -> R.string.hint_remote
+    Destination.Pools -> R.string.hint_pools
     Destination.Downloads -> R.string.hint_downloads
     Destination.Account -> R.string.hint_settings
     Destination.Login -> R.string.hint_login

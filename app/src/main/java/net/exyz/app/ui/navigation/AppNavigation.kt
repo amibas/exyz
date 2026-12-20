@@ -50,6 +50,7 @@ internal enum class Destination(
     Browse(R.string.browse, Icons.Filled.Home, Icons.Outlined.Home),
     Search(R.string.search_page, Icons.Filled.Search, Icons.Filled.Search),
     Popular(R.string.popular, Icons.Filled.DateRange, Icons.Outlined.DateRange),
+    Pools(R.string.pools, Icons.Filled.DateRange, Icons.Outlined.DateRange),
     Bookmarks(R.string.bookmarks, Icons.Filled.Star, Icons.Outlined.Star),
     Favorites(R.string.favorites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
     Downloads(R.string.downloads, Icons.Filled.KeyboardArrowDown, Icons.Outlined.KeyboardArrowDown),

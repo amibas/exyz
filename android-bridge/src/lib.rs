@@ -1,9 +1,11 @@
 use blep_api::{
     Auth as BlepAuth, Client as BlepClient, Error as BlepError, NoteQuery as BlepNoteQuery,
-    Post as BlepPost,
+    PoolCategory as BlepPoolCategory, PoolOrder as BlepPoolOrder, PoolQuery as BlepPoolQuery,
+    Post as BlepPost, PostPage as BlepPage,
 };
 use e621_api::{
-    Client as E621Client, Error as E621Error, NoteQuery as E621NoteQuery,
+    Client as E621Client, Error as E621Error, NoteQuery as E621NoteQuery, Page as E621Page,
+    PoolCategory as E621PoolCategory, PoolOrder as E621PoolOrder, PoolQuery as E621PoolQuery,
     PopularScale as E621Scale, Post as E621Post, VideoSource as E621VideoSource,
 };
 use jni::objects::{JObject, JString};
@@ -142,6 +144,143 @@ fn favorite_safe_arg(arg: &str) -> Result<bool, &'static str> {
     }
 }
 
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+#[serde(default)]
+struct PoolRequest {
+    name_matches: Option<String>,
+    description_matches: Option<String>,
+    category: Option<String>,
+    order: Option<String>,
+    page: Option<i64>,
+    limit: Option<i64>,
+}
+
+#[derive(serde::Serialize)]
+struct PoolJson {
+    id: u64,
+    name: String,
+    description: String,
+    category: String,
+    is_active: bool,
+    post_count: u64,
+    post_ids: Vec<u64>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    creator_name: Option<String>,
+}
+
+fn parse_pool_request(arg: &str, page: i32, limit: i32) -> Result<PoolRequest, &'static str> {
+    let request: PoolRequest = serde_json::from_str(arg).map_err(|_| "bad_request")?;
+    let page = u32::try_from(page).map_err(|_| "bad_request")?;
+    if page == 0 || request.page.is_some_and(|value| value != i64::from(page)) {
+        return Err("bad_request");
+    }
+    let limit = u32::try_from(limit).map_err(|_| "bad_request")?;
+    if limit == 0 || request.limit.is_some_and(|value| value != i64::from(limit)) {
+        return Err("bad_request");
+    }
+    Ok(request)
+}
+
+fn e621_pool_query(
+    request: &PoolRequest,
+    page: i32,
+    limit: i32,
+) -> Result<E621PoolQuery, &'static str> {
+    Ok(E621PoolQuery {
+        name_matches: request
+            .name_matches
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        description_matches: request
+            .description_matches
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        category: match request.category.as_deref() {
+            None | Some("") => None,
+            Some("series") => Some(E621PoolCategory::Series),
+            Some("collection") => Some(E621PoolCategory::Collection),
+            _ => return Err("bad_request"),
+        },
+        order: match request.order.as_deref() {
+            None | Some("") => None,
+            Some("name") => Some(E621PoolOrder::Name),
+            Some("created_at") => Some(E621PoolOrder::CreatedAt),
+            Some("updated_at") => Some(E621PoolOrder::UpdatedAt),
+            Some("post_count") => Some(E621PoolOrder::PostCount),
+            _ => return Err("bad_request"),
+        },
+        limit: Some(u32::try_from(limit).map_err(|_| "bad_request")?),
+        page: E621Page::Number(u32::try_from(page).map_err(|_| "bad_request")?),
+        ..Default::default()
+    })
+}
+
+fn blep_pool_query(
+    request: &PoolRequest,
+    page: i32,
+    limit: i32,
+) -> Result<BlepPoolQuery, &'static str> {
+    Ok(BlepPoolQuery {
+        name_matches: request
+            .name_matches
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        description_matches: request
+            .description_matches
+            .clone()
+            .filter(|value| !value.trim().is_empty()),
+        category: match request.category.as_deref() {
+            None | Some("") => None,
+            Some("series") => Some(BlepPoolCategory::Series),
+            Some("collection") => Some(BlepPoolCategory::Collection),
+            _ => return Err("bad_request"),
+        },
+        order: match request.order.as_deref() {
+            None | Some("") => None,
+            Some("name") => Some(BlepPoolOrder::Name),
+            Some("created_at") => Some(BlepPoolOrder::CreatedAt),
+            Some("updated_at") => Some(BlepPoolOrder::UpdatedAt),
+            Some("post_count") => Some(BlepPoolOrder::PostCount),
+            _ => return Err("bad_request"),
+        },
+        limit: Some(u32::try_from(limit).map_err(|_| "bad_request")?),
+        page: BlepPage::Number(u32::try_from(page).map_err(|_| "bad_request")?),
+        ..Default::default()
+    })
+}
+
+fn e621_pool_json(pool: e621_api::Pool) -> PoolJson {
+    PoolJson {
+        id: pool.id,
+        name: pool.name,
+        description: pool.description,
+        category: pool.category,
+        is_active: pool.is_active,
+        post_count: pool.post_count,
+        post_ids: pool.post_ids,
+        created_at: pool.created_at,
+        updated_at: pool.updated_at,
+        creator_name: pool.creator_name,
+    }
+}
+
+fn blep_pool_json(pool: blep_api::Pool) -> PoolJson {
+    PoolJson {
+        id: pool.id,
+        name: pool.name,
+        description: pool.description,
+        category: pool.category,
+        is_active: pool.is_active,
+        post_count: pool.post_count,
+        post_ids: pool.post_ids,
+        created_at: pool.created_at,
+        updated_at: pool.updated_at,
+        creator_name: pool.creator_name,
+    }
+}
+
 #[derive(serde::Deserialize)]
 struct SettingsUpdate {
     id: u64,
@@ -238,6 +377,13 @@ fn request_e621(
                 )
                 .map_err(translate_e621)?;
             to_json(&notes)
+        }
+        "pools" => {
+            let request = parse_pool_request(arg, page, limit)?;
+            let query = e621_pool_query(&request, page, limit)?;
+            let pools = client.pools(&query, auth).map_err(translate_e621)?;
+            let pools: Vec<PoolJson> = pools.into_iter().map(e621_pool_json).collect();
+            to_json(&pools)
         }
         "pool" => {
             let pool = client.pool(parse_id(arg)?, auth).map_err(translate_e621)?;
@@ -373,6 +519,15 @@ fn request_blep(
                 )
                 .map_err(translate_blep)?;
             to_json(&notes)
+        }
+        "pools" => {
+            let request = parse_pool_request(arg, page, limit)?;
+            let query = blep_pool_query(&request, page, limit)?;
+            let pools = client
+                .pools(&query, blep_auth(auth))
+                .map_err(translate_blep)?;
+            let pools: Vec<PoolJson> = pools.into_iter().map(blep_pool_json).collect();
+            to_json(&pools)
         }
         "pool" => {
             let pool = client
@@ -860,6 +1015,44 @@ mod tests {
             assert_eq!(request(site, "notes", "1", 0, "user", "", 0), Err("auth"));
             assert_eq!(request(site, "notes", "1", 0, "", "key", 0), Err("auth"));
         }
+    }
+
+    #[test]
+    fn pools_validate_payload_and_normalize_fields() {
+        let valid = r#"{"name_matches":"comic","category":"series","order":"updated_at","page":2,"limit":20}"#;
+        let request = parse_pool_request(valid, 2, 20).unwrap();
+        assert_eq!(request.name_matches.as_deref(), Some("comic"));
+        assert_eq!(
+            e621_pool_query(&request, 2, 20).unwrap().page,
+            E621Page::Number(2)
+        );
+        assert_eq!(
+            blep_pool_query(&request, 2, 20).unwrap().page,
+            BlepPage::Number(2)
+        );
+        assert!(parse_pool_request("{", 1, 20).is_err());
+        let invalid_category: PoolRequest =
+            serde_json::from_str(r#"{"category":"other"}"#).unwrap();
+        assert!(e621_pool_query(&invalid_category, 1, 20).is_err());
+        let invalid_order: PoolRequest = serde_json::from_str(r#"{"order":"score"}"#).unwrap();
+        assert!(blep_pool_query(&invalid_order, 1, 20).is_err());
+        assert!(parse_pool_request(r#"{"page":0}"#, 1, 20).is_err());
+        let value = serde_json::to_value(e621_pool_json(e621_api::Pool {
+            id: 9,
+            name: "a_b".into(),
+            description: "desc".into(),
+            category: "series".into(),
+            is_active: true,
+            post_count: 2,
+            post_ids: vec![4, 5],
+            created_at: None,
+            updated_at: None,
+            creator_id: Some(7),
+            creator_name: Some("artist".into()),
+        }))
+        .unwrap();
+        assert_eq!(value["post_ids"], serde_json::json!([4, 5]));
+        assert!(value.get("creator_id").is_none());
     }
 
     #[test]

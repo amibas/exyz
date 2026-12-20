@@ -758,6 +758,7 @@ impl Client {
         if let Some(limit) = query.limit {
             params.push(("limit", limit.clamp(1, 320).to_string()));
         }
+        params = Self::add_page(params, query.page)?;
         let req = self.http.get(format!("{SITE}/pools.json")).query(&params);
         self.list(req, auth, "pools")
     }
@@ -1165,6 +1166,21 @@ mod tests {
         ));
         assert!(matches!(
             client.update_settings(1, &serde_json::json!({"profile_about": null}), auth),
+            Err(Error::Invalid)
+        ));
+    }
+
+    #[test]
+    fn pool_query_rejects_zero_cursor_page() {
+        let client = Client::new("Exyz/0.1.0 (test)").unwrap();
+        assert!(matches!(
+            client.pools(
+                &PoolQuery {
+                    page: PostPage::Before(0),
+                    ..Default::default()
+                },
+                None
+            ),
             Err(Error::Invalid)
         ));
     }

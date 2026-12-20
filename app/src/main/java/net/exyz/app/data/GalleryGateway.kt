@@ -5,6 +5,8 @@ import kotlinx.coroutines.withContext
 import net.exyz.app.NativeClient
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
+import net.exyz.app.model.PoolBrowserQuery
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
 import org.json.JSONArray
@@ -69,6 +71,29 @@ internal class GalleryGateway(private val site: Site) {
     suspend fun pool(id: Long, auth: Credentials): ArtworkPool = withContext(Dispatchers.IO) {
         val json = JSONObject(NativeClient.request(site, "pool", id.toString(), 0, auth.username, auth.key))
         ArtworkPool(json.getString("name"), json.idList("post_ids"))
+    }
+
+    suspend fun pools(
+        query: PoolBrowserQuery,
+        page: Int,
+        limit: Int,
+        credentials: Credentials,
+        isCurrent: () -> Boolean = { true },
+    ): List<PoolSummary> = withContext(Dispatchers.IO) {
+        require(page >= 1) { "page must be positive" }
+        require(limit >= 1) { "limit must be positive" }
+        val payload = JSONObject().apply {
+            put("name_matches", query.searchText.takeIf { query.searchTarget.name == "NAME" && it.isNotBlank() })
+            put("description_matches", query.searchText.takeIf { query.searchTarget.name == "DESCRIPTION" && it.isNotBlank() })
+            put("category", query.category.takeUnless { it.name == "ALL" }?.name?.lowercase())
+            put("order", query.sortOrder.name.lowercase())
+            put("page", page)
+            put("limit", limit)
+        }
+        parsePoolSummaries(
+            NativeClient.request(site, "pools", payload.toString(), page, credentials.username, credentials.key,
+                limit, isCurrent = isCurrent),
+        )
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> = withContext(Dispatchers.IO) {
@@ -151,4 +176,29 @@ private const val ACTION_SUGGESTIONS = "suggestions"
 private const val ACTION_VERIFY = "verify"
 private const val ACTION_FAVORITE = "favorite"
 private const val ACTION_UNFAVORITE = "unfavorite"
+
+internal fun parsePoolSummaries(raw: String): List<PoolSummary> {
+    val array = JSONArray(raw)
+    return (0 until array.length()).mapNotNull { index ->
+        array.optJSONObject(index)?.let { json ->
+            PoolSummary(
+                id = json.optLong("id", 0L),
+                name = json.optString("name", ""),
+                description = json.opt("description").takeUnless { it == null || it === JSONObject.NULL }?.toString() ?: "",
+                category = json.optString("category", ""),
+                isActive = json.optBoolean("is_active", false),
+                postCount = json.optLong("post_count", 0L),
+                postIds = json.optJSONArray("post_ids").longList(),
+                createdAt = json.opt("created_at").takeUnless { it == null || it === JSONObject.NULL }?.toString(),
+                updatedAt = json.opt("updated_at").takeUnless { it == null || it === JSONObject.NULL }?.toString(),
+                creatorName = json.opt("creator_name").takeUnless { it == null || it === JSONObject.NULL }?.toString(),
+            )
+        }
+    }
+}
+
+private fun JSONArray?.longList(): List<Long> = if (this == null) emptyList() else {
+    (0 until length()).mapNotNull { index -> optLong(index).takeIf { it != 0L } }
+}
+
 private const val ARG_SAFE = "safe"
