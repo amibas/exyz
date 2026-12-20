@@ -88,6 +88,21 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     )
 
     private var suggestionsJob: Job? = null
+    private val artistSuggestionController = ArtistSuggestionController(
+        scope = viewModelScope,
+        load = { prefix, current ->
+            sessionScoped { auth, sessionCurrent ->
+                if (!current()) {
+                    emptyList()
+                } else {
+                    gateway.artistSuggestions(prefix, auth) { current() && sessionCurrent() }
+                }
+            }
+        },
+        subscribed = { subscribedArtistTags.value },
+    )
+    val artistSuggestions: StateFlow<List<String>> = artistSuggestionController.suggestions
+    val artistSuggestionsLoading: StateFlow<Boolean> = artistSuggestionController.loading
 
     private val favoritesPager = Paginator<Post>(viewModelScope) { it.id }
     private val initialContent = initialSettings.contentFor(site)
@@ -399,6 +414,10 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         _suggestions.value = emptyList()
     }
 
+    fun suggestArtists(prefix: String) = artistSuggestionController.suggest(prefix)
+
+    fun clearArtistSuggestions() = artistSuggestionController.clear()
+
     internal fun snapshotSearch(): GalleryUiState = searchResults.snapshot()
 
     internal fun restoreSearch(state: GalleryUiState) {
@@ -638,6 +657,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 credentials.set(newCredentials)
                 sessionEpoch.incrementAndGet()
                 dismissSuggestions()
+                clearArtistSuggestions()
                 comments.reset()
                 popular.invalidate()
                 pools.resetForSite()
@@ -664,6 +684,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     fun logout() {
         loginEpoch.incrementAndGet()
         dismissSuggestions()
+        clearArtistSuggestions()
         credentials.set(Credentials.ANONYMOUS)
         sessionEpoch.incrementAndGet()
         comments.reset()

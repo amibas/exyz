@@ -1,12 +1,14 @@
 use blep_api::{
     Auth as BlepAuth, Client as BlepClient, Error as BlepError, NoteQuery as BlepNoteQuery,
     PoolCategory as BlepPoolCategory, PoolOrder as BlepPoolOrder, PoolQuery as BlepPoolQuery,
-    Post as BlepPost, PostPage as BlepPage,
+    Post as BlepPost, PostPage as BlepPage, TagCategory as BlepTagCategory,
+    TagOrder as BlepTagOrder, TagQuery as BlepTagQuery,
 };
 use e621_api::{
     Client as E621Client, Error as E621Error, NoteQuery as E621NoteQuery, Page as E621Page,
     PoolCategory as E621PoolCategory, PoolOrder as E621PoolOrder, PoolQuery as E621PoolQuery,
-    PopularScale as E621Scale, Post as E621Post, VideoSource as E621VideoSource,
+    PopularScale as E621Scale, Post as E621Post, TagCategory as E621TagCategory,
+    TagOrder as E621TagOrder, TagQuery as E621TagQuery, VideoSource as E621VideoSource,
 };
 use jni::objects::{JObject, JString};
 use jni::sys::{jint, jstring};
@@ -65,6 +67,47 @@ fn parse_auth<'a>(user: &'a str, key: &'a str) -> Result<Option<(&'a str, &'a st
 
 fn blep_auth<'a>(auth: Option<(&'a str, &'a str)>) -> Option<BlepAuth<'a>> {
     auth.map(|(username, api_key)| BlepAuth { username, api_key })
+}
+
+const ARTIST_SUGGESTION_LIMIT: u32 = 20;
+
+fn normalized_artist_prefix(prefix: &str) -> Option<String> {
+    let normalized = prefix
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .to_lowercase();
+    let trimmed = normalized.trim_matches('*');
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn e621_artist_tag_query(prefix: &str) -> Option<E621TagQuery> {
+    normalized_artist_prefix(prefix).map(|prefix| E621TagQuery {
+        name_matches: Some(format!("{prefix}*")),
+        category: Some(E621TagCategory::Artist),
+        order: Some(E621TagOrder::Count),
+        hide_empty: Some(true),
+        limit: Some(ARTIST_SUGGESTION_LIMIT),
+        ..Default::default()
+    })
+}
+
+fn blep_artist_tag_query(prefix: &str) -> Option<BlepTagQuery> {
+    normalized_artist_prefix(prefix).map(|prefix| BlepTagQuery {
+        name_matches: Some(format!("{prefix}*")),
+        category: Some(BlepTagCategory::Artist),
+        order: Some(BlepTagOrder::Count),
+        hide_empty: Some(true),
+        limit: Some(ARTIST_SUGGESTION_LIMIT),
+        ..Default::default()
+    })
+}
+
+fn artist_names_json<I>(names: I) -> Result<String, &'static str>
+where
+    I: IntoIterator<Item = String>,
+{
+    to_json(&names.into_iter().collect::<Vec<String>>())
 }
 
 fn translate_e621(error: E621Error) -> &'static str {
@@ -321,6 +364,14 @@ fn request_e621(
     auth: Option<(&str, &str)>,
     limit: i32,
 ) -> Result<String, &'static str> {
+    if action == "artist_suggestions" {
+        let Some(query) = e621_artist_tag_query(arg) else {
+            return Ok("[]".into());
+        };
+        let client = e621_client()?;
+        let tags = client.tags(&query, auth).map_err(translate_e621)?;
+        return artist_names_json(tags.into_iter().map(|tag| tag.name));
+    }
     let client = e621_client()?;
     match action {
         "search" => {
@@ -469,6 +520,16 @@ fn request_blep(
             return Err("unsupported")
         }
         _ => {}
+    }
+    if action == "artist_suggestions" {
+        let Some(query) = blep_artist_tag_query(arg) else {
+            return Ok("[]".into());
+        };
+        let client = blep_client()?;
+        let tags = client
+            .tags(&query, blep_auth(auth))
+            .map_err(translate_blep)?;
+        return artist_names_json(tags.into_iter().map(|tag| tag.name));
     }
     let client = blep_client()?;
     match action {
@@ -973,6 +1034,64 @@ mod tests {
 
     fn parse_blep_post(json: &str) -> BlepPost {
         serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn artist_suggestions_blank_input_returns_empty_json_without_network() {
+        for site in ["e621", "blep"] {
+            for arg in ["", "   ", "\t\n", "*", " ** "] {
+                assert_eq!(
+                    request(site, "artist_suggestions", arg, 0, "", "", 0),
+                    Ok("[]".into()),
+                    "{site} {arg:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn artist_suggestions_reject_partial_credentials_for_both_sites() {
+        for site in ["e621", "blep"] {
+            assert_eq!(
+                request(site, "artist_suggestions", "cat", 0, "user", "", 0),
+                Err("auth"),
+                "{site} missing key"
+            );
+            assert_eq!(
+                request(site, "artist_suggestions", "cat", 0, "", "key", 0),
+                Err("auth"),
+                "{site} missing user"
+            );
+        }
+    }
+
+    #[test]
+    fn artist_tag_queries_request_artist_category_by_post_count() {
+        let e621 = e621_artist_tag_query("  KuPu Star  ").unwrap();
+        assert_eq!(e621.name_matches.as_deref(), Some("kupu_star*"));
+        assert_eq!(e621.category, Some(e621_api::TagCategory::Artist));
+        assert_eq!(e621.order, Some(e621_api::TagOrder::Count));
+        assert_eq!(e621.hide_empty, Some(true));
+        assert_eq!(e621.limit, Some(20));
+
+        let blep = blep_artist_tag_query("*Fox*").unwrap();
+        assert_eq!(blep.name_matches.as_deref(), Some("fox*"));
+        assert_eq!(blep.category, Some(blep_api::TagCategory::Artist));
+        assert_eq!(blep.order, Some(blep_api::TagOrder::Count));
+        assert_eq!(blep.hide_empty, Some(true));
+        assert_eq!(blep.limit, Some(20));
+
+        let multi = blep_artist_tag_query("two  words").unwrap();
+        assert_eq!(multi.name_matches.as_deref(), Some("two_words*"));
+        assert!(e621_artist_tag_query("   ").is_none());
+        assert!(blep_artist_tag_query("**").is_none());
+    }
+
+    #[test]
+    fn artist_suggestion_names_serialize_as_json_string_array() {
+        let raw = artist_names_json(["artist_one".to_string(), "artist_two".to_string()]);
+        assert_eq!(raw, Ok(r#"["artist_one","artist_two"]"#.into()));
+        assert_eq!(artist_names_json(std::iter::empty()), Ok("[]".into()));
     }
 
     #[test]

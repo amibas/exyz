@@ -42,6 +42,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
@@ -119,6 +120,7 @@ import net.exyz.app.ui.pools.PoolDetailScreen
 import net.exyz.app.ui.search.SearchScreen
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
+import net.exyz.app.ui.subscriptions.ManageSubscriptionsSheet
 import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.state.DownloadFilter
 
@@ -140,6 +142,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val subscribedArtists by model.subscribedArtistTags.collectAsStateWithLifecycle()
     val subscriptions by model.subscriptions.collectAsStateWithLifecycle()
     val subscriptionFeed by model.subscriptionsFeed.state.collectAsStateWithLifecycle()
+    val artistSuggestions by model.artistSuggestions.collectAsStateWithLifecycle()
+    val artistSuggestionsLoading by model.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
@@ -188,6 +192,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     }
     LaunchedEffect(drawer.isOpen, account.username, safe, waiting) {
         if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
+    }
+    var manageSubscriptions by remember(site.id, account.username) { mutableStateOf(false) }
+    LaunchedEffect(site.id, account.username) {
+        manageSubscriptions = false
+        model.clearArtistSuggestions()
     }
     var about by rememberSaveable { mutableStateOf(false) }
     var opened by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
@@ -620,6 +629,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = !useRail && appSettings.showBottomBar,
                         bottomBarHeight = bottomBarHeight,
+                        onManageSubscriptions = { if (!preview) manageSubscriptions = true },
                     )
                 } else {
                     val grid = when (target) {
@@ -736,6 +746,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                                     showMenu = !useRail,
                                     today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                                     refresh = refresh,
+                                    manageSubscriptions = if (target == Destination.Subscriptions && !preview) {
+                                        { manageSubscriptions = true }
+                                    } else {
+                                        null
+                                    },
                                     display = targetDisplay,
                                     useGlobal = targetUseGlobal,
                                     updateDisplay = targetUpdateDisplay,
@@ -757,6 +772,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             },
                             today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                             refresh = refresh,
+                            manageSubscriptions = if (target == Destination.Subscriptions && !preview) {
+                                { manageSubscriptions = true }
+                            } else {
+                                null
+                            },
                             display = targetDisplay,
                             useGlobal = targetUseGlobal,
                             updateDisplay = targetUpdateDisplay,
@@ -999,6 +1019,21 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
     }
     }
+    if (manageSubscriptions) {
+        ManageSubscriptionsSheet(
+            site = site,
+            subscriptions = subscriptions.map { it.artistTag },
+            suggestions = artistSuggestions,
+            suggestionsLoading = artistSuggestionsLoading,
+            onArtistPrefixChange = model::suggestArtists,
+            onSubscribe = model::subscribeArtist,
+            onUnsubscribe = model::unsubscribeArtist,
+            onDismiss = {
+                manageSubscriptions = false
+                model.clearArtistSuggestions()
+            },
+        )
+    }
     BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
         scope.launch { drawer.close() }
     }
@@ -1092,6 +1127,7 @@ private fun CompactGalleryTopBar(
     showMenu: Boolean,
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
+    manageSubscriptions: (() -> Unit)?,
     display: GalleryDisplaySettings,
     useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
@@ -1134,6 +1170,11 @@ private fun CompactGalleryTopBar(
             if (today != null) {
                 TextButton(today, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Text(stringResource(R.string.popular_today))
+                }
+            }
+            if (manageSubscriptions != null) {
+                IconButton(manageSubscriptions) {
+                    Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
                 }
             }
             if (refresh != null) {
@@ -1204,6 +1245,7 @@ private fun GalleryTopBar(
     closeSection: () -> Unit,
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
+    manageSubscriptions: (() -> Unit)?,
     display: GalleryDisplaySettings,
     useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
@@ -1242,6 +1284,9 @@ private fun GalleryTopBar(
         },
         actions = {
             if (today != null) TextButton(today) { Text(stringResource(R.string.popular_today)) }
+            if (manageSubscriptions != null) IconButton(manageSubscriptions) {
+                Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
+            }
             if (showQuickSettingsButton) IconButton({ showQuickSettings = true }) {
                 Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
             }

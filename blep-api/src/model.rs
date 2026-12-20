@@ -45,6 +45,7 @@ impl TagOrder {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TagCategory {
     General,
+    Artist,
     Character,
     Species,
     Invalid,
@@ -55,6 +56,7 @@ impl TagCategory {
     pub fn value(self) -> u32 {
         match self {
             Self::General => 0,
+            Self::Artist => 1,
             Self::Character => 4,
             Self::Species => 5,
             Self::Invalid => 6,
@@ -803,6 +805,16 @@ pub(crate) fn patch_form(changes: &serde_json::Value) -> Result<Vec<(String, Str
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn tag_category_values_match_site_api() {
+        assert_eq!(TagCategory::General.value(), 0);
+        assert_eq!(TagCategory::Artist.value(), 1);
+        assert_eq!(TagCategory::Character.value(), 4);
+        assert_eq!(TagCategory::Species.value(), 5);
+        assert_eq!(TagCategory::Invalid.value(), 6);
+        assert_eq!(TagCategory::Meta.value(), 7);
+    }
 
     #[test]
     fn parses_null_and_missing_settings_without_leaking_other_fields() {

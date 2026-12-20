@@ -131,6 +131,26 @@ internal class GalleryGateway(private val site: Site) {
             parseSuggestions(raw)
         }
 
+    suspend fun artistSuggestions(
+        prefix: String,
+        credentials: Credentials = Credentials.ANONYMOUS,
+        isCurrent: () -> Boolean = { true },
+    ): List<String> {
+        if (prefix.isBlank()) return emptyList()
+        return withContext(Dispatchers.IO) {
+            val raw = NativeClient.request(
+                site,
+                ACTION_ARTIST_SUGGESTIONS,
+                prefix,
+                0,
+                credentials.username,
+                credentials.key,
+                isCurrent = isCurrent,
+            )
+            parseSuggestions(raw)
+        }
+    }
+
     suspend fun accountAvatar(credentials: Credentials, safeOnly: Boolean): String? =
         withContext(Dispatchers.IO) {
             if (!site.supportsAvatars) return@withContext null
@@ -196,6 +216,7 @@ internal fun parseNotes(raw: String, defaultPostId: Long = 0L): List<Note> {
 private const val ACTION_SEARCH = "search"
 private const val ACTION_FAVORITES = "favorites"
 private const val ACTION_SUGGESTIONS = "suggestions"
+private const val ACTION_ARTIST_SUGGESTIONS = "artist_suggestions"
 private const val ACTION_VERIFY = "verify"
 private const val ACTION_FAVORITE = "favorite"
 private const val ACTION_UNFAVORITE = "unfavorite"

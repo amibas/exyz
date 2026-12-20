@@ -59,6 +59,50 @@ class SubscriptionsScreenTest {
     }
 
     @Test
+    fun emptyStateAddArtistOpensManageSubscriptions() {
+        var showManage by mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                if (showManage) {
+                    ManageSubscriptionsSheetContent(
+                        site = Site.E621,
+                        subscriptions = emptyList(),
+                        suggestions = emptyList(),
+                        suggestionsLoading = false,
+                        onArtistPrefixChange = {},
+                        onSubscribe = {},
+                        onUnsubscribe = {},
+                    )
+                } else {
+                    SubscriptionsScreen(
+                        subscriptions = emptyList(),
+                        state = SubscriptionsFeedUiState(),
+                        posts = emptyList(),
+                        rawPosts = emptyList(),
+                        saved = emptySet(),
+                        states = rememberPostGridScrollStates(),
+                        display = GalleryDisplaySettings(),
+                        showStats = true,
+                        pendingFavorites = emptySet(),
+                        onSelectArtist = {},
+                        onRefresh = {},
+                        onLoadMore = {},
+                        onRetry = {},
+                        onOpen = {},
+                        onBookmark = {},
+                        onFavorite = {},
+                        onManageSubscriptions = { showManage = true },
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.subscriptions_add_artist)).performClick()
+        composeRule.runOnIdle { assertEquals(true, showManage) }
+        composeRule.onNodeWithText(context.getString(R.string.subscriptions_manage)).assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_artist_input").assertIsDisplayed()
+    }
+
+    @Test
     fun filterStripShowsAllAndArtistsAndSwitchesSelection() {
         val selected = mutableListOf<String?>()
         var state by mutableStateOf(
