@@ -1172,6 +1172,7 @@ mod tests {
 
     #[test]
     fn pool_query_rejects_zero_cursor_page() {
+        assert_eq!(PoolQuery::default().page, PostPage::First);
         let client = Client::new("Exyz/0.1.0 (test)").unwrap();
         assert!(matches!(
             client.pools(

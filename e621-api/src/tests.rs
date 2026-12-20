@@ -563,6 +563,7 @@ fn parses_list_envelopes_and_metadata_models() {
 fn validates_new_request_parameters_before_sending() {
     let client = Client::new("exyz-e621-tests/1.0 (offline unit test)").unwrap();
     let auth = ("", "");
+    assert_eq!(PoolQuery::default().page, Page::First);
     assert!(matches!(
         client.search_page("rating:s", Page::Before(0), 1, None),
         Err(Error::RequestRejected)

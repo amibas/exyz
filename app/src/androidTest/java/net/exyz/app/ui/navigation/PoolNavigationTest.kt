@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import net.exyz.app.model.Site
 import net.exyz.app.state.AccountUiState
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -41,6 +42,10 @@ class PoolNavigationTest {
 
     @Test
     fun bottomBarContainsExactlyBrowseSearchPopular() {
+        assertEquals(
+            listOf(Destination.Browse, Destination.Search, Destination.Popular),
+            mainDestinations,
+        )
         composeRule.setContent {
             MaterialTheme { AppNavigationBar(Destination.Browse, {}) }
         }

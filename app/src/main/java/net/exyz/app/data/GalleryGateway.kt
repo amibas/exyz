@@ -6,6 +6,8 @@ import net.exyz.app.NativeClient
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolBrowserQuery
+import net.exyz.app.model.PoolCategoryFilter
+import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
@@ -83,9 +85,9 @@ internal class GalleryGateway(private val site: Site) {
         require(page >= 1) { "page must be positive" }
         require(limit >= 1) { "limit must be positive" }
         val payload = JSONObject().apply {
-            put("name_matches", query.searchText.takeIf { query.searchTarget.name == "NAME" && it.isNotBlank() })
-            put("description_matches", query.searchText.takeIf { query.searchTarget.name == "DESCRIPTION" && it.isNotBlank() })
-            put("category", query.category.takeUnless { it.name == "ALL" }?.name?.lowercase())
+            put("name_matches", query.searchText.takeIf { query.searchTarget == PoolSearchTarget.NAME && it.isNotBlank() })
+            put("description_matches", query.searchText.takeIf { query.searchTarget == PoolSearchTarget.DESCRIPTION && it.isNotBlank() })
+            put("category", query.category.takeUnless { it == PoolCategoryFilter.ALL }?.name?.lowercase())
             put("order", query.sortOrder.name.lowercase())
             put("page", page)
             put("limit", limit)

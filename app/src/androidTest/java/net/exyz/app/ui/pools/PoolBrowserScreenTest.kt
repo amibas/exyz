@@ -25,5 +25,16 @@ class PoolBrowserScreenTest {
         composeRule.onNodeWithText("Series").assertIsDisplayed()
         composeRule.onNodeWithText("4 posts").assertIsDisplayed()
         composeRule.onNodeWithText("A short description").assertIsDisplayed()
+        composeRule.onNodeWithText("End of pools").assertIsDisplayed()
+    }
+
+    @Test
+    fun showsRetryActionWhenLoadingFails() {
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { _, _, _ -> throw java.io.IOException("network") },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.onNodeWithText("Retry").assertIsDisplayed()
     }
 }

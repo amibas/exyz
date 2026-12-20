@@ -198,13 +198,13 @@ fn e621_pool_query(
             .clone()
             .filter(|value| !value.trim().is_empty()),
         category: match request.category.as_deref() {
-            None | Some("") => None,
+            None => None,
             Some("series") => Some(E621PoolCategory::Series),
             Some("collection") => Some(E621PoolCategory::Collection),
             _ => return Err("bad_request"),
         },
         order: match request.order.as_deref() {
-            None | Some("") => None,
+            None => None,
             Some("name") => Some(E621PoolOrder::Name),
             Some("created_at") => Some(E621PoolOrder::CreatedAt),
             Some("updated_at") => Some(E621PoolOrder::UpdatedAt),
@@ -232,13 +232,13 @@ fn blep_pool_query(
             .clone()
             .filter(|value| !value.trim().is_empty()),
         category: match request.category.as_deref() {
-            None | Some("") => None,
+            None => None,
             Some("series") => Some(BlepPoolCategory::Series),
             Some("collection") => Some(BlepPoolCategory::Collection),
             _ => return Err("bad_request"),
         },
         order: match request.order.as_deref() {
-            None | Some("") => None,
+            None => None,
             Some("name") => Some(BlepPoolOrder::Name),
             Some("created_at") => Some(BlepPoolOrder::CreatedAt),
             Some("updated_at") => Some(BlepPoolOrder::UpdatedAt),
@@ -1036,7 +1036,13 @@ mod tests {
         assert!(e621_pool_query(&invalid_category, 1, 20).is_err());
         let invalid_order: PoolRequest = serde_json::from_str(r#"{"order":"score"}"#).unwrap();
         assert!(blep_pool_query(&invalid_order, 1, 20).is_err());
+        let blank_category: PoolRequest = serde_json::from_str(r#"{"category":""}"#).unwrap();
+        assert!(e621_pool_query(&blank_category, 1, 20).is_err());
+        let blank_order: PoolRequest = serde_json::from_str(r#"{"order":""}"#).unwrap();
+        assert!(blep_pool_query(&blank_order, 1, 20).is_err());
         assert!(parse_pool_request(r#"{"page":0}"#, 1, 20).is_err());
+        assert!(parse_pool_request(r#"{"page":1}"#, 2, 20).is_err());
+        assert!(parse_pool_request(r#"{"limit":10}"#, 1, 20).is_err());
         let value = serde_json::to_value(e621_pool_json(e621_api::Pool {
             id: 9,
             name: "a_b".into(),
