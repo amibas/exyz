@@ -97,14 +97,18 @@ internal fun ArtworkConnections(
         val subscribed = artist in subscribedArtists
         DetailCard {
             Row(
-                Modifier.fillMaxWidth().padding(end = 12.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        top = 12.dp,
+                        end = 12.dp,
+                        bottom = if (eligibleArtists.size > 1) 4.dp else 8.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Column(
-                    Modifier
-                        .weight(1f)
-                        .padding(start = 16.dp, top = 14.dp, bottom = if (eligibleArtists.size > 1) 4.dp else 8.dp),
-                ) {
+                Column(Modifier.weight(1f)) {
                     Text(
                         stringResource(R.string.artwork_same_artist),
                         modifier = Modifier.semantics { heading() },
