@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,7 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -45,12 +46,13 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.ui.res.stringResource
 import net.exyz.app.R
 import net.exyz.app.model.Note
 import net.exyz.app.model.ProjectedNote
 import net.exyz.app.model.projectNotes
+import net.exyz.app.ui.theme.appFullShape
 import kotlin.math.roundToInt
 
 @Composable
@@ -137,10 +139,10 @@ internal fun NoteReadingCard(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalContext.current.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
     val translatorColor = MaterialTheme.colorScheme.tertiary
     val formatted = remember(note.body, translatorColor) { formatNoteBody(note.body, translatorColor) }
-    var copied by remember { mutableStateOf(false) }
+    var copied by remember(note.id) { mutableStateOf(false) }
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -148,7 +150,7 @@ internal fun NoteReadingCard(
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.large,
     ) {
         Column(
             Modifier
@@ -160,22 +162,24 @@ internal fun NoteReadingCard(
                 Text(stringResource(R.string.note_card_title), style = MaterialTheme.typography.titleMedium)
                 Text("${index + 1} / $count", style = MaterialTheme.typography.labelLarge)
             }
-            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            val scrollState = remember(note.id) { ScrollState(0) }
+            Column(Modifier.weight(1f, fill = false).verticalScroll(scrollState)) {
                 Text(formatted.text, style = MaterialTheme.typography.bodyLarge)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedButton(onClick = {
-                    clipboard.setText(AnnotatedString(formatted.plainText))
+                    clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Note", formatted.plainText))
                     copied = true
-                }) { Text(stringResource(if (copied) R.string.note_copied else R.string.copy_note)) }
-                Spacer(Modifier.width(8.dp))
+                }, shape = appFullShape()) { Text(stringResource(if (copied) R.string.note_copied else R.string.copy_note)) }
                 if (count > 1) {
-                    OutlinedButton(onPrevious, enabled = index > 0) { Text(stringResource(R.string.previous_note)) }
-                    Spacer(Modifier.width(8.dp))
-                    OutlinedButton(onNext, enabled = index < count - 1) { Text(stringResource(R.string.next_note)) }
-                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(onPrevious, enabled = index > 0, shape = appFullShape()) { Text(stringResource(R.string.previous_note)) }
+                    OutlinedButton(onNext, enabled = index < count - 1, shape = appFullShape()) { Text(stringResource(R.string.next_note)) }
                 }
-                Button(onClick = onClose) { Text(stringResource(R.string.close)) }
+                Button(onClick = onClose, shape = appFullShape()) { Text(stringResource(R.string.close)) }
             }
         }
     }
