@@ -5,6 +5,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.ui.unit.dp
@@ -34,7 +37,10 @@ import coil.imageLoader
 import coil.memory.MemoryCache
 import net.exyz.app.R
 import net.exyz.app.model.ImageQuality
+import net.exyz.app.model.Note
 import net.exyz.app.model.Post
+import net.exyz.app.ui.post.NoteOverlay
+import net.exyz.app.ui.post.NoteReadingCard
 import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.resolveImage
@@ -44,12 +50,26 @@ internal fun ImageViewer(
     post: Post,
     quality: ImageQuality = ImageQuality.ORIGINAL,
     localUri: String? = null,
+    notes: List<Note> = emptyList(),
+    showNotes: Boolean = true,
+    onToggleShowNotes: ((Boolean) -> Unit)? = null,
+    noteLoadError: Boolean = false,
+    onRetryNotes: (() -> Unit)? = null,
     close: () -> Unit,
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var pan by remember { mutableStateOf(Offset.Zero) }
+    var scale by remember(post.site, post.id) { mutableFloatStateOf(1f) }
+    var pan by remember(post.site, post.id) { mutableStateOf(Offset.Zero) }
+    var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
     var showTip by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(3000); showTip = false }
+    LaunchedEffect(post.site, post.id, showNotes) {
+        if (!showNotes) selectedNoteId = null
+    }
+    val supportsNotes = post.video.isBlank() && post.videoSources.isEmpty() && post.hasNotes
+    val hasActiveNotes = notes.any { it.isActive && it.width > 0 && it.height > 0 }
+    val notesAvailable = supportsNotes && (hasActiveNotes || noteLoadError)
+    val selectedNote = notes.firstOrNull { it.id == selectedNoteId }
+    val selectedNoteIndex = notes.indexOfFirst { it.id == selectedNoteId }
     ImmersiveUi {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().clipToBounds()) {
         val width = constraints.maxWidth
@@ -84,11 +104,37 @@ internal fun ImageViewer(
                 }
             }
         }
-        ArtworkImage(urls, post.id,
-            Modifier.fillMaxSize().transformable(transform).pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { scale = if (scale > 1f) 1f else 2.5f; pan = Offset.Zero })
-            }.graphicsLayer { scaleX = scale; scaleY = scale; translationX = pan.x; translationY = pan.y },
-            preview = preview)
+        Box(
+            Modifier.fillMaxSize()
+                .transformable(transform)
+                .pointerInput(notes, selectedNoteId, showNotes) {
+                    detectTapGestures(
+                        onDoubleTap = {
+                            scale = if (scale > 1f) 1f else 2.5f
+                            pan = Offset.Zero
+                        },
+                    )
+                }
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = pan.x
+                    translationY = pan.y
+                },
+        ) {
+            ArtworkImage(urls, post.id, Modifier.fillMaxSize(), preview = preview)
+            if (showNotes && notes.isNotEmpty()) {
+                NoteOverlay(
+                    postWidth = post.width,
+                    postHeight = post.height,
+                    notes = notes,
+                    selectedId = selectedNoteId,
+                    onSelect = { selectedNoteId = it.id },
+                    onOutside = { if (selectedNoteId != null) selectedNoteId = null },
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
         AnimatedVisibility(
             visible = showTip && scale == 1f,
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
@@ -98,8 +144,38 @@ internal fun ImageViewer(
             Text(stringResource(R.string.hint_zoom), color = Color.White, style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.background(Color.Black.copy(alpha = .7f), MaterialTheme.shapes.large).padding(12.dp))
         }
-        FilledTonalIconButton(close, Modifier.align(Alignment.TopEnd)) {
-            Icon(Icons.Default.Close, stringResource(R.string.close))
+        Row(
+            Modifier.align(Alignment.TopEnd).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (notesAvailable) {
+                FilledTonalIconButton(onClick = {
+                    val enabled = !showNotes
+                    if (!enabled) selectedNoteId = null
+                    onToggleShowNotes?.invoke(enabled)
+                }) {
+                    Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
+                }
+                if (noteLoadError) {
+                    FilledTonalIconButton(onClick = { onRetryNotes?.invoke() }) {
+                        Text(stringResource(R.string.retry_notes))
+                    }
+                }
+            }
+            FilledTonalIconButton(close) {
+                Icon(Icons.Default.Close, stringResource(R.string.close))
+            }
+        }
+        if (showNotes) selectedNote?.let { note ->
+            NoteReadingCard(
+                note = note,
+                index = selectedNoteIndex,
+                count = notes.size,
+                onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = notes[selectedNoteIndex - 1].id },
+                onNext = { if (selectedNoteIndex < notes.lastIndex) selectedNoteId = notes[selectedNoteIndex + 1].id },
+                onClose = { selectedNoteId = null },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
         }
     }
     }

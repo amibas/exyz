@@ -175,6 +175,11 @@ internal fun PostDetailScreen(
                 post,
                 quality = if (zoomOriginal) ImageQuality.ORIGINAL else mediaPreferences.image,
                 localUri = localImageUri,
+                notes = notes,
+                showNotes = showNotes,
+                onToggleShowNotes = setShowNotes,
+                noteLoadError = noteError,
+                onRetryNotes = { retryNotes++ },
             ) { zoom = false }
         }
         return
