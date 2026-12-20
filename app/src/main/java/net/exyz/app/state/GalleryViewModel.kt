@@ -64,26 +64,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal val pools = PoolBrowserController(
         viewModelScope,
         loadPools = { query, page, limit ->
-            val auth = credentials.get()
-            val epoch = sessionEpoch.get()
-            val current = { epoch == sessionEpoch.get() && credentials.get() === auth }
-            val loaded = gateway.pools(query, page, limit, auth, isCurrent = current)
-            if (!current()) throw CancellationException()
-            loaded
+            sessionScoped { auth, current ->
+                gateway.pools(query, page, limit, auth, isCurrent = current)
+            }
         },
         loadPosts = { query ->
-            val auth = credentials.get()
-            val epoch = sessionEpoch.get()
-            val current = { epoch == sessionEpoch.get() && credentials.get() === auth }
-            val loaded = gateway.search(
-                query,
-                1,
-                PoolCoverResolver.BATCH_SIZE,
-                auth,
-                isCurrent = current,
-            )
-            if (!current()) throw CancellationException()
-            loaded.filter { it.site == site }
+            sessionScoped { auth, current ->
+                gateway.search(query, 1, PoolCoverResolver.BATCH_SIZE, auth, isCurrent = current)
+            }.filter { it.site == site }
         },
     )
 
@@ -447,14 +435,26 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         return loaded
     }
 
-    internal suspend fun poolPosts(query: String): List<Post> {
+    internal suspend fun poolPosts(query: String): List<Post> =
+        sessionScoped { auth, current ->
+            gateway.search(
+                query,
+                1,
+                GalleryDisplaySettings.DEFAULT_PAGE_SIZE,
+                auth,
+                isCurrent = current,
+            )
+        }.filter { it.site == site }
+
+    private suspend fun <T> sessionScoped(
+        block: suspend (Credentials, () -> Boolean) -> T,
+    ): T {
         val auth = credentials.get()
-        val requestSession = sessionEpoch.get()
-        val posts = gateway.search(query, 1, GalleryDisplaySettings.DEFAULT_PAGE_SIZE, auth)
-        if (requestSession != sessionEpoch.get() || credentials.get() !== auth) {
-            throw CancellationException()
-        }
-        return posts.filter { it.site == site }
+        val epoch = sessionEpoch.get()
+        val current = { epoch == sessionEpoch.get() && credentials.get() === auth }
+        val loaded = block(auth, current)
+        if (!current()) throw CancellationException()
+        return loaded
     }
 
     internal suspend fun artworkSuggestions(query: String): List<Post> {
@@ -591,6 +591,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 dismissSuggestions()
                 comments.reset()
                 popular.invalidate()
+                pools.resetForSite()
                 favoritesPager.invalidate()
                 _account.value = AccountUiState(username = newCredentials.username, signedIn = true)
                 clearBookmarkedFavoriteFlags()
@@ -617,6 +618,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         sessionEpoch.incrementAndGet()
         comments.reset()
         popular.invalidate()
+        pools.resetForSite()
         credentialStore.clear()
         favoritesPager.invalidate()
         _account.value = AccountUiState()

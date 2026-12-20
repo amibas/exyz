@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +60,7 @@ import net.exyz.app.R
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolCategoryFilter
+import net.exyz.app.model.PoolKind
 import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
@@ -99,7 +101,7 @@ internal fun PoolBrowserScreen(
                     CircularProgressIndicator()
                 }
                 state.error != null && state.pools.isEmpty() -> PoolMessage(state.error!!, controller::retry)
-                state.pools.isEmpty() -> PoolMessage(stringResource(R.string.pools_empty), null)
+                state.pools.isEmpty() -> PoolMessage(R.string.pools_empty, null)
                 else -> LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -138,7 +140,7 @@ private fun PoolBrowserControls(query: PoolBrowserQuery, controller: PoolBrowser
             },
             placeholder = { Text(stringResource(R.string.pools_search_placeholder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
             trailingIcon = if (query.searchText.isNotEmpty()) ({
-                IconButton(onClick = { controller.setSearchText("") }) {
+                IconButton(onClick = controller::clearSearch) {
                     Icon(Icons.Default.Close, stringResource(R.string.pools_search_clear))
                 }
             }) else null,
@@ -202,10 +204,15 @@ private fun SearchTargetChip(
 private fun PoolSortSelector(order: PoolSortOrder, onSelect: (PoolSortOrder) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        FilterChip(
-            selected = order != PoolSortOrder.UPDATED_AT,
+        AssistChip(
             onClick = { expanded = true },
-            label = { Text(sortLabel(order), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            label = {
+                Text(
+                    stringResource(R.string.pools_sort_label, sortLabel(order)),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
             trailingIcon = { Icon(Icons.Default.ArrowDropDown, null, Modifier.size(18.dp)) },
             modifier = Modifier.testTag("pool_sort_selector"),
         )
@@ -244,6 +251,12 @@ private fun sortLabel(order: PoolSortOrder): String = stringResource(
     },
 )
 
+internal fun PoolKind.labelRes(): Int? = when (this) {
+    PoolKind.SERIES -> R.string.pools_series
+    PoolKind.COLLECTION -> R.string.pools_collection
+    PoolKind.OTHER -> null
+}
+
 @Composable
 private fun PoolCard(pool: PoolSummary, coverUrl: String?, onOpenPool: (PoolSummary) -> Unit) {
     Card(onClick = { onOpenPool(pool) }, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
@@ -265,12 +278,13 @@ private fun PoolCard(pool: PoolSummary, coverUrl: String?, onOpenPool: (PoolSumm
                 }
             }
             Text(pool.displayName, style = MaterialTheme.typography.titleMedium)
-            Text(
-                if (pool.category.equals("series", true)) stringResource(R.string.pools_series)
-                else stringResource(R.string.pools_collection),
-                color = MaterialTheme.colorScheme.primary,
-                style = MaterialTheme.typography.labelMedium,
-            )
+            pool.categoryKind.labelRes()?.let { label ->
+                Text(
+                    stringResource(label),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
             Text(stringResource(R.string.pools_post_count, pool.postCount), style = MaterialTheme.typography.bodyMedium)
             if (pool.description.isNotBlank()) {
                 Text(pool.description.replace("\n", " "), maxLines = 2, style = MaterialTheme.typography.bodySmall)
@@ -280,9 +294,9 @@ private fun PoolCard(pool: PoolSummary, coverUrl: String?, onOpenPool: (PoolSumm
 }
 
 @Composable
-private fun PoolMessage(message: String, retry: (() -> Unit)?) {
+private fun PoolMessage(messageRes: Int, retry: (() -> Unit)?) {
     Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-        Text(message, style = MaterialTheme.typography.bodyLarge)
+        Text(stringResource(messageRes), style = MaterialTheme.typography.bodyLarge)
         if (retry != null) Button(onClick = retry, shape = appFullShape(), modifier = Modifier.padding(top = 12.dp)) {
             Text(stringResource(R.string.retry))
         }

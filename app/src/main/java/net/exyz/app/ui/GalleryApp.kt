@@ -47,6 +47,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +79,7 @@ import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.PoolDetailController
+import net.exyz.app.state.adjacentPosts
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
@@ -95,6 +97,7 @@ import net.exyz.app.ui.gallery.titleRes
 import net.exyz.app.ui.media.LocalMediaCacheScope
 import net.exyz.app.ui.media.MediaCacheScope
 import net.exyz.app.ui.navigation.AppNavigationBar
+import net.exyz.app.ui.navigation.AppNavigationRail
 import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.BackdropBlurBox
 import net.exyz.app.ui.navigation.backdropBlurSupported
@@ -188,16 +191,15 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     var loadingDetails by remember { mutableStateOf(false) }
     var openPoolId by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
     var openPoolStartPost by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
-    var openPoolDetail by remember(site, account.username) { mutableStateOf<PoolSummary?>(null) }
-    var openedFromPoolDetail by remember(site, account.username) { mutableStateOf(false) }
+    var openPoolDetail by rememberSaveable(site.id, account.username, stateSaver = PoolSummarySaver) {
+        mutableStateOf<PoolSummary?>(null)
+    }
+    var openedFromPoolDetail by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
     val poolDetailController = remember(scope, site, account.username) {
         PoolDetailController(scope, loadBatch = { query -> model.poolPosts(query) })
     }
     DisposableEffect(poolDetailController) { onDispose { poolDetailController.close() } }
     val poolDetailState by poolDetailController.state.collectAsStateWithLifecycle()
-    LaunchedEffect(poolDetailController, safe, rules) {
-        poolDetailController.setContentFilter(safe, rules)
-    }
     LaunchedEffect(openPoolDetail, site) {
         if (openPoolDetail == null) poolDetailController.close()
     }
@@ -209,19 +211,6 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         rules = rules,
     )
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
-    var previousSite by remember { mutableStateOf(site) }
-    LaunchedEffect(site) {
-        if (previousSite != site) {
-            previousSite = site
-            openPoolDetail = null
-            openedFromPoolDetail = false
-            openPoolId = null
-            openPoolStartPost = null
-            opened = null
-            openedExternal = null
-            relatedStack = emptyList()
-        }
-    }
     val feedGrid = rememberPostGridScrollStates()
     val searchGrid = rememberPostGridScrollStates()
     val bookmarksGrid = rememberPostGridScrollStates()
@@ -768,36 +757,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     ) {
         Row(Modifier.fillMaxSize()) {
             if (useRail && !immersiveUi.active) {
-                NavigationRail(
+                AppNavigationRail(
+                    selected = destination,
+                    navigate = ::navigate,
+                    openMenu = openMenu,
                     modifier = Modifier.fillMaxHeight(),
-                    header = {
-                        IconButton(openMenu) {
-                            Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
-                        }
-                    },
-                ) {
-                    (mainDestinations + Destination.Pools).forEach { item ->
-                        val selected = destination == item
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = { navigate(item) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    stringResource(item.label),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
+                )
             }
             BackdropBlurBox(
                 blurEnabled = bottomBarBlur && showBottomBar && !useRail,
@@ -873,13 +838,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         } else {
                             posts
                         }
-                        val detailIndex = steppingPosts.indexOfFirst { it.id == targetPost.id }
-                        val previousPost = if (detailIndex > 0) steppingPosts[detailIndex - 1] else null
-                        val nextPost = if (detailIndex >= 0 && detailIndex < steppingPosts.lastIndex) {
-                            steppingPosts[detailIndex + 1]
-                        } else {
-                            null
-                        }
+                        val (previousPost, nextPost) = adjacentPosts(steppingPosts, targetPost.id)
                         PostDetailScreen(
                             post = targetPost,
                             wideLayout = adaptiveLayout.useArtworkTwoPaneLayout,
@@ -1034,6 +993,45 @@ private data class SearchHistoryEntry(
     val openedExternal: Post?,
     val relatedStack: List<Post>,
     val sidePaneVisible: Boolean,
+)
+
+private val PoolSummarySaver = listSaver<PoolSummary?, Any>(
+    save = { pool ->
+        if (pool == null) {
+            emptyList()
+        } else {
+            listOf<Any>(
+                pool.id,
+                pool.name,
+                pool.description,
+                pool.category,
+                pool.isActive,
+                pool.postCount,
+                pool.postIds,
+                pool.createdAt.orEmpty(),
+                pool.updatedAt.orEmpty(),
+                pool.creatorName.orEmpty(),
+            )
+        }
+    },
+    restore = { values ->
+        if (values.isEmpty()) {
+            null
+        } else {
+            PoolSummary(
+                id = (values[0] as Number).toLong(),
+                name = values[1] as String,
+                description = values[2] as String,
+                category = values[3] as String,
+                isActive = values[4] as Boolean,
+                postCount = (values[5] as Number).toLong(),
+                postIds = (values[6] as? List<*>)?.mapNotNull { (it as? Number)?.toLong() } ?: emptyList(),
+                createdAt = (values[7] as? String)?.takeIf { it.isNotEmpty() },
+                updatedAt = (values[8] as? String)?.takeIf { it.isNotEmpty() },
+                creatorName = (values[9] as? String)?.takeIf { it.isNotEmpty() },
+            )
+        }
+    },
 )
 
 private data class PageTarget(

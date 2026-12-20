@@ -193,7 +193,7 @@ class PoolDetailScreenTest {
             }
         }
 
-        composeRule.onNodeWithText(context.getString(R.string.pool_detail_error)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
         composeRule.runOnIdle { fail = false }
         composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
         composeRule.onNodeWithText("Artist 1").assertIsDisplayed()

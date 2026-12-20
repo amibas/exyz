@@ -6,10 +6,13 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -21,10 +24,13 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -50,7 +56,7 @@ internal enum class Destination(
     Browse(R.string.browse, Icons.Filled.Home, Icons.Outlined.Home),
     Search(R.string.search_page, Icons.Filled.Search, Icons.Filled.Search),
     Popular(R.string.popular, Icons.Filled.DateRange, Icons.Outlined.DateRange),
-    Pools(R.string.pools, Icons.Filled.DateRange, Icons.Outlined.DateRange),
+    Pools(R.string.pools, Icons.AutoMirrored.Filled.List, Icons.AutoMirrored.Outlined.List),
     Bookmarks(R.string.bookmarks, Icons.Filled.Star, Icons.Outlined.Star),
     Favorites(R.string.favorites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
     Downloads(R.string.downloads, Icons.Filled.KeyboardArrowDown, Icons.Outlined.KeyboardArrowDown),
@@ -59,6 +65,46 @@ internal enum class Destination(
 }
 
 internal val mainDestinations = listOf(Destination.Browse, Destination.Search, Destination.Popular)
+internal val railDestinations = mainDestinations + Destination.Pools
+
+@Composable
+internal fun AppNavigationRail(
+    selected: Destination,
+    navigate: (Destination) -> Unit,
+    openMenu: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    NavigationRail(
+        modifier = modifier,
+        header = {
+            IconButton(openMenu) {
+                Icon(Icons.Filled.Menu, stringResource(R.string.open_menu))
+            }
+        },
+    ) {
+        railDestinations.forEach { item ->
+            val isSelected = selected == item
+            NavigationRailItem(
+                selected = isSelected,
+                onClick = { navigate(item) },
+                icon = {
+                    Icon(
+                        imageVector = if (isSelected) item.selectedIcon else item.icon,
+                        contentDescription = null,
+                        modifier = Modifier.size(24.dp),
+                    )
+                },
+                label = {
+                    Text(
+                        stringResource(item.label),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+            )
+        }
+    }
+}
 
 @Composable
 internal fun appBottomBarHeight(showLabels: Boolean): Dp {

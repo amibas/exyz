@@ -9,5 +9,6 @@
     <string name="pools_sort_post_count">作品数</string>
     <string name="pools_sort_created">创建日期</string>
     <string name="pools_sort_name">名称</string>
+    <string name="pools_sort_label">排序：%1$s</string>
     <string name="pools_cover_description">%1$s 的封面</string>
 </resources>

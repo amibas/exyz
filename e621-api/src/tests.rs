@@ -2,12 +2,13 @@ use std::time::{Duration, Instant};
 
 use crate::client::{
     check_identity, ensure_not_rejected, parse_json, parse_list, parse_suggestions,
+    pool_query_params,
 };
 use crate::limiter::plan_slot;
 use crate::post::{Post, RawPost};
 use crate::{
-    Client, Error, NoteEdit, NoteQuery, Page, PoolDraft, PoolQuery, PoolUpdate, PostFlagDraft,
-    PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
+    Client, Error, NoteEdit, NoteQuery, Page, PoolCategory, PoolDraft, PoolOrder, PoolQuery,
+    PoolUpdate, PostFlagDraft, PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
 };
 
 fn parse_post(json: &str) -> Result<Post, Error> {
@@ -557,6 +558,40 @@ fn parses_list_envelopes_and_metadata_models() {
     assert_eq!(user.name, "test");
     let vote: crate::CommentVoteResult = parse_json(br#"{"score":3,"our_score":1}"#).unwrap();
     assert_eq!(vote.score, 3);
+}
+
+#[test]
+fn pool_query_params_serialize_filters_pagination_and_limit() {
+    let params = pool_query_params(&PoolQuery {
+        name_matches: Some("comic".into()),
+        description_matches: Some("desc".into()),
+        category: Some(PoolCategory::Series),
+        order: Some(PoolOrder::PostCount),
+        limit: Some(20),
+        page: Page::Number(2),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        params,
+        vec![
+            ("search[name_matches]", "comic".to_string()),
+            ("search[description_matches]", "desc".to_string()),
+            ("search[category]", "series".to_string()),
+            ("search[order]", "post_count".to_string()),
+            ("limit", "20".to_string()),
+            ("page", "2".to_string()),
+        ]
+    );
+    for page in [Page::Before(0), Page::After(0)] {
+        assert!(matches!(
+            pool_query_params(&PoolQuery {
+                page,
+                ..Default::default()
+            }),
+            Err(Error::RequestRejected)
+        ));
+    }
 }
 
 #[test]

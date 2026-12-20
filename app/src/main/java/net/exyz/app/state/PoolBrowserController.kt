@@ -31,47 +31,90 @@ internal class PoolBrowserController(
     private var coverJob: Job? = null
     private var coverSafe = false
     private var coverRules = Blacklist("")
+    private var appliedQuery = PoolBrowserQuery()
+    private var failedRequestWasLoadMore = false
 
     fun load() {
         if (_state.value.loading || _state.value.pools.isNotEmpty()) return
-        refresh()
+        refresh(keepContent = false)
     }
 
-    fun refresh() {
+    fun refresh(keepContent: Boolean = _state.value.pools.isNotEmpty()) {
         val token = ++generation
         job?.cancel()
         coverJob?.cancel()
         coverGeneration++
-        _state.value = _state.value.copy(pools = emptyList(), covers = emptyMap(), page = 0, loading = true,
-            loadingMore = false, endReached = false, error = null)
-        job = scope.launch { request(token, 1, false) }
+        failedRequestWasLoadMore = false
+        val current = _state.value
+        _state.value = if (keepContent) {
+            current.copy(loading = true, loadingMore = false, error = null)
+        } else {
+            current.copy(
+                pools = emptyList(),
+                covers = emptyMap(),
+                page = 0,
+                loading = true,
+                loadingMore = false,
+                endReached = false,
+                error = null,
+            )
+        }
+        job = scope.launch { request(token, 1, more = false) }
     }
 
-    fun loadMore() {
+    fun loadMore(allowRetry: Boolean = false) {
         val current = _state.value
-        if (current.loading || current.loadingMore || current.endReached || current.error != null) return
+        if (current.loading || current.loadingMore || current.endReached) return
+        if (current.error != null && !allowRetry) return
         val token = generation
         val nextPage = current.page + 1
-        _state.value = current.copy(loadingMore = true)
-        job = scope.launch { request(token, nextPage, true) }
+        _state.value = current.copy(
+            loadingMore = true,
+            error = if (allowRetry) null else current.error,
+        )
+        job = scope.launch { request(token, nextPage, more = true) }
     }
 
     fun retry() {
-        if (_state.value.pools.isEmpty()) refresh() else loadMore()
+        val current = _state.value
+        if (current.pools.isEmpty() || !failedRequestWasLoadMore) {
+            refresh(keepContent = current.pools.isNotEmpty())
+        } else {
+            loadMore(allowRetry = true)
+        }
     }
 
     fun updateQuery(query: PoolBrowserQuery) {
         if (query == _state.value.query) return
+        appliedQuery = query
         _state.value = _state.value.copy(query = query)
-        refresh()
+        refresh(keepContent = false)
     }
 
     fun setSearchText(text: String) {
-        updateQuery(_state.value.query.copy(searchText = text))
+        val current = _state.value
+        if (current.query.searchText == text) return
+        _state.value = current.copy(query = current.query.copy(searchText = text))
     }
 
     fun submitSearch() {
-        refresh()
+        val current = _state.value
+        val query = current.query.copy(searchText = current.query.searchText.trim())
+        appliedQuery = query
+        _state.value = current.copy(query = query)
+        refresh(keepContent = false)
+    }
+
+    fun clearSearch() {
+        val current = _state.value
+        val cleared = current.query.copy(searchText = "")
+        if (current.query.searchText != cleared.searchText) {
+            _state.value = current.copy(query = cleared)
+        }
+        if (appliedQuery.searchText.isNotBlank()) {
+            appliedQuery = appliedQuery.copy(searchText = "")
+            refresh(keepContent = false)
+        }
     }
 
     fun setSearchTarget(target: PoolSearchTarget) {
@@ -87,7 +130,7 @@ internal class PoolBrowserController(
     }
 
     fun setCoverFilter(safe: Boolean, rules: Blacklist) {
-        if (coverSafe == safe && coverRules === rules) return
+        if (coverSafe == safe && coverRules == rules) return
         coverSafe = safe
         coverRules = rules
         coverJob?.cancel()
@@ -108,6 +151,8 @@ internal class PoolBrowserController(
         coverJob?.cancel()
         coverSafe = false
         coverRules = Blacklist("")
+        appliedQuery = PoolBrowserQuery()
+        failedRequestWasLoadMore = false
         _state.value = PoolBrowserUiState()
     }
 
@@ -131,14 +176,16 @@ internal class PoolBrowserController(
 
     private suspend fun request(token: Long, page: Int, more: Boolean) {
         try {
-            val result = loadPools(_state.value.query, page, pageLimit)
+            val result = loadPools(appliedQuery, page, pageLimit)
             if (token != generation) return
-            val existing = if (more) _state.value.pools else emptyList()
+            val current = _state.value
+            val existing = if (more) current.pools else emptyList()
             val seen = existing.asSequence().map { it.id }.toMutableSet()
             val merged = existing + result.filter { seen.add(it.id) }
-            _state.value = _state.value.copy(
+            failedRequestWasLoadMore = false
+            _state.value = current.copy(
                 pools = merged,
-                covers = if (more) _state.value.covers else emptyMap(),
+                covers = if (more) current.covers else emptyMap(),
                 page = page,
                 loading = false,
                 loadingMore = false,
@@ -147,10 +194,19 @@ internal class PoolBrowserController(
             )
             startCoverResolution(token, merged)
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            if (error is CancellationException) {
+                if (token == generation) {
+                    _state.value = _state.value.copy(loading = false, loadingMore = false)
+                }
+                throw error
+            }
             if (token == generation) {
-                _state.value = _state.value.copy(loading = false, loadingMore = false,
-                    error = error.message ?: "network")
+                failedRequestWasLoadMore = more
+                _state.value = _state.value.copy(
+                    loading = false,
+                    loadingMore = false,
+                    error = userMessage(error),
+                )
             }
         }
     }

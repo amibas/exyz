@@ -1,5 +1,9 @@
 package net.exyz.app.model
 
+import androidx.annotation.StringRes
+
+enum class PoolKind { SERIES, COLLECTION, OTHER }
+
 /** The normalized summary returned by the native Pool browser action. */
 data class PoolSummary(
     val id: Long,
@@ -14,6 +18,12 @@ data class PoolSummary(
     val creatorName: String? = null,
 ) {
     val displayName: String get() = name.replace('_', ' ')
+
+    val categoryKind: PoolKind get() = when (category.trim().lowercase()) {
+        "series" -> PoolKind.SERIES
+        "collection" -> PoolKind.COLLECTION
+        else -> PoolKind.OTHER
+    }
 }
 
 enum class PoolCategoryFilter { ALL, SERIES, COLLECTION }
@@ -35,5 +45,5 @@ data class PoolBrowserUiState(
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val endReached: Boolean = false,
-    val error: String? = null,
+    @StringRes val error: Int? = null,
 )

@@ -717,48 +717,7 @@ impl Client {
     }
 
     pub fn pools(&self, query: &PoolQuery, auth: Option<Auth<'_>>) -> Result<Vec<Pool>, Error> {
-        let mut params: Vec<(&'static str, String)> = Vec::new();
-        if let Some(value) = &query.name_matches {
-            if !value.trim().is_empty() {
-                params.push(("search[name_matches]", value.clone()));
-            }
-        }
-        if let Some(ids) = &query.ids {
-            if ids.is_empty() || ids.contains(&0) {
-                return Err(Error::Invalid);
-            }
-            let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            params.push(("search[id]", ids));
-        }
-        if let Some(value) = &query.description_matches {
-            if !value.trim().is_empty() {
-                params.push(("search[description_matches]", value.clone()));
-            }
-        }
-        if let Some(value) = &query.creator_name {
-            if !value.trim().is_empty() {
-                params.push(("search[creator_name]", value.clone()));
-            }
-        }
-        if let Some(creator_id) = query.creator_id {
-            if creator_id == 0 {
-                return Err(Error::Invalid);
-            }
-            params.push(("search[creator_id]", creator_id.to_string()));
-        }
-        if let Some(is_active) = query.is_active {
-            params.push(("search[is_active]", is_active.to_string()));
-        }
-        if let Some(category) = query.category {
-            params.push(("search[category]", category.as_str().to_string()));
-        }
-        if let Some(order) = query.order {
-            params.push(("search[order]", order.as_str().to_string()));
-        }
-        if let Some(limit) = query.limit {
-            params.push(("limit", limit.clamp(1, 320).to_string()));
-        }
-        params = Self::add_page(params, query.page)?;
+        let params = pool_query_params(query)?;
         let req = self.http.get(format!("{SITE}/pools.json")).query(&params);
         self.list(req, auth, "pools")
     }
@@ -1077,6 +1036,52 @@ fn parse_comment_value(value: serde_json::Value) -> Result<Comment, Error> {
     Ok(serde_json::from_value(target)?)
 }
 
+fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, Error> {
+    let mut params: Vec<(&'static str, String)> = Vec::new();
+    if let Some(value) = &query.name_matches {
+        if !value.trim().is_empty() {
+            params.push(("search[name_matches]", value.clone()));
+        }
+    }
+    if let Some(ids) = &query.ids {
+        if ids.is_empty() || ids.contains(&0) {
+            return Err(Error::Invalid);
+        }
+        let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        params.push(("search[id]", ids));
+    }
+    if let Some(value) = &query.description_matches {
+        if !value.trim().is_empty() {
+            params.push(("search[description_matches]", value.clone()));
+        }
+    }
+    if let Some(value) = &query.creator_name {
+        if !value.trim().is_empty() {
+            params.push(("search[creator_name]", value.clone()));
+        }
+    }
+    if let Some(creator_id) = query.creator_id {
+        if creator_id == 0 {
+            return Err(Error::Invalid);
+        }
+        params.push(("search[creator_id]", creator_id.to_string()));
+    }
+    if let Some(is_active) = query.is_active {
+        params.push(("search[is_active]", is_active.to_string()));
+    }
+    if let Some(category) = query.category {
+        params.push(("search[category]", category.as_str().to_string()));
+    }
+    if let Some(order) = query.order {
+        params.push(("search[order]", order.as_str().to_string()));
+    }
+    if let Some(limit) = query.limit {
+        params.push(("limit", limit.clamp(1, 320).to_string()));
+    }
+    params = Client::add_page(params, query.page)?;
+    Ok(params)
+}
+
 fn encode_path_segment(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
@@ -1168,6 +1173,40 @@ mod tests {
             client.update_settings(1, &serde_json::json!({"profile_about": null}), auth),
             Err(Error::Invalid)
         ));
+    }
+
+    #[test]
+    fn pool_query_params_serialize_filters_pagination_and_limit() {
+        let params = pool_query_params(&PoolQuery {
+            name_matches: Some("comic".into()),
+            description_matches: Some("desc".into()),
+            category: Some(crate::model::PoolCategory::Collection),
+            order: Some(crate::model::PoolOrder::Name),
+            limit: Some(20),
+            page: PostPage::Number(2),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            params,
+            vec![
+                ("search[name_matches]", "comic".to_string()),
+                ("search[description_matches]", "desc".to_string()),
+                ("search[category]", "collection".to_string()),
+                ("search[order]", "name".to_string()),
+                ("limit", "20".to_string()),
+                ("page", "2".to_string()),
+            ]
+        );
+        for page in [PostPage::Before(0), PostPage::After(0)] {
+            assert!(matches!(
+                pool_query_params(&PoolQuery {
+                    page,
+                    ..Default::default()
+                }),
+                Err(Error::Invalid)
+            ));
+        }
     }
 
     #[test]

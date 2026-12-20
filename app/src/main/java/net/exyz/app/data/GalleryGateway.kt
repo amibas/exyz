@@ -212,13 +212,16 @@ internal fun parsePoolSummaries(raw: String): List<PoolSummary> {
                 isActive = json.optBoolean("is_active", false),
                 postCount = json.optLong("post_count", 0L),
                 postIds = json.optJSONArray("post_ids").longList(),
-                createdAt = json.opt("created_at").takeUnless { it == null || it === JSONObject.NULL }?.toString(),
-                updatedAt = json.opt("updated_at").takeUnless { it == null || it === JSONObject.NULL }?.toString(),
-                creatorName = json.opt("creator_name").takeUnless { it == null || it === JSONObject.NULL }?.toString(),
+                createdAt = json.optNullableString("created_at"),
+                updatedAt = json.optNullableString("updated_at"),
+                creatorName = json.optNullableString("creator_name"),
             )
         }
     }
 }
+
+private fun JSONObject.optNullableString(key: String): String? =
+    opt(key)?.takeUnless { it === JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }
 
 private fun JSONArray?.longList(): List<Long> = if (this == null) emptyList() else {
     (0 until length()).mapNotNull { index -> optLong(index).takeIf { it != 0L } }

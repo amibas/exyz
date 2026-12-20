@@ -1059,6 +1059,80 @@ mod tests {
         .unwrap();
         assert_eq!(value["post_ids"], serde_json::json!([4, 5]));
         assert!(value.get("creator_id").is_none());
+
+        let blep = serde_json::to_value(blep_pool_json(blep_api::Pool {
+            id: 12,
+            name: "b_c".into(),
+            creator_id: Some(34),
+            description: "blep desc".into(),
+            is_active: false,
+            post_ids: vec![7, 8],
+            created_at: Some("2026-01-02T03:04:05Z".into()),
+            updated_at: None,
+            category: "collection".into(),
+            creator_name: Some("artist".into()),
+            post_count: 2,
+        }))
+        .unwrap();
+        assert_eq!(
+            blep,
+            serde_json::json!({
+                "id": 12,
+                "name": "b_c",
+                "description": "blep desc",
+                "category": "collection",
+                "is_active": false,
+                "post_count": 2,
+                "post_ids": [7, 8],
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": null,
+                "creator_name": "artist",
+            })
+        );
+    }
+
+    #[test]
+    fn pool_requests_reject_invalid_arguments_and_auth_without_network() {
+        for site in ["e621", "blep"] {
+            assert_eq!(
+                request(site, "pools", "{", 1, "", "", 20),
+                Err("bad_request"),
+                "{site} malformed"
+            );
+            assert_eq!(
+                request(site, "pools", r#"{"page":0}"#, 1, "", "", 20),
+                Err("bad_request"),
+                "{site} page"
+            );
+            assert_eq!(
+                request(site, "pools", r#"{"category":"other"}"#, 1, "", "", 20),
+                Err("bad_request"),
+                "{site} category"
+            );
+            assert_eq!(
+                request(site, "pools", r#"{"order":"score"}"#, 1, "", "", 20),
+                Err("bad_request"),
+                "{site} order"
+            );
+            assert_eq!(
+                request(site, "pools", r#"{}"#, 1, "user", "", 20),
+                Err("auth"),
+                "{site} missing key"
+            );
+            assert_eq!(
+                request(site, "pools", r#"{}"#, 1, "", "key", 20),
+                Err("auth"),
+                "{site} missing user"
+            );
+        }
+        assert_eq!(
+            request("e621", "pools", r#"{"page":1}"#, 2, "", "", 20),
+            Err("bad_request")
+        );
+        assert_eq!(
+            request("blep", "pools", r#"{"limit":10}"#, 1, "", "", 20),
+            Err("bad_request")
+        );
     }
 
     #[test]

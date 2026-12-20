@@ -649,50 +649,7 @@ impl Client {
     }
 
     pub fn pools(&self, query: &PoolQuery, auth: Option<(&str, &str)>) -> Result<Vec<Pool>, Error> {
-        let mut params: Vec<(&'static str, String)> = Vec::new();
-        if let Some(value) = &query.name_matches {
-            if !value.trim().is_empty() {
-                params.push(("search[name_matches]", value.clone()));
-            }
-        }
-        if let Some(ids) = &query.ids {
-            if ids.is_empty() || ids.contains(&0) {
-                return Err(Error::RequestRejected);
-            }
-            let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-            params.push(("search[id]", ids));
-        }
-        if let Some(value) = &query.description_matches {
-            if !value.trim().is_empty() {
-                params.push(("search[description_matches]", value.clone()));
-            }
-        }
-        if let Some(value) = &query.creator_name {
-            if !value.trim().is_empty() {
-                params.push(("search[creator_name]", value.clone()));
-            }
-        }
-        if let Some(creator_id) = query.creator_id {
-            if creator_id == 0 {
-                return Err(Error::RequestRejected);
-            }
-            params.push(("search[creator_id]", creator_id.to_string()));
-        }
-        if let Some(is_active) = query.is_active {
-            params.push(("search[is_active]", is_active.to_string()));
-        }
-        if let Some(category) = query.category {
-            params.push(("search[category]", category.as_str().to_string()));
-        }
-        if let Some(order) = query.order {
-            params.push(("search[order]", order.as_str().to_string()));
-        }
-        if let Some(limit) = query.limit {
-            params.push(("limit", limit.clamp(1, MAX_SEARCH_LIMIT).to_string()));
-        }
-        if let Some(page) = Self::page_param(query.page)? {
-            params.push(("page", page));
-        }
+        let params = pool_query_params(query)?;
         self.get_list("/pools.json", &params, auth, "pools")
     }
 
@@ -1227,6 +1184,54 @@ fn encode_path_segment(value: &str) -> String {
         }
     }
     encoded
+}
+
+pub(crate) fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, Error> {
+    let mut params: Vec<(&'static str, String)> = Vec::new();
+    if let Some(value) = &query.name_matches {
+        if !value.trim().is_empty() {
+            params.push(("search[name_matches]", value.clone()));
+        }
+    }
+    if let Some(ids) = &query.ids {
+        if ids.is_empty() || ids.contains(&0) {
+            return Err(Error::RequestRejected);
+        }
+        let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        params.push(("search[id]", ids));
+    }
+    if let Some(value) = &query.description_matches {
+        if !value.trim().is_empty() {
+            params.push(("search[description_matches]", value.clone()));
+        }
+    }
+    if let Some(value) = &query.creator_name {
+        if !value.trim().is_empty() {
+            params.push(("search[creator_name]", value.clone()));
+        }
+    }
+    if let Some(creator_id) = query.creator_id {
+        if creator_id == 0 {
+            return Err(Error::RequestRejected);
+        }
+        params.push(("search[creator_id]", creator_id.to_string()));
+    }
+    if let Some(is_active) = query.is_active {
+        params.push(("search[is_active]", is_active.to_string()));
+    }
+    if let Some(category) = query.category {
+        params.push(("search[category]", category.as_str().to_string()));
+    }
+    if let Some(order) = query.order {
+        params.push(("search[order]", order.as_str().to_string()));
+    }
+    if let Some(limit) = query.limit {
+        params.push(("limit", limit.clamp(1, MAX_SEARCH_LIMIT).to_string()));
+    }
+    if let Some(page) = Client::page_param(query.page)? {
+        params.push(("page", page));
+    }
+    Ok(params)
 }
 
 fn with_auth(request: RequestBuilder, auth: Option<(&str, &str)>) -> RequestBuilder {

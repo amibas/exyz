@@ -5,9 +5,11 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
+import net.exyz.app.R
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
@@ -182,7 +184,7 @@ class PoolDetailControllerTest {
         assertNull(controller.state.value.error)
 
         controller.loadMore()
-        assertEquals("boom", controller.state.value.error)
+        assertEquals(R.string.network_error, controller.state.value.error)
         assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
         assertEquals(listOf(1L, 2L), controller.state.value.visiblePosts.map { it.id })
         assertFalse(controller.state.value.endReached)
@@ -259,5 +261,48 @@ class PoolDetailControllerTest {
         controller.open(pool(listOf(1)), Site.E621)
         assertNull(controller.state.value.error)
         assertTrue(controller.state.value.loadedPosts.isEmpty())
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+    }
+
+    @Test
+    fun sessionCancellationClearsLoadingAndLoadingMore() {
+        val controller = PoolDetailController(
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            loadBatch = { query ->
+                if (query.contains("3")) throw CancellationException("session changed")
+                query.removePrefix("id:").split(",").map { post(it.toLong()) }
+            },
+            batchSize = 2,
+        )
+        controller.open(pool(listOf(1, 2, 3, 4)), Site.E621)
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+        assertFalse(controller.state.value.loading)
+
+        controller.loadMore()
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+        assertNull(controller.state.value.error)
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+    }
+
+    @Test
+    fun mapsBatchFailureToLocalizedErrorResource() {
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { throw IOException("not_found") },
+        )
+        controller.open(pool(listOf(1)), Site.E621)
+        assertEquals(R.string.not_found, controller.state.value.error)
+        assertFalse(controller.state.value.loading)
+    }
+
+    @Test
+    fun adjacentPostsStepsInPoolReadingOrder() {
+        val posts = listOf(post(3), post(1), post(2))
+        assertEquals(null to posts[1], adjacentPosts(posts, 3))
+        assertEquals(posts[0] to posts[2], adjacentPosts(posts, 1))
+        assertEquals(posts[1] to null, adjacentPosts(posts, 2))
+        assertEquals(null to null, adjacentPosts(posts, 99))
     }
 }

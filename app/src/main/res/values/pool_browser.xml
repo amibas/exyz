@@ -9,5 +9,6 @@
     <string name="pools_sort_post_count">Post count</string>
     <string name="pools_sort_created">Created date</string>
     <string name="pools_sort_name">Name</string>
+    <string name="pools_sort_label">Sort: %1$s</string>
     <string name="pools_cover_description">Cover for %1$s</string>
 </resources>

@@ -1,5 +1,6 @@
 package net.exyz.app.state
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -7,6 +8,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import net.exyz.app.R
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolBrowserQuery
@@ -16,8 +18,11 @@ import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class PoolBrowserControllerTest {
     private val pool = PoolSummary(1, "chapter_one", "summary", "series", true, 2, listOf(4, 5))
@@ -68,7 +73,11 @@ class PoolBrowserControllerTest {
         search.refresh()
         search.loadMore()
         assertEquals(2, search.state.value.page)
-        search.setSearchText("moon")
+        search.setSearchText("  moon  ")
+        assertEquals("  moon  ", search.state.value.query.searchText)
+        assertEquals(2, search.state.value.page)
+        assertEquals(2, searchRequests.size)
+        search.submitSearch()
         assertEquals("moon", search.state.value.query.searchText)
         assertEquals(1, search.state.value.page)
         assertEquals(1, search.state.value.pools.size)
@@ -152,6 +161,10 @@ class PoolBrowserControllerTest {
         controller.refresh()
         assertEquals("https://img.example.org/1-e.jpg", controller.state.value.covers[1L])
 
+        controller.setCoverFilter(safe = false, rules = Blacklist(""))
+        assertEquals("https://img.example.org/1-e.jpg", controller.state.value.covers[1L])
+        assertEquals(listOf("id:1,2"), queries)
+
         controller.setCoverFilter(safe = true, rules = Blacklist(""))
         assertEquals("https://img.example.org/2-s.jpg", controller.state.value.covers[1L])
         assertEquals(listOf("id:1,2"), queries)
@@ -203,6 +216,181 @@ class PoolBrowserControllerTest {
         assertEquals(1, controller.state.value.covers.size)
         controller.resetForSite()
         assertTrue(controller.state.value.covers.isEmpty())
+    }
+
+    @Test
+    fun retryAfterFailedLoadMoreLoadsNextPageAndAppends() = runBlocking {
+        var failPageTwo = true
+        val pages = mutableListOf<Int>()
+        val controller = PoolBrowserController(
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            pageLimit = 2,
+            loadPools = { _, page, _ ->
+                pages += page
+                when {
+                    page == 1 -> listOf(pool.copy(id = 1), pool.copy(id = 2))
+                    failPageTwo -> {
+                        failPageTwo = false
+                        throw IOException("network")
+                    }
+                    else -> listOf(pool.copy(id = 3))
+                }
+            },
+        )
+        controller.refresh()
+        assertEquals(listOf(1L, 2L), controller.state.value.pools.map { it.id })
+        controller.loadMore()
+        assertEquals(R.string.network_error, controller.state.value.error)
+        assertFalse(controller.state.value.loadingMore)
+        assertEquals(1, controller.state.value.page)
+        assertEquals(2, pages.size)
+
+        controller.loadMore()
+        assertEquals(2, pages.size)
+
+        controller.retry()
+        assertEquals(listOf(1L, 2L, 3L), controller.state.value.pools.map { it.id })
+        assertEquals(2, controller.state.value.page)
+        assertNull(controller.state.value.error)
+        assertTrue(controller.state.value.endReached)
+        assertEquals(listOf(1, 2, 2), pages)
+    }
+
+    @Test
+    fun refreshPreservesExistingPoolsUntilReplacementCompletes() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        var call = 0
+        val controller = PoolBrowserController(
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            loadPools = { _, _, _ ->
+                call += 1
+                if (call == 1) {
+                    listOf(pool.copy(id = 1))
+                } else {
+                    withContext(NonCancellable) { gate.await() }
+                    listOf(pool.copy(id = 2))
+                }
+            },
+        )
+        controller.refresh()
+        assertEquals(listOf(1L), controller.state.value.pools.map { it.id })
+
+        controller.refresh()
+        assertTrue(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+        assertNull(controller.state.value.error)
+        assertEquals(listOf(1L), controller.state.value.pools.map { it.id })
+
+        gate.complete(Unit)
+        assertFalse(controller.state.value.loading)
+        assertEquals(listOf(2L), controller.state.value.pools.map { it.id })
+    }
+
+    @Test
+    fun failedRefreshKeepsExistingPoolsAndRetryRefreshes() {
+        var failRefresh = false
+        var nextId = 1L
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { _, _, _ ->
+                if (failRefresh) {
+                    failRefresh = false
+                    throw IOException("limited")
+                }
+                listOf(pool.copy(id = nextId++))
+            },
+        )
+        controller.refresh()
+        assertEquals(listOf(1L), controller.state.value.pools.map { it.id })
+
+        failRefresh = true
+        controller.refresh()
+        assertEquals(listOf(1L), controller.state.value.pools.map { it.id })
+        assertEquals(R.string.limited, controller.state.value.error)
+        assertFalse(controller.state.value.loading)
+
+        controller.retry()
+        assertEquals(listOf(2L), controller.state.value.pools.map { it.id })
+        assertNull(controller.state.value.error)
+    }
+
+    @Test
+    fun searchTextDoesNotFetchUntilSubmitOrClearOfActiveSearch() {
+        val requests = mutableListOf<Pair<String, Int>>()
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { query, page, _ ->
+                requests += query.searchText to page
+                listOf(pool.copy(id = page.toLong()))
+            },
+        )
+        controller.refresh()
+        assertEquals(listOf("" to 1), requests)
+
+        controller.setSearchText("moon")
+        assertEquals("moon", controller.state.value.query.searchText)
+        assertEquals(1, requests.size)
+
+        controller.submitSearch()
+        assertEquals(listOf("" to 1, "moon" to 1), requests)
+        assertEquals(1, controller.state.value.page)
+
+        controller.setSearchText("draft")
+        assertEquals(2, requests.size)
+        controller.clearSearch()
+        assertEquals("", controller.state.value.query.searchText)
+        assertEquals(listOf("" to 1, "moon" to 1, "" to 1), requests)
+
+        controller.setSearchText("x")
+        controller.clearSearch()
+        assertEquals(3, requests.size)
+    }
+
+    @Test
+    fun sessionCancellationClearsLoadingAndLoadingMore() {
+        var failInitial = true
+        val controller = PoolBrowserController(
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            pageLimit = 1,
+            loadPools = { _, page, _ ->
+                if (page == 1 && failInitial) {
+                    failInitial = false
+                    throw CancellationException("session changed")
+                }
+                if (page == 1) listOf(pool.copy(id = 1)) else throw CancellationException("session changed")
+            },
+        )
+        controller.refresh()
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+        assertNull(controller.state.value.error)
+
+        controller.refresh()
+        assertEquals(listOf(1L), controller.state.value.pools.map { it.id })
+        controller.loadMore()
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+        assertNull(controller.state.value.error)
+    }
+
+    @Test
+    fun mapsFailuresToLocalizedErrorResources() {
+        val cases = listOf(
+            IOException("auth") to R.string.auth_error,
+            IOException("denied") to R.string.denied,
+            IOException("network") to R.string.network_error,
+            IOException("storage") to R.string.storage_error,
+            IllegalStateException("boom") to R.string.generic_error,
+        )
+        for ((failure, expected) in cases) {
+            val controller = PoolBrowserController(
+                CoroutineScope(Dispatchers.Unconfined),
+                loadPools = { _, _, _ -> throw failure },
+            )
+            controller.refresh()
+            assertEquals(expected, controller.state.value.error)
+            assertFalse(controller.state.value.loading)
+        }
     }
 
     private fun pool(postIds: List<Int>) = PoolSummary(

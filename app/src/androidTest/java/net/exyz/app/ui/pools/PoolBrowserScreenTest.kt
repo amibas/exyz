@@ -12,9 +12,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import net.exyz.app.R
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolCategoryFilter
@@ -27,10 +30,13 @@ import net.exyz.app.state.PoolBrowserController
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import java.io.IOException
 
 class PoolBrowserScreenTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
     fun rendersFormattedPoolCardAndMetadata() {
@@ -74,14 +80,97 @@ class PoolBrowserScreenTest {
         composeRule.waitForIdle()
         assertEquals(PoolSearchTarget.NAME, controller.state.value.query.searchTarget)
 
+        val beforeTyping = queries.size
         composeRule.onNodeWithTag("pool_search_field").performTextInput("moon")
         composeRule.waitForIdle()
         assertEquals("moon", controller.state.value.query.searchText)
+        assertEquals(beforeTyping, queries.size)
+
+        composeRule.onNodeWithContentDescription("Search").performClick()
+        composeRule.waitForIdle()
+        assertEquals(beforeTyping + 1, queries.size)
         assertEquals("moon", queries.last().searchText)
 
         composeRule.onNodeWithContentDescription("Clear search").performClick()
         composeRule.waitForIdle()
         assertEquals("", controller.state.value.query.searchText)
+        assertEquals(beforeTyping + 2, queries.size)
+        assertEquals("", queries.last().searchText)
+    }
+
+    @Test
+    fun keyboardSearchActionSubmitsTrimmedQuery() {
+        val queries = mutableListOf<PoolBrowserQuery>()
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { query, _, _ -> queries += query; emptyList() },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("pool_search_field").performTextInput(" moon ")
+        composeRule.waitForIdle()
+        val beforeSubmit = queries.size
+        composeRule.onNodeWithTag("pool_search_field").performImeAction()
+        composeRule.waitForIdle()
+        assertEquals(beforeSubmit + 1, queries.size)
+        assertEquals("moon", queries.last().searchText)
+        assertEquals("moon", controller.state.value.query.searchText)
+    }
+
+    @Test
+    fun tappingPoolCardInvokesOpenPool() {
+        val target = pool(1, "chapter_one", emptyList())
+        var opened: PoolSummary? = null
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { _, _, _ -> listOf(target) },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) { opened = it } }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("chapter one").performClick()
+        composeRule.runOnIdle { assertEquals(target, opened) }
+    }
+
+    @Test
+    fun showsEmptyStateWhenNoPoolsAreReturned() {
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { _, _, _ -> emptyList() },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.pools_empty)).assertIsDisplayed()
+    }
+
+    @Test
+    fun loadMoreErrorRowRetriesAndAppendsNextPage() {
+        var failPageTwo = true
+        var pageTwoRequests = 0
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            pageLimit = 1,
+            loadPools = { _, page, _ ->
+                when (page) {
+                    1 -> listOf(pool(1, "chapter_one", emptyList()))
+                    2 -> {
+                        pageTwoRequests += 1
+                        if (failPageTwo) {
+                            failPageTwo = false
+                            throw IOException("network")
+                        }
+                        listOf(pool(2, "chapter_two", emptyList()))
+                    }
+                    else -> emptyList()
+                }
+            },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("chapter two").assertIsDisplayed()
+        assertEquals(2, pageTwoRequests)
     }
 
     @Test
@@ -106,12 +195,12 @@ class PoolBrowserScreenTest {
         assertEquals(PoolCategoryFilter.ALL, controller.state.value.query.category)
 
         composeRule.onNodeWithTag("pool_sort_selector").assertIsDisplayed()
-        composeRule.onNodeWithText("Recently updated").assertIsDisplayed()
+        composeRule.onNodeWithText("Sort: Recently updated").assertIsDisplayed()
         composeRule.onNodeWithTag("pool_sort_selector").performClick()
         composeRule.onNodeWithTag("pool_sort_POST_COUNT").performClick()
         composeRule.waitForIdle()
         assertEquals(PoolSortOrder.POST_COUNT, controller.state.value.query.sortOrder)
-        composeRule.onNodeWithText("Post count").assertIsDisplayed()
+        composeRule.onNodeWithText("Sort: Post count").assertIsDisplayed()
 
         composeRule.onNodeWithTag("pool_sort_selector").performClick()
         composeRule.onNodeWithTag("pool_sort_CREATED_AT").performClick()

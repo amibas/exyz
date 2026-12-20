@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -94,7 +93,6 @@ internal fun PoolDetailScreen(
     onStartReading: (Long) -> Unit = {},
     bookmark: (Post) -> Unit = {},
     favorite: (Post) -> Unit = {},
-    actions: @Composable RowScope.() -> Unit = {},
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(controller, pool.id, site) { controller.open(pool, site) }
@@ -115,7 +113,7 @@ internal fun PoolDetailScreen(
         }
     }
 
-    val poolEmpty = pool.postIds.isEmpty()
+    val poolEmpty = state.poolEmpty
     val waitingForOpen = state.pool == null
 
     Scaffold(
@@ -147,10 +145,10 @@ internal fun PoolDetailScreen(
             item(key = "pool_header", span = { GridItemSpan(maxLineSpan) }) {
                 PoolHeaderCard(
                     pool = pool,
+                    poolEmpty = poolEmpty,
                     visiblePosts = visiblePosts,
                     downloadAction = downloadAction,
                     onStartReading = onStartReading,
-                    actions = actions,
                 )
             }
             if (pool.description.isNotBlank()) {
@@ -195,7 +193,7 @@ internal fun PoolDetailScreen(
                     }
                     if (state.error != null) {
                         item(key = "pool_error", span = { GridItemSpan(maxLineSpan) }) {
-                            PoolDetailError(controller::retry)
+                            PoolDetailError(state.error!!, controller::retry)
                         }
                     }
                     if (!state.loading && !state.loadingMore && state.error == null && visiblePosts.isEmpty()) {
@@ -222,10 +220,10 @@ internal fun PoolDetailScreen(
 @Composable
 private fun PoolHeaderCard(
     pool: PoolSummary,
+    poolEmpty: Boolean,
     visiblePosts: List<Post>,
     downloadAction: PoolDownloadAction,
     onStartReading: (Long) -> Unit,
-    actions: @Composable RowScope.() -> Unit,
 ) {
     val resources = LocalResources.current
     val locale = resources.configuration.locales[0]
@@ -243,18 +241,17 @@ private fun PoolHeaderCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    shape = MaterialTheme.shapes.small,
-                ) {
-                    Text(
-                        stringResource(
-                            if (pool.category.equals("series", ignoreCase = true)) R.string.pools_series
-                            else R.string.pools_collection,
-                        ),
-                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                pool.categoryKind.labelRes()?.let { label ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            stringResource(label),
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
                 }
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -289,7 +286,7 @@ private fun PoolHeaderCard(
                 val downloading = downloadAction.loading
                 FilledTonalButton(
                     onClick = { downloadAction.download(pool.id, ArtworkPool(pool.name, pool.postIds)) },
-                    enabled = pool.postIds.isNotEmpty() && !downloading,
+                    enabled = !poolEmpty && !downloading,
                     shape = appFullShape(),
                 ) {
                     if (downloading) {
@@ -306,7 +303,6 @@ private fun PoolHeaderCard(
                         ),
                     )
                 }
-                actions()
             }
         }
     }
@@ -357,7 +353,7 @@ private fun PoolDetailLoading(label: String) {
 }
 
 @Composable
-private fun PoolDetailError(onRetry: () -> Unit) {
+private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -369,7 +365,7 @@ private fun PoolDetailError(onRetry: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                stringResource(R.string.pool_detail_error),
+                stringResource(errorRes),
                 Modifier.weight(1f),
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,

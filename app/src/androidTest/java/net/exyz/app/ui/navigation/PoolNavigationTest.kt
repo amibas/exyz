@@ -41,6 +41,27 @@ class PoolNavigationTest {
     }
 
     @Test
+    fun wideScreenNavigationRailIncludesPoolsAlongsideMainDestinations() {
+        assertEquals(
+            listOf(Destination.Browse, Destination.Search, Destination.Popular, Destination.Pools),
+            railDestinations,
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                AppNavigationRail(
+                    selected = Destination.Pools,
+                    navigate = {},
+                    openMenu = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Browse").assertIsDisplayed()
+        composeRule.onNodeWithText("Search").assertIsDisplayed()
+        composeRule.onNodeWithText("Popular").assertIsDisplayed()
+        composeRule.onNodeWithText("Pools").assertIsDisplayed()
+    }
+
+    @Test
     fun bottomBarContainsExactlyBrowseSearchPopular() {
         assertEquals(
             listOf(Destination.Browse, Destination.Search, Destination.Popular),

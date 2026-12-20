@@ -20,7 +20,7 @@ internal data class PoolDetailUiState(
     val visiblePosts: List<Post> = emptyList(),
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
-    val error: String? = null,
+    val error: Int? = null,
     val endReached: Boolean = false,
 ) {
     val hasMore: Boolean get() = pool != null && !endReached
@@ -145,13 +145,18 @@ internal class PoolDetailController(
             failedBatch = null
             publish()
         } catch (error: Throwable) {
-            if (error is CancellationException) throw error
+            if (error is CancellationException) {
+                if (token == generation) {
+                    _state.value = _state.value.copy(loading = false, loadingMore = false)
+                }
+                throw error
+            }
             if (token != generation) return
             failedBatch = batchIndex
             _state.value = _state.value.copy(
                 loading = false,
                 loadingMore = false,
-                error = error.message?.takeIf(String::isNotBlank) ?: "network",
+                error = userMessage(error),
             )
         }
     }
@@ -168,4 +173,10 @@ internal class PoolDetailController(
             endReached = nextBatch >= batches.size,
         )
     }
+}
+
+internal fun adjacentPosts(posts: List<Post>, currentId: Long): Pair<Post?, Post?> {
+    val index = posts.indexOfFirst { it.id == currentId }
+    if (index < 0) return null to null
+    return posts.getOrNull(index - 1) to posts.getOrNull(index + 1)
 }

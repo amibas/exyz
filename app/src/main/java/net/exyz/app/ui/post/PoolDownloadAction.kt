@@ -42,10 +42,10 @@ internal class PoolDownloadAction(
     private val loadRelated: suspend (String) -> List<Post>,
     private val safe: () -> Boolean,
     private val rules: () -> Blacklist,
-    private val needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-    private val startPool: suspend (Long, String, List<Post>) -> Int = { _, _, _ -> 0 },
-    private val requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
-    private val report: (PoolDownloadFeedback) -> Unit = {},
+    private val needsStoragePermission: suspend (List<Post>) -> Boolean,
+    private val startPool: suspend (Long, String, List<Post>) -> Int,
+    private val requestStoragePermission: ((Boolean) -> Unit) -> Unit,
+    private val report: (PoolDownloadFeedback) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
     var loading by mutableStateOf(false)
