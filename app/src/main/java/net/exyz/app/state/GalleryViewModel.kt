@@ -504,17 +504,12 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal suspend fun artworkSuggestions(query: String): List<Post> {
-        val auth = credentials.get()
         val safe = effectiveSafe()
-        val requestSession = sessionEpoch.get()
         val tags = if (safe) "$query rating:s" else query
-        val posts = gateway.search(tags, 1, GalleryDisplaySettings.DEFAULT_PAGE_SIZE, auth)
-        return if (requestSession == sessionEpoch.get() && credentials.get() === auth &&
-            safe == effectiveSafe()
-        ) {
+        return sessionScoped { auth, current ->
+            val posts = gateway.search(tags, 1, GalleryDisplaySettings.DEFAULT_PAGE_SIZE, auth, isCurrent = current)
+            if (safe != effectiveSafe()) throw CancellationException()
             posts.filter { it.site == site }
-        } else {
-            emptyList()
         }
     }
 

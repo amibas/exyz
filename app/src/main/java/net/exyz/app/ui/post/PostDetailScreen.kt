@@ -35,6 +35,7 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
+import net.exyz.app.model.displayArtists
 import net.exyz.app.model.Note
 import net.exyz.app.model.supportsNotes
 import net.exyz.app.model.Post
@@ -285,7 +286,7 @@ internal fun PostDetailScreen(
     val infoCard: @Composable () -> Unit = {
         DetailCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
+                Text(displayArtists(post.artists).joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
                 Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +

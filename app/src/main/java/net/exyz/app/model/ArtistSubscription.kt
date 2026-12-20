@@ -24,6 +24,12 @@ private val whitespace = Regex("\\s+")
 private val placeholderArtistTags = setOf(
     "unknown_artist",
     "anonymous_artist",
+    "unknown_artist_signature",
+    "conditional_dnp",
+    "avoid_posting",
+    "third-party_edit",
+    "sound_warning",
+    "epilepsy_warning",
 )
 
 /** Trims, lowercases, and converts whitespace runs to single underscores. */
@@ -44,3 +50,11 @@ fun validateArtistTag(raw: String): ArtistTagValidation {
 }
 
 fun isEligibleArtistTag(raw: String): Boolean = validateArtistTag(raw) is ArtistTagValidation.Valid
+
+/** Returns normalized, deduplicated eligible artist tags in original order. */
+fun eligibleArtistTags(artists: List<String>): List<String> =
+    artists.asSequence().filter(::isEligibleArtistTag).map(::normalizeArtistTag).distinct().toList()
+
+/** Filters out non-artist meta/placeholder tags for display when real artist tags are present. */
+fun displayArtists(artists: List<String>): List<String> =
+    artists.filter(::isEligibleArtistTag).ifEmpty { artists }

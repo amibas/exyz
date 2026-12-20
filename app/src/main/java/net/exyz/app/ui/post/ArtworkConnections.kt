@@ -24,8 +24,7 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
-import net.exyz.app.model.isEligibleArtistTag
-import net.exyz.app.model.normalizeArtistTag
+import net.exyz.app.model.eligibleArtistTags
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.artworkCandidates
 import net.exyz.app.ui.theme.appFullShape
@@ -74,7 +73,9 @@ internal fun ArtworkConnections(
     val relatedIds = remember(post.parentId, post.childIds, post.id) {
         (listOfNotNull(post.parentId) + post.childIds).distinct().filter { it != post.id }
     }
-    val artist = post.artists.firstOrNull(::isEligibleArtistTag)?.let(::normalizeArtistTag)
+    val eligibleArtists = remember(post.artists) { eligibleArtistTags(post.artists) }
+    var selectedArtist by rememberSaveable(post.site, post.id) { mutableStateOf<String?>(null) }
+    val artist = selectedArtist?.takeIf { it in eligibleArtists } ?: eligibleArtists.firstOrNull()
     val fromArtist = post.relationshipsKnown
     if (post.poolIds.isEmpty() && relatedIds.isEmpty() && (!fromArtist || artist == null)) return
     val visible: (Post) -> Boolean = { (!safe || it.rating == "s") && !rules.hides(it) }
@@ -94,33 +95,66 @@ internal fun ArtworkConnections(
     if (fromArtist && artist != null) {
         val query = "$artist -id:${post.id}"
         val subscribed = artist in subscribedArtists
-        LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
-            DetailCard {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    ConnectionHeading(stringResource(R.string.artwork_same_artist), Modifier.weight(1f))
-                    if (subscribed) {
-                        FilledTonalButton(
-                            onClick = { onToggleArtistSubscription(artist) },
-                            modifier = Modifier.padding(end = 12.dp),
-                            shape = appFullShape(),
-                        ) { Text(stringResource(R.string.artist_subscribed)) }
-                    } else {
-                        OutlinedButton(
-                            onClick = { onToggleArtistSubscription(artist) },
-                            modifier = Modifier.padding(end = 12.dp),
-                            shape = appFullShape(),
-                        ) { Text(stringResource(R.string.artist_subscribe)) }
+        DetailCard {
+            Row(
+                Modifier.fillMaxWidth().padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .padding(start = 16.dp, top = 14.dp, bottom = if (eligibleArtists.size > 1) 4.dp else 8.dp),
+                ) {
+                    Text(
+                        stringResource(R.string.artwork_same_artist),
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (eligibleArtists.size == 1) {
+                        Text(
+                            artist,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                content()
-                TextButton({ search(artist) }, Modifier.padding(horizontal = 8.dp)) {
-                    Text(stringResource(R.string.artwork_view_artist))
+                if (subscribed) {
+                    FilledTonalButton(
+                        onClick = { onToggleArtistSubscription(artist) },
+                        shape = appFullShape(),
+                    ) { Text(stringResource(R.string.artist_subscribed)) }
+                } else {
+                    OutlinedButton(
+                        onClick = { onToggleArtistSubscription(artist) },
+                        shape = appFullShape(),
+                    ) { Text(stringResource(R.string.artist_subscribe)) }
                 }
             }
-        }) { posts ->
-            val matches = posts.asSequence().filter(visible).filter { it.id != post.id }.take(8).toList()
-            if (matches.isEmpty()) ConnectionMessage(stringResource(R.string.artwork_connections_empty))
-            else ArtworkRow(matches, post.id, null, showStats, open)
+            if (eligibleArtists.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(eligibleArtists, key = { it }) { candidate ->
+                        FilterChip(
+                            selected = candidate == artist,
+                            onClick = { selectedArtist = candidate },
+                            label = { Text(candidate) },
+                        )
+                    }
+                }
+            }
+            LoadConnection(query, cache.searches, loadRelated) { posts ->
+                val matches = posts.asSequence().filter(visible).filter { it.id != post.id }.take(8).toList()
+                if (matches.isEmpty()) ConnectionMessage(stringResource(R.string.artwork_connections_empty))
+                else ArtworkRow(matches, post.id, null, showStats, open)
+            }
+            TextButton({ search(artist) }, Modifier.padding(horizontal = 8.dp)) {
+                Text(stringResource(R.string.artwork_view_artist))
+            }
         }
     }
 }

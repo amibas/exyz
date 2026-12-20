@@ -114,6 +114,102 @@ class ArtistSubscriptionTriggersTest {
     }
 
     @Test
+    fun artworkArtistSectionSkipsNonArtistMetaTagsForQueryAndSubscribe() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val cache = ArtworkConnectionsCache(scope)
+        val queries = mutableListOf<String>()
+        val toggles = mutableListOf<String>()
+        val subscribe = context.getString(R.string.artist_subscribe)
+
+        compose.setContent {
+            MaterialTheme {
+                ArtworkConnections(
+                    post = post(6895438L, listOf("conditional_dnp", "third-party_edit", "kadath")),
+                    safe = false,
+                    rules = Blacklist(""),
+                    showStats = false,
+                    loadRelated = { query ->
+                        queries += query
+                        emptyList()
+                    },
+                    openPool = {},
+                    open = {},
+                    search = {},
+                    cache = cache,
+                    subscribedArtists = emptySet(),
+                    onToggleArtistSubscription = { toggles += it },
+                )
+            }
+        }
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(subscribe).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("kadath").assertIsDisplayed()
+        compose.onNodeWithText("conditional_dnp").assertDoesNotExist()
+        compose.onNodeWithText(subscribe).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("kadath -id:6895438"), queries)
+            assertEquals(listOf("kadath"), toggles)
+        }
+    }
+
+    @Test
+    fun artworkArtistSectionSwitchesQueryAndSubscribeAcrossMultipleArtists() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val cache = ArtworkConnectionsCache(scope)
+        val queries = mutableListOf<String>()
+        val searched = mutableListOf<String>()
+        var subscribed by mutableStateOf(setOf("artist_one"))
+        val toggles = mutableListOf<String>()
+        val subscribe = context.getString(R.string.artist_subscribe)
+        val subscribedLabel = context.getString(R.string.artist_subscribed)
+        val viewArtist = context.getString(R.string.artwork_view_artist)
+
+        compose.setContent {
+            MaterialTheme {
+                ArtworkConnections(
+                    post = post(42L, listOf("conditional_dnp", "artist_one", "artist_two")),
+                    safe = false,
+                    rules = Blacklist(""),
+                    showStats = false,
+                    loadRelated = { query ->
+                        queries += query
+                        emptyList()
+                    },
+                    openPool = {},
+                    open = {},
+                    search = { searched += it },
+                    cache = cache,
+                    subscribedArtists = subscribed,
+                    onToggleArtistSubscription = { tag ->
+                        toggles += tag
+                        subscribed = if (tag in subscribed) subscribed - tag else subscribed + tag
+                    },
+                )
+            }
+        }
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(subscribedLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("artist_one").assertIsDisplayed()
+        compose.onNodeWithText("artist_two").assertIsDisplayed()
+        compose.onNodeWithText("artist_two").performClick()
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(subscribe).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(subscribe).performClick()
+        compose.onNodeWithText(viewArtist).performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("artist_one -id:42", "artist_two -id:42"), queries)
+            assertEquals(listOf("artist_two"), toggles)
+            assertEquals(listOf("artist_two"), searched)
+        }
+    }
+
+    @Test
     fun artworkArtistSectionOmitsSubscribeForPlaceholderOnlyArtist() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val cache = ArtworkConnectionsCache(scope)

@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import net.exyz.app.R
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.displayArtists
 import net.exyz.app.model.Post
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.ui.media.ArtworkImage
@@ -213,7 +214,7 @@ internal fun PostListRow(
 @Composable
 private fun ThumbnailMetadata(post: Post, display: GalleryDisplaySettings, tagLimit: Int, alignRows: Boolean = false) {
     if (display.showArtist && display.titleMode == ThumbnailTitleMode.ID) {
-        ThumbnailDetail(post.artists.joinToString(", "), 1, alignRows)
+        ThumbnailDetail(displayArtists(post.artists).joinToString(", "), 1, alignRows)
     }
     if (display.showUploader) ThumbnailDetail(post.uploaderName, 1, alignRows)
     if (display.showTags) ThumbnailDetail(post.tags.joinToString(", ", limit = tagLimit), 2, alignRows, emphasize = true)
@@ -235,7 +236,7 @@ private fun ThumbnailDetail(text: String, lines: Int, alignRows: Boolean, emphas
 
 private fun thumbnailTitle(post: Post, mode: ThumbnailTitleMode): String? = when (mode) {
     ThumbnailTitleMode.ID -> "#${post.id}"
-    ThumbnailTitleMode.ARTIST -> post.artists.joinToString(", ").ifBlank { "#${post.id}" }
+    ThumbnailTitleMode.ARTIST -> displayArtists(post.artists).joinToString(", ").ifBlank { "#${post.id}" }
     ThumbnailTitleMode.HIDDEN -> null
 }
 

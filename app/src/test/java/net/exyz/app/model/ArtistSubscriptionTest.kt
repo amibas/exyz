@@ -36,6 +36,32 @@ class ArtistSubscriptionTest {
         assertFalse(isEligibleArtistTag("  Unknown_Artist "))
         assertFalse(isEligibleArtistTag("anonymous_artist"))
         assertFalse(isEligibleArtistTag(" Anonymous_Artist "))
+        assertFalse(isEligibleArtistTag("unknown_artist_signature"))
+        assertFalse(isEligibleArtistTag("conditional_dnp"))
+        assertFalse(isEligibleArtistTag("avoid_posting"))
+        assertFalse(isEligibleArtistTag("third-party_edit"))
+        assertFalse(isEligibleArtistTag("sound_warning"))
+        assertFalse(isEligibleArtistTag("epilepsy_warning"))
+    }
+
+    @Test
+    fun filtersNonArtistMetaTagsForEligibleAndDisplayLists() {
+        assertEquals(
+            listOf("kadath"),
+            eligibleArtistTags(listOf("conditional_dnp", "Kadath", "third-party_edit", "kadath")),
+        )
+        assertEquals(
+            listOf("kadath"),
+            displayArtists(listOf("conditional_dnp", "kadath", "sound_warning")),
+        )
+        assertEquals(
+            listOf("artist_a", "artist_b"),
+            displayArtists(listOf("conditional_dnp", "artist_a", "artist_b")),
+        )
+        assertEquals(
+            listOf("unknown_artist"),
+            displayArtists(listOf("unknown_artist")),
+        )
     }
 
     @Test
