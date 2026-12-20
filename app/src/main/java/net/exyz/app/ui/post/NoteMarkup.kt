@@ -78,9 +78,10 @@ internal fun formatNoteBody(source: String, translatorColor: Color = Color.Unspe
                 val end = source.indexOf(terminator, index + 1)
                 if (end >= 0) {
                     val raw = source.substring(index + 1, end)
-                    if (!handleTag(raw)) appendDecoded(source.substring(index, end + 1))
-                    index = end + 1
-                    continue
+                    if (marker !in raw && handleTag(raw)) {
+                        index = end + 1
+                        continue
+                    }
                 }
                 appendDecoded(marker.toString())
                 index++

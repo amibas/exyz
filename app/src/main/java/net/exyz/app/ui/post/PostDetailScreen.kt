@@ -124,7 +124,7 @@ internal fun PostDetailScreen(
     LaunchedEffect(post.site, post.id, retryNotes) {
         selectedNoteId = null
         noteError = false
-        if (!post.supportsNotes) {
+        if (localVideo || !post.supportsNotes) {
             loadedNotes = emptyList()
         } else {
             try {
@@ -293,9 +293,9 @@ internal fun PostDetailScreen(
                         OutlinedButton(onClick = {
                             setShowNotes(!showNotes)
                             if (showNotes) selectedNoteId = null
-                        }) { Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes)) }
+                        }, shape = appFullShape()) { Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes)) }
                         if (noteError) {
-                            OutlinedButton(onClick = { retryNotes++ }) { Text(stringResource(R.string.retry_notes)) }
+                            OutlinedButton(onClick = { retryNotes++ }, shape = appFullShape()) { Text(stringResource(R.string.retry_notes)) }
                         }
                     }
                 }
@@ -349,10 +349,11 @@ internal fun PostDetailScreen(
             }
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainer,
         snackbarHost = { SnackbarHost(snacks) }, floatingActionButton = {
         AnimatedVisibility(
-            visible = pastMedia,
+            visible = pastMedia && selectedNote == null,
             enter = fadeIn(tween(200, easing = ExyzMotion.EmphasizedDecelerate)),
             exit = fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
         ) {
@@ -460,17 +461,17 @@ internal fun PostDetailScreen(
                 postTags(tags, query, tagDisplay, updateTags, search)
             }
         }
-        if (showNotes) selectedNote?.let { note ->
-            NoteReadingCard(
-                note = note,
-                index = selectedNoteIndex,
-                count = notes.size,
-                onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = notes[selectedNoteIndex - 1].id },
-                onNext = { if (selectedNoteIndex < notes.lastIndex) selectedNoteId = notes[selectedNoteIndex + 1].id },
-                onClose = { selectedNoteId = null },
-                modifier = Modifier.align(Alignment.BottomCenter),
-            )
-        }
+    }
+    if (showNotes && !localVideo) selectedNote?.let { note ->
+        NoteReadingCard(
+            note = note,
+            index = selectedNoteIndex,
+            count = notes.size,
+            onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = notes[selectedNoteIndex - 1].id },
+            onNext = { if (selectedNoteIndex < notes.lastIndex) selectedNoteId = notes[selectedNoteIndex + 1].id },
+            onClose = { selectedNoteId = null },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 }
 }

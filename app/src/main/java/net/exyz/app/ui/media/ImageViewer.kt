@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.*
@@ -44,6 +45,9 @@ import net.exyz.app.ui.post.NoteReadingCard
 import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.model.resolveImage
+import net.exyz.app.model.normalizeNotes
+import net.exyz.app.model.supportsNotes
+import net.exyz.app.ui.theme.appFullShape
 
 @Composable
 internal fun ImageViewer(
@@ -62,14 +66,14 @@ internal fun ImageViewer(
     var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
     var showTip by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(3000); showTip = false }
-    LaunchedEffect(post.site, post.id, showNotes) {
-        if (!showNotes) selectedNoteId = null
+    LaunchedEffect(showNotes) { if (!showNotes) selectedNoteId = null }
+    val supportsNotes = post.supportsNotes
+    val normalizedNotes = remember(post.width, post.height, notes) {
+        normalizeNotes(post.width, post.height, notes)
     }
-    val supportsNotes = post.video.isBlank() && post.videoSources.isEmpty() && post.hasNotes
-    val hasActiveNotes = notes.any { it.isActive && it.width > 0 && it.height > 0 }
-    val notesAvailable = supportsNotes && (hasActiveNotes || noteLoadError)
-    val selectedNote = notes.firstOrNull { it.id == selectedNoteId }
-    val selectedNoteIndex = notes.indexOfFirst { it.id == selectedNoteId }
+    val notesAvailable = supportsNotes && (normalizedNotes.isNotEmpty() || noteLoadError)
+    val selectedNote = normalizedNotes.firstOrNull { it.id == selectedNoteId }
+    val selectedNoteIndex = normalizedNotes.indexOfFirst { it.id == selectedNoteId }
     ImmersiveUi {
         BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().clipToBounds()) {
         val width = constraints.maxWidth
@@ -107,7 +111,7 @@ internal fun ImageViewer(
         Box(
             Modifier.fillMaxSize()
                 .transformable(transform)
-                .pointerInput(notes, selectedNoteId, showNotes) {
+                .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = {
                             scale = if (scale > 1f) 1f else 2.5f
@@ -123,14 +127,18 @@ internal fun ImageViewer(
                 },
         ) {
             ArtworkImage(urls, post.id, Modifier.fillMaxSize(), preview = preview)
-            if (showNotes && notes.isNotEmpty()) {
+            if (showNotes && supportsNotes && normalizedNotes.isNotEmpty()) {
                 NoteOverlay(
                     postWidth = post.width,
                     postHeight = post.height,
-                    notes = notes,
+                    notes = normalizedNotes,
                     selectedId = selectedNoteId,
                     onSelect = { selectedNoteId = it.id },
                     onOutside = { if (selectedNoteId != null) selectedNoteId = null },
+                    onDoubleTap = {
+                        scale = if (scale > 1f) 1f else 2.5f
+                        pan = Offset.Zero
+                    },
                     modifier = Modifier.matchParentSize(),
                 )
             }
@@ -149,30 +157,30 @@ internal fun ImageViewer(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (notesAvailable) {
-                FilledTonalIconButton(onClick = {
-                    val enabled = !showNotes
-                    if (!enabled) selectedNoteId = null
-                    onToggleShowNotes?.invoke(enabled)
-                }) {
-                    Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
-                }
-                if (noteLoadError) {
-                    FilledTonalIconButton(onClick = { onRetryNotes?.invoke() }) {
-                        Text(stringResource(R.string.retry_notes))
-                    }
+                FilledTonalButton(onClick = {
+                     val enabled = !showNotes
+                     if (!enabled) selectedNoteId = null
+                     onToggleShowNotes?.invoke(enabled)
+                 }, shape = appFullShape()) {
+                     Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
+                 }
+                 if (noteLoadError) {
+                     FilledTonalButton(onClick = { onRetryNotes?.invoke() }, shape = appFullShape()) {
+                         Text(stringResource(R.string.retry_notes))
+                     }
                 }
             }
             FilledTonalIconButton(close) {
                 Icon(Icons.Default.Close, stringResource(R.string.close))
             }
         }
-        if (showNotes) selectedNote?.let { note ->
+        if (showNotes && supportsNotes) selectedNote?.let { note ->
             NoteReadingCard(
                 note = note,
                 index = selectedNoteIndex,
-                count = notes.size,
-                onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = notes[selectedNoteIndex - 1].id },
-                onNext = { if (selectedNoteIndex < notes.lastIndex) selectedNoteId = notes[selectedNoteIndex + 1].id },
+                count = normalizedNotes.size,
+                onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = normalizedNotes[selectedNoteIndex - 1].id },
+                onNext = { if (selectedNoteIndex < normalizedNotes.lastIndex) selectedNoteId = normalizedNotes[selectedNoteIndex + 1].id },
                 onClose = { selectedNoteId = null },
                 modifier = Modifier.align(Alignment.BottomCenter),
             )

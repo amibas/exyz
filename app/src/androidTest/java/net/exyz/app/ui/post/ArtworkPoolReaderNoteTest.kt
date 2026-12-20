@@ -6,9 +6,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.geometry.Offset
+import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.NotesCache
 import net.exyz.app.model.Blacklist
@@ -17,7 +19,6 @@ import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
@@ -27,12 +28,13 @@ class ArtworkPoolReaderNoteTest {
     val compose = createComposeRule()
 
     @Test
-    fun poolLoadsNotesPerPageDismissesCardAndReusesNotesInFullscreen() {
+    fun poolLoadsNotesPerPageDismissesCardTogglesAndReusesNotesInFullscreen() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val cache = ArtworkConnectionsCache(scope)
         val posts = listOf(post(7), post(8))
         cache.pools.load(42L, { ArtworkPool("comic", posts.map(Post::id)) })
-        cache.searches.load("id:7,id:8", { posts })
+        cache.searches.load("id:7,8", { posts })
         val loads = AtomicInteger(0)
         var showNotes by mutableStateOf(true)
 
@@ -58,20 +60,36 @@ class ArtworkPoolReaderNoteTest {
             )
         }
 
+        val note7 = context.getString(R.string.note_item, 7)
+        val note8 = context.getString(R.string.note_item, 8)
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Note 7").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithContentDescription(note7).fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithContentDescription("Note 7").performClick()
+        compose.runOnIdle { assertEquals(1, loads.get()) }
+        compose.onNodeWithContentDescription(note7).performClick()
         compose.onNodeWithText("page 7").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Next page").performClick()
+
+        compose.onNodeWithText(context.getString(R.string.hide_notes)).performClick()
+        compose.onNodeWithText("page 7").assertDoesNotExist()
+        compose.runOnIdle { assertEquals(false, showNotes) }
+        compose.onNodeWithText(context.getString(R.string.show_notes)).performClick()
+        compose.runOnIdle { assertEquals(true, showNotes) }
+
+        compose.onNodeWithContentDescription(note7).performClick()
+        compose.onNodeWithText("page 7").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("Note 8").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithContentDescription(note8).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("page 7").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Note 8").performClick()
+        compose.onNodeWithContentDescription(note8).performClick()
+        compose.onNodeWithText("page 8").assertIsDisplayed()
+
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
+        compose.onNodeWithText("page 8").assertDoesNotExist()
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
-        assertTrue(compose.onAllNodesWithContentDescription("Note 8").fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithContentDescription(context.getString(R.string.close)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(note8).assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(true, showNotes)
             assertEquals(2, loads.get())

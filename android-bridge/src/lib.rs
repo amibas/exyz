@@ -1,4 +1,7 @@
-use blep_api::{Auth as BlepAuth, Client as BlepClient, Error as BlepError, NoteQuery as BlepNoteQuery, Post as BlepPost};
+use blep_api::{
+    Auth as BlepAuth, Client as BlepClient, Error as BlepError, NoteQuery as BlepNoteQuery,
+    Post as BlepPost,
+};
 use e621_api::{
     Client as E621Client, Error as E621Error, NoteQuery as E621NoteQuery,
     PopularScale as E621Scale, Post as E621Post, VideoSource as E621VideoSource,
@@ -841,6 +844,45 @@ mod tests {
         assert_eq!(
             request("blep", "favorites", "", 1, "user", "", 10),
             Err("auth")
+        );
+    }
+
+    #[test]
+    fn notes_validate_positive_ids_and_auth_for_both_sites() {
+        for site in ["e621", "blep"] {
+            for arg in ["", "abc", "0", "-1"] {
+                assert_eq!(
+                    request(site, "notes", arg, 0, "", "", 0),
+                    Err("bad_request"),
+                    "{site} {arg}"
+                );
+            }
+            assert_eq!(request(site, "notes", "1", 0, "user", "", 0), Err("auth"));
+            assert_eq!(request(site, "notes", "1", 0, "", "key", 0), Err("auth"));
+        }
+    }
+
+    #[test]
+    fn note_json_preserves_optional_creator_name() {
+        let raw = r#"{"id":1,"post_id":2,"x":0,"y":0,"width":1,"height":1,"body":"body","creator_name":null}"#;
+        let e621: e621_api::Note = serde_json::from_str(raw).unwrap();
+        let blep: blep_api::Note = serde_json::from_str(raw).unwrap();
+        assert_eq!(e621.creator_name, None);
+        assert_eq!(blep.creator_name, None);
+        let raw = raw.replace("null", "\"translator\"");
+        assert_eq!(
+            serde_json::from_str::<e621_api::Note>(&raw)
+                .unwrap()
+                .creator_name
+                .as_deref(),
+            Some("translator")
+        );
+        assert_eq!(
+            serde_json::from_str::<blep_api::Note>(&raw)
+                .unwrap()
+                .creator_name
+                .as_deref(),
+            Some("translator")
         );
     }
 

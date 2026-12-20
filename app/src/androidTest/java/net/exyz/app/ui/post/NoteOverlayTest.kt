@@ -7,12 +7,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.test.platform.app.InstrumentationRegistry
+import net.exyz.app.R
 import net.exyz.app.model.Note
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 
@@ -21,35 +28,56 @@ class NoteOverlayTest {
     val compose = createComposeRule()
 
     @Test
-    fun tappingNoteOpensReadingCardAndCloseDismissesIt() {
-        val note = Note(1, 1, 10, 10, 40, 40, true, "Translation")
+    fun tappingNoteOpensReadingCardStepsCopiesAndResetsFeedback() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val notes = listOf(
+            Note(1, 1, 10, 10, 30, 30, true, "<b>First</b> note"),
+            Note(2, 1, 60, 60, 30, 30, true, "Second note"),
+        )
+        var doubleTaps = 0
         compose.setContent {
-            var selected by remember { mutableStateOf<Note?>(null) }
+            var selectedId by remember { mutableStateOf<Long?>(null) }
+            val index = notes.indexOfFirst { it.id == selectedId }
             Box(Modifier.fillMaxSize()) {
                 NoteOverlay(
                     postWidth = 100,
                     postHeight = 100,
-                    notes = listOf(note),
-                    selectedId = selected?.id,
-                    onSelect = { selected = it },
-                    onOutside = {},
+                    notes = notes,
+                    selectedId = selectedId,
+                    onSelect = { selectedId = it.id },
+                    onOutside = { selectedId = null },
+                    onDoubleTap = { doubleTaps++ },
                     modifier = Modifier.fillMaxSize(),
                 )
-                selected?.let {
+                if (index >= 0) {
                     NoteReadingCard(
-                        note = it,
-                        index = 0,
-                        count = 1,
-                        onPrevious = {},
-                        onNext = {},
-                        onClose = { selected = null },
+                        note = notes[index],
+                        index = index,
+                        count = notes.size,
+                        onPrevious = { if (index > 0) selectedId = notes[index - 1].id },
+                        onNext = { if (index < notes.lastIndex) selectedId = notes[index + 1].id },
+                        onClose = { selectedId = null },
                     )
                 }
             }
         }
-        compose.onNodeWithContentDescription("Note 1").performClick()
-        compose.onNodeWithText("Translation").assertIsDisplayed()
-        compose.onNodeWithText("Close").performClick()
-        compose.onNodeWithText("Translation").assertDoesNotExist()
+
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).performClick()
+        compose.onNodeWithText("First note").assertIsDisplayed()
+        compose.onNodeWithText("1 / 2").assertIsDisplayed()
+
+        compose.onNodeWithText(context.getString(R.string.copy_note)).performClick()
+        compose.onNodeWithText(context.getString(R.string.note_copied)).assertIsDisplayed()
+
+        compose.onNodeWithText(context.getString(R.string.next_note)).performClick()
+        compose.onNodeWithText("Second note").assertIsDisplayed()
+        compose.onNodeWithText("2 / 2").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.copy_note)).assertIsDisplayed()
+
+        compose.onNodeWithText(context.getString(R.string.close)).performClick()
+        compose.onNodeWithText("Second note").assertDoesNotExist()
+
+        compose.onRoot().performTouchInput { doubleClick(Offset(2f, 2f)) }
+        compose.runOnIdle { assertEquals(1, doubleTaps) }
     }
 }

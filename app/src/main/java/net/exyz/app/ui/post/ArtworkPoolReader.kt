@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -38,6 +39,9 @@ import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import net.exyz.app.model.resolveVideoSource
+import net.exyz.app.model.normalizeNotes
+import net.exyz.app.model.supportsNotes
+import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.ui.downloads.toLocalPost
 import net.exyz.app.ui.media.ArtworkImage
@@ -49,6 +53,14 @@ import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.navigation.PredictivePage
+
+private data class PageNoteState(
+    val notes: List<Note> = emptyList(),
+    val loadError: Boolean = false,
+    val retryVersion: Int = 0,
+)
+
+private data class PoolZoomTarget(val post: Post, val localUri: String?)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,15 +80,11 @@ internal fun ArtworkPoolReader(
     onToggleShowNotes: (Boolean) -> Unit,
     close: () -> Unit,
 ) {
-    var zoomPost by remember { mutableStateOf<Post?>(null) }
-    var zoomLocalUri by remember { mutableStateOf<String?>(null) }
-    var zoomNotes by remember { mutableStateOf<List<Note>>(emptyList()) }
-    var zoomNoteLoadError by remember { mutableStateOf(false) }
-    var zoomRetryNotes by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var settledNotes by remember { mutableStateOf<List<Note>>(emptyList()) }
-    var settledNoteLoadError by remember { mutableStateOf(false) }
-    var settledRetryNotes by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var selectedNote by remember { mutableStateOf<Pair<Long, Note>?>(null) }
+    var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
+    var selectedNote by remember(site, poolId) { mutableStateOf<Pair<Long, Note>?>(null) }
+    var settledPostId by remember(site, poolId) { mutableStateOf<Long?>(null) }
+    val pageNotes = remember(site, poolId) { mutableStateMapOf<Long, PageNoteState>() }
+    LaunchedEffect(showNotes) { if (!showNotes) selectedNote = null }
     val downloads by Downloads.records.collectAsStateWithLifecycle()
     val localPool = remember(downloads, site, poolId, currentPost) {
         val poolRecords = downloads.values
@@ -113,16 +121,19 @@ internal fun ArtworkPoolReader(
                         IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
                     },
                     actions = {
-                        if (settledNotes.isNotEmpty() || settledNoteLoadError) {
+                        val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
+                        if (settledState.notes.isNotEmpty() || settledState.loadError) {
                             FilledTonalButton(onClick = {
                                 val enabled = !showNotes
                                 selectedNote = null
                                 onToggleShowNotes(enabled)
-                            }) {
+                            }, shape = appFullShape()) {
                                 Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
                             }
-                            if (settledNoteLoadError) {
-                                FilledTonalButton(onClick = { settledRetryNotes?.invoke() }) {
+                            if (settledState.loadError) {
+                                FilledTonalButton(onClick = {
+                                    settledPostId?.let { id -> pageNotes[id] = settledState.copy(retryVersion = settledState.retryVersion + 1) }
+                                }, shape = appFullShape()) {
                                     Text(stringResource(R.string.retry_notes))
                                 }
                             }
@@ -142,7 +153,10 @@ internal fun ArtworkPoolReader(
                         val initial = ids.indexOf(currentPost).takeIf { it >= 0 } ?: 0
                         val pager = key(ids) { rememberPagerState(initialPage = initial) { ids.size } }
                         val scope = rememberCoroutineScope()
-                        LaunchedEffect(pager.settledPage) { selectedNote = null }
+                        LaunchedEffect(pager.settledPage) {
+                            selectedNote = null
+                            settledPostId = ids.getOrNull(pager.settledPage)
+                        }
                         Column(Modifier.fillMaxSize()) {
                             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
                                 val batchSize = 12
@@ -182,30 +196,23 @@ internal fun ArtworkPoolReader(
                                                 noteCache = noteCache,
                                                 loadNotes = loadNotes,
                                                 selectedNoteId = selectedNote?.takeIf { it.first == post.id }?.second?.id,
+                                                retryVersion = pageNotes[post.id]?.retryVersion ?: 0,
                                                 onSelectNote = { note -> selectedNote = post.id to note },
                                                 onOutsideNote = { opened, localUri, notes, error, retry ->
                                                     if (selectedNote?.first == opened.id) {
                                                         selectedNote = null
                                                     } else {
                                                         selectedNote = null
-                                                        zoomPost = opened
-                                                        zoomLocalUri = localUri
-                                                        zoomNotes = notes
-                                                        zoomNoteLoadError = error
-                                                        zoomRetryNotes = retry
+                                                        zoomTarget = PoolZoomTarget(opened, localUri)
+                                                        pageNotes[opened.id] = (pageNotes[opened.id] ?: PageNoteState()).copy(notes = notes, loadError = error)
                                                     }
                                                 },
-                                                onSettledPage = { _, notes, error, retry ->
-                                                    settledNotes = notes
-                                                    settledNoteLoadError = error
-                                                    settledRetryNotes = retry
+                                                onSettledPage = { opened, notes, error, retry ->
+                                                    settledPostId = opened.id
+                                                    pageNotes[opened.id] = (pageNotes[opened.id] ?: PageNoteState()).copy(notes = notes, loadError = error)
                                                 },
-                                                onOpenZoom = { opened, localUri, notes, error, retry ->
-                                                    zoomPost = opened
-                                                    zoomLocalUri = localUri
-                                                    zoomNotes = notes
-                                                    zoomNoteLoadError = error
-                                                    zoomRetryNotes = retry
+                                                onOpenZoom = { opened, localUri, _, _, _ ->
+                                                    zoomTarget = PoolZoomTarget(opened, localUri)
                                                 },
                                             )
                                         }
@@ -248,39 +255,39 @@ internal fun ArtworkPoolReader(
                 }
             }
             val selected = selectedNote?.second
+            val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
             if (showNotes && selected != null) {
-                val index = settledNotes.indexOfFirst { it.id == selected.id }
+                val index = settledState.notes.indexOfFirst { it.id == selected.id }
                 if (index >= 0) {
                     NoteReadingCard(
                         note = selected,
                         index = index,
-                        count = settledNotes.size,
-                        onPrevious = { if (index > 0) selectedNote = selectedNote?.first?.let { it to settledNotes[index - 1] } },
-                        onNext = { if (index < settledNotes.lastIndex) selectedNote = selectedNote?.first?.let { it to settledNotes[index + 1] } },
+                        count = settledState.notes.size,
+                        onPrevious = { if (index > 0) selectedNote = selectedNote?.first?.let { it to settledState.notes[index - 1] } },
+                        onNext = { if (index < settledState.notes.lastIndex) selectedNote = selectedNote?.first?.let { it to settledState.notes[index + 1] } },
                         onClose = { selectedNote = null },
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
             }
-            zoomPost?.let { post ->
-                PredictivePage(enabled = true, back = { zoomPost = null }) {
+            zoomTarget?.let { target ->
+                val state = pageNotes[target.post.id] ?: PageNoteState()
+                PredictivePage(enabled = true, back = { zoomTarget = null }) {
                     ImageViewer(
-                        post = post,
+                        post = target.post,
                         quality = media.image,
-                        localUri = zoomLocalUri,
-                        notes = zoomNotes,
+                        localUri = target.localUri,
+                        notes = state.notes,
                         showNotes = showNotes,
                         onToggleShowNotes = onToggleShowNotes,
-                        noteLoadError = zoomNoteLoadError,
-                        onRetryNotes = { zoomRetryNotes?.invoke() },
-                    ) { zoomPost = null }
+                        noteLoadError = state.loadError,
+                        onRetryNotes = { pageNotes[target.post.id] = state.copy(retryVersion = state.retryVersion + 1) },
+                    ) { zoomTarget = null }
                 }
             }
         }
     }
 }
-
-
 @Composable
 private fun PoolPageMedia(
     post: Post,
@@ -290,6 +297,7 @@ private fun PoolPageMedia(
     noteCache: NotesCache,
     loadNotes: suspend (Post) -> List<Note>,
     selectedNoteId: Long?,
+    retryVersion: Int,
     onSelectNote: (Note) -> Unit,
     onOutsideNote: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
     onSettledPage: (Post, List<Note>, Boolean, () -> Unit) -> Unit,
@@ -302,17 +310,18 @@ private fun PoolPageMedia(
     }
     val localUri = localRecord?.let { Downloads.displayUri(context, it) }
     val localVideo = localRecord?.isVideo == true
-    val remoteVideo = remember(post, media.video) {
-        post.video.isNotBlank() || post.videoSources.isNotEmpty() || post.resolveVideoSource(media.video) != null
-    }
     val video = remember(post, media.video) { post.resolveVideoSource(media.video) }
+    val remoteVideo = post.video.isNotBlank() || post.videoSources.isNotEmpty() || video != null
     val isVideo = localVideo || remoteVideo
     var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
     var noteLoadError by remember(post.site, post.id) { mutableStateOf(false) }
     var retryNotes by remember(post.site, post.id) { mutableStateOf(0) }
-    val notes = loadedNotes.orEmpty()
-    val supportsNotes = !isVideo && post.hasNotes
-    LaunchedEffect(post.site, post.id, retryNotes, supportsNotes) {
+    val notes = remember(post.width, post.height, loadedNotes) {
+        normalizeNotes(post.width, post.height, loadedNotes.orEmpty())
+    }
+    val supportsNotes = post.supportsNotes && !isVideo
+    LaunchedEffect(active, post.site, post.id, retryNotes, retryVersion, supportsNotes) {
+        if (!active) return@LaunchedEffect
         if (!supportsNotes) {
             loadedNotes = emptyList()
             noteLoadError = false
@@ -389,5 +398,3 @@ private fun PoolPageMedia(
         }
     }
 }
-
-private fun Pair<Long, Note>? .letNote(index: Int): Pair<Long, Note>? = this

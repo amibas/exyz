@@ -231,7 +231,9 @@ fn handles_null_and_missing_files_fields() {
 
     let fallback = parse_post(r#"{"id": 8, "files": null, "has_notes": true}"#).unwrap();
     assert!(fallback.has_notes);
-    let explicit_false = parse_post(r#"{"id": 9, "files": null, "has": {"notes": false}, "has_notes": true}"#).unwrap();
+    let explicit_false =
+        parse_post(r#"{"id": 9, "files": null, "has": {"notes": false}, "has_notes": true}"#)
+            .unwrap();
     assert!(!explicit_false.has_notes);
 
     let value = serde_json::to_value(&minimal).unwrap();

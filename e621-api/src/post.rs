@@ -127,7 +127,10 @@ impl Post {
             pool_ids: pools.unwrap_or_default(),
             parent_id: relationships.parent_id,
             child_ids: relationships.children.unwrap_or_default(),
-            has_notes: has.and_then(|value| value.notes).or(has_notes).unwrap_or(false),
+            has_notes: has
+                .and_then(|value| value.notes)
+                .or(has_notes)
+                .unwrap_or(false),
             favorited: stats
                 .as_ref()
                 .and_then(|s| s.is_favorited)

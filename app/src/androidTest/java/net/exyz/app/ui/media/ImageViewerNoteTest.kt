@@ -10,6 +10,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.test.platform.app.InstrumentationRegistry
+import net.exyz.app.R
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import org.junit.Assert.assertFalse
@@ -23,6 +25,7 @@ class ImageViewerNoteTest {
 
     @Test
     fun fullscreenNoteTapShowsCardAndOutsideTapDismissesIt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val note = Note(1, 7, 100, 100, 120, 120, true, "Translation")
         compose.setContent {
             ImageViewer(
@@ -32,7 +35,7 @@ class ImageViewerNoteTest {
             )
         }
 
-        compose.onNodeWithContentDescription("Note 1").performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).performClick()
         compose.onNodeWithText("Translation").assertIsDisplayed()
         compose.onRoot().performTouchInput { click(Offset(2f, 2f)) }
         compose.onNodeWithText("Translation").assertDoesNotExist()
@@ -40,6 +43,7 @@ class ImageViewerNoteTest {
 
     @Test
     fun hidingNotesDismissesCardAndPersistsVisibility() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val note = Note(1, 7, 100, 100, 120, 120, true, "Translation")
         var showNotes by mutableStateOf(true)
         compose.setContent {
@@ -52,25 +56,33 @@ class ImageViewerNoteTest {
             )
         }
 
-        compose.onNodeWithContentDescription("Note 1").performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).performClick()
         compose.onNodeWithText("Translation").assertIsDisplayed()
-        compose.onNodeWithText("Hide Notes").performClick()
+        compose.onNodeWithText(context.getString(R.string.hide_notes)).performClick()
+        compose.onNodeWithText("Translation").assertDoesNotExist()
         compose.runOnIdle { assertFalse(showNotes) }
     }
 
     @Test
     fun postsWithoutNotesExposeNoFullscreenNoteControls() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         compose.setContent {
-            ImageViewer(post = post().copy(hasNotes = false), close = {})
+            ImageViewer(
+                post = post().copy(hasNotes = false),
+                notes = listOf(Note(1, 7, 100, 100, 120, 120, true, "Ignored")),
+                close = {},
+            )
         }
 
-        compose.onNodeWithText("Show Notes").assertDoesNotExist()
-        compose.onNodeWithText("Hide Notes").assertDoesNotExist()
-        compose.onNodeWithContentDescription("Note 1").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.show_notes)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.hide_notes)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.retry_notes)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).assertDoesNotExist()
     }
 
     @Test
     fun transformedImageMovesNoteBoundsWithTheArtwork() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val note = Note(1, 7, 100, 100, 120, 120, true, "Translation")
         compose.setContent {
             Box(Modifier.size(400.dp)) {
@@ -78,10 +90,11 @@ class ImageViewerNoteTest {
             }
         }
 
-        val before = compose.onNodeWithContentDescription("Note 1").fetchSemanticsNode().boundsInRoot.left
+        val label = context.getString(R.string.note_item, 1)
+        val before = compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot.left
         compose.onRoot().performTouchInput { doubleClick(Offset(200f, 200f)) }
         compose.waitForIdle()
-        val after = compose.onNodeWithContentDescription("Note 1").fetchSemanticsNode().boundsInRoot.left
+        val after = compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot.left
         assertNotEquals(before, after)
     }
 
