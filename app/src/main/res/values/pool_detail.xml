@@ -7,4 +7,7 @@
     <string name="pool_detail_error">Couldn’t load posts.</string>
     <string name="pool_detail_load_more">Load more</string>
     <string name="pool_detail_updated">Updated %1$s</string>
+    <string name="pool_detail_start_reading">Start reading</string>
+    <string name="pool_detail_download_pool">Download pool</string>
+    <string name="pool_detail_downloading_pool">Downloading pool…</string>
 </resources>

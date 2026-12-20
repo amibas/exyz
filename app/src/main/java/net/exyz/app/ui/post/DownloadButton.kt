@@ -31,7 +31,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,7 +43,6 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
-import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
@@ -62,84 +60,28 @@ internal fun DownloadButton(
 ) {
     val context = LocalContext.current
     if (remember(post) { Downloads.source(post) } == null) return
-    val resources = LocalResources.current
     val poolId = post.poolIds.firstOrNull()
     val scope = rememberCoroutineScope()
     val records by Downloads.records.collectAsStateWithLifecycle()
     val speeds by Downloads.speeds.collectAsStateWithLifecycle()
     val record = records[Downloads.key(post)]
     var showPoolPrompt by remember { mutableStateOf(false) }
-    var pendingPoolDownload by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
-    var loadingPool by remember { mutableStateOf(false) }
+    val poolDownload = rememberPoolDownloadAction(
+        loadPool = { id -> loadPool(id) },
+        loadRelated = loadRelated,
+        safe = safe,
+        rules = rules,
+    )
 
     fun startSingle() {
         scope.launch(Dispatchers.IO) { Downloads.start(context, post) }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        val pending = pendingPoolDownload
-        pendingPoolDownload = null
-        if (pending != null) {
-            pending(granted)
-        } else if (granted) {
+        if (granted) {
             startSingle()
         } else {
             scope.launch(Dispatchers.IO) { Downloads.permissionDenied(context, post) }
-        }
-    }
-
-    fun requestPool(targetPoolId: Long) {
-        if (loadingPool) return
-        loadingPool = true
-        scope.launch {
-            val pool = try {
-                withContext(Dispatchers.IO) { loadPool(targetPoolId) }
-            } catch (error: Exception) {
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                null
-            }
-            if (pool == null) {
-                loadingPool = false
-                Toast.makeText(context, R.string.download_pool_load_failed, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            val loaded = withContext(Dispatchers.IO) {
-                PoolMetadataLoader.load(pool, loadRelated) { item ->
-                    (!safe || item.rating == "s") && !rules.hides(item)
-                }
-            }
-            val posts = loaded.posts
-            if (posts.isEmpty()) {
-                loadingPool = false
-                val message = if (loaded.failedCount > 0) {
-                    resources.getString(R.string.download_pool_metadata_failed, loaded.failedCount)
-                } else {
-                    resources.getString(R.string.download_pool_empty)
-                }
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-            suspend fun enqueuePool(permissionGranted: Boolean) {
-                val count = withContext(Dispatchers.IO) {
-                    Downloads.startPool(context, targetPoolId, pool.name, posts)
-                }
-                loadingPool = false
-                val message = when {
-                    loaded.failedCount > 0 -> resources.getString(
-                        R.string.download_pool_metadata_warning, loaded.failedCount, count,
-                    )
-                    !permissionGranted && count == 0 -> resources.getString(R.string.download_permission)
-                    else -> resources.getString(R.string.download_pool_queued, count)
-                }
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            }
-
-            if (withContext(Dispatchers.IO) { Downloads.poolNeedsStoragePermission(context, posts) }) {
-                pendingPoolDownload = { granted -> scope.launch { enqueuePool(granted) } }
-                permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            } else {
-                enqueuePool(permissionGranted = true)
-            }
         }
     }
 
@@ -171,7 +113,7 @@ internal fun DownloadButton(
                 Button(
                     onClick = {
                         showPoolPrompt = false
-                        requestPool(poolId)
+                        poolDownload.download(poolId)
                     },
                     shape = appFullShape(),
                 ) { Text(stringResource(R.string.download_whole_pool)) }
@@ -187,12 +129,12 @@ internal fun DownloadButton(
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (record == null) {
-            FilledTonalButton(onClick = ::requestDownload, enabled = !loadingPool, shape = appFullShape()) {
-                if (loadingPool) {
+            FilledTonalButton(onClick = ::requestDownload, enabled = !poolDownload.loading, shape = appFullShape()) {
+                if (poolDownload.loading) {
                     ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = LocalContentColor.current)
                     Spacer(Modifier.width(8.dp))
                 }
-                Text(stringResource(if (loadingPool) R.string.download_pool_loading else R.string.download))
+                Text(stringResource(if (poolDownload.loading) R.string.download_pool_loading else R.string.download))
             }
         } else when (record.state) {
             DownloadState.QUEUED -> {
@@ -268,7 +210,7 @@ internal fun DownloadButton(
                 )
             }
             DownloadState.FAILED -> {
-                FilledTonalButton(onClick = ::requestDownload, enabled = !loadingPool, shape = appFullShape()) {
+                FilledTonalButton(onClick = ::requestDownload, enabled = !poolDownload.loading, shape = appFullShape()) {
                     Text(stringResource(R.string.download_retry))
                 }
                 Text(

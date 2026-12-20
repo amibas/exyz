@@ -37,6 +37,10 @@ internal class ConnectionRequests<K, T>(private val scope: CoroutineScope) {
 
     operator fun get(request: K): Result<T>? = results[request]
 
+    fun prime(request: K, value: T) {
+        results[request] = Result.success(value)
+    }
+
     fun load(request: K, fetch: suspend (K) -> T, retry: Boolean = false) {
         if (request in results && !(retry && results[request]?.isFailure == true)) return
         results[request] = null

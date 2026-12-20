@@ -3,19 +3,28 @@ package net.exyz.app.ui.pools
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
+import net.exyz.app.data.PoolDownloadFeedback
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 import net.exyz.app.state.PoolDetailController
+import net.exyz.app.ui.post.PoolDownloadAction
+import net.exyz.app.ui.post.text
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -46,7 +55,7 @@ class PoolDetailScreenTest {
 
         composeRule.setContent {
             MaterialTheme {
-                PoolDetailScreen(pool, Site.E621, controller, back = {}, openPost = {})
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = {})
             }
         }
 
@@ -90,6 +99,7 @@ class PoolDetailScreenTest {
                     pool = pool,
                     site = Site.E621,
                     controller = controller,
+                    downloadAction = downloadAction(),
                     display = GalleryDisplaySettings(
                         columns = 2,
                         imageHeightPercent = 70,
@@ -144,6 +154,7 @@ class PoolDetailScreenTest {
                     pool = pool,
                     site = Site.E621,
                     controller = controller,
+                    downloadAction = downloadAction(safe = true),
                     safe = true,
                     back = {},
                     openPost = {},
@@ -178,7 +189,7 @@ class PoolDetailScreenTest {
 
         composeRule.setContent {
             MaterialTheme {
-                PoolDetailScreen(pool, Site.E621, controller, back = {}, openPost = {})
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = {})
             }
         }
 
@@ -188,6 +199,211 @@ class PoolDetailScreenTest {
         composeRule.onNodeWithText("Artist 1").assertIsDisplayed()
         composeRule.onNodeWithText("Artist 2").assertIsDisplayed()
     }
+
+    @Test
+    fun disablesActionsForAnEmptyPool() {
+        val pool = PoolSummary(
+            id = 21,
+            name = "empty_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 0,
+            postIds = emptyList(),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { emptyList() },
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = {})
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading))
+            .assertIsNotEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_download_pool))
+            .assertIsNotEnabled()
+    }
+
+    @Test
+    fun startReadingDisabledWhenAllPostsAreFilteredOut() {
+        val pool = PoolSummary(
+            id = 22,
+            name = "filtered_start",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 2,
+            postIds = listOf(1, 2),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(1, rating = "e"), post(2, rating = "q")) },
+        )
+        var started: Long? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(safe = true),
+                    safe = true,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading))
+            .assertIsNotEnabled()
+        composeRule.runOnIdle { assertEquals(null, started) }
+    }
+
+    @Test
+    fun startReadingLaunchesAtFirstVisiblePostInPoolOrder() {
+        val pool = PoolSummary(
+            id = 23,
+            name = "start_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 3,
+            postIds = listOf(3, 1, 2),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(3, rating = "e"), post(1), post(2)) },
+        )
+        var started: Long? = null
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(safe = true),
+                    safe = true,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading))
+            .assertIsEnabled()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(1L, started) }
+    }
+
+    @Test
+    fun downloadPoolRunsWholePoolFlowIgnoresDuplicateTapsAndReportsQueuedFeedback() {
+        val pool = PoolSummary(
+            id = 31,
+            name = "download_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 3,
+            postIds = listOf(3, 1, 2),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(1), post(2), post(3)) },
+        )
+        val gate = CompletableDeferred<Unit>()
+        val queries = mutableListOf<String>()
+        val feedbacks = mutableListOf<PoolDownloadFeedback>()
+        var startCalls = 0
+        var queued: Triple<Long, String, List<Long>>? = null
+        val download = PoolDownloadAction(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            loadPool = { error("must reuse detail Pool metadata") },
+            loadRelated = { query ->
+                queries += query
+                gate.await()
+                listOf(post(2), post(1, rating = "e"), post(3, tags = listOf("fox")))
+            },
+            safe = { true },
+            rules = { Blacklist("fox") },
+            needsStoragePermission = { false },
+            startPool = { poolId, name, posts ->
+                startCalls++
+                queued = Triple(poolId, name, posts.map { it.id })
+                posts.size
+            },
+            requestStoragePermission = { error("permission not required") },
+            report = { feedbacks += it },
+            io = Dispatchers.Unconfined,
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = download,
+                    safe = true,
+                    rules = Blacklist("fox"),
+                    back = {},
+                    openPost = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_download_pool)).performClick()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_downloading_pool))
+            .assertIsDisplayed()
+            .assertIsNotEnabled()
+        composeRule.runOnIdle { download.download(pool.id, ArtworkPool(pool.name, pool.postIds)) }
+        assertEquals(1, queries.size)
+
+        composeRule.runOnIdle { gate.complete(Unit) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_download_pool))
+            .assertIsEnabled()
+            .assertIsDisplayed()
+        composeRule.runOnIdle {
+            assertFalse(download.loading)
+            assertEquals(1, queries.size)
+            assertEquals(1, startCalls)
+            assertEquals(Triple(31L, "download_pool", listOf(2L)), queued)
+            val feedback = feedbacks.single()
+            assertEquals(R.string.download_pool_queued, feedback.messageRes)
+            assertEquals(listOf(1), feedback.args)
+            assertEquals(context.getString(R.string.download_pool_queued, 1), feedback.text(context.resources))
+        }
+    }
+
+    private fun downloadAction(
+        loadPool: suspend (Long) -> ArtworkPool? = { null },
+        loadRelated: suspend (String) -> List<Post> = { emptyList() },
+        safe: Boolean = false,
+        rules: Blacklist = Blacklist(""),
+        needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
+        startPool: suspend (Long, String, List<Post>) -> Int = { _, _, _ -> 0 },
+        requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
+        report: (PoolDownloadFeedback) -> Unit = {},
+    ) = PoolDownloadAction(
+        scope = CoroutineScope(Dispatchers.Unconfined),
+        loadPool = loadPool,
+        loadRelated = loadRelated,
+        safe = { safe },
+        rules = { rules },
+        needsStoragePermission = needsStoragePermission,
+        startPool = startPool,
+        requestStoragePermission = requestStoragePermission,
+        report = report,
+        io = Dispatchers.Unconfined,
+    )
 
     private fun assertComesBefore(first: Rect, second: Rect) {
         val before = first.top < second.top - 1f ||

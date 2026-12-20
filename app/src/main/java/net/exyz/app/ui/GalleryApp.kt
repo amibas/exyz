@@ -61,6 +61,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
@@ -109,6 +110,7 @@ import net.exyz.app.ui.navigation.mainDestinations
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
+import net.exyz.app.ui.post.rememberPoolDownloadAction
 import net.exyz.app.ui.pools.PoolBrowserScreen
 import net.exyz.app.ui.pools.PoolDetailScreen
 import net.exyz.app.ui.search.SearchScreen
@@ -199,7 +201,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     LaunchedEffect(openPoolDetail, site) {
         if (openPoolDetail == null) poolDetailController.close()
     }
-    val poolCache = remember(scope, safe, account.username) { ArtworkConnectionsCache(scope) }
+    val poolCache = remember(scope, site, safe, account.username) { ArtworkConnectionsCache(scope) }
+    val poolDownloadAction = rememberPoolDownloadAction(
+        loadPool = model::artworkPool,
+        loadRelated = model::poolPosts,
+        safe = safe,
+        rules = rules,
+    )
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     var previousSite by remember { mutableStateOf(site) }
     LaunchedEffect(site) {
@@ -930,11 +938,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         )
                     }
                 }
-                target.poolDetail != null -> {
+                target.poolDetail != null && target.poolId == null -> {
+                    val detail = target.poolDetail
                     PoolDetailScreen(
-                        pool = target.poolDetail,
+                        pool = detail,
                         site = site,
                         controller = poolDetailController,
+                        downloadAction = poolDownloadAction,
                         saved = savedIds,
                         display = displays.global,
                         showStats = prefs.showStats,
@@ -948,6 +958,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             openedFromPoolDetail = true
                             openedExternal = tapped
                             opened = tapped.id
+                        },
+                        onStartReading = { startPostId ->
+                            transitionForward = true
+                            if (detail.postIds.isNotEmpty()) {
+                                poolCache.pools.prime(detail.id, ArtworkPool(detail.name, detail.postIds))
+                            }
+                            openPoolId = detail.id
+                            openPoolStartPost = startPostId
                         },
                         bookmark = model::toggleBookmark,
                         favorite = {

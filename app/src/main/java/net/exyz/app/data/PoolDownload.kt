@@ -1,0 +1,90 @@
+package net.exyz.app.data
+
+import kotlinx.coroutines.CancellationException
+import net.exyz.app.R
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.Post
+
+internal data class PoolDownloadFeedback(
+    val messageRes: Int,
+    val args: List<Any> = emptyList(),
+)
+
+internal data class PoolDownloadReady(
+    val poolId: Long,
+    val pool: ArtworkPool,
+    val posts: List<Post>,
+    val failedCount: Int,
+)
+
+internal sealed interface PoolDownloadPreparation {
+    data class Ready(val ready: PoolDownloadReady) : PoolDownloadPreparation
+    data class Failed(val feedback: PoolDownloadFeedback) : PoolDownloadPreparation
+}
+
+internal object PoolDownloads {
+    fun contentFilter(safe: Boolean, rules: Blacklist): (Post) -> Boolean =
+        { post -> (!safe || post.rating == "s") && !rules.hides(post) }
+
+    /**
+     * Prepares a whole-Pool download from [knownPool] when it already carries Post IDs, otherwise
+     * resolves the Pool through [loadPool]. Posts are loaded via [PoolMetadataLoader] and filtered
+     * by the active safe mode and blacklist.
+     */
+    suspend fun prepare(
+        poolId: Long,
+        knownPool: ArtworkPool?,
+        loadPool: suspend (Long) -> ArtworkPool?,
+        loadRelated: suspend (String) -> List<Post>,
+        safe: Boolean,
+        rules: Blacklist,
+    ): PoolDownloadPreparation {
+        val pool = if (knownPool != null && knownPool.postIds.isNotEmpty()) {
+            knownPool
+        } else {
+            try {
+                loadPool(poolId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            } ?: return PoolDownloadPreparation.Failed(
+                PoolDownloadFeedback(R.string.download_pool_load_failed),
+            )
+        }
+        val loaded = try {
+            PoolMetadataLoader.load(pool, loadRelated, contentFilter(safe, rules))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return PoolDownloadPreparation.Failed(PoolDownloadFeedback(R.string.download_pool_load_failed))
+        }
+        if (loaded.posts.isEmpty()) {
+            val failed = loaded.failedCount
+            return PoolDownloadPreparation.Failed(
+                if (failed > 0) {
+                    PoolDownloadFeedback(R.string.download_pool_metadata_failed, listOf(failed))
+                } else {
+                    PoolDownloadFeedback(R.string.download_pool_empty)
+                },
+            )
+        }
+        return PoolDownloadPreparation.Ready(
+            PoolDownloadReady(
+                poolId = poolId,
+                pool = pool,
+                posts = loaded.posts,
+                failedCount = loaded.failedCount,
+            ),
+        )
+    }
+
+    fun queuedFeedback(ready: PoolDownloadReady, permissionGranted: Boolean, queued: Int): PoolDownloadFeedback = when {
+        ready.failedCount > 0 -> PoolDownloadFeedback(
+            R.string.download_pool_metadata_warning,
+            listOf(ready.failedCount, queued),
+        )
+        !permissionGranted && queued == 0 -> PoolDownloadFeedback(R.string.download_permission)
+        else -> PoolDownloadFeedback(R.string.download_pool_queued, listOf(queued))
+    }
+}

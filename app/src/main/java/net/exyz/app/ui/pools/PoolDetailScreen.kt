@@ -9,9 +9,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -24,8 +27,10 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -49,13 +54,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 import net.exyz.app.state.PoolDetailController
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.PostCard
+import net.exyz.app.ui.post.PoolDownloadAction
 import net.exyz.app.ui.post.RichText
 import net.exyz.app.ui.theme.appFullShape
 import java.time.DateTimeException
@@ -74,6 +82,7 @@ internal fun PoolDetailScreen(
     pool: PoolSummary,
     site: Site,
     controller: PoolDetailController,
+    downloadAction: PoolDownloadAction,
     saved: Set<Long> = emptySet(),
     display: GalleryDisplaySettings = GalleryDisplaySettings(),
     showStats: Boolean = true,
@@ -82,6 +91,7 @@ internal fun PoolDetailScreen(
     pendingFavorites: Set<Long> = emptySet(),
     back: () -> Unit,
     openPost: (Post) -> Unit,
+    onStartReading: (Long) -> Unit = {},
     bookmark: (Post) -> Unit = {},
     favorite: (Post) -> Unit = {},
     actions: @Composable RowScope.() -> Unit = {},
@@ -135,7 +145,13 @@ internal fun PoolDetailScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(key = "pool_header", span = { GridItemSpan(maxLineSpan) }) {
-                PoolHeaderCard(pool, actions)
+                PoolHeaderCard(
+                    pool = pool,
+                    visiblePosts = visiblePosts,
+                    downloadAction = downloadAction,
+                    onStartReading = onStartReading,
+                    actions = actions,
+                )
             }
             if (pool.description.isNotBlank()) {
                 item(key = "pool_description", span = { GridItemSpan(maxLineSpan) }) {
@@ -204,7 +220,13 @@ internal fun PoolDetailScreen(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PoolHeaderCard(pool: PoolSummary, actions: @Composable RowScope.() -> Unit) {
+private fun PoolHeaderCard(
+    pool: PoolSummary,
+    visiblePosts: List<Post>,
+    downloadAction: PoolDownloadAction,
+    onStartReading: (Long) -> Unit,
+    actions: @Composable RowScope.() -> Unit,
+) {
     val resources = LocalResources.current
     val locale = resources.configuration.locales[0]
     Card(
@@ -256,8 +278,36 @@ private fun PoolHeaderCard(pool: PoolSummary, actions: @Composable RowScope.() -
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                content = actions,
-            )
+            ) {
+                Button(
+                    onClick = { visiblePosts.firstOrNull()?.let { onStartReading(it.id) } },
+                    enabled = visiblePosts.isNotEmpty(),
+                    shape = appFullShape(),
+                ) {
+                    Text(stringResource(R.string.pool_detail_start_reading))
+                }
+                val downloading = downloadAction.loading
+                FilledTonalButton(
+                    onClick = { downloadAction.download(pool.id, ArtworkPool(pool.name, pool.postIds)) },
+                    enabled = pool.postIds.isNotEmpty() && !downloading,
+                    shape = appFullShape(),
+                ) {
+                    if (downloading) {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LocalContentColor.current,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        stringResource(
+                            if (downloading) R.string.pool_detail_downloading_pool
+                            else R.string.pool_detail_download_pool,
+                        ),
+                    )
+                }
+                actions()
+            }
         }
     }
 }
