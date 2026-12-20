@@ -16,6 +16,9 @@ data class Note(
     val creatorName: String? = null,
 )
 
+val Post.supportsNotes: Boolean
+    get() = hasNotes && video.isBlank() && videoSources.isEmpty()
+
 data class NoteRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
     val width: Float get() = right - left
     val height: Float get() = bottom - top
@@ -81,5 +84,22 @@ fun projectNotes(
             )
         }
         .sortedWith(compareBy<ProjectedNote> { it.rect.top }.thenBy { it.rect.left }.thenBy { it.note.id })
+        .toList()
+}
+
+fun normalizeNotes(postWidth: Int, postHeight: Int, notes: List<Note>): List<Note> {
+    if (postWidth <= 0 || postHeight <= 0) return emptyList()
+    return notes.asSequence()
+        .filter { it.isActive && it.width > 0 && it.height > 0 }
+        .mapNotNull { note ->
+            val left = note.x.coerceIn(0, postWidth)
+            val top = note.y.coerceIn(0, postHeight)
+            val right = (note.x.toLong() + note.width).coerceIn(0L, postWidth.toLong()).toInt()
+            val bottom = (note.y.toLong() + note.height).coerceIn(0L, postHeight).toInt()
+            if (right <= left || bottom <= top) null else note.copy(
+                x = left, y = top, width = right - left, height = bottom - top,
+            )
+        }
+        .sortedWith(compareBy<Note> { it.y }.thenBy { it.x }.thenBy { it.id })
         .toList()
 }

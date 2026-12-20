@@ -1,44 +1,41 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CompletableDeferred
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.model.normalizeNotes
+import net.exyz.app.model.supportsNotes
 
 internal class NotesCache {
     private data class Key(val site: Site, val postId: Long)
-
-    private val values = mutableMapOf<Key, List<Note>>()
+    private val values = object : LinkedHashMap<Key, List<Note>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, List<Note>>?) = size > 256
+    }
+    private val inFlight = mutableMapOf<Key, CompletableDeferred<List<Note>>>()
 
     suspend fun get(post: Post, load: suspend () -> List<Note>): List<Note> {
-        if (post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) return emptyList()
+        if (!post.supportsNotes || post.width <= 0 || post.height <= 0) return emptyList()
         val key = Key(post.site, post.id)
-        synchronized(values) { values[key] }?.let { return it }
-        val loaded = load()
-            .asSequence()
-            .filter { it.postId == 0L || it.postId == post.id }
-            .filter { it.isActive && it.width > 0 && it.height > 0 }
-            .mapNotNull { note ->
-                val left = note.x.coerceIn(0, post.width)
-                val top = note.y.coerceIn(0, post.height)
-                val right = (note.x.toLong() + note.width).coerceIn(0L, post.width.toLong()).toInt()
-                val bottom = (note.y.toLong() + note.height).coerceIn(0L, post.height.toLong()).toInt()
-                if (right <= left || bottom <= top) null else note.copy(
-                    x = left,
-                    y = top,
-                    width = right - left,
-                    height = bottom - top,
-                )
-            }
-            .sortedWith(compareBy<Note> { it.y }.thenBy { it.x }.thenBy { it.id })
-            .toList()
-        synchronized(values) {
+        val (deferred, owner) = synchronized(values) {
             values[key]?.let { return it }
-            values[key] = loaded
+            inFlight[key]?.let { return@synchronized it to false }
+            CompletableDeferred<List<Note>>().also { inFlight[key] = it } to true
         }
-        return loaded
+        if (!owner) return deferred.await()
+        try {
+            val loaded = normalizeNotes(post.width, post.height, load().filter { it.postId == 0L || it.postId == post.id })
+            synchronized(values) { values[key] = loaded; inFlight.remove(key) }
+            deferred.complete(loaded)
+            return loaded
+        } catch (error: Throwable) {
+            synchronized(values) { inFlight.remove(key) }
+            deferred.completeExceptionally(error)
+            throw error
+        }
     }
 
-    fun clear(site: Site, postId: Long) {
-        synchronized(values) { values.remove(Key(site, postId)) }
+    fun clearAll() {
+        synchronized(values) { values.clear() }
     }
 }

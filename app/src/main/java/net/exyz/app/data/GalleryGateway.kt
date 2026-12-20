@@ -56,8 +56,15 @@ internal class GalleryGateway(private val site: Site) {
         )
     }
 
-    suspend fun notes(postId: Long, credentials: Credentials): List<Note> = withContext(Dispatchers.IO) {
-        val array = JSONArray(NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key))
+    suspend fun notes(
+        postId: Long,
+        credentials: Credentials,
+        isCurrent: () -> Boolean = { true },
+    ): List<Note> = withContext(Dispatchers.IO) {
+        val array = JSONArray(
+            NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key,
+                isCurrent = isCurrent),
+        )
         (0 until array.length()).mapNotNull { index ->
             array.optJSONObject(index)?.let { json ->
                 Note(
@@ -69,7 +76,8 @@ internal class GalleryGateway(private val site: Site) {
                     height = json.optInt("height", 0),
                     isActive = json.optBoolean("is_active", false),
                     body = json.optString("body", ""),
-                    creatorName = json.optString("creator_name").takeIf { it.isNotBlank() },
+                    creatorName = json.opt("creator_name")?.takeUnless { it === JSONObject.NULL }
+                        ?.toString()?.takeIf { it.isNotBlank() },
                 )
             }
         }

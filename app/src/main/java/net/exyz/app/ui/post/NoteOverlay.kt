@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.matchParentSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -26,6 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -59,18 +61,10 @@ internal fun NoteOverlay(
     selectedId: Long?,
     onSelect: (Note) -> Unit,
     onOutside: () -> Unit,
+    onDoubleTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
-    BoxWithConstraints(
-        modifier.pointerInput(notes, selectedId) {
-            detectTapGestures { position ->
-                if (notes.none { note ->
-                        val projected = projectNotes(postWidth, postHeight, size.width.toFloat(), size.height.toFloat(), listOf(note))
-                        projected.firstOrNull()?.hitRect?.contains(position.x, position.y) == true
-                    }) onOutside()
-            }
-        },
-    ) {
+    BoxWithConstraints(modifier) {
         val density = LocalDensity.current
         val projected = remember(postWidth, postHeight, notes, maxWidth, maxHeight) {
             with(density) {
@@ -80,24 +74,34 @@ internal fun NoteOverlay(
                     maxWidth.toPx(),
                     maxHeight.toPx(),
                     notes,
+                    minimumTouchTarget = 48.dp.toPx(),
                 )
             }
         }
-        projected.forEach { item ->
-            NoteHitTarget(item, item.note.id == selectedId, onSelect)
+        val latestProjected by rememberUpdatedState(projected)
+        val latestOnSelect by rememberUpdatedState(onSelect)
+        val latestOnOutside by rememberUpdatedState(onOutside)
+        val latestOnDoubleTap by rememberUpdatedState(onDoubleTap)
+        Box(Modifier.matchParentSize().pointerInput(Unit) {
+            detectTapGestures(onDoubleTap = { latestOnDoubleTap?.invoke() }) { position ->
+                if (latestProjected.none { it.hitRect.contains(position.x, position.y) }) latestOnOutside()
+            }
+        })
+        projected.forEach { projectedNote ->
+            NoteHitTarget(projectedNote, projectedNote.note.id == selectedId, latestOnSelect)
         }
     }
 }
 
 @Composable
 private fun NoteHitTarget(
-    item: ProjectedNote,
+    projectedNote: ProjectedNote,
     selected: Boolean,
     onSelect: (Note) -> Unit,
 ) {
     val density = LocalDensity.current
-    val hit = item.hitRect
-    val visual = item.rect
+    val hit = projectedNote.hitRect
+    val visual = projectedNote.rect
     with(density) {
         Box(
             Modifier
@@ -105,10 +109,10 @@ private fun NoteHitTarget(
                 .size(hit.width.toDp(), hit.height.toDp())
                 .zIndex(1f)
                 .semantics {
-                    contentDescription = "Note ${item.note.id}"
+                    contentDescription = stringResource(R.string.note_item, projectedNote.note.id)
                     role = Role.Button
                 }
-                .clickable { onSelect(item.note) }
+                .clickable { onSelect(projectedNote.note) }
                 .drawBehind {
                     val left = visual.left - hit.left
                     val top = visual.top - hit.top
@@ -134,7 +138,8 @@ internal fun NoteReadingCard(
     modifier: Modifier = Modifier,
 ) {
     val clipboard = LocalClipboardManager.current
-    val formatted = remember(note.body) { formatNoteBody(note.body) }
+    val translatorColor = MaterialTheme.colorScheme.tertiary
+    val formatted = remember(note.body, translatorColor) { formatNoteBody(note.body, translatorColor) }
     var copied by remember { mutableStateOf(false) }
     Card(
         modifier = modifier

@@ -13,101 +13,103 @@ internal data class FormattedNote(
     val plainText: String,
 )
 
+private val HTML_ENTITY_REGEX = Regex("&(#x?[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp|#39);")
+
+private data class OpenStyle(val name: String, val style: SpanStyle)
+
 /** Converts the small markup vocabulary used by site Notes into display and clipboard text. */
-internal fun formatNoteBody(source: String): FormattedNote {
+internal fun formatNoteBody(source: String, translatorColor: Color = Color.Unspecified): FormattedNote {
     val plain = StringBuilder()
     val result = buildAnnotatedString {
-        val styles = ArrayDeque<SpanStyle>()
-        var translatorDepth = 0
+        val styles = ArrayDeque<OpenStyle>()
         var index = 0
 
+        fun currentStyle(): SpanStyle = styles.fold(SpanStyle()) { acc, entry -> acc.merge(entry.style) }
         fun appendDecoded(raw: String) {
             val decoded = decodeHtmlEntities(raw)
-            append(decoded)
+            withStyle(currentStyle()) { append(decoded) }
             plain.append(decoded)
         }
-        fun currentStyle(): SpanStyle = styles.fold(SpanStyle()) { acc, style -> acc.merge(style) }
         fun appendBreak() {
-            if (length > 0 && !toString().endsWith("\n")) {
-                append('\n')
+            if (!plain.endsWith("\n")) {
+                withStyle(currentStyle()) { append('\n') }
                 plain.append('\n')
             }
         }
+        fun open(name: String, style: SpanStyle) { styles.addLast(OpenStyle(name, style)) }
+        fun close(name: String) {
+            val entry = styles.indexOfLast { it.name == name }
+            if (entry >= 0) repeat(styles.size - entry) { styles.removeLast() }
+        }
+        fun handleTag(raw: String): Boolean {
+            val trimmed = raw.trim()
+            val closing = trimmed.startsWith('/')
+            val normalized = trimmed.removePrefix("/").trim().trimEnd('/').trim()
+                .substringBefore(' ').lowercase()
+            if (closing) {
+                when (normalized) {
+                    "b", "strong" -> close("bold")
+                    "i", "em" -> close("italic")
+                    "tn" -> close("tn")
+                    "u" -> close("underline")
+                    "s" -> close("strike")
+                    "p" -> appendBreak()
+                    else -> return false
+                }
+                return true
+            }
+            when (normalized) {
+                "b", "strong" -> open("bold", SpanStyle(fontWeight = FontWeight.Bold))
+                "i", "em" -> open("italic", SpanStyle(fontStyle = FontStyle.Italic))
+                "tn" -> open("tn", SpanStyle(fontStyle = FontStyle.Italic, color = translatorColor))
+                "u" -> open("underline", SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))
+                "s" -> open("strike", SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough))
+                "br" -> appendBreak()
+                "p" -> Unit
+                else -> return false
+            }
+            return true
+        }
 
         while (index < source.length) {
-            if (source[index] == '<') {
-                val end = source.indexOf('>', index + 1)
+            val marker = source[index]
+            if (marker == '<' || marker == '[') {
+                val terminator = if (marker == '<') '>' else ']'
+                val end = source.indexOf(terminator, index + 1)
                 if (end >= 0) {
-                    val tag = source.substring(index + 1, end).trim().lowercase()
-                    when (tag) {
-                        "b", "strong" -> styles.addLast(SpanStyle(fontWeight = FontWeight.Bold))
-                        "/b", "/strong" -> if (styles.isNotEmpty()) styles.removeLast()
-                        "i", "em" -> styles.addLast(SpanStyle(fontStyle = FontStyle.Italic))
-                        "/i", "/em" -> if (styles.isNotEmpty()) styles.removeLast()
-                        "tn" -> {
-                            translatorDepth++
-                            styles.addLast(SpanStyle(fontStyle = FontStyle.Italic, color = Color(0xFF8A6D1D)))
-                        }
-                        "/tn" -> {
-                            if (translatorDepth > 0) translatorDepth--
-                            if (styles.isNotEmpty()) styles.removeLast()
-                        }
-                        "br" -> appendBreak()
-                        "p" -> Unit
-                        "/p" -> appendBreak()
-                        else -> {
-                            appendDecoded(source.substring(index, end + 1))
-                        }
-                    }
-                    if (tag in setOf("b", "strong", "/b", "/strong", "i", "em", "/i", "/em", "tn", "/tn")) {
-                        // Styles are applied by the next text run below.
-                    }
+                    val raw = source.substring(index + 1, end)
+                    if (!handleTag(raw)) appendDecoded(source.substring(index, end + 1))
                     index = end + 1
                     continue
                 }
+                appendDecoded(marker.toString())
+                index++
+                continue
             }
-            if (source[index] == '[') {
-                val end = source.indexOf(']', index + 1)
-                if (end >= 0) {
-                    val tag = source.substring(index + 1, end).trim().lowercase()
-                    when (tag) {
-                        "b" -> styles.addLast(SpanStyle(fontWeight = FontWeight.Bold))
-                        "/b" -> if (styles.isNotEmpty()) styles.removeLast()
-                        "i" -> styles.addLast(SpanStyle(fontStyle = FontStyle.Italic))
-                        "/i" -> if (styles.isNotEmpty()) styles.removeLast()
-                        "u" -> styles.addLast(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.Underline))
-                        "/u" -> if (styles.isNotEmpty()) styles.removeLast()
-                        "s" -> styles.addLast(SpanStyle(textDecoration = androidx.compose.ui.text.style.TextDecoration.LineThrough))
-                        "/s" -> if (styles.isNotEmpty()) styles.removeLast()
-                        else -> {
-                            withStyle(currentStyle()) { appendDecoded(source.substring(index, end + 1)) }
-                        }
-                    }
-                    index = end + 1
-                    continue
-                }
-            }
-            val nextTag = listOf(source.indexOf('<', index).takeIf { it >= 0 }, source.indexOf('[', index).takeIf { it >= 0 })
-                .filterNotNull().minOrNull() ?: source.length
-            val chunk = source.substring(index, nextTag)
-            val decoded = decodeHtmlEntities(chunk)
-            withStyle(currentStyle()) { append(decoded) }
-            plain.append(decoded)
-            index = nextTag
+            val nextAngle = source.indexOf('<', index).takeIf { it >= 0 }
+            val nextBracket = source.indexOf('[', index).takeIf { it >= 0 }
+            val next = listOfNotNull(nextAngle, nextBracket).minOrNull() ?: source.length
+            appendDecoded(source.substring(index, next))
+            index = next
         }
     }
     return FormattedNote(result, plain.toString().trim())
 }
 
-private fun decodeHtmlEntities(value: String): String = Regex("&(#x?[0-9a-fA-F]+|amp|lt|gt|quot|apos|#39);").replace(value) { match ->
+private fun decodeHtmlEntities(value: String): String = HTML_ENTITY_REGEX.replace(value) { match ->
     when (val entity = match.groupValues[1].lowercase()) {
         "amp" -> "&"
         "lt" -> "<"
         "gt" -> ">"
         "quot" -> "\""
         "apos", "#39" -> "'"
-        else -> entity.removePrefix("#x").removePrefix("#").toIntOrNull(if (entity.startsWith("#x")) 16 else 10)?.let { code ->
-            code.toChar().toString()
-        } ?: match.value
+        "nbsp" -> " "
+        else -> {
+            val hexadecimal = entity.startsWith("#x")
+            val digits = entity.removePrefix("#x").removePrefix("#")
+            digits.toIntOrNull(if (hexadecimal) 16 else 10)?.let { code ->
+                if (Character.isValidCodePoint(code)) String(Character.toChars(code)) else match.value
+            } ?: match.value
+        }
     }
 }

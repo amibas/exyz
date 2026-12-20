@@ -29,6 +29,7 @@ import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.model.supportsNotes
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.normalizeCornerRadiusScale
 import java.util.concurrent.atomic.AtomicLong
@@ -406,11 +407,13 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal suspend fun artworkPool(id: Long) = gateway.pool(id, credentials.get())
 
     internal suspend fun artworkNotes(post: Post): List<net.exyz.app.model.Note> {
-        if (post.site != site || post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) return emptyList()
+        if (post.site != site || !post.supportsNotes) return emptyList()
         val auth = credentials.get()
         val requestSession = sessionEpoch.get()
         val loaded = notesCache.get(post) {
-            val notes = gateway.notes(post.id, auth)
+            val notes = gateway.notes(post.id, auth) {
+                requestSession == sessionEpoch.get() && credentials.get() === auth
+            }
             if (requestSession != sessionEpoch.get() || credentials.get() !== auth) {
                 throw CancellationException()
             }
@@ -557,6 +560,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 _account.value = AccountUiState(username = newCredentials.username, signedIn = true)
                 clearBookmarkedFavoriteFlags()
                 counts.evictAll()
+                notesCache.clearAll()
                 discovery.clearContent()
                 searchResults.clearContent()
                 resetSearchesForAccount()
@@ -583,6 +587,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         _account.value = AccountUiState()
         clearBookmarkedFavoriteFlags()
         counts.evictAll()
+        notesCache.clearAll()
         discovery.clearContent()
         searchResults.clearContent()
         resetSearchesForAccount()
