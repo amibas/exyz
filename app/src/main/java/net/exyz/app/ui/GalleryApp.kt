@@ -67,6 +67,7 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
@@ -75,6 +76,7 @@ import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.GalleryUiState
+import net.exyz.app.state.PoolDetailController
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
@@ -108,6 +110,7 @@ import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
 import net.exyz.app.ui.pools.PoolBrowserScreen
+import net.exyz.app.ui.pools.PoolDetailScreen
 import net.exyz.app.ui.search.SearchScreen
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
@@ -183,8 +186,34 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     var loadingDetails by remember { mutableStateOf(false) }
     var openPoolId by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
     var openPoolStartPost by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
+    var openPoolDetail by remember(site, account.username) { mutableStateOf<PoolSummary?>(null) }
+    var openedFromPoolDetail by remember(site, account.username) { mutableStateOf(false) }
+    val poolDetailController = remember(scope, site, account.username) {
+        PoolDetailController(scope, loadBatch = { query -> model.poolPosts(query) })
+    }
+    DisposableEffect(poolDetailController) { onDispose { poolDetailController.close() } }
+    val poolDetailState by poolDetailController.state.collectAsStateWithLifecycle()
+    LaunchedEffect(poolDetailController, safe, rules) {
+        poolDetailController.setContentFilter(safe, rules)
+    }
+    LaunchedEffect(openPoolDetail, site) {
+        if (openPoolDetail == null) poolDetailController.close()
+    }
     val poolCache = remember(scope, safe, account.username) { ArtworkConnectionsCache(scope) }
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
+    var previousSite by remember { mutableStateOf(site) }
+    LaunchedEffect(site) {
+        if (previousSite != site) {
+            previousSite = site
+            openPoolDetail = null
+            openedFromPoolDetail = false
+            openPoolId = null
+            openPoolStartPost = null
+            opened = null
+            openedExternal = null
+            relatedStack = emptyList()
+        }
+    }
     val feedGrid = rememberPostGridScrollStates()
     val searchGrid = rememberPostGridScrollStates()
     val bookmarksGrid = rememberPostGridScrollStates()
@@ -228,6 +257,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             relatedStack = emptyList()
             opened = null
             openedExternal = null
+            openedFromPoolDetail = false
         } else {
             relatedStack = relatedStack.takeWhile { it.id != activeRelatedId }
         }
@@ -236,10 +266,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         openPoolId = null
         openPoolStartPost = null
     }
+    fun closePoolDetail() {
+        openPoolDetail = null
+        openedFromPoolDetail = false
+    }
     val snacks = remember { SnackbarHostState() }
     val detailsFailed = stringResource(R.string.download_details_failed)
     fun navigate(target: Destination) {
-        val hadOverlay = about || post != null || openPoolId != null
+        val hadOverlay = about || post != null || openPoolId != null || openPoolDetail != null
         transitionForward = if (hadOverlay || target == destination) {
             false
         } else {
@@ -257,6 +291,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         opened = null
         openedExternal = null
         closePool()
+        closePoolDetail()
         relatedStack = emptyList()
         if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
     }
@@ -301,6 +336,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         galleryPage = null
         openPoolId = null
         openPoolStartPost = null
+        openPoolDetail = null
+        openedFromPoolDetail = false
         openedExternal = entry.openedExternal
         opened = entry.opened
         relatedStack = entry.relatedStack
@@ -334,6 +371,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             about -> about = false
             openPoolId != null -> closePool()
             post != null -> closePost()
+            openPoolDetail != null -> closePoolDetail()
             settingsSection != null -> {
                 if (galleryPage != null) galleryPage = null else settingsSection = null
             }
@@ -389,7 +427,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
     }
 
-    val overlay = about || post != null || openPoolId != null
+    val overlay = about || post != null || openPoolId != null || openPoolDetail != null
     val previous = when {
         overlay || settingsSection != null -> destination
         destination != primary -> primary
@@ -467,7 +505,16 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
         val pageContent: @Composable () -> Unit = {
             if (target == Destination.Pools) {
-                PoolBrowserScreen(model.pools, safe = safe || waiting, rules = rules) {}
+                PoolBrowserScreen(model.pools, safe = safe || waiting, rules = rules) { pool ->
+                    if (!preview) {
+                        transitionForward = true
+                        relatedStack = emptyList()
+                        opened = null
+                        openedExternal = null
+                        openedFromPoolDetail = false
+                        openPoolDetail = pool
+                    }
+                }
             } else if (target == Destination.Downloads) {
                 DownloadSearch(downloadFilter) { downloadFilter = it }
                 DownloadsScreen(
@@ -696,7 +743,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             }
         }
     }
-    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection, galleryPage)
+    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, openPoolDetail, settingsSection, galleryPage)
     val immersiveUi = remember { ImmersiveUiState() }
     val mediaScope = remember(site, account.username) { MediaCacheScope(site, account.username) }
     CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {
@@ -807,37 +854,21 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         ) { target ->
             when {
                 target.about -> AboutScreen(updates) { transitionForward = false; about = false }
-                target.poolId != null -> {
-                    val startPost = openPoolStartPost
-                    if (startPost != null) {
-                        ArtworkPoolReader(
-                            site = site,
-                            poolId = target.poolId,
-                            currentPost = startPost,
-                            safe = safe || waiting,
-                            rules = rules,
-                            media = mediaPreferences,
-                            cache = poolCache,
-                            noteCache = model.notesCache,
-                            loadPool = model::artworkPool,
-                            loadNotes = model::artworkNotes,
-                            showNotes = appSettings.showNotes,
-                            onToggleShowNotes = model::setShowNotes,
-                            loadRelated = model::artworkSuggestions,
-                            close = { transitionForward = false; closePool() },
-                        )
-                    }
-                }
                 target.postId != null -> {
                     val targetPost = post?.takeIf { it.id == target.postId }
                         ?: visibleRelated.find { it.id == target.postId }
                         ?: posts.find { it.id == target.postId }
                         ?: externalPost?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
-                        val detailIndex = posts.indexOfFirst { it.id == targetPost.id }
-                        val previousPost = if (detailIndex > 0) posts[detailIndex - 1] else null
-                        val nextPost = if (detailIndex >= 0 && detailIndex < posts.lastIndex) {
-                            posts[detailIndex + 1]
+                        val steppingPosts = if (openedFromPoolDetail && openPoolDetail != null) {
+                            poolDetailState.visiblePosts
+                        } else {
+                            posts
+                        }
+                        val detailIndex = steppingPosts.indexOfFirst { it.id == targetPost.id }
+                        val previousPost = if (detailIndex > 0) steppingPosts[detailIndex - 1] else null
+                        val nextPost = if (detailIndex >= 0 && detailIndex < steppingPosts.lastIndex) {
+                            steppingPosts[detailIndex + 1]
                         } else {
                             null
                         }
@@ -899,6 +930,52 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         )
                     }
                 }
+                target.poolDetail != null -> {
+                    PoolDetailScreen(
+                        pool = target.poolDetail,
+                        site = site,
+                        controller = poolDetailController,
+                        saved = savedIds,
+                        display = displays.global,
+                        showStats = prefs.showStats,
+                        safe = safe,
+                        rules = rules,
+                        pendingFavorites = account.pendingFavoriteIds,
+                        back = { transitionForward = false; closePoolDetail() },
+                        openPost = { tapped ->
+                            transitionForward = true
+                            relatedStack = emptyList()
+                            openedFromPoolDetail = true
+                            openedExternal = tapped
+                            opened = tapped.id
+                        },
+                        bookmark = model::toggleBookmark,
+                        favorite = {
+                            if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login)
+                        },
+                    )
+                }
+                target.poolId != null -> {
+                    val startPost = openPoolStartPost
+                    if (startPost != null) {
+                        ArtworkPoolReader(
+                            site = site,
+                            poolId = target.poolId,
+                            currentPost = startPost,
+                            safe = safe || waiting,
+                            rules = rules,
+                            media = mediaPreferences,
+                            cache = poolCache,
+                            noteCache = model.notesCache,
+                            loadPool = model::artworkPool,
+                            loadNotes = model::artworkNotes,
+                            showNotes = appSettings.showNotes,
+                            onToggleShowNotes = model::setShowNotes,
+                            loadRelated = model::artworkSuggestions,
+                            close = { transitionForward = false; closePool() },
+                        )
+                    }
+                }
                 else -> shell(target.destination, target.settingsSection, target.settingsPage, false)
             }
         }
@@ -946,10 +1023,11 @@ private data class PageTarget(
     val about: Boolean,
     val postId: Long?,
     val poolId: Long? = null,
+    val poolDetail: PoolSummary? = null,
     val settingsSection: SettingsSection? = null,
     val settingsPage: GalleryPage? = null,
 ) {
-    val overlay: Boolean get() = about || postId != null || poolId != null
+    val overlay: Boolean get() = about || postId != null || poolId != null || poolDetail != null
 }
 
 @Composable

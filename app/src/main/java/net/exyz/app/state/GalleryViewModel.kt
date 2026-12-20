@@ -447,6 +447,16 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         return loaded
     }
 
+    internal suspend fun poolPosts(query: String): List<Post> {
+        val auth = credentials.get()
+        val requestSession = sessionEpoch.get()
+        val posts = gateway.search(query, 1, GalleryDisplaySettings.DEFAULT_PAGE_SIZE, auth)
+        if (requestSession != sessionEpoch.get() || credentials.get() !== auth) {
+            throw CancellationException()
+        }
+        return posts.filter { it.site == site }
+    }
+
     internal suspend fun artworkSuggestions(query: String): List<Post> {
         val auth = credentials.get()
         val safe = effectiveSafe()
