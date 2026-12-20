@@ -75,6 +75,45 @@ class ArtistSubscriptionTriggersTest {
     }
 
     @Test
+    fun artworkArtistSectionSelectsEligibleArtistAfterPlaceholder() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val cache = ArtworkConnectionsCache(scope)
+        var subscribed by mutableStateOf(emptySet<String>())
+        val toggles = mutableListOf<String>()
+        val subscribe = context.getString(R.string.artist_subscribe)
+
+        compose.setContent {
+            MaterialTheme {
+                ArtworkConnections(
+                    post = post(12L, listOf("unknown_artist", "artist_two")),
+                    safe = false,
+                    rules = Blacklist(""),
+                    showStats = false,
+                    loadRelated = { emptyList() },
+                    openPool = {},
+                    open = {},
+                    search = {},
+                    cache = cache,
+                    subscribedArtists = subscribed,
+                    onToggleArtistSubscription = { tag ->
+                        toggles += tag
+                        subscribed = subscribed + tag
+                    },
+                )
+            }
+        }
+
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(subscribe).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(subscribe).assertIsDisplayed().performClick()
+        compose.runOnIdle {
+            assertEquals(listOf("artist_two"), toggles)
+            assertEquals(setOf("artist_two"), subscribed)
+        }
+    }
+
+    @Test
     fun artworkArtistSectionOmitsSubscribeForPlaceholderOnlyArtist() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val cache = ArtworkConnectionsCache(scope)
@@ -134,6 +173,49 @@ class ArtistSubscriptionTriggersTest {
         }
         compose.onNodeWithText(unsubscribe).assertIsDisplayed()
         compose.onNodeWithText(subscribeToArtist).assertDoesNotExist()
+    }
+
+    @Test
+    fun longPressingEachEligibleArtistOnCollaborativePostShowsSubscribeAndUnsubscribe() {
+        var subscribed by mutableStateOf(emptySet<String>())
+        val toggles = mutableListOf<String>()
+        val subscribeToArtist = context.getString(R.string.artist_subscribe_tag)
+        val unsubscribe = context.getString(R.string.artist_unsubscribe)
+
+        compose.setContent {
+            MaterialTheme {
+                TagSections(
+                    sections = listOf(TagSection("artist", listOf("artist_one", "artist_two"))),
+                    subscribedArtists = subscribed,
+                    onToggleArtistSubscription = { tag ->
+                        toggles += tag
+                        subscribed = if (tag in subscribed) subscribed - tag else subscribed + tag
+                    },
+                )
+            }
+        }
+
+        for (artistTag in listOf("artist_one", "artist_two")) {
+            val displayName = artistTag.replace('_', ' ')
+            compose.onNodeWithText(displayName).performTouchInput { longClick() }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(subscribeToArtist).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(subscribeToArtist).assertIsDisplayed().performClick()
+            compose.runOnIdle { assertEquals(setOf(artistTag), subscribed) }
+
+            compose.onNodeWithText(displayName).performTouchInput { longClick() }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(unsubscribe).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(unsubscribe).assertIsDisplayed()
+            compose.onNodeWithText(subscribeToArtist).assertDoesNotExist()
+            compose.onNodeWithText(unsubscribe).performClick()
+            compose.runOnIdle { assertEquals(emptySet<String>(), subscribed) }
+        }
+        compose.runOnIdle {
+            assertEquals(listOf("artist_one", "artist_one", "artist_two", "artist_two"), toggles)
+        }
     }
 
     @Test

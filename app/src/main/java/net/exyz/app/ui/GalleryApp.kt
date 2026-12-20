@@ -193,9 +193,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     LaunchedEffect(drawer.isOpen, account.username, safe, waiting) {
         if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
     }
-    var manageSubscriptions by remember(site.id, account.username) { mutableStateOf(false) }
+    var manageSubscriptions by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
     LaunchedEffect(site.id, account.username) {
-        manageSubscriptions = false
         model.clearArtistSuggestions()
     }
     var about by rememberSaveable { mutableStateOf(false) }
@@ -235,6 +234,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         if (popular && board.needsLoad && prefState.ready) model.loadPopular(board.period)
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
+    LaunchedEffect(destination) {
+        if (destination == Destination.Subscriptions) model.ensureSubscriptionsLoaded()
+    }
     val login = destination == Destination.Login
     val showAccount = login || destination == Destination.Account || remote && !account.signedIn
     fun sourceFor(target: Destination) = when (target) {
@@ -436,6 +438,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         if (account.favoritesLoading) favoritesGrid.reset()
         else if (favoritesDisplay.paginated && account.favoritesPage > 0) {
             favoritesGrid.animateScrollToTop(favoritesDisplay.layoutMode)
+        }
+    }
+    LaunchedEffect(subscriptionFeed.selectedArtist, subscriptionFeed.loading) {
+        if (subscriptionFeed.loading) subscriptionsGrid.reset()
+        else if (subscriptionFeed.page > 0) {
+            subscriptionsGrid.animateScrollToTop(displays.global.layoutMode)
         }
     }
 
@@ -808,7 +816,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                 downloading = downloadRecords.values.count { it.site == site.id && it.state == DownloadState.DOWNLOADING },
                 about = {
                     scope.launch { drawer.close(); transitionForward = true; about = true }
-                }, navigate = ::navigate, subscriptions = subscriptions.size)
+                }, navigate = ::navigate)
         },
     ) {
         Row(Modifier.fillMaxSize()) {
@@ -1235,7 +1243,7 @@ internal fun GalleryQuickSettingsDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GalleryTopBar(
+internal fun GalleryTopBar(
     destination: Destination,
     hint: Int,
     openDrawer: () -> Unit,

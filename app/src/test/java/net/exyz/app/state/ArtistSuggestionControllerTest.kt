@@ -40,7 +40,8 @@ class ArtistSuggestionControllerTest {
                     "${prefix}_one",
                     "unknown_artist",
                     "anonymous_artist",
-                    "unknown_director",
+                    "rating:s",
+                    "-excluded",
                     "taken_artist",
                 )
             },
@@ -50,6 +51,26 @@ class ArtistSuggestionControllerTest {
         delay(80L)
         assertEquals(listOf("artist_prefix"), requested)
         assertEquals(listOf("artist_prefix_one"), controller.suggestions.value)
+        assertFalse(controller.loading.value)
+    }
+
+    @Test
+    fun newPrefixImmediatelyClearsStaleSuggestionsWhileDebouncing() = runBlocking {
+        val controller = ArtistSuggestionController(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            debounceMs = 30L,
+            load = { prefix, _ -> listOf("${prefix}_artist") },
+        )
+        controller.suggest("first")
+        delay(80L)
+        assertEquals(listOf("first_artist"), controller.suggestions.value)
+
+        controller.suggest("second")
+        assertTrue(controller.suggestions.value.isEmpty())
+        assertTrue(controller.loading.value)
+
+        delay(80L)
+        assertEquals(listOf("second_artist"), controller.suggestions.value)
         assertFalse(controller.loading.value)
     }
 

@@ -40,7 +40,6 @@ internal fun LibraryDrawer(
     downloading: Int,
     about: () -> Unit,
     navigate: (Destination) -> Unit,
-    subscriptions: Int = 0,
 ) {
     ModalDrawerSheet(drawerState = drawer) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 16.dp)) {
@@ -98,7 +97,6 @@ internal fun LibraryDrawer(
                     )
                 },
                 shape = appFullShape(),
-                badge = if (subscriptions > 0) ({ Text(subscriptions.toString()) }) else null,
             )
             HorizontalDivider(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             for (item in listOf(Destination.Bookmarks, Destination.Favorites, Destination.Downloads, Destination.Account)) {

@@ -26,7 +26,6 @@ import net.exyz.app.data.RoomArtistSubscriptionStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
 import net.exyz.app.model.ArtistSubscription
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
@@ -257,8 +256,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         },
         pageSize = { _galleryDisplays.value.global.pageSize },
         safeOnly = ::effectiveSafe,
-        rules = { Blacklist(preferences.state.value.value.blocked) },
         ready = ::preferencesReady,
+        autoLoad = false,
         onLoaded = { posts -> syncBookmarkFavorites(posts.associate { it.id to it.favorited }) },
     )
 
@@ -583,6 +582,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
         updateBookmarks(next)
     }
+
+    fun ensureSubscriptionsLoaded() = subscriptionsFeed.activate()
 
     fun subscribeArtist(tag: String) {
         viewModelScope.launch { subscriptionRepository.subscribe(tag) }

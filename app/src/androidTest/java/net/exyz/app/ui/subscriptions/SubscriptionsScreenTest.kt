@@ -1,21 +1,34 @@
 package net.exyz.app.ui.subscriptions
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.state.SubscriptionsFeed
 import net.exyz.app.state.SubscriptionsFeedUiState
+import net.exyz.app.ui.GalleryTopBar
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
+import net.exyz.app.ui.navigation.Destination
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -214,6 +227,148 @@ class SubscriptionsScreenTest {
         composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
         composeRule.runOnIdle { assertEquals(1, retries) }
+    }
+
+    @Test
+    fun filteredEmptyStateShowsWhenBlacklistHidesAllFetchedPosts() {
+        val hidden = post(1, "artist_one")
+        composeRule.setContent {
+            MaterialTheme {
+                SubscriptionsScreen(
+                    subscriptions = listOf("artist_one"),
+                    state = SubscriptionsFeedUiState(
+                        posts = listOf(hidden),
+                        page = 1,
+                        endReached = true,
+                        hasLoaded = true,
+                    ),
+                    posts = emptyList(),
+                    rawPosts = listOf(hidden),
+                    saved = emptySet(),
+                    states = rememberPostGridScrollStates(),
+                    display = GalleryDisplaySettings(),
+                    showStats = false,
+                    pendingFavorites = emptySet(),
+                    onSelectArtist = {},
+                    onRefresh = {},
+                    onLoadMore = {},
+                    onRetry = {},
+                    onOpen = {},
+                    onBookmark = {},
+                    onFavorite = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.filtered_page)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.subscriptions_empty)).assertDoesNotExist()
+    }
+
+    @Test
+    fun topBarManageActionAndSheetMutationUpdateFilterStripAndFeedLive() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val feed = SubscriptionsFeed(
+            scope = scope,
+            site = Site.E621,
+            searchPosts = { tags, _, _ ->
+                buildList {
+                    if ("artist_one" in tags) add(post(1, "artist_one"))
+                    if ("second_artist" in tags) add(post(2, "second_artist"))
+                }
+            },
+        )
+        var subscriptions by mutableStateOf(listOf("artist_one"))
+        var showManage by mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                LaunchedEffect(subscriptions) {
+                    feed.onSubscriptionsChanged(subscriptions)
+                }
+                val state by feed.state.collectAsState()
+                Box {
+                    Column {
+                        GalleryTopBar(
+                            destination = Destination.Subscriptions,
+                            hint = R.string.hint_subscriptions,
+                            openDrawer = {},
+                            showMenu = false,
+                            section = null,
+                            settingsPage = null,
+                            closeSection = {},
+                            today = null,
+                            refresh = {},
+                            manageSubscriptions = { showManage = true },
+                            display = GalleryDisplaySettings(),
+                            useGlobal = true,
+                            updateDisplay = {},
+                            updateUseGlobal = {},
+                        )
+                        SubscriptionsScreen(
+                            subscriptions = subscriptions,
+                            state = state,
+                            posts = state.posts,
+                            rawPosts = state.posts,
+                            saved = emptySet(),
+                            states = rememberPostGridScrollStates(),
+                            display = GalleryDisplaySettings(),
+                            showStats = false,
+                            pendingFavorites = emptySet(),
+                            onSelectArtist = {},
+                            onRefresh = {},
+                            onLoadMore = {},
+                            onRetry = {},
+                            onOpen = {},
+                            onBookmark = {},
+                            onFavorite = {},
+                            onManageSubscriptions = { showManage = true },
+                        )
+                    }
+                    if (showManage) {
+                        ManageSubscriptionsSheetContent(
+                            site = Site.E621,
+                            subscriptions = subscriptions,
+                            suggestions = emptyList(),
+                            suggestionsLoading = false,
+                            onArtistPrefixChange = {},
+                            onSubscribe = { tag ->
+                                subscriptions = (subscriptions + tag).distinct()
+                            },
+                            onUnsubscribe = { tag ->
+                                subscriptions = subscriptions - tag
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("subscriptions_filter_artist_one")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(context.getString(R.string.subscriptions_manage))
+            .performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("manage_artist_input").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("manage_artist_input").performTextInput("Second Artist")
+        composeRule.onNodeWithTag("manage_add_artist").performClick()
+
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("subscriptions_filter_second_artist")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitUntil(5_000) {
+            feed.state.value.posts.map { it.id } == listOf(2L, 1L)
+        }
+
+        composeRule.onNodeWithTag("manage_unsubscribe_artist_one").performClick()
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("subscriptions_filter_artist_one")
+                .fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.waitUntil(5_000) {
+            feed.state.value.posts.map { it.id } == listOf(2L)
+        }
     }
 
     private fun post(id: Long, artist: String) = Post(

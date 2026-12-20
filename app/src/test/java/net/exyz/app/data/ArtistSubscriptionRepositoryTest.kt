@@ -52,7 +52,7 @@ class ArtistSubscriptionRepositoryTest {
         val store = FakeStore()
         val repository = ArtistSubscriptionRepository(store, Site.E621)
 
-        for (raw in listOf("", "   ", "unknown_artist", "Anonymous_Artist", "rating:s", "-excluded", "wild*card")) {
+        for (raw in listOf("", "   ", "unknown_artist", "Anonymous_Artist", "rating:s", "-excluded", "~alt", "wild*card")) {
             assertFalse("expected rejection for '$raw'", repository.subscribe(raw))
         }
         assertTrue(store.rows.isEmpty())
@@ -92,6 +92,35 @@ class ArtistSubscriptionRepositoryTest {
 
         assertFalse(repository.toggle("unknown_artist"))
         assertTrue(store.rows.isEmpty())
+    }
+
+    @Test
+    fun toggleAndSubscribeBeforeLoadUsePersistedRows() = runBlocking {
+        val store = FakeStore(
+            listOf(ArtistSubscriptionEntity("e621", "persisted_artist", 100L)),
+        )
+        val repository = ArtistSubscriptionRepository(store, Site.E621, now = { 200L })
+
+        assertTrue(repository.subscribe("persisted_artist"))
+        assertEquals(listOf("persisted_artist"), repository.subscriptions.value.map { it.artistTag })
+        assertEquals(100L, repository.subscriptions.value.single().createdAt)
+        assertEquals(setOf("e621" to "persisted_artist"), store.rows.keys)
+
+        assertTrue(repository.subscribe("new_artist"))
+        assertEquals(listOf("new_artist", "persisted_artist"), repository.subscriptions.value.map { it.artistTag })
+        assertEquals(setOf("persisted_artist", "new_artist"), repository.subscribedArtistTags.value)
+
+        val toggleStore = FakeStore(
+            listOf(ArtistSubscriptionEntity("e621", "already_subscribed", 50L)),
+        )
+        val toggling = ArtistSubscriptionRepository(toggleStore, Site.E621, now = { 300L })
+        assertFalse(toggling.toggle("already_subscribed"))
+        assertTrue(toggling.subscriptions.value.isEmpty())
+        assertTrue(toggleStore.rows.isEmpty())
+
+        assertTrue(toggling.toggle("fresh_artist"))
+        assertEquals(listOf("fresh_artist"), toggling.subscriptions.value.map { it.artistTag })
+        assertEquals(setOf("e621" to "fresh_artist"), toggleStore.rows.keys)
     }
 
     @Test

@@ -10,7 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.exyz.app.model.ArtistTagValidation
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -33,8 +32,8 @@ internal class SubscriptionsFeed(
     private val searchPosts: suspend (tags: String, page: Int, limit: Int) -> List<Post>,
     private val pageSize: () -> Int = { GalleryDisplaySettings.DEFAULT_PAGE_SIZE },
     private val safeOnly: () -> Boolean = { false },
-    private val rules: () -> Blacklist = { Blacklist("") },
     private val ready: () -> Boolean = { true },
+    private val autoLoad: Boolean = true,
     private val onLoaded: (List<Post>) -> Unit = {},
 ) {
     private class Batch(
@@ -43,6 +42,13 @@ internal class SubscriptionsFeed(
         var nextPage: Int = 1,
         var exhausted: Boolean = false,
         val buffer: ArrayDeque<Post> = ArrayDeque(),
+    )
+
+    private class WorkingBatch(
+        val batch: Batch,
+        var nextPage: Int = batch.nextPage,
+        var exhausted: Boolean = batch.exhausted,
+        val buffer: ArrayDeque<Post> = ArrayDeque(batch.buffer),
     )
 
     private val _state = MutableStateFlow(SubscriptionsFeedUiState())
@@ -54,6 +60,7 @@ internal class SubscriptionsFeed(
     private var generation = 0L
     private var job: Job? = null
     private var failedRequestWasLoadMore = false
+    private var activated = autoLoad
 
     fun onSubscriptionsChanged(subscribed: List<String>) {
         val normalized = subscribed.mapNotNull { raw ->
@@ -71,6 +78,14 @@ internal class SubscriptionsFeed(
             return
         }
         _state.value = _state.value.copy(selectedArtist = selected)
+        if (!activated) return
+        refresh(keepContent = false)
+    }
+
+    fun activate() {
+        if (activated) return
+        activated = true
+        if (artists.isEmpty()) return
         refresh(keepContent = false)
     }
 
@@ -84,7 +99,10 @@ internal class SubscriptionsFeed(
             _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
             return
         }
-        if (!ready()) return
+        if (!activated || !ready()) {
+            _state.value = _state.value.copy(loading = false, loadingMore = false)
+            return
+        }
         val current = _state.value
         val keep = keepContent && current.posts.isNotEmpty()
         _state.value = if (keep) {
@@ -117,7 +135,7 @@ internal class SubscriptionsFeed(
         val current = _state.value
         if (current.loading || current.loadingMore || current.endReached || current.page == 0) return
         if (current.error != null && !allowRetry) return
-        if (artists.isEmpty() || !ready()) return
+        if (!activated || artists.isEmpty() || !ready()) return
         val token = generation
         _state.value = current.copy(
             loadingMore = true,
@@ -195,6 +213,7 @@ internal class SubscriptionsFeed(
             if (token == generation) {
                 failedRequestWasLoadMore = more
                 val current = _state.value
+                val retainCollected = more || !(keepContent && current.posts.isNotEmpty())
                 val retained = when {
                     more -> {
                         val ids = current.posts.mapTo(HashSet()) { it.id }
@@ -203,6 +222,7 @@ internal class SubscriptionsFeed(
                     keepContent && current.posts.isNotEmpty() -> current.posts
                     else -> collected
                 }
+                if (retainCollected) collected.forEach { seenIds.add(it.id) }
                 _state.value = current.copy(
                     posts = retained,
                     loading = false,
@@ -216,33 +236,49 @@ internal class SubscriptionsFeed(
 
     private suspend fun fillPage(token: Long, limit: Int, out: MutableList<Post>): Boolean {
         val safe = safeOnly()
-        val rules = rules()
+        val workingSeen = seenIds.toMutableSet()
+        val working = batches.map { WorkingBatch(it) }
         while (out.size < limit) {
             if (token != generation) throw CancellationException()
-            for (batch in batches) {
-                if (!batch.exhausted && batch.buffer.isEmpty()) {
-                    val page = batch.nextPage
-                    val loaded = searchPosts(batch.query, page, limit)
+            for (item in working) {
+                if (!item.exhausted && item.buffer.isEmpty()) {
+                    val page = item.nextPage
+                    val loaded = searchPosts(item.batch.query, page, limit)
                     if (token != generation) throw CancellationException()
-                    batch.nextPage = page + 1
-                    if (loaded.size < limit) batch.exhausted = true
-                    if (loaded.isNotEmpty()) batch.buffer.addAll(loaded.sortedByDescending { it.id })
+                    item.nextPage = page + 1
+                    if (loaded.size < limit) item.exhausted = true
+                    if (loaded.isNotEmpty()) item.buffer.addAll(loaded.sortedByDescending { it.id })
                 }
             }
             if (token != generation) throw CancellationException()
-            var best: Batch? = null
-            for (batch in batches) {
-                val head = batch.buffer.firstOrNull() ?: continue
+            var best: WorkingBatch? = null
+            for (item in working) {
+                val head = item.buffer.firstOrNull() ?: continue
                 val bestHead = best?.buffer?.firstOrNull()
-                if (bestHead == null || head.id > bestHead.id) best = batch
+                if (bestHead == null || head.id > bestHead.id) best = item
             }
-            if (best == null) return batches.all { it.exhausted }
+            if (best == null) {
+                commit(working, workingSeen)
+                return working.all { it.exhausted }
+            }
             val post = best.buffer.removeFirst()
-            if (!seenIds.add(post.id)) continue
-            if ((safe && post.rating != "s") || rules.hides(post)) continue
+            if (!workingSeen.add(post.id)) continue
+            if (safe && post.rating != "s") continue
             out += post
         }
-        return batches.all { it.exhausted && it.buffer.isEmpty() }
+        commit(working, workingSeen)
+        return working.all { it.exhausted && it.buffer.isEmpty() }
+    }
+
+    private fun commit(working: List<WorkingBatch>, workingSeen: Set<Long>) {
+        for (item in working) {
+            item.batch.nextPage = item.nextPage
+            item.batch.exhausted = item.exhausted
+            item.batch.buffer.clear()
+            item.batch.buffer.addAll(item.buffer)
+        }
+        seenIds.clear()
+        seenIds.addAll(workingSeen)
     }
 
     private fun buildBatches(selectedArtist: String?): List<Batch> {

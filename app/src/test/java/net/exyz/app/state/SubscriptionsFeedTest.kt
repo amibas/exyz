@@ -8,7 +8,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
@@ -120,6 +119,43 @@ class SubscriptionsFeedTest {
     }
 
     @Test
+    fun skipsCollaborativeDuplicateReturnedOnLaterBatchPage() {
+        val requests = mutableListOf<Pair<String, Int>>()
+        val feed = SubscriptionsFeed(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            site = Site.E621,
+            pageSize = { 2 },
+            searchPosts = { tags, page, _ ->
+                requests += tags to page
+                if (tags.startsWith("~")) {
+                    when (page) {
+                        1 -> listOf(post(100), post(70))
+                        else -> emptyList()
+                    }
+                } else {
+                    when (page) {
+                        1 -> listOf(post(90), post(80))
+                        2 -> listOf(post(70), post(60))
+                        else -> emptyList()
+                    }
+                }
+            },
+        )
+
+        feed.onSubscriptionsChanged(manyArtists(31))
+        assertEquals(listOf(100L, 90L), feed.state.value.posts.map { it.id })
+
+        feed.loadMore()
+        assertEquals(listOf(100L, 90L, 80L, 70L), feed.state.value.posts.map { it.id })
+
+        feed.loadMore()
+        assertEquals(listOf(100L, 90L, 80L, 70L, 60L), feed.state.value.posts.map { it.id })
+        assertEquals(1, feed.state.value.posts.count { it.id == 70L })
+        assertTrue(feed.state.value.endReached)
+        assertTrue(requests.any { (tags, page) -> !tags.startsWith("~") && page == 2 })
+    }
+
+    @Test
     fun multiPageCursorAdvancementDoesNotDropOrDuplicateAcrossBatchBoundaries() {
         val requests = mutableListOf<Pair<Boolean, Int>>()
         val feed = SubscriptionsFeed(
@@ -211,14 +247,13 @@ class SubscriptionsFeedTest {
     }
 
     @Test
-    fun filtersUnsafeAndBlacklistedPostsAndStillFillsPageQuota() {
+    fun filtersUnsafePostsWithoutApplyingClientBlacklistAndStillFillsPageQuota() {
         val queries = mutableListOf<String>()
         val feed = SubscriptionsFeed(
             scope = CoroutineScope(Dispatchers.Unconfined),
             site = Site.E621,
             pageSize = { 2 },
             safeOnly = { true },
-            rules = { Blacklist("blocked_tag") },
             searchPosts = { tags, page, _ ->
                 queries += tags
                 when (page) {
@@ -232,7 +267,7 @@ class SubscriptionsFeedTest {
         feed.onSubscriptionsChanged(listOf("artist_one"))
 
         assertEquals("artist_one rating:s", queries.first())
-        assertEquals(listOf(3L, 1L), feed.state.value.posts.map { it.id })
+        assertEquals(listOf(4L, 3L), feed.state.value.posts.map { it.id })
         assertEquals(1, feed.state.value.page)
         assertFalse(feed.state.value.endReached)
     }
@@ -441,6 +476,113 @@ class SubscriptionsFeedTest {
         feed.retry()
         assertEquals(listOf(1L), feed.state.value.posts.map { it.id })
         assertNull(feed.state.value.error)
+    }
+
+    @Test
+    fun refreshWhileNotReadyClearsLoadingFlags() = runBlocking {
+        val gate = CompletableDeferred<Unit>()
+        var ready = true
+        var calls = 0
+        val feed = SubscriptionsFeed(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            site = Site.E621,
+            ready = { ready },
+            searchPosts = { _, _, _ ->
+                calls += 1
+                withContext(NonCancellable) { gate.await() }
+                listOf(post(1))
+            },
+        )
+
+        feed.onSubscriptionsChanged(listOf("artist_one"))
+        assertTrue(feed.state.value.loading)
+
+        ready = false
+        feed.refresh(keepContent = true)
+        assertFalse(feed.state.value.loading)
+        assertFalse(feed.state.value.loadingMore)
+        assertEquals(1, calls)
+
+        gate.complete(Unit)
+        assertTrue(feed.state.value.posts.isEmpty())
+        assertFalse(feed.state.value.loading)
+    }
+
+    @Test
+    fun cancellationMidFillPageDoesNotSkipCollectedPostsOnRetry() {
+        var cancelledOnce = false
+        val feed = SubscriptionsFeed(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            site = Site.E621,
+            pageSize = { 2 },
+            safeOnly = { true },
+            searchPosts = { tags, page, _ ->
+                if (tags.startsWith("~")) {
+                    when (page) {
+                        1 -> listOf(post(100), post(60))
+                        2 -> listOf(post(45))
+                        else -> emptyList()
+                    }
+                } else {
+                    when (page) {
+                        1 -> listOf(post(90), post(50, rating = "e"))
+                        2 -> {
+                            if (!cancelledOnce) {
+                                cancelledOnce = true
+                                throw kotlinx.coroutines.CancellationException("session changed")
+                            }
+                            listOf(post(40))
+                        }
+                        else -> emptyList()
+                    }
+                }
+            },
+        )
+
+        feed.onSubscriptionsChanged(manyArtists(31))
+        assertEquals(listOf(100L, 90L), feed.state.value.posts.map { it.id })
+
+        feed.loadMore()
+        assertFalse(feed.state.value.loading)
+        assertFalse(feed.state.value.loadingMore)
+        assertEquals(listOf(100L, 90L), feed.state.value.posts.map { it.id })
+
+        feed.loadMore()
+        assertEquals(listOf(100L, 90L, 60L, 45L), feed.state.value.posts.map { it.id })
+        assertFalse(feed.state.value.loading)
+        assertFalse(feed.state.value.loadingMore)
+    }
+
+    @Test
+    fun doesNotLoadUntilActivated() {
+        var calls = 0
+        val feed = SubscriptionsFeed(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            site = Site.E621,
+            searchPosts = { _, _, _ ->
+                calls += 1
+                listOf(post(1))
+            },
+            autoLoad = false,
+        )
+
+        feed.onSubscriptionsChanged(listOf("artist_one"))
+        assertEquals(0, calls)
+        assertTrue(feed.state.value.posts.isEmpty())
+        assertFalse(feed.state.value.loading)
+
+        feed.refresh()
+        assertEquals(0, calls)
+
+        feed.activate()
+        assertEquals(1, calls)
+        assertEquals(listOf(1L), feed.state.value.posts.map { it.id })
+
+        feed.activate()
+        assertEquals(1, calls)
+
+        feed.onSubscriptionsChanged(listOf("artist_one", "artist_two"))
+        assertEquals(2, calls)
     }
 
     @Test

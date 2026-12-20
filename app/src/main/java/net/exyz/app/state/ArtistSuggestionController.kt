@@ -34,6 +34,7 @@ internal class ArtistSuggestionController(
             _loading.value = false
             return
         }
+        _suggestions.value = emptyList()
         _loading.value = true
         job = scope.launch {
             try {

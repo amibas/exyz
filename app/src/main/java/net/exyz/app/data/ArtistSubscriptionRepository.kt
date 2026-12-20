@@ -34,81 +34,80 @@ internal class ArtistSubscriptionRepository(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = locks.getValue(site)
+    private var loaded = false
     private val _subscriptions = MutableStateFlow<List<ArtistSubscription>>(emptyList())
     val subscriptions: StateFlow<List<ArtistSubscription>> = _subscriptions.asStateFlow()
     private val _subscribedArtistTags = MutableStateFlow<Set<String>>(emptySet())
     val subscribedArtistTags: StateFlow<Set<String>> = _subscribedArtistTags.asStateFlow()
 
     suspend fun load(): List<ArtistSubscription> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val loaded = store.loadAll(site.id)
-                .mapNotNull { entity ->
-                    if (entity.site != site.id) return@mapNotNull null
-                    val validation = validateArtistTag(entity.artistTag)
-                    if (validation is ArtistTagValidation.Valid) {
-                        ArtistSubscription(site, validation.tag, entity.createdAt)
-                    } else {
-                        null
-                    }
-                }
-                .distinctBy { it.artistTag }
-                .sortedWith(order)
-            publish(loaded)
-            loaded
-        }
+        mutex.withLock { reloadLocked() }
     }
 
     /** Returns true when [rawTag] is valid and subscribed, including when already subscribed. */
-    suspend fun subscribe(rawTag: String): Boolean {
-        val validation = validateArtistTag(rawTag)
-        if (validation !is ArtistTagValidation.Valid) return false
-        val tag = validation.tag
-        return withContext(Dispatchers.IO) {
-            mutex.withLock {
-                if (tag in _subscribedArtistTags.value) return@withLock true
-                val createdAt = now()
-                store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt))
-                publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(order))
-                true
-            }
-        }
+    suspend fun subscribe(rawTag: String): Boolean = mutate(rawTag) { tag ->
+        if (tag in _subscribedArtistTags.value) return@mutate true
+        val createdAt = now()
+        store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt))
+        publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(order))
+        true
     }
 
     /** Returns true when [rawTag] is valid and unsubscribed, including when already absent. */
-    suspend fun unsubscribe(rawTag: String): Boolean {
+    suspend fun unsubscribe(rawTag: String): Boolean = mutate(rawTag) { tag ->
+        store.delete(site.id, tag)
+        if (tag in _subscribedArtistTags.value) {
+            publish(_subscriptions.value.filterNot { it.artistTag == tag })
+        }
+        true
+    }
+
+    /** Returns whether [rawTag] is subscribed after toggling; rejected tags return false. */
+    suspend fun toggle(rawTag: String): Boolean = mutate(rawTag) { tag ->
+        if (tag in _subscribedArtistTags.value) {
+            store.delete(site.id, tag)
+            publish(_subscriptions.value.filterNot { it.artistTag == tag })
+            false
+        } else {
+            val createdAt = now()
+            store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt))
+            publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(order))
+            true
+        }
+    }
+
+    private suspend fun mutate(rawTag: String, action: suspend (String) -> Boolean): Boolean {
         val validation = validateArtistTag(rawTag)
         if (validation !is ArtistTagValidation.Valid) return false
         val tag = validation.tag
         return withContext(Dispatchers.IO) {
             mutex.withLock {
-                store.delete(site.id, tag)
-                if (tag in _subscribedArtistTags.value) {
-                    publish(_subscriptions.value.filterNot { it.artistTag == tag })
-                }
-                true
+                ensureLoadedLocked()
+                action(tag)
             }
         }
     }
 
-    /** Returns whether [rawTag] is subscribed after toggling; rejected tags return false. */
-    suspend fun toggle(rawTag: String): Boolean {
-        val validation = validateArtistTag(rawTag)
-        if (validation !is ArtistTagValidation.Valid) return false
-        val tag = validation.tag
-        return withContext(Dispatchers.IO) {
-            mutex.withLock {
-                if (tag in _subscribedArtistTags.value) {
-                    store.delete(site.id, tag)
-                    publish(_subscriptions.value.filterNot { it.artistTag == tag })
-                    false
+    private suspend fun ensureLoadedLocked() {
+        if (!loaded) reloadLocked()
+    }
+
+    private suspend fun reloadLocked(): List<ArtistSubscription> {
+        val items = store.loadAll(site.id)
+            .mapNotNull { entity ->
+                if (entity.site != site.id) return@mapNotNull null
+                val validation = validateArtistTag(entity.artistTag)
+                if (validation is ArtistTagValidation.Valid) {
+                    ArtistSubscription(site, validation.tag, entity.createdAt)
                 } else {
-                    val createdAt = now()
-                    store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt))
-                    publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(order))
-                    true
+                    null
                 }
             }
-        }
+            .distinctBy { it.artistTag }
+            .sortedWith(order)
+        publish(items)
+        loaded = true
+        return items
     }
 
     private fun publish(items: List<ArtistSubscription>) {

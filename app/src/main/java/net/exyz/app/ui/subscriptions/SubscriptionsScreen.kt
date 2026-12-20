@@ -58,7 +58,10 @@ internal fun SubscriptionsScreen(
     onManageSubscriptions: (() -> Unit)? = null,
 ) {
     if (subscriptions.isEmpty()) {
-        SubscriptionsEmptyState(onManageSubscriptions)
+        SubscriptionsEmptyState(
+            onManageSubscriptions = onManageSubscriptions,
+            bottomPadding = if (reserveBottomBar) bottomBarHeight else 0.dp,
+        )
         return
     }
     Column(Modifier.fillMaxSize()) {
@@ -82,7 +85,8 @@ internal fun SubscriptionsScreen(
             bookmark = onBookmark,
             pendingFavorites = pendingFavorites,
             showStats = showStats,
-            filtered = posts.isEmpty() && rawPosts.isNotEmpty(),
+            filtered = posts.isEmpty() &&
+                (rawPosts.isNotEmpty() || (state.hasLoaded && !state.endReached)),
             favorite = onFavorite,
             toolbarBottomPadding = toolbarBottomPadding,
             reserveBottomBar = reserveBottomBar,
@@ -124,9 +128,12 @@ private fun ArtistFilterStrip(
 }
 
 @Composable
-private fun SubscriptionsEmptyState(onManageSubscriptions: (() -> Unit)?) {
+private fun SubscriptionsEmptyState(
+    onManageSubscriptions: (() -> Unit)?,
+    bottomPadding: Dp = 0.dp,
+) {
     Column(
-        Modifier.fillMaxSize().padding(32.dp).testTag("subscriptions_empty"),
+        Modifier.fillMaxSize().padding(32.dp).padding(bottom = bottomPadding).testTag("subscriptions_empty"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

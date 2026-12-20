@@ -68,9 +68,6 @@ internal abstract class ArtistSubscriptionDao {
 
     @Query("DELETE FROM artist_subscriptions WHERE site = :site AND artistTag = :artistTag")
     abstract suspend fun delete(site: String, artistTag: String)
-
-    @Query("DELETE FROM artist_subscriptions WHERE site = :site")
-    abstract suspend fun clear(site: String)
 }
 
 @Dao

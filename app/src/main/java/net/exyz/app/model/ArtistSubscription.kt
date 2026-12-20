@@ -2,7 +2,7 @@ package net.exyz.app.model
 
 import java.util.Locale
 
-/** A local, site-scoped follow of an artist tag. */
+/** A locally stored, Site-scoped subscription to an artist tag. */
 data class ArtistSubscription(
     val site: Site,
     val artistTag: String,
@@ -10,7 +10,7 @@ data class ArtistSubscription(
 )
 
 enum class ArtistTagError {
-    BLANK,
+    EMPTY,
     PLACEHOLDER,
     INVALID,
 }
@@ -21,12 +21,9 @@ sealed interface ArtistTagValidation {
 }
 
 private val whitespace = Regex("\\s+")
-private val validArtistTag = Regex("[a-z0-9_().'+-]+")
 private val placeholderArtistTags = setOf(
     "unknown_artist",
     "anonymous_artist",
-    "unknown_director",
-    "anonymous_director",
 )
 
 /** Trims, lowercases, and converts whitespace runs to single underscores. */
@@ -37,10 +34,11 @@ fun normalizeArtistTag(raw: String): String =
 fun validateArtistTag(raw: String): ArtistTagValidation {
     val tag = normalizeArtistTag(raw)
     return when {
-        tag.isEmpty() -> ArtistTagValidation.Invalid(ArtistTagError.BLANK)
+        tag.isEmpty() -> ArtistTagValidation.Invalid(ArtistTagError.EMPTY)
         tag in placeholderArtistTags -> ArtistTagValidation.Invalid(ArtistTagError.PLACEHOLDER)
-        !validArtistTag.matches(tag) || tag.startsWith("-") || tag.startsWith("+") ||
-            tag.none { it.isLetterOrDigit() } -> ArtistTagValidation.Invalid(ArtistTagError.INVALID)
+        tag.startsWith("-") || tag.startsWith("~") ||
+            ':' in tag || '*' in tag || tag.any { it.isISOControl() } ->
+            ArtistTagValidation.Invalid(ArtistTagError.INVALID)
         else -> ArtistTagValidation.Valid(tag)
     }
 }

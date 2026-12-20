@@ -4,10 +4,10 @@
     <string name="artist_subscribe_tag">订阅画师</string>
     <string name="artist_unsubscribe">取消订阅</string>
     <string name="subscriptions">订阅</string>
-    <string name="hint_subscriptions">你关注画师的最新作品</string>
+    <string name="hint_subscriptions">你订阅画师的最新作品</string>
     <string name="subscriptions_all_artists">全部</string>
     <string name="subscriptions_empty_title">尚未订阅画师</string>
-    <string name="subscriptions_empty_hint">关注本站画师即可在这里集中查看他们的最新作品。可在作品详情中订阅，或管理画师列表。</string>
+    <string name="subscriptions_empty_hint">订阅本站画师即可在这里集中查看他们的最新作品。可在作品详情中订阅，或管理画师列表。</string>
     <string name="subscriptions_add_artist">添加画师</string>
     <string name="subscriptions_manage">管理订阅</string>
     <string name="subscriptions_artist_input_label">画师标签</string>

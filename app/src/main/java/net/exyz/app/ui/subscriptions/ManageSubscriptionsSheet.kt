@@ -239,7 +239,7 @@ internal fun ManageSubscriptionsSheetContent(
 
 @StringRes
 private fun ArtistTagError.messageRes(): Int = when (this) {
-    ArtistTagError.BLANK -> R.string.subscriptions_artist_error_blank
+    ArtistTagError.EMPTY -> R.string.subscriptions_artist_error_blank
     ArtistTagError.PLACEHOLDER -> R.string.subscriptions_artist_error_placeholder
     ArtistTagError.INVALID -> R.string.subscriptions_artist_error_invalid
 }

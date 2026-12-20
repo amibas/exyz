@@ -15,12 +15,17 @@ class ArtistSubscriptionTest {
     }
 
     @Test
-    fun acceptsEligibleArtistTagsIncludingPunctuation() {
+    fun acceptsEligibleArtistTagsIncludingPunctuationAndUnicode() {
         assertTrue(isEligibleArtistTag("artist_name"))
         assertTrue(isEligibleArtistTag("  Some Artist  "))
         assertTrue(isEligibleArtistTag("artist_(name)"))
         assertTrue(isEligibleArtistTag("artist.name"))
         assertTrue(isEligibleArtistTag("artist_name_2"))
+        assertTrue(isEligibleArtistTag("artist & friends"))
+        assertTrue(isEligibleArtistTag("artist, friends!"))
+        assertTrue(isEligibleArtistTag("artist/alias"))
+        assertTrue(isEligibleArtistTag("画家_名前"))
+        assertTrue(isEligibleArtistTag("Ärtist"))
     }
 
     @Test
@@ -30,20 +35,19 @@ class ArtistSubscriptionTest {
         assertFalse(isEligibleArtistTag("unknown_artist"))
         assertFalse(isEligibleArtistTag("  Unknown_Artist "))
         assertFalse(isEligibleArtistTag("anonymous_artist"))
-        assertFalse(isEligibleArtistTag("anonymous_artist"))
-        assertFalse(isEligibleArtistTag("unknown_director"))
-        assertFalse(isEligibleArtistTag("anonymous_director"))
+        assertFalse(isEligibleArtistTag(" Anonymous_Artist "))
     }
 
     @Test
     fun rejectsTagsThatCouldInjectSearchMetatagsOrWildcards() {
-        assertEquals(ArtistTagError.BLANK, (validateArtistTag("   ") as ArtistTagValidation.Invalid).error)
+        assertEquals(ArtistTagError.EMPTY, (validateArtistTag("   ") as ArtistTagValidation.Invalid).error)
         assertEquals(ArtistTagError.PLACEHOLDER, (validateArtistTag("unknown_artist") as ArtistTagValidation.Invalid).error)
+        assertEquals(ArtistTagError.PLACEHOLDER, (validateArtistTag("anonymous_artist") as ArtistTagValidation.Invalid).error)
         assertEquals(ArtistTagError.INVALID, (validateArtistTag("rating:s") as ArtistTagValidation.Invalid).error)
         assertEquals(ArtistTagError.INVALID, (validateArtistTag("-excluded") as ArtistTagValidation.Invalid).error)
         assertEquals(ArtistTagError.INVALID, (validateArtistTag("wild*card") as ArtistTagValidation.Invalid).error)
         assertEquals(ArtistTagError.INVALID, (validateArtistTag("~or_tag") as ArtistTagValidation.Invalid).error)
-        assertEquals(ArtistTagError.INVALID, (validateArtistTag("...") as ArtistTagValidation.Invalid).error)
+        assertEquals(ArtistTagError.INVALID, (validateArtistTag("artist\u0000name") as ArtistTagValidation.Invalid).error)
     }
 
     @Test
@@ -51,5 +55,13 @@ class ArtistSubscriptionTest {
         val result = validateArtistTag("  Some Artist ")
         assertEquals(ArtistTagValidation.Valid("some_artist"), result)
         assertEquals("some_artist", (result as ArtistTagValidation.Valid).tag)
+        assertEquals(
+            ArtistTagValidation.Valid("artist_&_friends!"),
+            validateArtistTag("  Artist & Friends! "),
+        )
+        assertEquals(
+            ArtistTagValidation.Valid("画家_名前"),
+            validateArtistTag("  画家  名前 "),
+        )
     }
 }
