@@ -1,0 +1,410 @@
+package net.exyz.app.ui.pools
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.Post
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.Site
+import net.exyz.app.state.PoolDetailController
+import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.gallery.PostCard
+import net.exyz.app.ui.post.PoolDownloadAction
+import net.exyz.app.ui.post.RichText
+import net.exyz.app.ui.theme.appFullShape
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+
+private val EmptyBlacklist = Blacklist("")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PoolDetailScreen(
+    pool: PoolSummary,
+    site: Site,
+    controller: PoolDetailController,
+    downloadAction: PoolDownloadAction,
+    saved: Set<Long> = emptySet(),
+    display: GalleryDisplaySettings = GalleryDisplaySettings(),
+    showStats: Boolean = true,
+    safe: Boolean = false,
+    rules: Blacklist = EmptyBlacklist,
+    pendingFavorites: Set<Long> = emptySet(),
+    back: () -> Unit,
+    openPost: (Post) -> Unit,
+    onStartReading: (Long) -> Unit = {},
+    bookmark: (Post) -> Unit = {},
+    favorite: (Post) -> Unit = {},
+) {
+    val state by controller.state.collectAsStateWithLifecycle()
+    LaunchedEffect(controller, pool.id, site) { controller.open(pool, site) }
+    LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
+
+    val gridState = rememberLazyGridState()
+    val visiblePosts = state.visiblePosts
+    val nearEnd by remember(gridState, visiblePosts.size) {
+        derivedStateOf {
+            val info = gridState.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            visiblePosts.isNotEmpty() && info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
+        }
+    }
+    LaunchedEffect(nearEnd, visiblePosts.size, state.loading, state.loadingMore, state.endReached, state.error) {
+        if (nearEnd && !state.loading && !state.loadingMore && !state.endReached && state.error == null) {
+            controller.loadMore()
+        }
+    }
+
+    val poolEmpty = state.poolEmpty
+    val waitingForOpen = state.pool == null
+
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        topBar = {
+            TopAppBar(
+                title = { Text(pool.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                navigationIcon = {
+                    IconButton(back) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        LazyVerticalGrid(
+            columns = if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) {
+                GridCells.Adaptive(152.dp)
+            } else {
+                GridCells.Fixed(display.columns.coerceAtLeast(1))
+            },
+            state = gridState,
+            modifier = Modifier.padding(padding).fillMaxSize(),
+            contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(key = "pool_header", span = { GridItemSpan(maxLineSpan) }) {
+                PoolHeaderCard(
+                    pool = pool,
+                    poolEmpty = poolEmpty,
+                    visiblePosts = visiblePosts,
+                    downloadAction = downloadAction,
+                    onStartReading = onStartReading,
+                )
+            }
+            if (pool.description.isNotBlank()) {
+                item(key = "pool_description", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolDescriptionCard(pool, site)
+                }
+            }
+            when {
+                poolEmpty -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolDetailEmptyState(
+                        message = stringResource(R.string.pool_detail_empty),
+                        showLoadMore = false,
+                        onLoadMore = {},
+                    )
+                }
+                waitingForOpen || (state.loading && visiblePosts.isEmpty()) -> item(
+                    key = "pool_loading",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    PoolDetailLoading(stringResource(R.string.pool_detail_loading))
+                }
+                else -> {
+                    items(visiblePosts, key = { it.id }) { post ->
+                        PostCard(
+                            post = post,
+                            saved = post.id in saved,
+                            rank = null,
+                            display = display,
+                            previewSize = null,
+                            favoritePending = post.id in pendingFavorites,
+                            showStats = showStats && display.showScore,
+                            enabled = true,
+                            open = { openPost(post) },
+                            bookmark = { bookmark(post) },
+                            favorite = { favorite(post) },
+                        )
+                    }
+                    if (state.loadingMore) {
+                        item(key = "pool_loading_more", span = { GridItemSpan(maxLineSpan) }) {
+                            PoolDetailLoading(stringResource(R.string.pool_detail_loading_more))
+                        }
+                    }
+                    if (state.error != null) {
+                        item(key = "pool_error", span = { GridItemSpan(maxLineSpan) }) {
+                            PoolDetailError(state.error!!, controller::retry)
+                        }
+                    }
+                    if (!state.loading && !state.loadingMore && state.error == null && visiblePosts.isEmpty()) {
+                        val messageRes = when {
+                            state.filteredEmpty && !state.endReached -> R.string.pool_detail_filtered_partial
+                            state.filteredEmpty -> R.string.pool_detail_filtered_all
+                            else -> R.string.pool_detail_empty
+                        }
+                        item(key = "pool_empty_state", span = { GridItemSpan(maxLineSpan) }) {
+                            PoolDetailEmptyState(
+                                message = stringResource(messageRes),
+                                showLoadMore = state.hasMore,
+                                onLoadMore = controller::loadMore,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PoolHeaderCard(
+    pool: PoolSummary,
+    poolEmpty: Boolean,
+    visiblePosts: List<Post>,
+    downloadAction: PoolDownloadAction,
+    onStartReading: (Long) -> Unit,
+) {
+    val resources = LocalResources.current
+    val locale = resources.configuration.locales[0]
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(pool.displayName, style = MaterialTheme.typography.headlineSmall)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                pool.categoryKind.labelRes()?.let { label ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        shape = MaterialTheme.shapes.small,
+                    ) {
+                        Text(
+                            stringResource(label),
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    shape = MaterialTheme.shapes.small,
+                ) {
+                    Text(
+                        stringResource(R.string.pools_post_count, pool.postCount),
+                        Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                }
+            }
+            pool.updatedAt?.takeIf { it.isNotBlank() }?.let { updatedAt ->
+                Text(
+                    stringResource(R.string.pool_detail_updated, formatPoolUpdatedAt(updatedAt, locale)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Button(
+                    onClick = { visiblePosts.firstOrNull()?.let { onStartReading(it.id) } },
+                    enabled = visiblePosts.isNotEmpty(),
+                    shape = appFullShape(),
+                ) {
+                    Text(stringResource(R.string.pool_detail_start_reading))
+                }
+                val downloading = downloadAction.loading
+                FilledTonalButton(
+                    onClick = { downloadAction.download(pool.id, ArtworkPool(pool.name, pool.postIds)) },
+                    enabled = !poolEmpty && !downloading,
+                    shape = appFullShape(),
+                ) {
+                    if (downloading) {
+                        ExpressiveLoadingIndicator(
+                            modifier = Modifier.size(18.dp),
+                            color = LocalContentColor.current,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(
+                        stringResource(
+                            if (downloading) R.string.pool_detail_downloading_pool
+                            else R.string.pool_detail_download_pool,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
+    var expanded by rememberSaveable(pool.id, site.id) { mutableStateOf(true) }
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.description_title),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            if (expanded) Box(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
+                RichText(pool.description, site)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoolDetailLoading(label: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CircularProgressIndicator()
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(errorRes),
+                Modifier.weight(1f),
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Button(onClick = onRetry, shape = appFullShape()) {
+                Text(stringResource(R.string.retry))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoolDetailEmptyState(message: String, showLoadMore: Boolean, onLoadMore: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(message, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
+        if (showLoadMore) {
+            OutlinedButton(onClick = onLoadMore, shape = appFullShape()) {
+                Text(stringResource(R.string.pool_detail_load_more))
+            }
+        }
+    }
+}
+
+internal fun formatPoolUpdatedAt(value: String, locale: Locale): String = try {
+    val instant = try {
+        OffsetDateTime.parse(value).toInstant()
+    } catch (ignored: DateTimeException) {
+        Instant.parse(value)
+    }
+    val formatter = if (locale.language == "zh") {
+        DateTimeFormatter.ofPattern("yyyy年M月d日", locale)
+    } else {
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale)
+    }
+    formatter.withZone(ZoneId.systemDefault()).format(instant)
+} catch (ignored: DateTimeException) {
+    value
+}

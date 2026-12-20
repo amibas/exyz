@@ -13,6 +13,7 @@
     <string name="hint_monthly">自然月榜单 · 点日期跳转</string>
     <string name="hint_local">书签仅保存在本机</string>
     <string name="hint_remote">与当前站点的账号同步</string>
+    <string name="hint_pools">浏览站点作品集</string>
     <string name="hint_settings">账号、快捷按钮与语言</string>
     <string name="hint_login">使用当前站点的 API Key 登录</string>
     <string name="hint_post">点标签搜索相关作品</string>
@@ -20,6 +21,13 @@
     <string name="hint_zoom">双指缩放或双击放大</string>
     <string name="loading_art">正在加载作品</string>
     <string name="artwork_pools">作品集</string>
+    <string name="pools">作品集</string>
+    <string name="pools_series">系列</string>
+    <string name="pools_collection">合集</string>
+    <string name="pools_post_count">%1$d 个作品</string>
+    <string name="pools_cover_placeholder">作品集封面</string>
+    <string name="pools_empty">没有找到作品集。</string>
+    <string name="pools_end">已到作品集列表末尾</string>
     <string name="artwork_pool_id">作品集 #%1$d</string>
     <string name="artwork_related">相关作品</string>
     <string name="artwork_same_artist">同画师作品</string>

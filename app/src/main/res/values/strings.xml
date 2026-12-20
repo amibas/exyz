@@ -83,6 +83,12 @@
     <string name="show_search_pane">Show search</string>
     <string name="previous_artwork">Previous artwork</string>
     <string name="next_artwork">Next artwork</string>
+    <string name="copy_note">Copy</string>
+    <string name="note_copied">Copied</string>
+    <string name="show_notes">Show notes</string>
+    <string name="hide_notes">Hide notes</string>
+    <string name="retry_notes">Retry notes</string>
+    <string name="note_item">Note %1$d</string>
     <string name="local_bookmark">Local bookmark</string>
     <string name="remote_favorite">Online favorite</string>
     <string name="beside_title">Beside the title</string>
@@ -260,6 +266,9 @@
     <string name="language">Language</string>
     <string name="system">System default</string>
     <string name="close">Close</string>
+    <string name="note_card_title">Note</string>
+    <string name="previous_note">Previous</string>
+    <string name="next_note">Next</string>
     <string name="open_image">Zoom image</string>
     <string name="playback_failed">Cannot play this video.</string>
     <string name="video_loop">Loop video</string>

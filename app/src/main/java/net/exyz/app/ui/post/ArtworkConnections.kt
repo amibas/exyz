@@ -24,8 +24,10 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
+import net.exyz.app.model.eligibleArtistTags
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.artworkCandidates
+import net.exyz.app.ui.theme.appFullShape
 
 internal class ArtworkConnectionsCache(scope: CoroutineScope) {
     val searches = ConnectionRequests<String, List<Post>>(scope)
@@ -36,6 +38,10 @@ internal class ConnectionRequests<K, T>(private val scope: CoroutineScope) {
     private val results = mutableStateMapOf<K, Result<T>?>()
 
     operator fun get(request: K): Result<T>? = results[request]
+
+    fun prime(request: K, value: T) {
+        results[request] = Result.success(value)
+    }
 
     fun load(request: K, fetch: suspend (K) -> T, retry: Boolean = false) {
         if (request in results && !(retry && results[request]?.isFailure == true)) return
@@ -61,11 +67,15 @@ internal fun ArtworkConnections(
     open: (Post) -> Unit,
     search: (String) -> Unit,
     cache: ArtworkConnectionsCache,
+    subscribedArtists: Set<String> = emptySet(),
+    onToggleArtistSubscription: (String) -> Unit = {},
 ) {
     val relatedIds = remember(post.parentId, post.childIds, post.id) {
         (listOfNotNull(post.parentId) + post.childIds).distinct().filter { it != post.id }
     }
-    val artist = post.artists.firstOrNull { it != "unknown_artist" && it != "anonymous_artist" }
+    val eligibleArtists = remember(post.artists) { eligibleArtistTags(post.artists) }
+    var selectedArtist by rememberSaveable(post.site, post.id) { mutableStateOf<String?>(null) }
+    val artist = selectedArtist?.takeIf { it in eligibleArtists } ?: eligibleArtists.firstOrNull()
     val fromArtist = post.relationshipsKnown
     if (post.poolIds.isEmpty() && relatedIds.isEmpty() && (!fromArtist || artist == null)) return
     val visible: (Post) -> Boolean = { (!safe || it.rating == "s") && !rules.hides(it) }
@@ -84,18 +94,71 @@ internal fun ArtworkConnections(
     }
     if (fromArtist && artist != null) {
         val query = "$artist -id:${post.id}"
-        LoadConnection(query, cache.searches, loadRelated, wrap = { content ->
-            DetailCard {
-                ConnectionHeading(stringResource(R.string.artwork_same_artist))
-                content()
-                TextButton({ search(artist) }, Modifier.padding(horizontal = 8.dp)) {
-                    Text(stringResource(R.string.artwork_view_artist))
+        val subscribed = artist in subscribedArtists
+        DetailCard {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 16.dp,
+                        top = 12.dp,
+                        end = 12.dp,
+                        bottom = if (eligibleArtists.size > 1) 4.dp else 8.dp,
+                    ),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        stringResource(R.string.artwork_same_artist),
+                        modifier = Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    if (eligibleArtists.size == 1) {
+                        Text(
+                            artist,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (subscribed) {
+                    FilledTonalButton(
+                        onClick = { onToggleArtistSubscription(artist) },
+                        shape = appFullShape(),
+                    ) { Text(stringResource(R.string.artist_subscribed)) }
+                } else {
+                    OutlinedButton(
+                        onClick = { onToggleArtistSubscription(artist) },
+                        shape = appFullShape(),
+                    ) { Text(stringResource(R.string.artist_subscribe)) }
                 }
             }
-        }) { posts ->
-            val matches = posts.asSequence().filter(visible).filter { it.id != post.id }.take(8).toList()
-            if (matches.isEmpty()) ConnectionMessage(stringResource(R.string.artwork_connections_empty))
-            else ArtworkRow(matches, post.id, null, showStats, open)
+            if (eligibleArtists.size > 1) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(eligibleArtists, key = { it }) { candidate ->
+                        FilterChip(
+                            selected = candidate == artist,
+                            onClick = { selectedArtist = candidate },
+                            label = { Text(candidate) },
+                        )
+                    }
+                }
+            }
+            LoadConnection(query, cache.searches, loadRelated) { posts ->
+                val matches = posts.asSequence().filter(visible).filter { it.id != post.id }.take(8).toList()
+                if (matches.isEmpty()) ConnectionMessage(stringResource(R.string.artwork_connections_empty))
+                else ArtworkRow(matches, post.id, null, showStats, open)
+            }
+            TextButton({ search(artist) }, Modifier.padding(horizontal = 8.dp)) {
+                Text(stringResource(R.string.artwork_view_artist))
+            }
         }
     }
 }
@@ -207,8 +270,8 @@ private fun ArtworkRow(
 }
 
 @Composable
-private fun ConnectionHeading(title: String) {
-    Text(title, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp).semantics { heading() },
+private fun ConnectionHeading(title: String, modifier: Modifier = Modifier) {
+    Text(title, modifier.padding(start = 16.dp, top = 14.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.titleMedium)
 }
 

@@ -1,0 +1,12 @@
+<resources>
+    <string name="pool_detail_loading">Loading posts…</string>
+    <string name="pool_detail_loading_more">Loading more posts…</string>
+    <string name="pool_detail_empty">This pool has no posts.</string>
+    <string name="pool_detail_filtered_partial">All loaded posts were hidden by safe mode or filters.</string>
+    <string name="pool_detail_filtered_all">All posts in this pool are hidden by safe mode or filters.</string>
+    <string name="pool_detail_load_more">Load more</string>
+    <string name="pool_detail_updated">Updated %1$s</string>
+    <string name="pool_detail_start_reading">Start reading</string>
+    <string name="pool_detail_download_pool">Download pool</string>
+    <string name="pool_detail_downloading_pool">Downloading pool…</string>
+</resources>

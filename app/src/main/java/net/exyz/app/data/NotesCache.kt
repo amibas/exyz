@@ -1,0 +1,41 @@
+package net.exyz.app.data
+
+import kotlinx.coroutines.CompletableDeferred
+import net.exyz.app.model.Note
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import net.exyz.app.model.normalizeNotes
+import net.exyz.app.model.supportsNotes
+
+internal class NotesCache {
+    private data class Key(val site: Site, val postId: Long)
+    private val values = object : LinkedHashMap<Key, List<Note>>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Key, List<Note>>?) = size > 256
+    }
+    private val inFlight = mutableMapOf<Key, CompletableDeferred<List<Note>>>()
+
+    suspend fun get(post: Post, load: suspend () -> List<Note>): List<Note> {
+        if (!post.supportsNotes || post.width <= 0 || post.height <= 0) return emptyList()
+        val key = Key(post.site, post.id)
+        val (deferred, owner) = synchronized(values) {
+            values[key]?.let { return it }
+            inFlight[key]?.let { return@synchronized it to false }
+            CompletableDeferred<List<Note>>().also { inFlight[key] = it } to true
+        }
+        if (!owner) return deferred.await()
+        try {
+            val loaded = normalizeNotes(post.width, post.height, load().filter { it.postId == 0L || it.postId == post.id })
+            synchronized(values) { values[key] = loaded; inFlight.remove(key) }
+            deferred.complete(loaded)
+            return loaded
+        } catch (error: Throwable) {
+            synchronized(values) { inFlight.remove(key) }
+            deferred.completeExceptionally(error)
+            throw error
+        }
+    }
+
+    fun clearAll() {
+        synchronized(values) { values.clear() }
+    }
+}

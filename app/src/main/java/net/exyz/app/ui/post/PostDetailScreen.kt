@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -31,8 +32,12 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
+import net.exyz.app.data.NotesCache
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
+import net.exyz.app.model.displayArtists
+import net.exyz.app.model.Note
+import net.exyz.app.model.supportsNotes
 import net.exyz.app.model.Post
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.MediaPreferences
@@ -84,10 +89,16 @@ internal fun PostDetailScreen(
     accountName: String,
     loadRelated: suspend (String) -> List<Post>,
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
+    noteCache: NotesCache,
+    loadNotes: suspend (Post) -> List<Note>,
+    showNotes: Boolean,
+    setShowNotes: (Boolean) -> Unit,
     openRelated: (Post) -> Unit,
     previousPost: Post?,
     nextPost: Post?,
     openPost: (Post) -> Unit,
+    subscribedArtists: Set<String> = emptySet(),
+    onToggleArtistSubscription: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -109,12 +120,50 @@ internal fun PostDetailScreen(
     val artworkConnectionsCache = remember(post.site, post.id, safe, accountName) {
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
+    var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
+    var noteError by remember(post.site, post.id) { mutableStateOf(false) }
+    var retryNotes by remember(post.site, post.id) { mutableIntStateOf(0) }
+    var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
+    LaunchedEffect(post.site, post.id, retryNotes) {
+        selectedNoteId = null
+        noteError = false
+        if (localVideo || !post.supportsNotes) {
+            loadedNotes = emptyList()
+        } else {
+            try {
+                loadedNotes = noteCache.get(post) { loadNotes(post) }
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                loadedNotes = emptyList()
+                noteError = true
+            }
+        }
+    }
+    LaunchedEffect(showNotes) { if (!showNotes) selectedNoteId = null }
+    val notes = loadedNotes.orEmpty()
+    val notesAvailable = notes.isNotEmpty() || noteError
+    val selectedNote = notes.firstOrNull { it.id == selectedNoteId }
+    val selectedNoteIndex = notes.indexOfFirst { it.id == selectedNoteId }
     val list = rememberLazyListState()
     var readingPool by rememberSaveable(post.site, post.id, safe, accountName) { mutableStateOf<Long?>(null) }
     readingPool?.let { poolId ->
         PredictivePage(enabled = true, back = { readingPool = null }) {
-            ArtworkPoolReader(post.site, poolId, post.id, safe, rules, mediaPreferences, artworkConnectionsCache,
-                loadPool, loadRelated, close = { readingPool = null })
+            ArtworkPoolReader(
+                site = post.site,
+                poolId = poolId,
+                currentPost = post.id,
+                safe = safe,
+                rules = rules,
+                media = mediaPreferences,
+                cache = artworkConnectionsCache,
+                noteCache = noteCache,
+                loadPool = loadPool,
+                loadRelated = loadRelated,
+                loadNotes = loadNotes,
+                showNotes = showNotes,
+                onToggleShowNotes = setShowNotes,
+                close = { readingPool = null },
+            )
         }
         return
     }
@@ -147,6 +196,11 @@ internal fun PostDetailScreen(
                 post,
                 quality = if (zoomOriginal) ImageQuality.ORIGINAL else mediaPreferences.image,
                 localUri = localImageUri,
+                notes = notes,
+                showNotes = showNotes,
+                onToggleShowNotes = setShowNotes,
+                noteLoadError = noteError,
+                onRetryNotes = { retryNotes++ },
             ) { zoom = false }
         }
         return
@@ -188,10 +242,33 @@ internal fun PostDetailScreen(
                 fullscreen = it
             }
         } else {
-            ArtworkImage(imageUrls, post.id, modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
-                zoomOriginal = false
-                zoom = true
-            }, preview = if (localImageUri != null) null else post.preview)
+            Box(modifier) {
+                ArtworkImage(
+                    imageUrls,
+                    post.id,
+                    Modifier.fillMaxSize().then(if (!showNotes || notes.isEmpty()) Modifier.clickable(onClickLabel = stringResource(R.string.open_image)) {
+                        zoomOriginal = false
+                        zoom = true
+                    } else Modifier),
+                    preview = if (localImageUri != null) null else post.preview,
+                )
+                if (showNotes && notes.isNotEmpty()) {
+                    NoteOverlay(
+                        postWidth = post.width,
+                        postHeight = post.height,
+                        notes = notes,
+                        selectedId = selectedNoteId,
+                        onSelect = { selectedNoteId = it.id },
+                        onOutside = {
+                            if (selectedNoteId != null) selectedNoteId = null else {
+                                zoomOriginal = false
+                                zoom = true
+                            }
+                        },
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
+            }
         }
     }
     val videoActions: @Composable () -> Unit = {
@@ -209,11 +286,22 @@ internal fun PostDetailScreen(
     val infoCard: @Composable () -> Unit = {
         DetailCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(post.artists.joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
+                Text(displayArtists(post.artists).joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
                 Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
                     pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
+                if (notesAvailable) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            setShowNotes(!showNotes)
+                            if (showNotes) selectedNoteId = null
+                        }, shape = appFullShape()) { Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes)) }
+                        if (noteError) {
+                            OutlinedButton(onClick = { retryNotes++ }, shape = appFullShape()) { Text(stringResource(R.string.retry_notes)) }
+                        }
+                    }
+                }
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -264,10 +352,11 @@ internal fun PostDetailScreen(
             }
         }
     }
+    Box(Modifier.fillMaxSize()) {
     Scaffold(containerColor = MaterialTheme.colorScheme.surfaceContainer,
         snackbarHost = { SnackbarHost(snacks) }, floatingActionButton = {
         AnimatedVisibility(
-            visible = pastMedia,
+            visible = pastMedia && selectedNote == null,
             enter = fadeIn(tween(200, easing = ExyzMotion.EmphasizedDecelerate)),
             exit = fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
         ) {
@@ -315,8 +404,9 @@ internal fun PostDetailScreen(
             }
         })
     }) { padding ->
-        if (wideLayout) {
-            Row(Modifier.padding(padding).fillMaxSize()) {
+        Box(Modifier.padding(padding).fillMaxSize()) {
+            if (wideLayout) {
+            Row(Modifier.fillMaxSize()) {
                 Column(
                     Modifier.weight(1.1f).fillMaxHeight().padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -347,15 +437,15 @@ internal fun PostDetailScreen(
                         key(post.site, post.id, safe, accountName) {
                             ArtworkConnections(
                                 post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
-                                artworkConnectionsCache,
+                                artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
                             )
                         }
                     }
-                    postTags(tags, query, tagDisplay, updateTags, search)
+                    postTags(tags, query, tagDisplay, updateTags, search, subscribedArtists, onToggleArtistSubscription)
                 }
             }
         } else {
-            LazyColumn(Modifier.padding(padding).fillMaxSize(), state = list,
+            LazyColumn(Modifier.fillMaxSize(), state = list,
                 contentPadding = PaddingValues(bottom = 88.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 item {
                     media(Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(mediaRatio))
@@ -367,13 +457,26 @@ internal fun PostDetailScreen(
                     key(post.site, post.id, safe, accountName) {
                         ArtworkConnections(
                             post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
-                            artworkConnectionsCache,
+                            artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
                         )
                     }
                 }
-                postTags(tags, query, tagDisplay, updateTags, search)
+                postTags(tags, query, tagDisplay, updateTags, search, subscribedArtists, onToggleArtistSubscription)
             }
         }
+        }
+    }
+    if (showNotes && !localVideo) selectedNote?.let { note ->
+        NoteReadingCard(
+            note = note,
+            index = selectedNoteIndex,
+            count = notes.size,
+            onPrevious = { if (selectedNoteIndex > 0) selectedNoteId = notes[selectedNoteIndex - 1].id },
+            onNext = { if (selectedNoteIndex < notes.lastIndex) selectedNoteId = notes[selectedNoteIndex + 1].id },
+            onClose = { selectedNoteId = null },
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
     }
 }
 

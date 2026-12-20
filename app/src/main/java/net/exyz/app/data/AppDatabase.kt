@@ -48,6 +48,36 @@ internal data class DownloadEntity(
     val tags: String? = null,
 )
 
+@Entity(tableName = "artist_subscriptions", primaryKeys = ["site", "artistTag"])
+internal data class ArtistSubscriptionEntity(
+    val site: String,
+    val artistTag: String,
+    val createdAt: Long,
+    val lastSeenPostId: Long? = null,
+)
+
+@Dao
+internal abstract class ArtistSubscriptionDao {
+    @Query("SELECT * FROM artist_subscriptions WHERE site = :site ORDER BY createdAt DESC, artistTag ASC")
+    abstract suspend fun loadAll(site: String): List<ArtistSubscriptionEntity>
+
+    @Query("SELECT COUNT(*) FROM artist_subscriptions WHERE site = :site")
+    abstract suspend fun count(site: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insert(item: ArtistSubscriptionEntity)
+
+    @Query(
+        "UPDATE artist_subscriptions SET lastSeenPostId = :postId " +
+            "WHERE site = :site AND artistTag = :artistTag " +
+            "AND (lastSeenPostId IS NULL OR lastSeenPostId < :postId)",
+    )
+    abstract suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
+
+    @Query("DELETE FROM artist_subscriptions WHERE site = :site AND artistTag = :artistTag")
+    abstract suspend fun delete(site: String, artistTag: String)
+}
+
 @Dao
 internal abstract class BookmarkDao {
     @Query("SELECT * FROM bookmarks WHERE site = :site ORDER BY position ASC")
@@ -136,10 +166,33 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
-@Database(entities = [BookmarkEntity::class, DownloadEntity::class], version = 4, exportSchema = false)
+internal val MIGRATION_4_5 = object : Migration(4, 5) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS `artist_subscriptions` (" +
+                "`site` TEXT NOT NULL, " +
+                "`artistTag` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`site`, `artistTag`))",
+        )
+    }
+}
+
+internal val MIGRATION_5_6 = object : Migration(5, 6) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `artist_subscriptions` ADD COLUMN `lastSeenPostId` INTEGER")
+    }
+}
+
+@Database(
+    entities = [BookmarkEntity::class, DownloadEntity::class, ArtistSubscriptionEntity::class],
+    version = 6,
+    exportSchema = false,
+)
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun downloadDao(): DownloadDao
+    abstract fun artistSubscriptionDao(): ArtistSubscriptionDao
 
     companion object {
         @Volatile
@@ -148,7 +201,7 @@ internal abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

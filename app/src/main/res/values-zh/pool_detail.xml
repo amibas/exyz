@@ -1,0 +1,12 @@
+<resources>
+    <string name="pool_detail_loading">正在加载作品…</string>
+    <string name="pool_detail_loading_more">正在加载更多作品…</string>
+    <string name="pool_detail_empty">此作品集没有作品。</string>
+    <string name="pool_detail_filtered_partial">已加载的作品均被安全分级或过滤规则隐藏。</string>
+    <string name="pool_detail_filtered_all">此作品集中的作品均被安全分级或过滤规则隐藏。</string>
+    <string name="pool_detail_load_more">加载更多</string>
+    <string name="pool_detail_updated">更新于 %1$s</string>
+    <string name="pool_detail_start_reading">开始阅读</string>
+    <string name="pool_detail_download_pool">下载作品集</string>
+    <string name="pool_detail_downloading_pool">正在下载作品集…</string>
+</resources>

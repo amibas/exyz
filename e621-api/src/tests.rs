@@ -2,12 +2,13 @@ use std::time::{Duration, Instant};
 
 use crate::client::{
     check_identity, ensure_not_rejected, parse_json, parse_list, parse_suggestions,
+    pool_query_params,
 };
 use crate::limiter::plan_slot;
 use crate::post::{Post, RawPost};
 use crate::{
-    Client, Error, NoteEdit, NoteQuery, Page, PoolDraft, PoolQuery, PoolUpdate, PostFlagDraft,
-    PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
+    Client, Error, NoteEdit, NoteQuery, Page, PoolCategory, PoolDraft, PoolOrder, PoolQuery,
+    PoolUpdate, PostFlagDraft, PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
 };
 
 fn parse_post(json: &str) -> Result<Post, Error> {
@@ -80,6 +81,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
             },
             "stats": {"score": {"up": 7, "down": 0, "total": 7}, "fav_count": 7, "is_favorited": false},
             "rating": "s",
+            "has": {"notes": true},
             "description": "",
             "tags": {
                 "general": ["ambiguous_gender", "brown_body"],
@@ -118,6 +120,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
     assert_eq!(post.score, 7);
     assert_eq!(post.favorites, 7);
     assert_eq!(post.rating, "s");
+    assert!(post.has_notes);
     assert_eq!(post.artists, vec!["t72b"]);
     assert_eq!(
         post.tags,
@@ -161,6 +164,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
         "pool_ids",
         "parent_id",
         "child_ids",
+        "has_notes",
     ];
     expected.sort_unstable();
     assert_eq!(keys, expected);
@@ -224,6 +228,14 @@ fn handles_null_and_missing_files_fields() {
     assert_eq!(minimal.tags, Vec::<String>::new());
     assert_eq!(minimal.description, "");
     assert!(!minimal.favorited);
+    assert!(!minimal.has_notes);
+
+    let fallback = parse_post(r#"{"id": 8, "files": null, "has_notes": true}"#).unwrap();
+    assert!(fallback.has_notes);
+    let explicit_false =
+        parse_post(r#"{"id": 9, "files": null, "has": {"notes": false}, "has_notes": true}"#)
+            .unwrap();
+    assert!(!explicit_false.has_notes);
 
     let value = serde_json::to_value(&minimal).unwrap();
     assert_eq!(value["tag_groups"], serde_json::json!([]));
@@ -549,9 +561,44 @@ fn parses_list_envelopes_and_metadata_models() {
 }
 
 #[test]
+fn pool_query_params_serialize_filters_pagination_and_limit() {
+    let params = pool_query_params(&PoolQuery {
+        name_matches: Some("comic".into()),
+        description_matches: Some("desc".into()),
+        category: Some(PoolCategory::Series),
+        order: Some(PoolOrder::PostCount),
+        limit: Some(20),
+        page: Page::Number(2),
+        ..Default::default()
+    })
+    .unwrap();
+    assert_eq!(
+        params,
+        vec![
+            ("search[name_matches]", "comic".to_string()),
+            ("search[description_matches]", "desc".to_string()),
+            ("search[category]", "series".to_string()),
+            ("search[order]", "post_count".to_string()),
+            ("limit", "20".to_string()),
+            ("page", "2".to_string()),
+        ]
+    );
+    for page in [Page::Before(0), Page::After(0)] {
+        assert!(matches!(
+            pool_query_params(&PoolQuery {
+                page,
+                ..Default::default()
+            }),
+            Err(Error::RequestRejected)
+        ));
+    }
+}
+
+#[test]
 fn validates_new_request_parameters_before_sending() {
     let client = Client::new("exyz-e621-tests/1.0 (offline unit test)").unwrap();
     let auth = ("", "");
+    assert_eq!(PoolQuery::default().page, Page::First);
     assert!(matches!(
         client.search_page("rating:s", Page::Before(0), 1, None),
         Err(Error::RequestRejected)
@@ -613,6 +660,16 @@ fn validates_new_request_parameters_before_sending() {
         client.pools(
             &PoolQuery {
                 ids: Some(vec![]),
+                ..Default::default()
+            },
+            None
+        ),
+        Err(Error::RequestRejected)
+    ));
+    assert!(matches!(
+        client.pools(
+            &PoolQuery {
+                page: Page::Before(0),
                 ..Default::default()
             },
             None

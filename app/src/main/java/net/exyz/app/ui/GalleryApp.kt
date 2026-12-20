@@ -42,11 +42,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,12 +64,15 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
+import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
+import net.exyz.app.model.computeSubscriptionUnread
 import net.exyz.app.model.Post
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
@@ -75,6 +81,8 @@ import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.state.GalleryUiState
+import net.exyz.app.state.PoolDetailController
+import net.exyz.app.state.adjacentPosts
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.AccountScreen
@@ -92,6 +100,7 @@ import net.exyz.app.ui.gallery.titleRes
 import net.exyz.app.ui.media.LocalMediaCacheScope
 import net.exyz.app.ui.media.MediaCacheScope
 import net.exyz.app.ui.navigation.AppNavigationBar
+import net.exyz.app.ui.navigation.AppNavigationRail
 import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.BackdropBlurBox
 import net.exyz.app.ui.navigation.backdropBlurSupported
@@ -107,9 +116,14 @@ import net.exyz.app.ui.navigation.mainDestinations
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
+import net.exyz.app.ui.post.rememberPoolDownloadAction
+import net.exyz.app.ui.pools.PoolBrowserScreen
+import net.exyz.app.ui.pools.PoolDetailScreen
 import net.exyz.app.ui.search.SearchScreen
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
+import net.exyz.app.ui.subscriptions.ManageSubscriptionsSheet
+import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.state.DownloadFilter
 
 @Composable
@@ -127,6 +141,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val displays by model.galleryDisplays.collectAsStateWithLifecycle()
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
+    val subscribedArtists by model.subscribedArtistTags.collectAsStateWithLifecycle()
+    val subscriptions by model.subscriptions.collectAsStateWithLifecycle()
+    val subscriptionFeed by model.subscriptionsFeed.state.collectAsStateWithLifecycle()
+    val observedSubscriptionPosts by model.observedSubscriptionPosts.collectAsStateWithLifecycle()
+    val sessionSeenSubscriptionPosts by model.sessionSeenSubscriptionPosts.collectAsStateWithLifecycle()
+    val artistSuggestions by model.artistSuggestions.collectAsStateWithLifecycle()
+    val artistSuggestionsLoading by model.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
     val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
@@ -136,6 +157,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
     val waiting = !prefState.ready
     val safe = safeOnly || prefs.safe || waiting
+    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefState.ready) {
+        if (!prefState.ready) {
+            net.exyz.app.model.SubscriptionUnreadState()
+        } else {
+            val visibleObserved = observedSubscriptionPosts.values.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            computeSubscriptionUnread(subscriptions, visibleObserved, sessionSeenSubscriptionPosts)
+        }
+    }
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)
     val searchDisplay = displays.forPage(GalleryPage.SEARCH)
     val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
@@ -176,24 +205,50 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     LaunchedEffect(drawer.isOpen, account.username, safe, waiting) {
         if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
     }
+    var manageSubscriptions by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
+    LaunchedEffect(site.id, account.username) {
+        model.clearArtistSuggestions()
+    }
     var about by rememberSaveable { mutableStateOf(false) }
     var opened by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
     var openedExternal by remember(account.username) { mutableStateOf<Post?>(null) }
     var loadingDetails by remember { mutableStateOf(false) }
     var openPoolId by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
     var openPoolStartPost by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
-    val poolCache = remember(scope, safe, account.username) { ArtworkConnectionsCache(scope) }
+    var openPoolDetail by rememberSaveable(site.id, account.username, stateSaver = PoolSummarySaver) {
+        mutableStateOf<PoolSummary?>(null)
+    }
+    var openedFromPoolDetail by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
+    val poolDetailController = remember(scope, site, account.username) {
+        PoolDetailController(scope, loadBatch = { query -> model.poolPosts(query) })
+    }
+    DisposableEffect(poolDetailController) { onDispose { poolDetailController.close() } }
+    val poolDetailState by poolDetailController.state.collectAsStateWithLifecycle()
+    LaunchedEffect(openPoolDetail, site) {
+        if (openPoolDetail == null) poolDetailController.close()
+    }
+    val poolCache = remember(scope, site, safe, account.username) { ArtworkConnectionsCache(scope) }
+    val poolDownloadAction = rememberPoolDownloadAction(
+        loadPool = model::artworkPool,
+        loadRelated = model::poolPosts,
+        safe = safe,
+        rules = rules,
+    )
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberPostGridScrollStates()
     val searchGrid = rememberPostGridScrollStates()
     val bookmarksGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
+    val subscriptionsGrid = rememberPostGridScrollStates()
     val popular = destination == Destination.Popular
     val remote = destination == Destination.Favorites
     LaunchedEffect(popular, board.needsLoad, prefState.ready) {
         if (popular && board.needsLoad && prefState.ready) model.loadPopular(board.period)
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
+    LaunchedEffect(destination) {
+        if (destination == Destination.Subscriptions) model.ensureSubscriptionsLoaded()
+    }
     val login = destination == Destination.Login
     val showAccount = login || destination == Destination.Account || remote && !account.signedIn
     fun sourceFor(target: Destination) = when (target) {
@@ -202,7 +257,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
         Destination.Favorites -> account.favorites
-        Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
+        Destination.Subscriptions -> subscriptionFeed.posts
+        Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
     val source = sourceFor(destination)
     val posts = remember(source, safe, rules, prefState.ready) {
@@ -227,6 +283,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             relatedStack = emptyList()
             opened = null
             openedExternal = null
+            openedFromPoolDetail = false
         } else {
             relatedStack = relatedStack.takeWhile { it.id != activeRelatedId }
         }
@@ -235,10 +292,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         openPoolId = null
         openPoolStartPost = null
     }
+    fun closePoolDetail() {
+        openPoolDetail = null
+        openedFromPoolDetail = false
+    }
     val snacks = remember { SnackbarHostState() }
     val detailsFailed = stringResource(R.string.download_details_failed)
     fun navigate(target: Destination) {
-        val hadOverlay = about || post != null || openPoolId != null
+        val hadOverlay = about || post != null || openPoolId != null || openPoolDetail != null
         transitionForward = if (hadOverlay || target == destination) {
             false
         } else {
@@ -248,6 +309,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             model.dismissSuggestions()
             searchHistory.clear()
         }
+        if (destination == Destination.Subscriptions && target != destination) {
+            model.onLeaveSubscriptions()
+        }
         if (target == Destination.Search) searchSidePaneVisible = true
         if (target in mainDestinations) primary = target
         destination = target
@@ -256,6 +320,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         opened = null
         openedExternal = null
         closePool()
+        closePoolDetail()
         relatedStack = emptyList()
         if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
     }
@@ -300,6 +365,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         galleryPage = null
         openPoolId = null
         openPoolStartPost = null
+        openPoolDetail = null
+        openedFromPoolDetail = false
         openedExternal = entry.openedExternal
         opened = entry.opened
         relatedStack = entry.relatedStack
@@ -333,6 +400,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             about -> about = false
             openPoolId != null -> closePool()
             post != null -> closePost()
+            openPoolDetail != null -> closePoolDetail()
             settingsSection != null -> {
                 if (galleryPage != null) galleryPage = null else settingsSection = null
             }
@@ -387,8 +455,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             favoritesGrid.animateScrollToTop(favoritesDisplay.layoutMode)
         }
     }
+    LaunchedEffect(subscriptionFeed.selectedArtist, subscriptionFeed.loading) {
+        if (subscriptionFeed.loading) subscriptionsGrid.reset()
+        else if (subscriptionFeed.page > 0) {
+            subscriptionsGrid.animateScrollToTop(displays.global.layoutMode)
+        }
+    }
 
-    val overlay = about || post != null || openPoolId != null
+    val overlay = about || post != null || openPoolId != null || openPoolDetail != null
     val previous = when {
         overlay || settingsSection != null -> destination
         destination != primary -> primary
@@ -406,7 +480,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Popular -> popularGrid
         Destination.Bookmarks -> bookmarksGrid
         Destination.Favorites -> favoritesGrid
-        Destination.Downloads, Destination.Account, Destination.Login -> null
+        Destination.Subscriptions -> subscriptionsGrid
+        Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> null
     }
     LaunchedEffect(activeGridState, activeDisplay.layoutMode) {
         val grid = activeGridState ?: return@LaunchedEffect
@@ -457,6 +532,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             hasGallery -> gallery::refresh
             popular -> { { model.loadPopular(board.period) } }
             remote && account.signedIn -> model::refreshFavorites
+            target == Destination.Subscriptions -> { { model.subscriptionsFeed.refresh(keepContent = true) } }
             target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { Downloads.sync(context) } } }
             else -> null
         }
@@ -465,7 +541,18 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             if (!prefState.ready) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
         }
         val pageContent: @Composable () -> Unit = {
-            if (target == Destination.Downloads) {
+            if (target == Destination.Pools) {
+                PoolBrowserScreen(model.pools, safe = safe || waiting, rules = rules) { pool ->
+                    if (!preview) {
+                        transitionForward = true
+                        relatedStack = emptyList()
+                        opened = null
+                        openedExternal = null
+                        openedFromPoolDetail = false
+                        openPoolDetail = pool
+                    }
+                }
+            } else if (target == Destination.Downloads) {
                 DownloadSearch(downloadFilter) { downloadFilter = it }
                 DownloadsScreen(
                     site = site,
@@ -538,6 +625,37 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
                         Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp), shape = appFullShape()) { Text(stringResource(R.string.retry)) }
                     }
+                } else if (target == Destination.Subscriptions) {
+                    SubscriptionsScreen(
+                        subscriptions = subscriptions.map { it.artistTag },
+                        state = subscriptionFeed,
+                        posts = visiblePosts,
+                        rawPosts = rawPosts,
+                        saved = savedIds,
+                        states = subscriptionsGrid,
+                        display = targetDisplay,
+                        showStats = prefs.showStats,
+                        pendingFavorites = account.pendingFavoriteIds,
+                        onSelectArtist = { if (!preview) model.selectSubscriptionArtist(it) },
+                        onRefresh = { if (!preview) model.subscriptionsFeed.refresh(keepContent = true) },
+                        onLoadMore = { if (!preview) model.subscriptionsFeed.loadMore() },
+                        onRetry = { if (!preview) model.subscriptionsFeed.retry() },
+                        onOpen = {
+                            if (!preview) {
+                                model.markSubscriptionPostOpened(it)
+                                transitionForward = true
+                                relatedStack = emptyList()
+                                opened = it.id
+                            }
+                        },
+                        onBookmark = model::toggleBookmark,
+                        onFavorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                        toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
+                        reserveBottomBar = !useRail && appSettings.showBottomBar,
+                        bottomBarHeight = bottomBarHeight,
+                        onManageSubscriptions = { if (!preview) manageSubscriptions = true },
+                        unread = subscriptionUnread,
+                    )
                 } else {
                     val grid = when (target) {
                         Destination.Browse -> feedGrid
@@ -653,6 +771,16 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                                     showMenu = !useRail,
                                     today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                                     refresh = refresh,
+                                    manageSubscriptions = if (target == Destination.Subscriptions && !preview) {
+                                        { manageSubscriptions = true }
+                                    } else {
+                                        null
+                                    },
+                                    markSubscriptionsRead = if (target == Destination.Subscriptions && !preview && subscriptionUnread.totalNewPosts > 0) {
+                                        model::markAllSubscriptionsRead
+                                    } else {
+                                        null
+                                    },
                                     display = targetDisplay,
                                     useGlobal = targetUseGlobal,
                                     updateDisplay = targetUpdateDisplay,
@@ -674,6 +802,16 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             },
                             today = if (popular) ({ model.loadPopular(PopularPeriod(scale = board.period.scale)) }) else null,
                             refresh = refresh,
+                            manageSubscriptions = if (target == Destination.Subscriptions && !preview) {
+                                { manageSubscriptions = true }
+                            } else {
+                                null
+                            },
+                            markSubscriptionsRead = if (target == Destination.Subscriptions && !preview && subscriptionUnread.totalNewPosts > 0) {
+                                model::markAllSubscriptionsRead
+                            } else {
+                                null
+                            },
                             display = targetDisplay,
                             useGlobal = targetUseGlobal,
                             updateDisplay = targetUpdateDisplay,
@@ -693,7 +831,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             }
         }
     }
-    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, settingsSection, galleryPage)
+    val pageTarget = PageTarget(destination, about, post?.id, openPoolId, openPoolDetail, settingsSection, galleryPage)
     val immersiveUi = remember { ImmersiveUiState() }
     val mediaScope = remember(site, account.username) { MediaCacheScope(site, account.username) }
     CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {
@@ -710,36 +848,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     ) {
         Row(Modifier.fillMaxSize()) {
             if (useRail && !immersiveUi.active) {
-                NavigationRail(
+                AppNavigationRail(
+                    selected = destination,
+                    navigate = ::navigate,
+                    openMenu = openMenu,
                     modifier = Modifier.fillMaxHeight(),
-                    header = {
-                        IconButton(openMenu) {
-                            Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
-                        }
-                    },
-                ) {
-                    mainDestinations.forEach { item ->
-                        val selected = destination == item
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = { navigate(item) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) item.selectedIcon else item.icon,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp),
-                                )
-                            },
-                            label = {
-                                Text(
-                                    stringResource(item.label),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                        )
-                    }
-                }
+                )
             }
             BackdropBlurBox(
                 blurEnabled = bottomBarBlur && showBottomBar && !useRail,
@@ -804,36 +918,18 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         ) { target ->
             when {
                 target.about -> AboutScreen(updates) { transitionForward = false; about = false }
-                target.poolId != null -> {
-                    val startPost = openPoolStartPost
-                    if (startPost != null) {
-                        ArtworkPoolReader(
-                            site = site,
-                            poolId = target.poolId,
-                            currentPost = startPost,
-                            safe = safe || waiting,
-                            rules = rules,
-                            media = mediaPreferences,
-                            cache = poolCache,
-                            loadPool = model::artworkPool,
-                            loadRelated = model::artworkSuggestions,
-                            close = { transitionForward = false; closePool() },
-                        )
-                    }
-                }
                 target.postId != null -> {
                     val targetPost = post?.takeIf { it.id == target.postId }
                         ?: visibleRelated.find { it.id == target.postId }
                         ?: posts.find { it.id == target.postId }
                         ?: externalPost?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
-                        val detailIndex = posts.indexOfFirst { it.id == targetPost.id }
-                        val previousPost = if (detailIndex > 0) posts[detailIndex - 1] else null
-                        val nextPost = if (detailIndex >= 0 && detailIndex < posts.lastIndex) {
-                            posts[detailIndex + 1]
+                        val steppingPosts = if (openedFromPoolDetail && openPoolDetail != null) {
+                            poolDetailState.visiblePosts
                         } else {
-                            null
+                            posts
                         }
+                        val (previousPost, nextPost) = adjacentPosts(steppingPosts, targetPost.id)
                         PostDetailScreen(
                             post = targetPost,
                             wideLayout = adaptiveLayout.useArtworkTwoPaneLayout,
@@ -860,6 +956,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             accountName = account.username,
                             loadRelated = model::artworkSuggestions,
                             loadPool = model::artworkPool,
+                            noteCache = model.notesCache,
+                            loadNotes = model::artworkNotes,
+                            showNotes = appSettings.showNotes,
+                            setShowNotes = model::setShowNotes,
                             openRelated = { related ->
                                 val index = relatedStack.indexOfFirst { it.id == related.id }
                                 when {
@@ -884,7 +984,68 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                                 relatedStack = emptyList()
                                 openedExternal = neighbor
                                 opened = neighbor.id
+                                if (destination == Destination.Subscriptions) {
+                                    model.markSubscriptionPostOpened(neighbor)
+                                }
                             },
+                            subscribedArtists = subscribedArtists,
+                            onToggleArtistSubscription = model::toggleArtistSubscription,
+                        )
+                    }
+                }
+                target.poolDetail != null && target.poolId == null -> {
+                    val detail = target.poolDetail
+                    PoolDetailScreen(
+                        pool = detail,
+                        site = site,
+                        controller = poolDetailController,
+                        downloadAction = poolDownloadAction,
+                        saved = savedIds,
+                        display = displays.global,
+                        showStats = prefs.showStats,
+                        safe = safe,
+                        rules = rules,
+                        pendingFavorites = account.pendingFavoriteIds,
+                        back = { transitionForward = false; closePoolDetail() },
+                        openPost = { tapped ->
+                            transitionForward = true
+                            relatedStack = emptyList()
+                            openedFromPoolDetail = true
+                            openedExternal = tapped
+                            opened = tapped.id
+                        },
+                        onStartReading = { startPostId ->
+                            transitionForward = true
+                            if (detail.postIds.isNotEmpty()) {
+                                poolCache.pools.prime(detail.id, ArtworkPool(detail.name, detail.postIds))
+                            }
+                            openPoolId = detail.id
+                            openPoolStartPost = startPostId
+                        },
+                        bookmark = model::toggleBookmark,
+                        favorite = {
+                            if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login)
+                        },
+                    )
+                }
+                target.poolId != null -> {
+                    val startPost = openPoolStartPost
+                    if (startPost != null) {
+                        ArtworkPoolReader(
+                            site = site,
+                            poolId = target.poolId,
+                            currentPost = startPost,
+                            safe = safe || waiting,
+                            rules = rules,
+                            media = mediaPreferences,
+                            cache = poolCache,
+                            noteCache = model.notesCache,
+                            loadPool = model::artworkPool,
+                            loadNotes = model::artworkNotes,
+                            showNotes = appSettings.showNotes,
+                            onToggleShowNotes = model::setShowNotes,
+                            loadRelated = model::artworkSuggestions,
+                            close = { transitionForward = false; closePool() },
                         )
                     }
                 }
@@ -895,6 +1056,21 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
         }
     }
+    }
+    if (manageSubscriptions) {
+        ManageSubscriptionsSheet(
+            site = site,
+            subscriptions = subscriptions.map { it.artistTag },
+            suggestions = artistSuggestions,
+            suggestionsLoading = artistSuggestionsLoading,
+            onArtistPrefixChange = model::suggestArtists,
+            onSubscribe = model::subscribeArtist,
+            onUnsubscribe = model::unsubscribeArtist,
+            onDismiss = {
+                manageSubscriptions = false
+                model.clearArtistSuggestions()
+            },
+        )
     }
     BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
         scope.launch { drawer.close() }
@@ -930,15 +1106,55 @@ private data class SearchHistoryEntry(
     val sidePaneVisible: Boolean,
 )
 
+private val PoolSummarySaver = listSaver<PoolSummary?, Any>(
+    save = { pool ->
+        if (pool == null) {
+            emptyList()
+        } else {
+            listOf<Any>(
+                pool.id,
+                pool.name,
+                pool.description,
+                pool.category,
+                pool.isActive,
+                pool.postCount,
+                pool.postIds,
+                pool.createdAt.orEmpty(),
+                pool.updatedAt.orEmpty(),
+                pool.creatorName.orEmpty(),
+            )
+        }
+    },
+    restore = { values ->
+        if (values.isEmpty()) {
+            null
+        } else {
+            PoolSummary(
+                id = (values[0] as Number).toLong(),
+                name = values[1] as String,
+                description = values[2] as String,
+                category = values[3] as String,
+                isActive = values[4] as Boolean,
+                postCount = (values[5] as Number).toLong(),
+                postIds = (values[6] as? List<*>)?.mapNotNull { (it as? Number)?.toLong() } ?: emptyList(),
+                createdAt = (values[7] as? String)?.takeIf { it.isNotEmpty() },
+                updatedAt = (values[8] as? String)?.takeIf { it.isNotEmpty() },
+                creatorName = (values[9] as? String)?.takeIf { it.isNotEmpty() },
+            )
+        }
+    },
+)
+
 private data class PageTarget(
     val destination: Destination,
     val about: Boolean,
     val postId: Long?,
     val poolId: Long? = null,
+    val poolDetail: PoolSummary? = null,
     val settingsSection: SettingsSection? = null,
     val settingsPage: GalleryPage? = null,
 ) {
-    val overlay: Boolean get() = about || postId != null || poolId != null
+    val overlay: Boolean get() = about || postId != null || poolId != null || poolDetail != null
 }
 
 @Composable
@@ -949,6 +1165,8 @@ private fun CompactGalleryTopBar(
     showMenu: Boolean,
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
+    manageSubscriptions: (() -> Unit)?,
+    markSubscriptionsRead: (() -> Unit)? = null,
     display: GalleryDisplaySettings,
     useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
@@ -991,6 +1209,16 @@ private fun CompactGalleryTopBar(
             if (today != null) {
                 TextButton(today, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Text(stringResource(R.string.popular_today))
+                }
+            }
+            if (markSubscriptionsRead != null) {
+                IconButton(markSubscriptionsRead) {
+                    Icon(Icons.Default.Check, stringResource(R.string.subscriptions_mark_all_read))
+                }
+            }
+            if (manageSubscriptions != null) {
+                IconButton(manageSubscriptions) {
+                    Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
                 }
             }
             if (refresh != null) {
@@ -1051,7 +1279,7 @@ internal fun GalleryQuickSettingsDialog(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GalleryTopBar(
+internal fun GalleryTopBar(
     destination: Destination,
     hint: Int,
     openDrawer: () -> Unit,
@@ -1061,6 +1289,8 @@ private fun GalleryTopBar(
     closeSection: () -> Unit,
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
+    manageSubscriptions: (() -> Unit)?,
+    markSubscriptionsRead: (() -> Unit)? = null,
     display: GalleryDisplaySettings,
     useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
@@ -1099,6 +1329,12 @@ private fun GalleryTopBar(
         },
         actions = {
             if (today != null) TextButton(today) { Text(stringResource(R.string.popular_today)) }
+            if (markSubscriptionsRead != null) IconButton(markSubscriptionsRead) {
+                Icon(Icons.Default.Check, stringResource(R.string.subscriptions_mark_all_read))
+            }
+            if (manageSubscriptions != null) IconButton(manageSubscriptions) {
+                Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
+            }
             if (showQuickSettingsButton) IconButton({ showQuickSettings = true }) {
                 Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
             }

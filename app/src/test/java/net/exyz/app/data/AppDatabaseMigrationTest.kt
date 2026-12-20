@@ -1,0 +1,91 @@
+package net.exyz.app.data
+
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppDatabaseMigrationTest {
+    private class RecordingConnection : SQLiteConnection {
+        val prepared = mutableListOf<String>()
+        val executed = mutableListOf<String>()
+        var closed = false
+
+        override fun prepare(sql: String): SQLiteStatement {
+            prepared += sql
+            return Statement(sql, executed)
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    private class Statement(
+        private val sql: String,
+        private val executed: MutableList<String>,
+    ) : SQLiteStatement {
+        var stepped = 0
+        var closed = false
+
+        override fun bindBlob(index: Int, value: ByteArray) = Unit
+        override fun bindDouble(index: Int, value: Double) = Unit
+        override fun bindLong(index: Int, value: Long) = Unit
+        override fun bindText(index: Int, value: String) = Unit
+        override fun bindNull(index: Int) = Unit
+        override fun getBlob(index: Int): ByteArray = error("unused")
+        override fun getDouble(index: Int): Double = error("unused")
+        override fun getLong(index: Int): Long = error("unused")
+        override fun getText(index: Int): String = error("unused")
+        override fun isNull(index: Int): Boolean = error("unused")
+        override fun getColumnCount(): Int = error("unused")
+        override fun getColumnName(index: Int): String = error("unused")
+        override fun getColumnType(index: Int): Int = error("unused")
+        override fun reset() = Unit
+        override fun clearBindings() = Unit
+
+        override fun step(): Boolean {
+            stepped++
+            executed += sql.replace(Regex("\\s+"), " ").trim()
+            return false
+        }
+
+        override fun close() {
+            closed = true
+        }
+    }
+
+    @Test
+    fun migration4To5CreatesArtistSubscriptionsTableWithoutTouchingExistingTables() = runBlocking {
+        val connection = RecordingConnection()
+
+        MIGRATION_4_5.migrate(connection)
+
+        assertEquals(1, connection.prepared.size)
+        assertEquals(1, connection.executed.size)
+        val sql = connection.executed.single()
+        assertTrue(sql.startsWith("CREATE TABLE IF NOT EXISTS `artist_subscriptions`"))
+        assertTrue(sql.contains("`site` TEXT NOT NULL"))
+        assertTrue(sql.contains("`artistTag` TEXT NOT NULL"))
+        assertTrue(sql.contains("`createdAt` INTEGER NOT NULL"))
+        assertTrue(sql.contains("PRIMARY KEY(`site`, `artistTag`)"))
+        assertFalse(sql.contains("bookmarks", ignoreCase = true))
+        assertFalse(sql.contains("downloads", ignoreCase = true))
+    }
+
+    @Test
+    fun migration5To6AddsNullableLastSeenPostIdColumn() = runBlocking {
+        val connection = RecordingConnection()
+
+        MIGRATION_5_6.migrate(connection)
+
+        assertEquals(1, connection.prepared.size)
+        assertEquals(1, connection.executed.size)
+        val sql = connection.executed.single()
+        assertTrue(sql.startsWith("ALTER TABLE `artist_subscriptions` ADD COLUMN `lastSeenPostId` INTEGER"))
+        assertFalse(sql.contains("NOT NULL", ignoreCase = true))
+    }
+}

@@ -1,0 +1,308 @@
+package net.exyz.app.state
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
+import net.exyz.app.R
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.Post
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.Site
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+
+class PoolDetailControllerTest {
+    private fun pool(ids: List<Long>, id: Long = 1L) = PoolSummary(
+        id = id,
+        name = "chapter_one",
+        description = "",
+        category = "series",
+        isActive = true,
+        postCount = ids.size.toLong(),
+        postIds = ids,
+    )
+
+    private fun post(id: Long, rating: String = "s", tags: List<String> = emptyList()) = Post(
+        id = id,
+        preview = "",
+        sample = "",
+        original = "",
+        video = "",
+        ext = "png",
+        width = 400,
+        height = 400,
+        score = 0,
+        favorites = 0,
+        rating = rating,
+        artists = emptyList(),
+        tags = tags,
+        description = "",
+        favorited = false,
+    )
+
+    @Test
+    fun loadsBatchesIncrementallyAndReordersPostsToPoolOrder() {
+        val queries = mutableListOf<String>()
+        val ids = listOf(5L, 1L, 5L, 2L, 3L, 4L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L)
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                val requested = query.removePrefix("id:").split(",").map(String::toLong)
+                requested.reversed().map(::post)
+            },
+            batchSize = 12,
+        )
+
+        controller.open(pool(ids), Site.E621)
+
+        val firstBatch = listOf(5L, 1L, 2L, 3L, 4L, 6L, 7L, 8L, 9L, 10L, 11L, 12L)
+        assertEquals(listOf("id:" + firstBatch.joinToString(",")), queries)
+        assertEquals(firstBatch, controller.state.value.loadedPosts.map { it.id })
+        assertEquals(firstBatch, controller.state.value.visiblePosts.map { it.id })
+        assertFalse(controller.state.value.endReached)
+        assertFalse(controller.state.value.loading)
+
+        controller.loadMore()
+
+        assertEquals("id:13", queries.last())
+        assertEquals(firstBatch + 13L, controller.state.value.loadedPosts.map { it.id })
+        assertEquals(firstBatch + 13L, controller.state.value.visiblePosts.map { it.id })
+        assertTrue(controller.state.value.endReached)
+        assertEquals(2, queries.size)
+
+        controller.loadMore()
+        assertEquals(2, queries.size)
+    }
+
+    @Test
+    fun filtersPostsDynamicallyBySafeModeAndBlacklist() {
+        val posts = mapOf(
+            1L to post(1, rating = "e", tags = listOf("fox")),
+            2L to post(2, rating = "s", tags = listOf("slime")),
+            3L to post(3, rating = "s", tags = listOf("fox")),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                query.removePrefix("id:").split(",").map { id -> posts.getValue(id.toLong()) }
+            },
+        )
+        val rules = Blacklist("slime")
+        controller.setContentFilter(safe = true, rules = rules)
+        controller.open(pool(listOf(3, 1, 2)), Site.E621)
+
+        assertEquals(listOf(3L, 1L, 2L), controller.state.value.loadedPosts.map { it.id })
+        assertEquals(listOf(3L), controller.state.value.visiblePosts.map { it.id })
+
+        controller.setContentFilter(safe = false, rules = rules)
+        assertEquals(listOf(3L, 1L), controller.state.value.visiblePosts.map { it.id })
+
+        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        assertEquals(listOf(3L, 2L), controller.state.value.visiblePosts.map { it.id })
+
+        controller.setContentFilter(safe = false, rules = Blacklist(""))
+        assertEquals(listOf(3L, 1L, 2L), controller.state.value.visiblePosts.map { it.id })
+    }
+
+    @Test
+    fun distinguishesEmptyPoolFromFilteredPostsAndAllowsLoadingMore() {
+        var emptyCalls = 0
+        val empty = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { emptyCalls++; emptyList() },
+        )
+        empty.open(pool(emptyList()), Site.E621)
+        assertTrue(empty.state.value.poolEmpty)
+        assertFalse(empty.state.value.filteredEmpty)
+        assertTrue(empty.state.value.endReached)
+        assertFalse(empty.state.value.loading)
+        assertEquals(0, emptyCalls)
+
+        val queries = mutableListOf<String>()
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                query.removePrefix("id:").split(",").map { post(it.toLong(), rating = "e") }
+            },
+            batchSize = 2,
+        )
+        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.open(pool(listOf(1, 2, 3, 4)), Site.BLEP)
+
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+        assertTrue(controller.state.value.visiblePosts.isEmpty())
+        assertTrue(controller.state.value.filteredEmpty)
+        assertFalse(controller.state.value.endReached)
+        assertTrue(controller.state.value.hasMore)
+        assertFalse(controller.state.value.poolEmpty)
+
+        controller.loadMore()
+
+        assertEquals(listOf(1L, 2L, 3L, 4L), controller.state.value.loadedPosts.map { it.id })
+        assertTrue(controller.state.value.visiblePosts.isEmpty())
+        assertTrue(controller.state.value.filteredEmpty)
+        assertTrue(controller.state.value.endReached)
+        assertEquals(2, queries.size)
+
+        controller.setContentFilter(safe = false, rules = Blacklist(""))
+        assertEquals(listOf(1L, 2L, 3L, 4L), controller.state.value.visiblePosts.map { it.id })
+        assertFalse(controller.state.value.filteredEmpty)
+    }
+
+    @Test
+    fun retryRetriesOnlyTheFailedBatchAndPreservesLoadedPosts() {
+        val queries = mutableListOf<String>()
+        var failSecondBatch = true
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                val ids = query.removePrefix("id:").split(",").map(String::toLong)
+                if (ids.contains(3L) && failSecondBatch) {
+                    failSecondBatch = false
+                    throw IOException("boom")
+                }
+                ids.reversed().map(::post)
+            },
+            batchSize = 2,
+        )
+
+        controller.open(pool(listOf(1, 2, 3, 4, 5)), Site.E621)
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+        assertNull(controller.state.value.error)
+
+        controller.loadMore()
+        assertEquals(R.string.network_error, controller.state.value.error)
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+        assertEquals(listOf(1L, 2L), controller.state.value.visiblePosts.map { it.id })
+        assertFalse(controller.state.value.endReached)
+        val failedQuery = queries.last()
+
+        controller.retry()
+        assertNull(controller.state.value.error)
+        assertEquals(listOf(1L, 2L, 3L, 4L), controller.state.value.loadedPosts.map { it.id })
+        assertEquals(failedQuery, queries.last())
+        assertEquals(3, queries.size)
+        assertEquals(1, queries.count { it.startsWith("id:1,2") })
+        assertFalse(controller.state.value.endReached)
+
+        controller.loadMore()
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L), controller.state.value.loadedPosts.map { it.id })
+        assertTrue(controller.state.value.endReached)
+        assertEquals(4, queries.size)
+    }
+
+    @Test
+    fun cancelsStaleFetchesWhenPoolOrSiteChanges() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val firstResult = CompletableDeferred<List<Post>>()
+        val secondResult = CompletableDeferred<List<Post>>()
+        var calls = 0
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { _ ->
+                calls += 1
+                when (calls) {
+                    1 -> {
+                        firstStarted.complete(Unit)
+                        withContext(NonCancellable) { firstResult.await() }
+                    }
+                    2 -> {
+                        secondStarted.complete(Unit)
+                        withContext(NonCancellable) { secondResult.await() }
+                    }
+                    else -> listOf(post(4), post(3))
+                }
+            },
+            batchSize = 2,
+        )
+
+        controller.open(pool(listOf(1, 2), id = 10), Site.E621)
+        assertTrue(firstStarted.isCompleted)
+
+        controller.open(pool(listOf(3, 4), id = 20), Site.E621)
+        assertTrue(secondStarted.isCompleted)
+
+        controller.open(pool(listOf(3, 4), id = 20), Site.BLEP)
+        assertEquals(20L, controller.state.value.pool?.id)
+        assertEquals(Site.BLEP, controller.state.value.site)
+        assertEquals(listOf(3L, 4L), controller.state.value.loadedPosts.map { it.id })
+        assertFalse(controller.state.value.loading)
+
+        firstResult.complete(listOf(post(1), post(2)))
+        secondResult.complete(listOf(post(3), post(4)))
+        yield()
+
+        assertEquals(20L, controller.state.value.pool?.id)
+        assertEquals(Site.BLEP, controller.state.value.site)
+        assertEquals(listOf(3L, 4L), controller.state.value.loadedPosts.map { it.id })
+        assertEquals(3, calls)
+    }
+
+    @Test
+    fun rethrowsCancellationWithoutRecordingBatchError() {
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { throw CancellationException("cancelled") },
+        )
+        controller.open(pool(listOf(1)), Site.E621)
+        assertNull(controller.state.value.error)
+        assertTrue(controller.state.value.loadedPosts.isEmpty())
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+    }
+
+    @Test
+    fun sessionCancellationClearsLoadingAndLoadingMore() {
+        val controller = PoolDetailController(
+            CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            loadBatch = { query ->
+                if (query.contains("3")) throw CancellationException("session changed")
+                query.removePrefix("id:").split(",").map { post(it.toLong()) }
+            },
+            batchSize = 2,
+        )
+        controller.open(pool(listOf(1, 2, 3, 4)), Site.E621)
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+        assertFalse(controller.state.value.loading)
+
+        controller.loadMore()
+        assertFalse(controller.state.value.loading)
+        assertFalse(controller.state.value.loadingMore)
+        assertNull(controller.state.value.error)
+        assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
+    }
+
+    @Test
+    fun mapsBatchFailureToLocalizedErrorResource() {
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { throw IOException("not_found") },
+        )
+        controller.open(pool(listOf(1)), Site.E621)
+        assertEquals(R.string.not_found, controller.state.value.error)
+        assertFalse(controller.state.value.loading)
+    }
+
+    @Test
+    fun adjacentPostsStepsInPoolReadingOrder() {
+        val posts = listOf(post(3), post(1), post(2))
+        assertEquals(null to posts[1], adjacentPosts(posts, 3))
+        assertEquals(posts[0] to posts[2], adjacentPosts(posts, 1))
+        assertEquals(posts[1] to null, adjacentPosts(posts, 2))
+        assertEquals(null to null, adjacentPosts(posts, 99))
+    }
+}

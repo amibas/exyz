@@ -1,0 +1,14 @@
+<resources>
+    <string name="pools_search_placeholder">Search pools</string>
+    <string name="pools_search_submit">Search</string>
+    <string name="pools_search_clear">Clear search</string>
+    <string name="pools_search_name">Name</string>
+    <string name="pools_search_description">Description</string>
+    <string name="pools_category_all">All</string>
+    <string name="pools_sort_updated">Recently updated</string>
+    <string name="pools_sort_post_count">Post count</string>
+    <string name="pools_sort_created">Created date</string>
+    <string name="pools_sort_name">Name</string>
+    <string name="pools_sort_label">Sort: %1$s</string>
+    <string name="pools_cover_description">Cover for %1$s</string>
+</resources>

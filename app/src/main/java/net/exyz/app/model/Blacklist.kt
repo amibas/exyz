@@ -17,6 +17,7 @@ package net.exyz.app.model
  * cannot accidentally hide content.
  */
 internal class Blacklist(raw: String) {
+    private val source = raw
     private val rules: List<Rule>
     private val authorRules: List<AuthorRule>
 
@@ -97,6 +98,10 @@ internal class Blacklist(raw: String) {
         }
         return false
     }
+
+    override fun equals(other: Any?): Boolean = other is Blacklist && other.source == source
+
+    override fun hashCode(): Int = source.hashCode()
 }
 
 private enum class TermOp { AND, NOT, OR }

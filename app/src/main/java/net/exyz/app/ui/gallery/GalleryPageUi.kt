@@ -11,7 +11,8 @@ internal val Destination.galleryPage: GalleryPage?
         Destination.Popular -> GalleryPage.POPULAR
         Destination.Bookmarks -> GalleryPage.BOOKMARKS
         Destination.Favorites -> GalleryPage.FAVORITES
-        Destination.Downloads, Destination.Account, Destination.Login -> null
+        Destination.Pools, Destination.Subscriptions, Destination.Downloads,
+        Destination.Account, Destination.Login -> null
     }
 
 internal val GalleryPage.titleRes: Int
