@@ -467,7 +467,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
         val pageContent: @Composable () -> Unit = {
             if (target == Destination.Pools) {
-                PoolBrowserScreen(model.pools) {}
+                PoolBrowserScreen(model.pools, safe = safe || waiting, rules = rules) {}
             } else if (target == Destination.Downloads) {
                 DownloadSearch(downloadFilter) { downloadFilter = it }
                 DownloadsScreen(

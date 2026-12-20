@@ -19,11 +19,25 @@ internal data class ArtworkPool(val name: String, val postIds: List<Long>)
 internal data class AccountIdentity(val id: Long, val name: String)
 
 internal class GalleryGateway(private val site: Site) {
-    suspend fun search(tags: String, page: Int, limit: Int, credentials: Credentials): List<Post> =
-        withContext(Dispatchers.IO) {
-            val raw = NativeClient.request(site, ACTION_SEARCH, tags, page, credentials.username, credentials.key, limit)
-            PostJson.parseList(raw, site)
-        }
+    suspend fun search(
+        tags: String,
+        page: Int,
+        limit: Int,
+        credentials: Credentials,
+        isCurrent: () -> Boolean = { true },
+    ): List<Post> = withContext(Dispatchers.IO) {
+        val raw = NativeClient.request(
+            site,
+            ACTION_SEARCH,
+            tags,
+            page,
+            credentials.username,
+            credentials.key,
+            limit,
+            isCurrent = isCurrent,
+        )
+        PostJson.parseList(raw, site)
+    }
 
     suspend fun favorites(
         page: Int,
@@ -84,10 +98,17 @@ internal class GalleryGateway(private val site: Site) {
     ): List<PoolSummary> = withContext(Dispatchers.IO) {
         require(page >= 1) { "page must be positive" }
         require(limit >= 1) { "limit must be positive" }
+        val text = query.searchText.trim().takeIf { it.isNotEmpty() }
         val payload = JSONObject().apply {
-            put("name_matches", query.searchText.takeIf { query.searchTarget == PoolSearchTarget.NAME && it.isNotBlank() })
-            put("description_matches", query.searchText.takeIf { query.searchTarget == PoolSearchTarget.DESCRIPTION && it.isNotBlank() })
-            put("category", query.category.takeUnless { it == PoolCategoryFilter.ALL }?.name?.lowercase())
+            if (text != null) {
+                when (query.searchTarget) {
+                    PoolSearchTarget.NAME -> put("name_matches", text)
+                    PoolSearchTarget.DESCRIPTION -> put("description_matches", text)
+                }
+            }
+            query.category.takeUnless { it == PoolCategoryFilter.ALL }?.let {
+                put("category", it.name.lowercase())
+            }
             put("order", query.sortOrder.name.lowercase())
             put("page", page)
             put("limit", limit)
