@@ -53,6 +53,7 @@ internal data class ArtistSubscriptionEntity(
     val site: String,
     val artistTag: String,
     val createdAt: Long,
+    val lastSeenPostId: Long? = null,
 )
 
 @Dao
@@ -65,6 +66,13 @@ internal abstract class ArtistSubscriptionDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     abstract suspend fun insert(item: ArtistSubscriptionEntity)
+
+    @Query(
+        "UPDATE artist_subscriptions SET lastSeenPostId = :postId " +
+            "WHERE site = :site AND artistTag = :artistTag " +
+            "AND (lastSeenPostId IS NULL OR lastSeenPostId < :postId)",
+    )
+    abstract suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
 
     @Query("DELETE FROM artist_subscriptions WHERE site = :site AND artistTag = :artistTag")
     abstract suspend fun delete(site: String, artistTag: String)
@@ -170,9 +178,15 @@ internal val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+internal val MIGRATION_5_6 = object : Migration(5, 6) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `artist_subscriptions` ADD COLUMN `lastSeenPostId` INTEGER")
+    }
+}
+
 @Database(
     entities = [BookmarkEntity::class, DownloadEntity::class, ArtistSubscriptionEntity::class],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
@@ -187,7 +201,7 @@ internal abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                     .also { instance = it }
             }

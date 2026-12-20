@@ -24,6 +24,7 @@ import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.model.SubscriptionUnreadState
 import net.exyz.app.state.SubscriptionsFeed
 import net.exyz.app.state.SubscriptionsFeedUiState
 import net.exyz.app.ui.GalleryTopBar
@@ -368,6 +369,89 @@ class SubscriptionsScreenTest {
         }
         composeRule.waitUntil(5_000) {
             feed.state.value.posts.map { it.id } == listOf(2L)
+        }
+    }
+
+    @Test
+    fun displaysNewBadgeUnreadChipCountsAndMarkAllReadAction() {
+        var unread by mutableStateOf(
+            SubscriptionUnreadState(
+                newPostIds = setOf(20L, 19L),
+                countsByArtist = mapOf("artist_one" to 2),
+            ),
+        )
+        var markAllClicks = 0
+        val posts = listOf(post(20L, "artist_one"), post(10L, "artist_two"))
+
+        composeRule.setContent {
+            MaterialTheme {
+                Column {
+                    GalleryTopBar(
+                        destination = Destination.Subscriptions,
+                        hint = R.string.hint_subscriptions,
+                        openDrawer = {},
+                        showMenu = false,
+                        section = null,
+                        settingsPage = null,
+                        closeSection = {},
+                        today = null,
+                        refresh = {},
+                        manageSubscriptions = {},
+                        markSubscriptionsRead = if (unread.totalNewPosts > 0) {
+                            {
+                                markAllClicks++
+                                unread = SubscriptionUnreadState()
+                            }
+                        } else null,
+                        display = GalleryDisplaySettings(),
+                        useGlobal = true,
+                        updateDisplay = {},
+                        updateUseGlobal = {},
+                    )
+                    SubscriptionsScreen(
+                        subscriptions = listOf("artist_one", "artist_two"),
+                        state = SubscriptionsFeedUiState(
+                            selectedArtist = null,
+                            posts = posts,
+                            endReached = true,
+                            hasLoaded = true,
+                        ),
+                        posts = posts,
+                        rawPosts = posts,
+                        saved = emptySet(),
+                        states = rememberPostGridScrollStates(),
+                        display = GalleryDisplaySettings(),
+                        showStats = false,
+                        pendingFavorites = emptySet(),
+                        onSelectArtist = {},
+                        onRefresh = {},
+                        onLoadMore = {},
+                        onRetry = {},
+                        onOpen = {},
+                        onBookmark = {},
+                        onFavorite = {},
+                        unread = unread,
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag("subscriptions_unread_all", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("subscriptions_unread_artist_one", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithTag("subscriptions_unread_artist_two", useUnmergedTree = true).fetchSemanticsNodes().let {
+            assertEquals(0, it.size)
+        }
+        composeRule.onNodeWithTag("post_new_badge_20", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onAllNodesWithTag("post_new_badge_10", useUnmergedTree = true).fetchSemanticsNodes().let {
+            assertEquals(0, it.size)
+        }
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.subscriptions_mark_all_read))
+            .performClick()
+        composeRule.runOnIdle { assertEquals(1, markAllClicks) }
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithTag("post_new_badge_20", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
+                composeRule.onAllNodesWithTag("subscriptions_unread_all", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
         }
     }
 

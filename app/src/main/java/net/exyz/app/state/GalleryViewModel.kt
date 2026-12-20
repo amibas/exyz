@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.AppDatabase
@@ -26,6 +27,11 @@ import net.exyz.app.data.RoomArtistSubscriptionStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
 import net.exyz.app.model.ArtistSubscription
+import net.exyz.app.model.ArtistTagValidation
+import net.exyz.app.model.baselineSeedsForLoadedFeed
+import net.exyz.app.model.validateArtistTag
+import net.exyz.app.model.watermarksForArtistsRead
+import net.exyz.app.model.watermarksForOpenedPost
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
@@ -55,6 +61,10 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     )
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
+    private val _observedSubscriptionPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
+    internal val observedSubscriptionPosts: StateFlow<Map<Long, Post>> = _observedSubscriptionPosts.asStateFlow()
+    private val _sessionSeenSubscriptionPosts = MutableStateFlow<Set<Long>>(emptySet())
+    internal val sessionSeenSubscriptionPosts: StateFlow<Set<Long>> = _sessionSeenSubscriptionPosts.asStateFlow()
     private val gateway = GalleryGateway(site)
     internal val notesCache = NotesCache()
     private val credentials = AtomicReference(Credentials.ANONYMOUS)
@@ -258,8 +268,25 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         safeOnly = ::effectiveSafe,
         ready = ::preferencesReady,
         autoLoad = false,
-        onLoaded = { posts -> syncBookmarkFavorites(posts.associate { it.id to it.favorited }) },
+        onLoaded = ::onSubscriptionsPageLoaded,
     )
+
+    private fun onSubscriptionsPageLoaded(posts: List<Post>) {
+        syncBookmarkFavorites(posts.associate { it.id to it.favorited })
+        val feedState = subscriptionsFeed.state.value
+        val byId = posts.associateBy { it.id }
+        _observedSubscriptionPosts.update { current ->
+            if (feedState.page == 1 && feedState.selectedArtist == null) byId else current + byId
+        }
+        val seeds = baselineSeedsForLoadedFeed(
+            subscriptions = subscriptions.value,
+            loadedPosts = posts,
+            selectedArtist = feedState.selectedArtist,
+        )
+        if (seeds.isNotEmpty()) {
+            viewModelScope.launch { subscriptionRepository.updateLastSeen(seeds) }
+        }
+    }
 
     private fun onPreferencesApplied() {
         _account.update { account -> account.copy(avatarUrl = null) }
@@ -571,6 +598,64 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     fun ensureSubscriptionsLoaded() = subscriptionsFeed.activate()
 
+    fun selectSubscriptionArtist(artistTag: String?) {
+        val current = subscriptionsFeed.state.value
+        val normalizedNext = artistTag?.let { raw ->
+            (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
+        }
+        if (normalizedNext == current.selectedArtist) return
+        val previousArtist = current.selectedArtist
+        if (previousArtist != null && current.hasLoaded && !current.loading) {
+            markArtistsRead(listOf(previousArtist))
+        }
+        subscriptionsFeed.selectArtist(artistTag)
+    }
+
+    fun onLeaveSubscriptions() {
+        val current = subscriptionsFeed.state.value
+        val activeArtist = current.selectedArtist
+        if (activeArtist != null && current.hasLoaded && !current.loading) {
+            markArtistsRead(listOf(activeArtist))
+        }
+    }
+
+    fun markSubscriptionPostOpened(post: Post) {
+        val nextSeen = _sessionSeenSubscriptionPosts.updateAndGet { it + post.id }
+        val updates = watermarksForOpenedPost(
+            post = post,
+            subscriptions = subscriptions.value,
+            loadedPosts = _observedSubscriptionPosts.value.values.toList(),
+            seenPostIds = nextSeen,
+        )
+        if (updates.isNotEmpty()) {
+            viewModelScope.launch { subscriptionRepository.updateLastSeen(updates) }
+        }
+    }
+
+    fun markAllSubscriptionsRead() {
+        val subs = subscriptions.value
+        val updates = watermarksForArtistsRead(
+            artists = subs.map { it.artistTag },
+            subscriptions = subs,
+            loadedPosts = _observedSubscriptionPosts.value.values.toList(),
+        )
+        _sessionSeenSubscriptionPosts.value = emptySet()
+        if (updates.isNotEmpty()) {
+            viewModelScope.launch { subscriptionRepository.updateLastSeen(updates) }
+        }
+    }
+
+    private fun markArtistsRead(artists: Collection<String>) {
+        val updates = watermarksForArtistsRead(
+            artists = artists,
+            subscriptions = subscriptions.value,
+            loadedPosts = _observedSubscriptionPosts.value.values.toList(),
+        )
+        if (updates.isNotEmpty()) {
+            viewModelScope.launch { subscriptionRepository.updateLastSeen(updates) }
+        }
+    }
+
     fun subscribeArtist(tag: String) {
         viewModelScope.launch { subscriptionRepository.subscribe(tag) }
     }
@@ -649,6 +734,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 popular.invalidate()
                 pools.resetForSite()
                 subscriptionsFeed.reset()
+                _observedSubscriptionPosts.value = emptyMap()
+                _sessionSeenSubscriptionPosts.value = emptySet()
                 favoritesPager.invalidate()
                 _account.value = AccountUiState(username = newCredentials.username, signedIn = true)
                 clearBookmarkedFavoriteFlags()
@@ -678,6 +765,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         popular.invalidate()
         pools.resetForSite()
         subscriptionsFeed.reset()
+        _observedSubscriptionPosts.value = emptyMap()
+        _sessionSeenSubscriptionPosts.value = emptySet()
         credentialStore.clear()
         favoritesPager.invalidate()
         _account.value = AccountUiState()

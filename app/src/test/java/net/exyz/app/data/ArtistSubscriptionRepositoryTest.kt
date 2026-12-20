@@ -23,6 +23,14 @@ class ArtistSubscriptionRepositoryTest {
             rows.putIfAbsent(item.site to item.artistTag, item)
         }
 
+        override suspend fun updateLastSeen(site: String, artistTag: String, postId: Long) {
+            val key = site to artistTag
+            val existing = rows[key] ?: return
+            if (existing.lastSeenPostId == null || existing.lastSeenPostId < postId) {
+                rows[key] = existing.copy(lastSeenPostId = postId)
+            }
+        }
+
         override suspend fun delete(site: String, artistTag: String) {
             rows.remove(site to artistTag)
         }
@@ -181,5 +189,25 @@ class ArtistSubscriptionRepositoryTest {
         val loaded = repository.load()
         assertEquals(listOf("artist_one"), loaded.map { it.artistTag })
         assertEquals(setOf("artist_one"), repository.subscribedArtistTags.value)
+    }
+
+    @Test
+    fun updateLastSeenAdvancesMonotonicallyAndSurvivesRestart() = runBlocking {
+        val store = FakeStore()
+        val repository = ArtistSubscriptionRepository(store, Site.E621, now = { 100L })
+        assertTrue(repository.subscribe("artist_one"))
+        assertEquals(null, repository.subscriptions.value.single().lastSeenPostId)
+
+        repository.updateLastSeen(mapOf("Artist One" to 500L, "unsubscribed_artist" to 900L))
+        assertEquals(500L, repository.subscriptions.value.single().lastSeenPostId)
+
+        // Never regresses to an older post ID
+        repository.updateLastSeen(mapOf("artist_one" to 300L))
+        assertEquals(500L, repository.subscriptions.value.single().lastSeenPostId)
+
+        // Advances to a newer post ID and persists across reload
+        repository.updateLastSeen(mapOf("artist_one" to 620L))
+        val restarted = ArtistSubscriptionRepository(store, Site.E621)
+        assertEquals(620L, restarted.load().single().lastSeenPostId)
     }
 }

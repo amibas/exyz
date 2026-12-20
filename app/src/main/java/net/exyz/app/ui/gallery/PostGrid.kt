@@ -147,6 +147,7 @@ internal fun PostGrid(
     toolbarBottomPadding: Dp = 24.dp,
     reserveBottomBar: Boolean = false,
     bottomBarHeight: Dp = 0.dp,
+    newPostIds: Set<Long> = emptySet(),
 ) {
     val showGallery = !loading || posts.isNotEmpty()
     val reveal = remember { Animatable(if (showGallery) 1f else 0f) }
@@ -187,6 +188,7 @@ internal fun PostGrid(
             open = { open(post) },
             bookmark = { bookmark(post) },
             favorite = { favorite(post) },
+            isNew = post.id in newPostIds,
         )
     }
     val padding = galleryContentPadding(reserveBottomBar, bottomBarHeight)
@@ -319,6 +321,7 @@ internal fun PostGrid(
                                 open = { open(post) },
                                 bookmark = { bookmark(post) },
                                 favorite = { favorite(post) },
+                                isNew = post.id in newPostIds,
                             )
                         }
                         if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more) }

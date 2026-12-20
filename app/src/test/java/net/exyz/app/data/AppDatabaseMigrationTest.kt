@@ -75,4 +75,17 @@ class AppDatabaseMigrationTest {
         assertFalse(sql.contains("bookmarks", ignoreCase = true))
         assertFalse(sql.contains("downloads", ignoreCase = true))
     }
+
+    @Test
+    fun migration5To6AddsNullableLastSeenPostIdColumn() = runBlocking {
+        val connection = RecordingConnection()
+
+        MIGRATION_5_6.migrate(connection)
+
+        assertEquals(1, connection.prepared.size)
+        assertEquals(1, connection.executed.size)
+        val sql = connection.executed.single()
+        assertTrue(sql.startsWith("ALTER TABLE `artist_subscriptions` ADD COLUMN `lastSeenPostId` INTEGER"))
+        assertFalse(sql.contains("NOT NULL", ignoreCase = true))
+    }
 }

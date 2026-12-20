@@ -42,6 +42,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
@@ -69,6 +70,7 @@ import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.PopularPeriod
+import net.exyz.app.model.computeSubscriptionUnread
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
@@ -142,6 +144,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val subscribedArtists by model.subscribedArtistTags.collectAsStateWithLifecycle()
     val subscriptions by model.subscriptions.collectAsStateWithLifecycle()
     val subscriptionFeed by model.subscriptionsFeed.state.collectAsStateWithLifecycle()
+    val observedSubscriptionPosts by model.observedSubscriptionPosts.collectAsStateWithLifecycle()
+    val sessionSeenSubscriptionPosts by model.sessionSeenSubscriptionPosts.collectAsStateWithLifecycle()
     val artistSuggestions by model.artistSuggestions.collectAsStateWithLifecycle()
     val artistSuggestionsLoading by model.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
@@ -153,6 +157,14 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
     val waiting = !prefState.ready
     val safe = safeOnly || prefs.safe || waiting
+    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefState.ready) {
+        if (!prefState.ready) {
+            net.exyz.app.model.SubscriptionUnreadState()
+        } else {
+            val visibleObserved = observedSubscriptionPosts.values.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            computeSubscriptionUnread(subscriptions, visibleObserved, sessionSeenSubscriptionPosts)
+        }
+    }
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)
     val searchDisplay = displays.forPage(GalleryPage.SEARCH)
     val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
@@ -296,6 +308,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         if (destination == Destination.Search && target != destination) {
             model.dismissSuggestions()
             searchHistory.clear()
+        }
+        if (destination == Destination.Subscriptions && target != destination) {
+            model.onLeaveSubscriptions()
         }
         if (target == Destination.Search) searchSidePaneVisible = true
         if (target in mainDestinations) primary = target
@@ -621,12 +636,13 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         display = targetDisplay,
                         showStats = prefs.showStats,
                         pendingFavorites = account.pendingFavoriteIds,
-                        onSelectArtist = { if (!preview) model.subscriptionsFeed.selectArtist(it) },
+                        onSelectArtist = { if (!preview) model.selectSubscriptionArtist(it) },
                         onRefresh = { if (!preview) model.subscriptionsFeed.refresh(keepContent = true) },
                         onLoadMore = { if (!preview) model.subscriptionsFeed.loadMore() },
                         onRetry = { if (!preview) model.subscriptionsFeed.retry() },
                         onOpen = {
                             if (!preview) {
+                                model.markSubscriptionPostOpened(it)
                                 transitionForward = true
                                 relatedStack = emptyList()
                                 opened = it.id
@@ -638,6 +654,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         reserveBottomBar = !useRail && appSettings.showBottomBar,
                         bottomBarHeight = bottomBarHeight,
                         onManageSubscriptions = { if (!preview) manageSubscriptions = true },
+                        unread = subscriptionUnread,
                     )
                 } else {
                     val grid = when (target) {
@@ -759,6 +776,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                                     } else {
                                         null
                                     },
+                                    markSubscriptionsRead = if (target == Destination.Subscriptions && !preview && subscriptionUnread.totalNewPosts > 0) {
+                                        model::markAllSubscriptionsRead
+                                    } else {
+                                        null
+                                    },
                                     display = targetDisplay,
                                     useGlobal = targetUseGlobal,
                                     updateDisplay = targetUpdateDisplay,
@@ -782,6 +804,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             refresh = refresh,
                             manageSubscriptions = if (target == Destination.Subscriptions && !preview) {
                                 { manageSubscriptions = true }
+                            } else {
+                                null
+                            },
+                            markSubscriptionsRead = if (target == Destination.Subscriptions && !preview && subscriptionUnread.totalNewPosts > 0) {
+                                model::markAllSubscriptionsRead
                             } else {
                                 null
                             },
@@ -957,6 +984,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                                 relatedStack = emptyList()
                                 openedExternal = neighbor
                                 opened = neighbor.id
+                                if (destination == Destination.Subscriptions) {
+                                    model.markSubscriptionPostOpened(neighbor)
+                                }
                             },
                             subscribedArtists = subscribedArtists,
                             onToggleArtistSubscription = model::toggleArtistSubscription,
@@ -1136,6 +1166,7 @@ private fun CompactGalleryTopBar(
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
     manageSubscriptions: (() -> Unit)?,
+    markSubscriptionsRead: (() -> Unit)? = null,
     display: GalleryDisplaySettings,
     useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
@@ -1178,6 +1209,11 @@ private fun CompactGalleryTopBar(
             if (today != null) {
                 TextButton(today, contentPadding = PaddingValues(horizontal = 8.dp)) {
                     Text(stringResource(R.string.popular_today))
+                }
+            }
+            if (markSubscriptionsRead != null) {
+                IconButton(markSubscriptionsRead) {
+                    Icon(Icons.Default.Check, stringResource(R.string.subscriptions_mark_all_read))
                 }
             }
             if (manageSubscriptions != null) {
@@ -1254,6 +1290,7 @@ internal fun GalleryTopBar(
     today: (() -> Unit)?,
     refresh: (() -> Unit)?,
     manageSubscriptions: (() -> Unit)?,
+    markSubscriptionsRead: (() -> Unit)? = null,
     display: GalleryDisplaySettings,
     useGlobal: Boolean,
     updateDisplay: (GalleryDisplaySettings) -> Unit,
@@ -1292,6 +1329,9 @@ internal fun GalleryTopBar(
         },
         actions = {
             if (today != null) TextButton(today) { Text(stringResource(R.string.popular_today)) }
+            if (markSubscriptionsRead != null) IconButton(markSubscriptionsRead) {
+                Icon(Icons.Default.Check, stringResource(R.string.subscriptions_mark_all_read))
+            }
             if (manageSubscriptions != null) IconButton(manageSubscriptions) {
                 Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
             }

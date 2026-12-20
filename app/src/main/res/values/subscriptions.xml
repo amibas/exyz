@@ -19,4 +19,10 @@
     <string name="subscriptions_subscribed_title">Subscribed on this site</string>
     <string name="subscriptions_subscribed_empty">No subscribed artists on this site yet.</string>
     <string name="subscriptions_empty">No recent posts from your subscribed artists.</string>
+    <string name="subscriptions_new_badge">NEW</string>
+    <string name="subscriptions_mark_all_read">Mark all read</string>
+    <plurals name="subscriptions_unread_count">
+        <item quantity="one">%d new post</item>
+        <item quantity="other">%d new posts</item>
+    </plurals>
 </resources>

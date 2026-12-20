@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -46,6 +47,7 @@ internal fun PostCard(
     open: () -> Unit,
     bookmark: () -> Unit,
     favorite: () -> Unit,
+    isNew: Boolean = false,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     Card(
@@ -90,14 +92,23 @@ internal fun PostCard(
             Column {
                 Box(Modifier.fillMaxWidth().then(frame).background(MaterialTheme.colorScheme.surfaceVariant)) {
                     PostThumbnail(post, display.animateGifs)
-                    if (!narrow && (post.video.isNotEmpty() || post.ext == "gif")) {
-                        Surface(
-                            modifier = Modifier.padding(8.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            shape = MaterialTheme.shapes.small,
+                    val showFormat = !narrow && (post.video.isNotEmpty() || post.ext == "gif")
+                    if (isNew || showFormat) {
+                        Row(
+                            modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(post.ext.uppercase(), Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                style = MaterialTheme.typography.labelSmall)
+                            if (isNew) NewBadge(Modifier.testTag("post_new_badge_${post.id}"))
+                            if (showFormat) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    shape = MaterialTheme.shapes.small,
+                                ) {
+                                    Text(post.ext.uppercase(), Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                        style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
                         }
                     }
                     if (rank != null) RankBadge(rank, Modifier.align(Alignment.BottomStart).padding(8.dp))
@@ -144,6 +155,24 @@ private fun CardTitle(title: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
+private fun NewBadge(modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary,
+        shape = MaterialTheme.shapes.small,
+    ) {
+        Text(
+            stringResource(R.string.subscriptions_new_badge),
+            Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            maxLines = 1,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+        )
+    }
+}
+
+@Composable
 private fun RankBadge(rank: Int, modifier: Modifier) {
     val description = stringResource(R.string.rank_position, rank)
     Surface(
@@ -168,6 +197,7 @@ internal fun PostListRow(
     open: () -> Unit,
     bookmark: () -> Unit,
     favorite: () -> Unit,
+    isNew: Boolean = false,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     val bookmarkPlacement = display.bookmarkPlacement
@@ -180,6 +210,7 @@ internal fun PostListRow(
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
             Box(Modifier.size(112.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 PostThumbnail(post, display.animateGifs)
+                if (isNew) NewBadge(Modifier.align(Alignment.TopStart).padding(6.dp).testTag("post_new_badge_${post.id}"))
                 if (rank != null) RankBadge(rank, Modifier.align(Alignment.BottomStart).padding(6.dp))
                 if (bookmarkOnImage || favoriteOnImage) {
                     Row(Modifier.align(Alignment.TopEnd)) {

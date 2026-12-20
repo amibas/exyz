@@ -48,7 +48,7 @@ class AppDatabaseMigrationTest {
         }
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(MIGRATION_4_5)
+            .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
             .build()
         try {
             val bookmarks = database.bookmarkDao().loadAll(Site.E621.id)
@@ -70,6 +70,13 @@ class AppDatabaseMigrationTest {
             database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("e621", "artist_one", 999L))
             assertEquals(1, database.artistSubscriptionDao().count("e621"))
             assertEquals(100L, database.artistSubscriptionDao().loadAll("e621").single().createdAt)
+            assertEquals(null, database.artistSubscriptionDao().loadAll("e621").single().lastSeenPostId)
+
+            database.artistSubscriptionDao().updateLastSeen("e621", "artist_one", 500L)
+            database.artistSubscriptionDao().updateLastSeen("e621", "artist_one", 200L)
+            assertEquals(500L, database.artistSubscriptionDao().loadAll("e621").single().lastSeenPostId)
+            database.artistSubscriptionDao().updateLastSeen("e621", "artist_one", 750L)
+            assertEquals(750L, database.artistSubscriptionDao().loadAll("e621").single().lastSeenPostId)
 
             database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("blep", "artist_two", 200L))
             assertEquals(1, database.artistSubscriptionDao().count(Site.BLEP.id))

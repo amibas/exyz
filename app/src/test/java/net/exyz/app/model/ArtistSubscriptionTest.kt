@@ -90,4 +90,115 @@ class ArtistSubscriptionTest {
             validateArtistTag("  画家  名前 "),
         )
     }
+
+    @Test
+    fun computesUnreadPostsAndPerArtistCountsDeduplicatingCollaborations() {
+        val subs = listOf(
+            ArtistSubscription(Site.E621, "artist_a", 1L, lastSeenPostId = 100L),
+            ArtistSubscription(Site.E621, "artist_b", 2L, lastSeenPostId = 200L),
+            ArtistSubscription(Site.E621, "artist_new", 3L, lastSeenPostId = null),
+        )
+        val posts = listOf(
+            samplePost(260L, "conditional_dnp", "artist_a", "artist_b"),
+            samplePost(250L, "artist_b"),
+            samplePost(180L, "artist_b"),
+            samplePost(150L, "artist_a"),
+            samplePost(300L, "artist_new"),
+        )
+
+        val unread = computeSubscriptionUnread(subs, posts, seenPostIds = emptySet())
+        assertEquals(setOf(260L, 250L, 150L), unread.newPostIds)
+        assertEquals(3, unread.totalNewPosts)
+        assertEquals(mapOf("artist_a" to 2, "artist_b" to 2), unread.countsByArtist)
+
+        val afterOpeningOne = computeSubscriptionUnread(subs, posts, seenPostIds = setOf(250L))
+        assertEquals(setOf(260L, 150L), afterOpeningOne.newPostIds)
+        assertEquals(mapOf("artist_a" to 2, "artist_b" to 1), afterOpeningOne.countsByArtist)
+    }
+
+    @Test
+    fun seedsBaselineForUnseededSubscriptionsWithoutTouchingSeededOnes() {
+        val subs = listOf(
+            ArtistSubscription(Site.E621, "seeded", 1L, lastSeenPostId = 100L),
+            ArtistSubscription(Site.E621, "active_new", 2L, lastSeenPostId = null),
+            ArtistSubscription(Site.E621, "quiet_new", 3L, lastSeenPostId = null),
+        )
+        val posts = listOf(
+            samplePost(500L, "seeded"),
+            samplePost(420L, "active_new"),
+            samplePost(380L, "active_new"),
+        )
+
+        assertEquals(
+            mapOf("active_new" to 420L, "quiet_new" to 500L),
+            baselineSeedsForLoadedFeed(subs, posts, selectedArtist = null),
+        )
+        assertEquals(
+            mapOf("active_new" to 420L),
+            baselineSeedsForLoadedFeed(subs, posts, selectedArtist = "active_new"),
+        )
+        assertEquals(
+            emptyMap<String, Long>(),
+            baselineSeedsForLoadedFeed(subs, posts, selectedArtist = "quiet_new"),
+        )
+    }
+
+    @Test
+    fun advancesWatermarkAcrossContiguousOpenedPostsAndMarkArtistsRead() {
+        val subs = listOf(
+            ArtistSubscription(Site.E621, "artist_b", 1L, lastSeenPostId = 200L),
+            ArtistSubscription(Site.E621, "artist_a", 2L, lastSeenPostId = 100L),
+        )
+        val p250 = samplePost(250L, "artist_b")
+        val p220 = samplePost(220L, "artist_b")
+        val p150 = samplePost(150L, "artist_a")
+        val loaded = listOf(p250, p220, p150)
+
+        // Opening the newer post first leaves watermark at 200 while p220 is still unseen
+        assertEquals(
+            emptyMap<String, Long>(),
+            watermarksForOpenedPost(p250, subs, loaded, seenPostIds = setOf(250L)),
+        )
+        // Opening p220 after p250 advances watermark all the way to 250
+        assertEquals(
+            mapOf("artist_b" to 250L),
+            watermarksForOpenedPost(p220, subs, loaded, seenPostIds = setOf(250L, 220L)),
+        )
+        // Opening p220 first advances watermark to 220 while p250 stays NEW
+        assertEquals(
+            mapOf("artist_b" to 220L),
+            watermarksForOpenedPost(p220, subs, loaded, seenPostIds = setOf(220L)),
+        )
+        // Marking all artists read advances both watermarks
+        assertEquals(
+            mapOf("artist_b" to 250L, "artist_a" to 150L),
+            watermarksForArtistsRead(listOf("artist_a", "artist_b"), subs, loaded),
+        )
+    }
+
+    @Test
+    fun formatsUnreadCountsUpTo99Plus() {
+        assertEquals("1", formatUnreadCount(1))
+        assertEquals("99", formatUnreadCount(99))
+        assertEquals("99+", formatUnreadCount(100))
+    }
+
+    private fun samplePost(id: Long, vararg artists: String) = Post(
+        id = id,
+        preview = "",
+        sample = "",
+        original = "",
+        video = "",
+        ext = "jpg",
+        width = 100,
+        height = 100,
+        score = 0,
+        favorites = 0,
+        rating = "s",
+        artists = artists.toList(),
+        tags = emptyList(),
+        description = "",
+        favorited = false,
+        site = Site.E621,
+    )
 }

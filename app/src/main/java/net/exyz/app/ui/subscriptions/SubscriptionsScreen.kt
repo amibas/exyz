@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -22,13 +23,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
+import net.exyz.app.model.SubscriptionUnreadState
+import net.exyz.app.model.formatUnreadCount
 import net.exyz.app.state.SubscriptionsFeedUiState
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.gallery.PostGridScrollStates
@@ -56,6 +62,7 @@ internal fun SubscriptionsScreen(
     reserveBottomBar: Boolean = false,
     bottomBarHeight: Dp = 0.dp,
     onManageSubscriptions: (() -> Unit)? = null,
+    unread: SubscriptionUnreadState = SubscriptionUnreadState(),
 ) {
     if (subscriptions.isEmpty()) {
         SubscriptionsEmptyState(
@@ -65,7 +72,7 @@ internal fun SubscriptionsScreen(
         return
     }
     Column(Modifier.fillMaxSize()) {
-        ArtistFilterStrip(subscriptions, state.selectedArtist, onSelectArtist)
+        ArtistFilterStrip(subscriptions, state.selectedArtist, unread, onSelectArtist)
         PostGrid(
             posts = posts,
             saved = saved,
@@ -91,6 +98,7 @@ internal fun SubscriptionsScreen(
             toolbarBottomPadding = toolbarBottomPadding,
             reserveBottomBar = reserveBottomBar,
             bottomBarHeight = bottomBarHeight,
+            newPostIds = unread.newPostIds,
         )
     }
 }
@@ -99,6 +107,7 @@ internal fun SubscriptionsScreen(
 private fun ArtistFilterStrip(
     artists: List<String>,
     selectedArtist: String?,
+    unread: SubscriptionUnreadState,
     onSelect: (String?) -> Unit,
 ) {
     LazyRow(
@@ -107,23 +116,43 @@ private fun ArtistFilterStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item(key = "all") {
+            val totalUnread = unread.totalNewPosts
             FilterChip(
                 selected = selectedArtist == null,
                 onClick = { onSelect(null) },
                 label = { Text(stringResource(R.string.subscriptions_all_artists)) },
+                trailingIcon = if (totalUnread > 0) {
+                    { UnreadCountBadge(totalUnread, "subscriptions_unread_all") }
+                } else null,
                 shape = appFullShape(),
                 modifier = Modifier.testTag("subscriptions_filter_all"),
             )
         }
         items(artists, key = { it }) { artist ->
+            val count = unread.countsByArtist[artist] ?: 0
             FilterChip(
                 selected = selectedArtist == artist,
                 onClick = { onSelect(artist) },
                 label = { Text(artist.replace('_', ' ')) },
+                trailingIcon = if (count > 0) {
+                    { UnreadCountBadge(count, "subscriptions_unread_$artist") }
+                } else null,
                 shape = appFullShape(),
                 modifier = Modifier.testTag("subscriptions_filter_$artist"),
             )
         }
+    }
+}
+
+@Composable
+private fun UnreadCountBadge(count: Int, tag: String) {
+    val description = pluralStringResource(R.plurals.subscriptions_unread_count, count, count)
+    Badge(
+        containerColor = MaterialTheme.colorScheme.error,
+        contentColor = MaterialTheme.colorScheme.onError,
+        modifier = Modifier.testTag(tag).semantics { contentDescription = description },
+    ) {
+        Text(formatUnreadCount(count))
     }
 }
 

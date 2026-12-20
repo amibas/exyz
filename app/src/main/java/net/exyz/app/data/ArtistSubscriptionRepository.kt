@@ -15,6 +15,7 @@ import net.exyz.app.model.validateArtistTag
 internal interface ArtistSubscriptionStore {
     suspend fun loadAll(site: String): List<ArtistSubscriptionEntity>
     suspend fun insert(item: ArtistSubscriptionEntity)
+    suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
     suspend fun delete(site: String, artistTag: String)
 }
 
@@ -24,6 +25,9 @@ internal class RoomArtistSubscriptionStore(
     override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> = dao.loadAll(site)
 
     override suspend fun insert(item: ArtistSubscriptionEntity) = dao.insert(item)
+
+    override suspend fun updateLastSeen(site: String, artistTag: String, postId: Long) =
+        dao.updateLastSeen(site, artistTag, postId)
 
     override suspend fun delete(site: String, artistTag: String) = dao.delete(site, artistTag)
 }
@@ -76,6 +80,37 @@ internal class ArtistSubscriptionRepository(
         }
     }
 
+    /** Monotonically advances `lastSeenPostId` for subscribed artists on this Site. */
+    suspend fun updateLastSeen(updates: Map<String, Long>) {
+        if (updates.isEmpty()) return
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                ensureLoadedLocked()
+                val normalized = HashMap<String, Long>(updates.size)
+                for ((rawTag, postId) in updates) {
+                    if (postId <= 0L) continue
+                    val valid = validateArtistTag(rawTag) as? ArtistTagValidation.Valid ?: continue
+                    val prev = normalized[valid.tag]
+                    if (prev == null || postId > prev) normalized[valid.tag] = postId
+                }
+                if (normalized.isEmpty()) return@withLock
+                var changed = false
+                val next = _subscriptions.value.map { sub ->
+                    val target = normalized[sub.artistTag] ?: return@map sub
+                    val current = sub.lastSeenPostId
+                    if (current == null || target > current) {
+                        store.updateLastSeen(site.id, sub.artistTag, target)
+                        changed = true
+                        sub.copy(lastSeenPostId = target)
+                    } else {
+                        sub
+                    }
+                }
+                if (changed) publish(next)
+            }
+        }
+    }
+
     private suspend fun mutate(rawTag: String, action: suspend (String) -> Boolean): Boolean {
         val validation = validateArtistTag(rawTag)
         if (validation !is ArtistTagValidation.Valid) return false
@@ -98,7 +133,7 @@ internal class ArtistSubscriptionRepository(
                 if (entity.site != site.id) return@mapNotNull null
                 val validation = validateArtistTag(entity.artistTag)
                 if (validation is ArtistTagValidation.Valid) {
-                    ArtistSubscription(site, validation.tag, entity.createdAt)
+                    ArtistSubscription(site, validation.tag, entity.createdAt, entity.lastSeenPostId)
                 } else {
                     null
                 }

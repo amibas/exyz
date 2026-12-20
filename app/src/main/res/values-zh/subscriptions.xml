@@ -19,4 +19,9 @@
     <string name="subscriptions_subscribed_title">本站已订阅画师</string>
     <string name="subscriptions_subscribed_empty">本站尚未订阅任何画师。</string>
     <string name="subscriptions_empty">已订阅的画师暂时没有新作品。</string>
+    <string name="subscriptions_new_badge">NEW</string>
+    <string name="subscriptions_mark_all_read">全部标为已读</string>
+    <plurals name="subscriptions_unread_count">
+        <item quantity="other">%d 个新作品</item>
+    </plurals>
 </resources>
