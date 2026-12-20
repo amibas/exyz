@@ -23,13 +23,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
@@ -128,6 +133,9 @@ internal fun NoteReadingCard(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val clipboard = LocalClipboardManager.current
+    val formatted = remember(note.body) { formatNoteBody(note.body) }
+    var copied by remember { mutableStateOf(false) }
     Card(
         modifier = modifier
             .fillMaxWidth()
@@ -148,9 +156,14 @@ internal fun NoteReadingCard(
                 Text("${index + 1} / $count", style = MaterialTheme.typography.labelLarge)
             }
             Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                Text(note.body, style = MaterialTheme.typography.bodyLarge)
+                Text(formatted.text, style = MaterialTheme.typography.bodyLarge)
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                OutlinedButton(onClick = {
+                    clipboard.setText(AnnotatedString(formatted.plainText))
+                    copied = true
+                }) { Text(stringResource(if (copied) R.string.note_copied else R.string.copy_note)) }
+                Spacer(Modifier.width(8.dp))
                 if (count > 1) {
                     OutlinedButton(onPrevious, enabled = index > 0) { Text(stringResource(R.string.previous_note)) }
                     Spacer(Modifier.width(8.dp))

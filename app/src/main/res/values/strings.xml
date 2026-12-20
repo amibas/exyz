@@ -83,6 +83,11 @@
     <string name="show_search_pane">Show search</string>
     <string name="previous_artwork">Previous artwork</string>
     <string name="next_artwork">Next artwork</string>
+    <string name="copy_note">Copy</string>
+    <string name="note_copied">Copied</string>
+    <string name="show_notes">Show Notes</string>
+    <string name="hide_notes">Hide Notes</string>
+    <string name="retry_notes">Retry Notes</string>
     <string name="local_bookmark">Local bookmark</string>
     <string name="remote_favorite">Online favorite</string>
     <string name="beside_title">Beside the title</string>

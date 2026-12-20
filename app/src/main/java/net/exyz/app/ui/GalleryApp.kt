@@ -861,6 +861,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             loadRelated = model::artworkSuggestions,
                             loadPool = model::artworkPool,
                             loadNotes = model::artworkNotes,
+                            showNotes = appSettings.showNotes,
+                            setShowNotes = model::setShowNotes,
                             openRelated = { related ->
                                 val index = relatedStack.indexOfFirst { it.id == related.id }
                                 when {

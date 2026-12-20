@@ -91,6 +91,10 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         settingsStore.edit { it.copy(mediaPreferences = preferences) }
     }
 
+    internal fun setShowNotes(enabled: Boolean) {
+        settingsStore.setShowNotes(enabled)
+    }
+
     internal fun setTagDisplay(display: TagDisplay) {
         _tagDisplay.value = display
         settingsStore.edit { settings -> settings.updateContent(site) { it.copy(tagDisplay = display) } }

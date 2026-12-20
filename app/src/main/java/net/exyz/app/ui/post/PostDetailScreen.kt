@@ -87,6 +87,8 @@ internal fun PostDetailScreen(
     loadRelated: suspend (String) -> List<Post>,
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
     loadNotes: suspend (Post) -> List<Note>,
+    showNotes: Boolean,
+    setShowNotes: (Boolean) -> Unit,
     openRelated: (Post) -> Unit,
     previousPost: Post?,
     nextPost: Post?,
@@ -113,9 +115,12 @@ internal fun PostDetailScreen(
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
     var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
+    var noteError by remember(post.site, post.id) { mutableStateOf(false) }
+    var retryNotes by remember(post.site, post.id) { mutableIntStateOf(0) }
     var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(post.site, post.id) {
+    LaunchedEffect(post.site, post.id, retryNotes) {
         selectedNoteId = null
+        noteError = false
         if (post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) {
             loadedNotes = emptyList()
         } else {
@@ -124,10 +129,12 @@ internal fun PostDetailScreen(
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 loadedNotes = emptyList()
+                noteError = true
             }
         }
     }
     val notes = loadedNotes.orEmpty()
+    val notesAvailable = notes.isNotEmpty() || noteError
     val selectedNote = notes.firstOrNull { it.id == selectedNoteId }
     val selectedNoteIndex = notes.indexOfFirst { it.id == selectedNoteId }
     val list = rememberLazyListState()
@@ -219,7 +226,7 @@ internal fun PostDetailScreen(
                     } else Modifier,
                     preview = if (localImageUri != null) null else post.preview,
                 )
-                if (notes.isNotEmpty()) {
+                if (showNotes && notes.isNotEmpty()) {
                     NoteOverlay(
                         postWidth = post.width,
                         postHeight = post.height,
@@ -258,6 +265,17 @@ internal fun PostDetailScreen(
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
                     pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
+                if (notesAvailable) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            setShowNotes(!showNotes)
+                            if (showNotes) selectedNoteId = null
+                        }) { Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes)) }
+                        if (noteError) {
+                            OutlinedButton(onClick = { retryNotes++ }) { Text(stringResource(R.string.retry_notes)) }
+                        }
+                    }
+                }
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -419,7 +437,7 @@ internal fun PostDetailScreen(
                 postTags(tags, query, tagDisplay, updateTags, search)
             }
         }
-        selectedNote?.let { note ->
+        if (showNotes) selectedNote?.let { note ->
             NoteReadingCard(
                 note = note,
                 index = selectedNoteIndex,

@@ -57,6 +57,7 @@ private val CORNER_RADIUS_SCALE = floatPreferencesKey("corner_radius_scale")
 private val BOTTOM_BAR_BLUR = booleanPreferencesKey("bottom_bar_blur")
 private val BOTTOM_BAR_SHOW_LABELS = booleanPreferencesKey("bottom_bar_show_labels")
 private val SHOW_BOTTOM_BAR = booleanPreferencesKey("show_bottom_bar")
+private val SHOW_NOTES = booleanPreferencesKey("show_notes")
 private val CHECK_UPDATES = booleanPreferencesKey("check_updates_on_startup")
 private val CARD_BOOKMARK = stringPreferencesKey("card_bookmark")
 private val CARD_FAVORITE = stringPreferencesKey("card_favorite")
@@ -317,6 +318,7 @@ private fun Preferences.toAppSettings(): AppSettings {
         bottomBarBlur = this[BOTTOM_BAR_BLUR] ?: false,
         bottomBarShowLabels = this[BOTTOM_BAR_SHOW_LABELS] ?: true,
         showBottomBar = this[SHOW_BOTTOM_BAR] ?: true,
+        showNotes = this[SHOW_NOTES] ?: true,
         siteContent = readSiteContent(),
         checkUpdatesOnStartup = this[CHECK_UPDATES] ?: false,
         downloadPreferences = DownloadPreferences(
@@ -371,6 +373,7 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[BOTTOM_BAR_BLUR] = settings.bottomBarBlur
     this[BOTTOM_BAR_SHOW_LABELS] = settings.bottomBarShowLabels
     this[SHOW_BOTTOM_BAR] = settings.showBottomBar
+    this[SHOW_NOTES] = settings.showNotes
     writeSiteContent(settings.siteContent)
     this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
     remove(CARD_BOOKMARK)
@@ -546,6 +549,7 @@ internal class SettingsRepository private constructor(context: Context) {
     fun setBottomBarBlur(enabled: Boolean) = edit { it.copy(bottomBarBlur = enabled) }
     fun setBottomBarShowLabels(enabled: Boolean) = edit { it.copy(bottomBarShowLabels = enabled) }
     fun setShowBottomBar(enabled: Boolean) = edit { it.copy(showBottomBar = enabled) }
+    fun setShowNotes(enabled: Boolean) = edit { it.copy(showNotes = enabled) }
 
     fun setCornerRadiusScale(scale: Float) = edit { it.copy(cornerRadiusScale = scale) }
 
