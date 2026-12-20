@@ -15,13 +15,13 @@ internal data class FormattedNote(
 
 private val HTML_ENTITY_REGEX = Regex("&(#x?[0-9a-fA-F]+|amp|lt|gt|quot|apos|nbsp|#39);")
 
-private data class OpenStyle(val name: String, val style: SpanStyle)
+private data class NoteOpenStyle(val name: String, val style: SpanStyle)
 
 /** Converts the small markup vocabulary used by site Notes into display and clipboard text. */
 internal fun formatNoteBody(source: String, translatorColor: Color = Color.Unspecified): FormattedNote {
     val plain = StringBuilder()
     val result = buildAnnotatedString {
-        val styles = ArrayDeque<OpenStyle>()
+        val styles = ArrayDeque<NoteOpenStyle>()
         var index = 0
 
         fun currentStyle(): SpanStyle = styles.fold(SpanStyle()) { acc, entry -> acc.merge(entry.style) }
@@ -36,7 +36,7 @@ internal fun formatNoteBody(source: String, translatorColor: Color = Color.Unspe
                 plain.append('\n')
             }
         }
-        fun open(name: String, style: SpanStyle) { styles.addLast(OpenStyle(name, style)) }
+        fun open(name: String, style: SpanStyle) { styles.addLast(NoteOpenStyle(name, style)) }
         fun close(name: String) {
             val entry = styles.indexOfLast { it.name == name }
             if (entry >= 0) repeat(styles.size - entry) { styles.removeLast() }
