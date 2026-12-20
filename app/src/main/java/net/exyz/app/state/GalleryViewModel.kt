@@ -409,8 +409,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         if (post.site != site || post.video.isNotBlank() || post.videoSources.isNotEmpty() || !post.hasNotes) return emptyList()
         val auth = credentials.get()
         val requestSession = sessionEpoch.get()
-        val loaded = notesCache.get(post) { gateway.notes(post.id, auth) }
-        return if (requestSession == sessionEpoch.get() && credentials.get() === auth) loaded else emptyList()
+        val loaded = notesCache.get(post) {
+            val notes = gateway.notes(post.id, auth)
+            if (requestSession != sessionEpoch.get() || credentials.get() !== auth) {
+                throw CancellationException()
+            }
+            notes
+        }
+        return loaded
     }
 
     internal suspend fun artworkSuggestions(query: String): List<Post> {

@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
+import net.exyz.app.data.NotesCache
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.Note
@@ -86,6 +87,7 @@ internal fun PostDetailScreen(
     accountName: String,
     loadRelated: suspend (String) -> List<Post>,
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
+    noteCache: NotesCache,
     loadNotes: suspend (Post) -> List<Note>,
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
@@ -125,7 +127,7 @@ internal fun PostDetailScreen(
             loadedNotes = emptyList()
         } else {
             try {
-                loadedNotes = loadNotes(post)
+                loadedNotes = noteCache.get(post) { loadNotes(post) }
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 loadedNotes = emptyList()
@@ -141,8 +143,22 @@ internal fun PostDetailScreen(
     var readingPool by rememberSaveable(post.site, post.id, safe, accountName) { mutableStateOf<Long?>(null) }
     readingPool?.let { poolId ->
         PredictivePage(enabled = true, back = { readingPool = null }) {
-            ArtworkPoolReader(post.site, poolId, post.id, safe, rules, mediaPreferences, artworkConnectionsCache,
-                loadPool, loadRelated, close = { readingPool = null })
+            ArtworkPoolReader(
+                site = post.site,
+                poolId = poolId,
+                currentPost = post.id,
+                safe = safe,
+                rules = rules,
+                media = mediaPreferences,
+                cache = artworkConnectionsCache,
+                noteCache = noteCache,
+                loadPool = loadPool,
+                loadRelated = loadRelated,
+                loadNotes = loadNotes,
+                showNotes = showNotes,
+                onToggleShowNotes = setShowNotes,
+                close = { readingPool = null },
+            )
         }
         return
     }
