@@ -47,6 +47,7 @@ import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.TagDisplay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.state.CommentThread
@@ -94,7 +95,7 @@ internal fun PostDetailScreen(
     loadNotes: suspend (Post) -> List<Note>,
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
-    onPoolPageSettled: (poolId: Long, postId: Long, pageIndex: Int, totalPosts: Int, completed: Boolean) -> Unit = { _, _, _, _, _ -> },
+    onPoolPageSettled: (Long, PoolPageSettlement) -> Unit = { _, _ -> },
     openRelated: (Post) -> Unit,
     previousPost: Post?,
     nextPost: Post?,
@@ -166,9 +167,7 @@ internal fun PostDetailScreen(
                 loadNotes = loadNotes,
                 showNotes = showNotes,
                 onToggleShowNotes = setShowNotes,
-                onPageSettled = { postId, pageIndex, totalPosts, completed ->
-                    onPoolPageSettled(poolId, postId, pageIndex, totalPosts, completed)
-                },
+                onPageSettled = { onPoolPageSettled(poolId, it) },
                 close = { readingPool = null },
                 poolBookmarked = poolId in bookmarkedPoolIds,
                 onTogglePoolBookmark = onTogglePoolBookmark,

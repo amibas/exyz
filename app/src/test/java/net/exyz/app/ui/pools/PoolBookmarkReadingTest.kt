@@ -50,6 +50,21 @@ class PoolBookmarkReadingTest {
         assertNull(start)
     }
 
+    @Test
+    fun duplicateIdsStillAllowOfflineFallbackAfterAllRequestsFail() = runBlocking {
+        val duplicate = pool.copy(postIds = listOf(10, 10, 13))
+        val records = listOf(download(10, 0), download(13, 3))
+        assertEquals(13L, resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { throw IOException("Offline") })
+        assertNull(resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { emptyList() })
+    }
+
+    @Test
+    fun onlineProgressChoosesTheNextOriginalOfflinePosition() = runBlocking {
+        val records = listOf(download(10, 0), download(12, 4), download(13, 8))
+        val savedOnline = progress.copy(lastPostId = 99, lastPageIndex = 5)
+        assertEquals(13L, resolvePoolBookmarkStart(null, records, savedOnline, true, rules) { error("Offline") })
+    }
+
     private fun download(id: Long, position: Int) = DownloadRecord(
         site = Site.E621.id, postId = id, filename = "$id.jpg", mime = "image/jpeg", sourceUrl = "",
         tags = listOf("comic"), rating = "s", poolId = pool.id, poolPosition = position,

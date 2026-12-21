@@ -1,23 +1,59 @@
 package net.exyz.app.ui.pools
 
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.Downloads
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.PoolBookmark
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.resolveResumeTarget
+import net.exyz.app.model.resolvePositionedResumeTarget
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.ui.downloads.passesContentFilter
+import net.exyz.app.ui.downloads.toLocalPost
+import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.ui.post.ArtworkConnectionsCache
 
 internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Site, poolId: Long): List<DownloadRecord> =
     records.filter { it.site == site.id && it.poolId == poolId }
-        .sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+        .inPoolOrder()
+
+internal fun List<DownloadRecord>.inPoolOrder(): List<DownloadRecord> =
+    sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+
+internal fun DownloadRecord.hasDownloadedPoolPage(): Boolean =
+    state == DownloadState.DONE && !localUri.isNullOrBlank()
 
 internal fun DownloadRecord.isReadablePoolPage(safe: Boolean, rules: Blacklist): Boolean =
-    state == DownloadState.DONE && !localUri.isNullOrBlank() && passesContentFilter(safe, rules)
+    hasDownloadedPoolPage() && passesContentFilter(safe, rules)
+
+internal fun resolveDownloadedPoolPost(
+    records: List<DownloadRecord>,
+    progress: ReadingProgress?,
+    safe: Boolean,
+    rules: Blacklist,
+): Long? {
+    val ordered = records.inPoolOrder().distinctBy { it.postId }
+    val visible = ordered.filter { it.isReadablePoolPage(safe, rules) }.map { it.postId }
+    return resolvePositionedResumeTarget(ordered.map { it.postId }, visible, progress) { index ->
+        ordered[index].poolPosition ?: index
+    }
+}
 
 internal suspend fun resolvePoolBookmarkStart(
     pool: PoolSummary?,
@@ -27,15 +63,107 @@ internal suspend fun resolvePoolBookmarkStart(
     rules: Blacklist,
     loadPosts: suspend (String) -> List<Post>,
 ): Long? {
-    val ordered = pool?.postIds ?: downloads.map { it.postId }
-    if (pool != null) {
-        val loaded = PoolMetadataLoader.load(pool.toArtworkPool(), loadPosts) { post ->
-            (!safe || post.rating == "s") && !rules.hides(post)
-        }
-        if (loaded.failedCount < ordered.size || ordered.isEmpty()) {
-            return resolveResumeTarget(ordered, loaded.posts.map { it.id }, progress)
-        }
+    if (pool == null) return resolveDownloadedPoolPost(downloads, progress, safe, rules)
+    val ordered = pool.postIds.distinct()
+    val loaded = PoolMetadataLoader.load(pool.copy(postIds = ordered).toArtworkPool(), loadPosts) { post ->
+        post.passesContentFilter(safe, rules)
+    }
+    if (loaded.loadedBatchCount > 0 || ordered.isEmpty()) {
+        return resolveResumeTarget(ordered, loaded.posts.map { it.id }, progress)
     }
     val localIds = downloads.asSequence().filter { it.isReadablePoolPage(safe, rules) }.map { it.postId }.toHashSet()
     return resolveResumeTarget(ordered, ordered.filter { it in localIds }, progress)
+}
+
+@Composable
+internal fun rememberBookmarkedPoolDetail(
+    bookmark: PoolSummary?,
+    site: Site,
+    username: String?,
+    load: suspend (Long) -> PoolSummary?,
+): Pair<PoolSummary?, Boolean> {
+    var online by remember(bookmark, site, username) { mutableStateOf<PoolSummary?>(null) }
+    var loading by remember(bookmark, site, username) { mutableStateOf(bookmark != null) }
+    LaunchedEffect(bookmark, site, username) {
+        if (bookmark != null) {
+            try {
+                online = load(bookmark.id)
+            } finally {
+                loading = false
+            }
+        }
+    }
+    return online to loading
+}
+
+internal data class OfflinePoolPages(
+    val posts: List<Post>?,
+    val allFiltered: Boolean = false,
+    val positions: Map<Long, Int> = emptyMap(),
+    val loading: Boolean = false,
+)
+
+@Composable
+internal fun rememberOfflinePoolPages(
+    records: List<DownloadRecord>?,
+    safe: Boolean,
+    rules: Blacklist,
+): OfflinePoolPages {
+    val context = LocalContext.current
+    var result by remember(records, safe, rules, context) {
+        mutableStateOf(OfflinePoolPages(records?.let { emptyList() }, loading = !records.isNullOrEmpty()))
+    }
+    LaunchedEffect(records, safe, rules, context) {
+        if (records == null) return@LaunchedEffect
+        result = withContext(Dispatchers.IO) {
+            val completed = records.filter { it.hasDownloadedPoolPage() }
+            val eligible = completed.filter { it.isReadablePoolPage(safe, rules) }
+            val posts = eligible.mapNotNull { record ->
+                Downloads.displayUri(context, record)?.let { record.toLocalPost().copy(preview = it) }
+            }
+            val positions = records.mapIndexed { index, record -> record.postId to (record.poolPosition ?: index) }.toMap()
+            OfflinePoolPages(posts, completed.isNotEmpty() && eligible.isEmpty(), positions)
+        }
+    }
+    return result
+}
+
+internal suspend fun resolveQuickRead(
+    bookmark: PoolBookmark,
+    model: GalleryViewModel,
+    cache: ArtworkConnectionsCache,
+    safe: Boolean,
+    rules: Blacklist,
+): Long? {
+    val pool = model.loadBookmarkedPool(bookmark.poolId)
+    if (pool != null) model.refreshPoolBookmark(pool)
+    val downloads = downloadedPoolRecords(Downloads.records.value.values, bookmark.site, bookmark.poolId)
+    val progress = model.loadReadingProgress(bookmark.poolId)
+    val start = resolvePoolBookmarkStart(pool, downloads, progress, safe, rules) { query ->
+        cache.searches.await(query, model::poolPosts, retry = true).getOrThrow()
+    }
+    if (start != null && pool != null) cache.pools.prime(pool.id, pool.toArtworkPool())
+    return start
+}
+
+@Composable
+internal fun PoolQuickReadEffect(
+    request: PoolBookmark?,
+    enabled: Boolean,
+    safe: Boolean,
+    rules: Blacklist,
+    resolve: suspend (PoolBookmark) -> Long?,
+    onResolved: (PoolBookmark, Long?) -> Unit,
+    onFinished: (PoolBookmark) -> Unit,
+) {
+    val resolved by rememberUpdatedState(onResolved)
+    val finished by rememberUpdatedState(onFinished)
+    LaunchedEffect(request, enabled, safe, rules) {
+        if (request == null || !enabled) return@LaunchedEffect
+        try {
+            resolved(request, resolve(request))
+        } finally {
+            finished(request)
+        }
+    }
 }

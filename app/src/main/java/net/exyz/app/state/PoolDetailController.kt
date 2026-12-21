@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 
@@ -116,7 +117,7 @@ internal class PoolDetailController(
 
     fun setContentFilter(safe: Boolean, rules: Blacklist) {
         updateFilter { post ->
-            (!safe || post.rating == "s") && !rules.hides(post)
+            post.passesContentFilter(safe, rules)
         }
     }
 

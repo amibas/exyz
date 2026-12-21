@@ -6,6 +6,7 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.ui.pools.resolveDownloadedPoolPost
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test

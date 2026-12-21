@@ -105,6 +105,51 @@ class PoolBookmarksScreenTest {
     }
 
     @Test
+    fun quickReadWaitsForFiltersAndCancellationClearsTheOpeningState() {
+        var request by mutableStateOf<PoolBookmark?>(bookmark)
+        var ready by mutableStateOf(false)
+        var cancel by mutableStateOf(true)
+        var opened by mutableStateOf<Long?>(null)
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        compose.setContent {
+            val rules = Blacklist(if (ready) "id:8" else "")
+            PoolQuickReadEffect(
+                request = request, enabled = ready, safe = false, rules = rules,
+                resolve = {
+                    attempts.incrementAndGet()
+                    if (cancel) throw kotlinx.coroutines.CancellationException("Session changed")
+                    resolvePoolBookmarkStart(pool, emptyList(), progress, false, rules) { posts }
+                },
+                onResolved = { _, post -> opened = post },
+                onFinished = { if (request === it) request = null },
+            )
+        }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(0, attempts.get())
+            ready = true
+        }
+        compose.waitUntil(5_000) { request == null }
+        compose.runOnIdle {
+            org.junit.Assert.assertNull(opened)
+            cancel = false
+            request = bookmark
+        }
+        compose.waitUntil(5_000) { opened == 9L }
+    }
+
+    @Test
+    fun cancelledOnlineDetailFallsBackToTheSavedSnapshot() {
+        val offline = bookmark.toPoolSummary()
+        compose.setContent {
+            val (online, loading) = rememberBookmarkedPoolDetail(offline, Site.E621, "reader") {
+                throw kotlinx.coroutines.CancellationException("Session changed")
+            }
+            Text(if (loading) "Loading" else (online ?: offline).description)
+        }
+        compose.onNodeWithText(offline.description).assertIsDisplayed()
+    }
+
+    @Test
     fun cardOpensDetailAndQuickActionsOpenTheResolvedReaderPage() {
         var showDetail by mutableStateOf(false)
         var readerPage by mutableStateOf<Long?>(null)

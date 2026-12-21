@@ -18,8 +18,8 @@ class PoolPersistenceRepositoryTest {
         val store = FakePoolBookmarkStore()
         val e621 = PoolBookmarkRepository(store, Site.E621)
         val blep = PoolBookmarkRepository(store, Site.BLEP)
-        e621.bookmark(PoolBookmark(Site.E621, 7, "old", "d", "series", 2, null, 10, 10))
-        blep.bookmark(PoolBookmark(Site.BLEP, 7, "other", "d", "series", 3, null, 11, 11))
+        e621.replaceSnapshot(listOf(PoolBookmark(Site.E621, 7, "old", "d", "series", 2, null, 10, 10)))
+        blep.replaceSnapshot(listOf(PoolBookmark(Site.BLEP, 7, "other", "d", "series", 3, null, 11, 11)))
 
         val refreshed = e621.refresh(PoolBookmark(Site.E621, 7, "new", "updated", "series", 4, "cover", 99, 20))
 
@@ -62,7 +62,7 @@ class PoolPersistenceRepositoryTest {
     fun snapshotWriteMergeAndReplaceAreSiteScoped() = runBlocking {
         val store = FakePoolBookmarkStore()
         val repository = PoolBookmarkRepository(store, Site.E621)
-        repository.writeSnapshot(listOf(PoolBookmark(Site.E621, 1, "one", "", "", 1, null, 1, 1)))
+        repository.replaceSnapshot(listOf(PoolBookmark(Site.E621, 1, "one", "", "", 1, null, 1, 1)))
         repository.mergeSnapshot(listOf(PoolBookmark(Site.E621, 2, "two", "", "", 2, null, 2, 2)))
         assertEquals(listOf(2L, 1L), repository.readSnapshot().map { it.poolId })
         repository.replaceSnapshot(emptyList())
@@ -82,7 +82,7 @@ class PoolPersistenceRepositoryTest {
 
         assertFalse(bookmarks.isBookmarked(4))
         assertEquals(saved, progress.load(4))
-        progress.writeSnapshot(listOf(saved.copy(lastPageIndex = 2, updatedAt = 20)))
+        progress.replaceSnapshot(listOf(saved.copy(lastPageIndex = 2, updatedAt = 20)))
         assertEquals(2, progress.readSnapshot().single().lastPageIndex)
         assertEquals(2, progress.observe(4).first()?.lastPageIndex)
     }
@@ -100,10 +100,60 @@ class PoolPersistenceRepositoryTest {
         assertEquals(202L, blep.load(8)?.lastPostId)
     }
 
+    @Test
+    fun mergeKeepsNewestDuplicateAndNeverTouchesAnotherSite() = runBlocking {
+        val store = FakePoolBookmarkStore()
+        val e621 = PoolBookmarkRepository(store, Site.E621)
+        val blep = PoolBookmarkRepository(store, Site.BLEP)
+        val baseline = PoolBookmark(Site.E621, 48, "original", "", "series", 3, null, 10, 10)
+        val other = baseline.copy(site = Site.BLEP, name = "Blep")
+        e621.replaceSnapshot(listOf(baseline))
+        blep.replaceSnapshot(listOf(other))
+        val latest = baseline.copy(name = "new", updatedAt = 30, createdAt = 30)
+        e621.mergeSnapshot(listOf(latest, baseline.copy(name = "old", updatedAt = 20)))
+        assertEquals(latest.copy(createdAt = 10), e621.readSnapshot().single())
+        assertEquals(other, blep.readSnapshot().single())
+        e621.replaceSnapshot(emptyList())
+        assertEquals(other, blep.readSnapshot().single())
+    }
+
+    @Test
+    fun staleCoverRefreshCannotReplaceBookmarkAddedDuringTheRequest() = runBlocking {
+        val repository = PoolBookmarkRepository(FakePoolBookmarkStore(), Site.E621, now = { 10 })
+        val pool = PoolSummary(48, "original", "", "series", true, 3, listOf(1, 2, 3))
+        repository.toggle(pool, "first-cover", "true:")
+        val existing = repository.bookmarks.value.single()
+        repository.toggle(pool, null, null)
+        repository.toggle(pool.copy(name = "new"), "new-cover", "true:")
+        assertNull(repository.refresh(pool, "stale-cover", "true:", expected = existing))
+        val newer = repository.bookmarks.value.single()
+        repository.refresh(pool.copy(name = "online"), null, null, updateCover = false, expected = newer)
+        assertEquals("online", repository.bookmarks.value.single().name)
+        assertEquals("new-cover", repository.bookmarks.value.single().coverUrl)
+    }
+
+    @Test
+    fun progressSaveAndMergeKeepTheLatestAndReplaceOnlyAffectsItsSite() = runBlocking {
+        val store = FakeReadingProgressStore()
+        val e621 = ReadingProgressRepository(store, Site.E621)
+        val blep = ReadingProgressRepository(store, Site.BLEP)
+        val baseline = ReadingProgress(Site.E621, 48, 1, 0, 3, false, 10)
+        val latest = baseline.copy(lastPostId = 3, lastPageIndex = 2, completed = true, updatedAt = 30)
+        val other = baseline.copy(site = Site.BLEP)
+        blep.replaceSnapshot(listOf(other))
+        e621.save(latest)
+        assertEquals(latest, e621.save(baseline))
+        val resumed = baseline.copy(updatedAt = 40)
+        e621.mergeSnapshot(listOf(resumed, latest))
+        assertEquals(resumed, e621.readSnapshot().single())
+        assertEquals(other, blep.readSnapshot().single())
+        e621.replaceSnapshot(emptyList())
+        assertEquals(other, blep.readSnapshot().single())
+    }
+
     private class FakePoolBookmarkStore : PoolBookmarkStore {
         private val rows = linkedMapOf<Pair<String, Long>, PoolBookmarkEntity>()
         override suspend fun loadAll(site: String) = rows.values.filter { it.site == site }
-        override suspend fun find(site: String, poolId: Long) = rows[site to poolId]
         override suspend fun insert(item: PoolBookmarkEntity) { rows[item.site to item.poolId] = item }
         override suspend fun delete(site: String, poolId: Long) { rows.remove(site to poolId) }
         override suspend fun replaceAll(site: String, items: List<PoolBookmarkEntity>) {
@@ -115,9 +165,7 @@ class PoolPersistenceRepositoryTest {
     private class FakeReadingProgressStore : ReadingProgressStore {
         private val rows = linkedMapOf<Pair<String, Long>, ReadingProgressEntity>()
         override suspend fun loadAll(site: String) = rows.values.filter { it.site == site }
-        override suspend fun find(site: String, poolId: Long) = rows[site to poolId]
         override suspend fun insert(item: ReadingProgressEntity) { rows[item.site to item.poolId] = item }
-        override suspend fun delete(site: String, poolId: Long) { rows.remove(site to poolId) }
         override suspend fun replaceAll(site: String, items: List<ReadingProgressEntity>) {
             rows.keys.filter { it.first == site }.toList().forEach(rows::remove)
             items.forEach { rows[it.site to it.poolId] = it }

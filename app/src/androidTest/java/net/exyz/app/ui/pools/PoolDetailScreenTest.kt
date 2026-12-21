@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolDownloadFeedback
+import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
@@ -336,10 +337,32 @@ class PoolDetailScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("Continue Reading (2/3)")
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 2, 3))
             .assertIsDisplayed()
             .performClick()
+        composeRule.onNode(androidx.compose.ui.test.isSelected(), useUnmergedTree = true).assertExists()
         composeRule.runOnIdle { assertEquals(2L, started) }
+    }
+
+    @Test
+    fun offlineLabelKeepsOriginalPagePositionAndFilteredDownloadsShowTheRightEmptyState() {
+        val summary = PoolSummary(25, "offline_pool", "", "series", true, 10, listOf(90))
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { error("Offline") })
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 25, 90, 8, 10, false, 10)
+        val filtered = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = summary, site = Site.E621, controller = controller, downloadAction = downloadAction(),
+                    readingProgress = progress, localPosts = if (filtered.value) emptyList() else listOf(post(90)),
+                    localPositions = mapOf(90L to 8), localPagesFiltered = filtered.value,
+                    back = {}, openPost = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 9, 10)).assertIsDisplayed()
+        composeRule.runOnIdle { filtered.value = true }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_filtered_all)).assertIsDisplayed()
     }
 
     @Test
@@ -412,10 +435,10 @@ class PoolDetailScreenTest {
             safe = { true },
             rules = { Blacklist("fox") },
             needsStoragePermission = { false },
-            startPool = { poolId, name, posts ->
+            startPool = { ready ->
                 startCalls++
-                queued = Triple(poolId, name, posts.map { it.id })
-                posts.size
+                queued = Triple(ready.poolId, ready.pool.name, ready.posts.map { it.id })
+                ready.posts.size
             },
             requestStoragePermission = { error("permission not required") },
             report = { feedbacks += it },
@@ -467,7 +490,7 @@ class PoolDetailScreenTest {
         safe: Boolean = false,
         rules: Blacklist = Blacklist(""),
         needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-        startPool: suspend (Long, String, List<Post>) -> Int = { _, _, _ -> 0 },
+        startPool: suspend (PoolDownloadReady) -> Int = { 0 },
         requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
         report: (PoolDownloadFeedback) -> Unit = {},
     ) = PoolDownloadAction(

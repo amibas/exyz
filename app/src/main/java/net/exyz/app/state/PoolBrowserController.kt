@@ -23,7 +23,7 @@ internal class PoolBrowserController(
     private val pageLimit: Int = 20,
     loadPosts: (suspend (String) -> List<Post>)? = null,
     private val coverResolver: PoolCoverResolver? = loadPosts?.let { PoolCoverResolver(loadPosts = it) },
-    private val onCoversResolved: (List<PoolSummary>, Map<Long, String>, String) -> Unit = { _, _, _ -> },
+    private val resolveBookmarkCovers: (suspend (List<PoolSummary>, Boolean, Blacklist) -> Map<Long, String?>)? = null,
 ) {
     private val _state = MutableStateFlow(PoolBrowserUiState())
     val state: StateFlow<PoolBrowserUiState> = _state.asStateFlow()
@@ -166,11 +166,11 @@ internal class PoolBrowserController(
         val rules = coverRules
         coverJob = scope.launch {
             try {
-                val covers = resolver.resolve(pools, safe, rules)
+                val resolved = resolveBookmarkCovers?.invoke(pools, safe, rules) ?: resolver.resolve(pools, safe, rules)
+                val covers = resolved.mapNotNull { (id, url) -> url?.let { id to it } }.toMap()
                 if (token == generation && coverToken == coverGeneration) {
                     val filterKey = poolCoverFilterKey(safe, rules)
                     _state.value = _state.value.copy(covers = covers, coverFilterKey = filterKey)
-                    onCoversResolved(pools, covers, filterKey)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

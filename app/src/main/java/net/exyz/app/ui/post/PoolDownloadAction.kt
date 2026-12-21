@@ -43,7 +43,7 @@ internal class PoolDownloadAction(
     private val safe: () -> Boolean,
     private val rules: () -> Blacklist,
     private val needsStoragePermission: suspend (List<Post>) -> Boolean,
-    private val startPool: suspend (Long, String, List<Post>) -> Int,
+    private val startPool: suspend (PoolDownloadReady) -> Int,
     private val requestStoragePermission: ((Boolean) -> Unit) -> Unit,
     private val report: (PoolDownloadFeedback) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -95,7 +95,7 @@ internal class PoolDownloadAction(
 
     private suspend fun enqueue(ready: PoolDownloadReady, permissionGranted: Boolean) {
         try {
-            val queued = withContext(io) { startPool(ready.poolId, ready.pool.name, ready.posts) }
+            val queued = withContext(io) { startPool(ready) }
             loading = false
             report(PoolDownloads.queuedFeedback(ready, permissionGranted, queued))
         } catch (cancelled: CancellationException) {
@@ -138,7 +138,9 @@ internal fun rememberPoolDownloadAction(
             safe = { currentSafe },
             rules = { currentRules },
             needsStoragePermission = { posts -> Downloads.poolNeedsStoragePermission(context, posts) },
-            startPool = { poolId, poolName, posts -> Downloads.startPool(context, poolId, poolName, posts) },
+            startPool = { ready ->
+                Downloads.startPool(context, ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds)
+            },
             requestStoragePermission = { result ->
                 pendingPermission = result
                 permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
 
 internal data class PoolDownloadFeedback(
     val messageRes: Int,
@@ -24,7 +25,7 @@ internal sealed interface PoolDownloadPreparation {
 
 internal object PoolDownloads {
     fun contentFilter(safe: Boolean, rules: Blacklist): (Post) -> Boolean =
-        { post -> (!safe || post.rating == "s") && !rules.hides(post) }
+        { post -> post.passesContentFilter(safe, rules) }
 
     /**
      * Prepares a whole-Pool download from [knownPool] when it already carries Post IDs, otherwise

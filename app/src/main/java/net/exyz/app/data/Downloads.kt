@@ -53,6 +53,7 @@ internal data class DownloadRecord(
     val poolId: Long? = null,
     val poolName: String? = null,
     val poolPosition: Int? = null,
+    val poolPostCount: Int? = null,
     val pauseReason: DownloadPauseReason? = null,
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
@@ -176,7 +177,8 @@ internal object Downloads {
         poolId: Long,
         poolName: String,
         posts: List<Post>,
-    ): Int = engine(context).startPool(poolId, poolName, posts)
+        poolPostIds: List<Long>,
+    ): Int = engine(context).startPool(poolId, poolName, posts, poolPostIds)
 
     suspend fun retry(context: Context, key: DownloadKey): Boolean = engine(context).retry(key)
 

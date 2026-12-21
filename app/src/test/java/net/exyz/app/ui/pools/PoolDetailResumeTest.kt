@@ -64,6 +64,21 @@ class PoolDetailResumeTest {
         assertNull(resolvePoolResumeTarget(pool, state(endReached = true), null))
     }
 
+    @Test
+    fun partialLoadResumesPastFilteredOrDeletedSavedPost() {
+        val state = state(1, 3, endReached = false).copy(loadedPosts = listOf(post(1), post(2), post(3)))
+        val progress = ReadingProgress(Site.E621, 7, 2, 1, 4, false, 10)
+        assertEquals(3L, resolvePoolResumeTarget(pool, state, progress))
+        assertEquals(3L, resolvePoolResumeTarget(pool, state, progress.copy(lastPostId = 99)))
+    }
+
+    @Test
+    fun offlineFallbackUsesOriginalPositionsThroughDownloadGaps() {
+        val offline = pool.copy(postIds = listOf(1, 3))
+        val saved = ReadingProgress(Site.E621, 7, 99, 5, 12, false, 10)
+        assertEquals(3L, resolvePoolResumeTarget(offline, state(1, 3), saved, mapOf(1L to 0, 3L to 9)))
+    }
+
     private fun state(vararg ids: Long, endReached: Boolean = true): PoolDetailUiState = PoolDetailUiState(
         pool = pool,
         site = Site.E621,

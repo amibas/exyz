@@ -139,16 +139,24 @@ internal class DownloadEngine(
         }
     }
 
-    suspend fun startPool(poolId: Long, poolName: String, posts: List<Post>): Int = mutex.withLock {
+    suspend fun startPool(
+        poolId: Long,
+        poolName: String,
+        posts: List<Post>,
+        poolPostIds: List<Long> = posts.map { it.id },
+    ): Int = mutex.withLock {
         ensureLoaded()
         if (posts.isEmpty()) return@withLock 0
         syncLocked(activeOnly = false)
         val now = clock()
         val updated = LinkedHashMap(_records.value)
         val poolNameValue = poolName.ifBlank { null }
-        val indexWidth = DownloadPaths.indexWidth(posts.size)
+        val positions = poolPostIds.distinct().withIndex().associate { (index, id) -> id to index }
+        val poolPostCount = positions.size
+        val indexWidth = DownloadPaths.indexWidth(poolPostCount)
         var queued = 0
-        for ((position, post) in posts.withIndex()) {
+        for (post in posts) {
+            val position = positions.getValue(post.id)
             val key = key(post)
             val current = updated[key]
             val source = downloadSource(post)
@@ -175,6 +183,7 @@ internal class DownloadEngine(
                     poolId = poolId,
                     poolName = poolNameValue,
                     poolPosition = position,
+                    poolPostCount = poolPostCount,
                     updatedAt = now,
                 )
             }
@@ -198,6 +207,7 @@ internal class DownloadEngine(
                     poolId = poolId,
                     poolName = poolNameValue,
                     position = position,
+                    poolPostCount = poolPostCount,
                     now = now,
                 )
                 continue
@@ -208,14 +218,14 @@ internal class DownloadEngine(
                 updated[key] = recordFrom(
                     post, source, current, DownloadState.FAILED, plan,
                     permissionDenied = true, now = now,
-                    poolId = poolId, poolName = poolNameValue, poolPosition = position,
+                    poolId = poolId, poolName = poolNameValue, poolPosition = position, poolPostCount = poolPostCount,
                 )
                 continue
             }
             current?.downloadId?.let { old -> transfer.remove(old) }
             updated[key] = recordFrom(
                 post, source, current, DownloadState.QUEUED, plan, now = now,
-                poolId = poolId, poolName = poolNameValue, poolPosition = position,
+                poolId = poolId, poolName = poolNameValue, poolPosition = position, poolPostCount = poolPostCount,
             )
             queued++
         }
@@ -361,7 +371,7 @@ internal class DownloadEngine(
             DownloadPaths.poolDirectory(first.site, poolId, name)
         }
         val indexWidth = if (poolId == null) DownloadPaths.MIN_INDEX_WIDTH else DownloadPaths.indexWidth(
-            maxOf(records.size, (records.maxOf { it.poolPosition ?: 0 }) + 1),
+            maxOf(records.size, records.maxOf { maxOf(it.poolPostCount ?: 0, (it.poolPosition ?: 0) + 1) }),
         )
         var checkedPermission = false
         var exported = 0
@@ -798,6 +808,7 @@ internal class DownloadEngine(
         poolId: Long? = existing?.poolId,
         poolName: String? = existing?.poolName,
         poolPosition: Int? = existing?.poolPosition,
+        poolPostCount: Int? = existing?.poolPostCount,
     ): DownloadRecord = DownloadRecord(
         site = post.site.id,
         postId = post.id,
@@ -822,6 +833,7 @@ internal class DownloadEngine(
         poolId = poolId,
         poolName = poolName,
         poolPosition = poolPosition,
+        poolPostCount = poolPostCount,
     )
 
     private fun planForPostStart(
@@ -841,7 +853,7 @@ internal class DownloadEngine(
         }
         val position = existing.poolPosition ?: 0
         val poolCount = all.count { it.site == post.site.id && it.poolId == poolId }
-        val width = DownloadPaths.indexWidth(maxOf(poolCount, position + 1))
+        val width = DownloadPaths.indexWidth(maxOf(existing.poolPostCount ?: 0, poolCount, position + 1))
         return DownloadPaths.poolPlan(
             site = post.site.id,
             postId = post.id,
@@ -874,7 +886,7 @@ internal class DownloadEngine(
         val existingWidth = if (record.relativePath?.substringBeforeLast('/') == directory) {
             record.filename.takeWhile(Char::isDigit).length
         } else 0
-        val width = maxOf(existingWidth, DownloadPaths.indexWidth(lastPosition + 1))
+        val width = maxOf(existingWidth, DownloadPaths.indexWidth(maxOf(record.poolPostCount ?: 0, lastPosition + 1)))
         return DownloadPaths.poolPlan(
             site = record.site,
             postId = record.postId,
@@ -893,12 +905,14 @@ internal class DownloadEngine(
         poolId: Long,
         poolName: String?,
         position: Int,
+        poolPostCount: Int,
         now: Long,
     ): DownloadRecord {
         val base = current.copy(
             poolId = poolId,
             poolName = poolName,
             poolPosition = position,
+            poolPostCount = poolPostCount,
             updatedAt = now,
         )
         if (current.relativePath == plan.relativePath && storage.isReadable(current.localUri)) {

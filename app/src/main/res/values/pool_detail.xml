@@ -7,18 +7,7 @@
     <string name="pool_detail_load_more">Load more</string>
     <string name="pool_detail_updated">Updated %1$s</string>
     <string name="pool_detail_start_reading">Start reading</string>
-    <string name="pool_detail_continue_reading">Continue Reading (%1$d/%2$d)</string>
+    <string name="pool_detail_continue_reading">Continue reading (%1$d/%2$d)</string>
     <string name="pool_detail_download_pool">Download pool</string>
     <string name="pool_detail_downloading_pool">Downloading pool…</string>
-    <string name="bookmarks_posts_tab">Posts</string>
-    <string name="pool_bookmarks_empty">No pool bookmarks yet. Save a pool from its card, details, or reader.</string>
-    <string name="pool_bookmarks_continue">Continue reading</string>
-    <string name="pool_bookmarks_not_started">Not started</string>
-    <string name="pool_bookmarks_completed">Completed</string>
-    <string name="pool_bookmarks_progress">%1$d / %2$d</string>
-    <string name="pool_bookmarks_save">Bookmark pool</string>
-    <string name="pool_bookmarks_remove">Remove pool bookmark</string>
-    <string name="pool_bookmarks_opening">Opening pool…</string>
-    <string name="pool_bookmarks_pages_unavailable">Connect to the internet to load this pool’s posts.</string>
-    <string name="pool_bookmarks_read_unavailable">No posts in this pool are available to read.</string>
 </resources>

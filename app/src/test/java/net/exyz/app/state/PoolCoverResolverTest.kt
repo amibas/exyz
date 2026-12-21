@@ -112,7 +112,7 @@ class PoolCoverResolverTest {
 
         val covers = resolver.resolve(pools, safe = true, rules = Blacklist("blocked"))
 
-        assertTrue(covers.isEmpty())
+        assertEquals(mapOf(1L to null, 2L to null, 3L to null), covers)
     }
 
     @Test
@@ -143,6 +143,19 @@ class PoolCoverResolverTest {
         val cached = resolver.resolve(listOf(pool), safe = true, rules = Blacklist("blocked"))
         assertEquals(safe, cached)
         assertEquals(2, queries.size)
+    }
+
+    @Test
+    fun distinguishesUnknownCoverFromConfirmedAbsence() = runBlocking {
+        var fail = true
+        val resolver = PoolCoverResolver {
+            if (fail) throw java.io.IOException("offline")
+            listOf(post(1, rating = "e"))
+        }
+        val pools = listOf(pool(1, listOf(1)))
+        assertTrue(resolver.resolve(pools, true, Blacklist("")).isEmpty())
+        fail = false
+        assertEquals(mapOf(1L to null), resolver.resolve(pools, true, Blacklist("")))
     }
 
     @Test

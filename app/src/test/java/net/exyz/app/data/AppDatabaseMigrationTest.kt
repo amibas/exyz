@@ -90,18 +90,20 @@ class AppDatabaseMigrationTest {
     }
 
     @Test
-    fun migration6To7CreatesPoolTablesWithoutTouchingExistingTables() = runBlocking {
+    fun migration6To7CreatesPoolTablesAndAddsNullableDownloadCount() = runBlocking {
         val connection = RecordingConnection()
 
         MIGRATION_6_7.migrate(connection)
 
-        assertEquals(2, connection.prepared.size)
-        assertEquals(2, connection.executed.size)
-        val bookmarkSql = connection.executed[0]
+        assertEquals(3, connection.prepared.size)
+        assertEquals(3, connection.executed.size)
+        assertEquals("ALTER TABLE `downloads` ADD COLUMN `poolPostCount` INTEGER", connection.executed[0])
+        val bookmarkSql = connection.executed[1]
         assertTrue(bookmarkSql.startsWith("CREATE TABLE IF NOT EXISTS `pool_bookmarks`"))
         assertTrue(bookmarkSql.contains("PRIMARY KEY(`site`, `poolId`)"))
         assertTrue(bookmarkSql.contains("`coverUrl` TEXT"))
-        val progressSql = connection.executed[1]
+        assertTrue(bookmarkSql.contains("`coverFilterKey` TEXT,"))
+        val progressSql = connection.executed[2]
         assertTrue(progressSql.startsWith("CREATE TABLE IF NOT EXISTS `pool_reading_progress`"))
         assertTrue(progressSql.contains("`lastPostId` INTEGER"))
         assertTrue(progressSql.contains("`completed` INTEGER NOT NULL"))

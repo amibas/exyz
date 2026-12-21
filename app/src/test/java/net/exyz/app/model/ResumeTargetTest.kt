@@ -34,7 +34,8 @@ class ResumeTargetTest {
     @Test
     fun removedPostUsesSavedPageIndex() {
         val progress = ReadingProgress(Site.E621, 9, 99, 2, 3, false, 100)
-        assertEquals(5L, resolveResumeTarget(listOf(1, 2, 4, 5), listOf(1, 4, 5), progress))
+        assertEquals(4L, resolveResumeTarget(listOf(1, 2, 4, 5), listOf(1, 4, 5), progress))
+        assertEquals(5L, resolveResumeTarget(listOf(1, 2, 4, 5), listOf(1, 4, 5), progress.copy(lastPageIndex = 10)))
     }
 
     @Test
@@ -43,17 +44,4 @@ class ResumeTargetTest {
         assertNull(resolveResumeTarget(listOf(1, 2, 3), emptyList(), progress))
     }
 
-    @Test
-    fun settledEligiblePageUsesFullPoolIndexAndVisibleCompletion() {
-        assertEquals(
-            PoolPageSettlement(postId = 4, pageIndex = 3, totalPosts = 2, completed = true),
-            settlePoolPage(listOf(1, 2, 3, 4), listOf(1, 4), 4),
-        )
-    }
-
-    @Test
-    fun hiddenOrUnavailableSettledPageDoesNotRecordProgress() {
-        assertNull(settlePoolPage(listOf(1, 2, 3), listOf(1, 3), 2))
-        assertNull(settlePoolPage(listOf(1, 2, 3), listOf(1, 3), 99))
-    }
 }

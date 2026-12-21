@@ -1,7 +1,5 @@
 package net.exyz.app.model
 
-import java.security.MessageDigest
-
 /** Offline-renderable metadata for a Site-scoped Pool bookmark. */
 data class PoolBookmark(
     val site: Site,
@@ -16,11 +14,10 @@ data class PoolBookmark(
     val coverFilterKey: String? = null,
 )
 
-internal fun poolCoverFilterKey(safe: Boolean, rules: Blacklist): String {
-    val blacklist = if (rules.isEmpty) "" else MessageDigest.getInstance("SHA-256")
-        .digest(rules.source.encodeToByteArray()).toHexString()
-    return "$safe:$blacklist"
-}
+internal fun poolCoverFilterKey(safe: Boolean, rules: Blacklist): String = "$safe:${rules.fingerprint}"
+
+internal fun Post.passesContentFilter(safe: Boolean, rules: Blacklist): Boolean =
+    (!safe || rating == "s") && !rules.hides(this)
 
 internal fun PoolBookmark.filteredCoverUrl(activeFilterKey: String?): String? =
     coverUrl.takeIf { activeFilterKey != null && coverFilterKey == activeFilterKey }
@@ -64,6 +61,13 @@ fun resolveResumeTarget(
     orderedPostIds: List<Long>,
     visiblePostIds: List<Long>,
     progress: ReadingProgress?,
+): Long? = resolvePositionedResumeTarget(orderedPostIds, visiblePostIds, progress) { it }
+
+internal fun resolvePositionedResumeTarget(
+    orderedPostIds: List<Long>,
+    visiblePostIds: List<Long>,
+    progress: ReadingProgress?,
+    position: (Int) -> Int,
 ): Long? {
     if (visiblePostIds.isEmpty()) return null
     if (progress == null || progress.completed) return visiblePostIds.first()
@@ -72,18 +76,16 @@ fun resolveResumeTarget(
     val savedPostId = progress.lastPostId
     if (savedPostId != null && savedPostId in visible) return savedPostId
 
-    val savedIndex = savedPostId?.let { orderedPostIds.indexOf(it) }
-        ?.takeUnless { it < 0 }
-        ?: progress.lastPageIndex
-    if (savedIndex in orderedPostIds.indices) {
-        for (index in (savedIndex + 1) until orderedPostIds.size) {
-            val candidate = orderedPostIds[index]
-            if (candidate in visible) return candidate
+    val savedIndex = savedPostId?.let(orderedPostIds::indexOf) ?: -1
+    val savedPosition = if (savedIndex >= 0) position(savedIndex) else progress.lastPageIndex
+    var previous: Long? = null
+    for ((index, candidate) in orderedPostIds.withIndex()) {
+        if (candidate !in visible) continue
+        val candidatePosition = position(index)
+        if (candidatePosition > savedPosition || (savedIndex < 0 && candidatePosition == savedPosition)) {
+            return candidate
         }
-        for (index in (savedIndex - 1) downTo 0) {
-            val candidate = orderedPostIds[index]
-            if (candidate in visible) return candidate
-        }
+        if (candidatePosition < savedPosition) previous = candidate
     }
-    return visiblePostIds.first()
+    return previous ?: visiblePostIds.first()
 }

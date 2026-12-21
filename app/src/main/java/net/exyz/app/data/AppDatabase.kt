@@ -47,6 +47,7 @@ internal data class DownloadEntity(
     val poolPosition: Int? = null,
     val rating: String? = null,
     val tags: String? = null,
+    val poolPostCount: Int? = null,
 )
 
 @Entity(tableName = "artist_subscriptions", primaryKeys = ["site", "artistTag"])
@@ -131,12 +132,6 @@ internal abstract class PoolBookmarkDao {
     @Query("SELECT * FROM pool_bookmarks WHERE site = :site ORDER BY createdAt DESC, poolId ASC")
     abstract suspend fun loadAll(site: String): List<PoolBookmarkEntity>
 
-    @Query("SELECT * FROM pool_bookmarks WHERE site = :site ORDER BY createdAt DESC, poolId ASC")
-    abstract fun observeAll(site: String): Flow<List<PoolBookmarkEntity>>
-
-    @Query("SELECT * FROM pool_bookmarks WHERE site = :site AND poolId = :poolId LIMIT 1")
-    abstract suspend fun find(site: String, poolId: Long): PoolBookmarkEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insert(item: PoolBookmarkEntity)
 
@@ -168,12 +163,6 @@ internal abstract class ReadingProgressDao {
     @Query("SELECT * FROM pool_reading_progress WHERE site = :site ORDER BY updatedAt DESC, poolId ASC")
     abstract suspend fun loadAll(site: String): List<ReadingProgressEntity>
 
-    @Query("SELECT * FROM pool_reading_progress WHERE site = :site ORDER BY updatedAt DESC, poolId ASC")
-    abstract fun observeAll(site: String): Flow<List<ReadingProgressEntity>>
-
-    @Query("SELECT * FROM pool_reading_progress WHERE site = :site AND poolId = :poolId LIMIT 1")
-    abstract suspend fun find(site: String, poolId: Long): ReadingProgressEntity?
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insert(item: ReadingProgressEntity)
 
@@ -185,9 +174,6 @@ internal abstract class ReadingProgressDao {
         require(items.all { it.site == site })
         insertAll(items)
     }
-
-    @Query("DELETE FROM pool_reading_progress WHERE site = :site AND poolId = :poolId")
-    abstract suspend fun delete(site: String, poolId: Long)
 
     @Query("DELETE FROM pool_reading_progress WHERE site = :site")
     abstract suspend fun clear(site: String)
@@ -286,6 +272,7 @@ internal val MIGRATION_5_6 = object : Migration(5, 6) {
 
 internal val MIGRATION_6_7 = object : Migration(6, 7) {
     override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `downloads` ADD COLUMN `poolPostCount` INTEGER")
         connection.execute(
             "CREATE TABLE IF NOT EXISTS `pool_bookmarks` (" +
                 "`site` TEXT NOT NULL, " +
@@ -295,6 +282,7 @@ internal val MIGRATION_6_7 = object : Migration(6, 7) {
                 "`category` TEXT NOT NULL, " +
                 "`postCount` INTEGER NOT NULL, " +
                 "`coverUrl` TEXT, " +
+                "`coverFilterKey` TEXT, " +
                 "`createdAt` INTEGER NOT NULL, " +
                 "`updatedAt` INTEGER NOT NULL, " +
                 "PRIMARY KEY(`site`, `poolId`))",
@@ -313,12 +301,6 @@ internal val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
-internal val MIGRATION_7_8 = object : Migration(7, 8) {
-    override suspend fun migrate(connection: SQLiteConnection) {
-        connection.execute("ALTER TABLE `pool_bookmarks` ADD COLUMN `coverFilterKey` TEXT")
-    }
-}
-
 @Database(
     entities = [
         BookmarkEntity::class,
@@ -327,7 +309,7 @@ internal val MIGRATION_7_8 = object : Migration(7, 8) {
         PoolBookmarkEntity::class,
         ReadingProgressEntity::class,
     ],
-    version = 8,
+    version = 7,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
@@ -351,7 +333,6 @@ internal abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
-                        MIGRATION_7_8,
                     )
                     .build()
                     .also { instance = it }

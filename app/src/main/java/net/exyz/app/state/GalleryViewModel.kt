@@ -13,6 +13,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.exyz.app.R
 import net.exyz.app.data.AppDatabase
 import net.exyz.app.data.ArtistSubscriptionRepository
@@ -44,6 +46,7 @@ import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.poolCoverFilterKey
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
@@ -68,11 +71,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         RoomArtistSubscriptionStore(AppDatabase.get(application).artistSubscriptionDao()),
         site,
     )
-    internal val poolBookmarkRepository = PoolBookmarkRepository(
+    private val poolBookmarkRepository = PoolBookmarkRepository(
         RoomPoolBookmarkStore(AppDatabase.get(application).poolBookmarkDao()),
         site,
     )
-    internal val readingProgressRepository = ReadingProgressRepository(
+    private val readingProgressRepository = ReadingProgressRepository(
         RoomReadingProgressStore(AppDatabase.get(application).readingProgressDao()),
         site,
     )
@@ -115,16 +118,20 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             }
         },
         coverResolver = poolCovers,
-        onCoversResolved = { loaded, covers, filterKey ->
-            viewModelScope.launch {
-                val ids = bookmarkedPoolIds.value
-                val updateCover = filterKey == currentPoolCoverFilter()
-                for (pool in loaded) {
-                    if (pool.id !in ids) continue
-                    val cover = covers[pool.id]
-                    poolBookmarkRepository.refresh(pool, cover, filterKey.takeIf { cover != null }, updateCover)
-                }
+        resolveBookmarkCovers = { loaded, safe, rules ->
+            val before = poolBookmarks.value.associateBy { it.poolId }
+            val covers = poolCovers.resolve(loaded, safe, rules)
+            val filterKey = poolCoverFilterKey(safe, rules)
+            for (pool in loaded) {
+                val bookmark = before[pool.id] ?: continue
+                val cover = covers[pool.id]
+                poolBookmarkRepository.refresh(
+                    pool, cover, filterKey.takeIf { cover != null },
+                    updateCover = covers.containsKey(pool.id) && filterKey == currentPoolCoverFilter(),
+                    expected = bookmark,
+                )
             }
+            covers
         },
     )
 
@@ -563,14 +570,17 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal fun refreshPoolBookmark(pool: PoolSummary) {
         viewModelScope.launch {
-            if (!poolBookmarkRepository.isBookmarked(pool.id)) return@launch
+            val bookmark = poolBookmarks.value.firstOrNull { it.poolId == pool.id } ?: return@launch
             val prefs = preferences.state.value
             val safe = effectiveSafe()
             val rules = Blacklist(prefs.value.blocked)
-            val cover = if (prefs.ready) poolCovers.resolve(listOf(pool), safe, rules)[pool.id] else null
+            val covers = if (prefs.ready) poolCovers.resolve(listOf(pool), safe, rules) else emptyMap()
+            val cover = covers[pool.id]
             val filterKey = poolCoverFilterKey(safe, rules)
             poolBookmarkRepository.refresh(
-                pool, cover, filterKey.takeIf { cover != null }, updateCover = filterKey == currentPoolCoverFilter(),
+                pool, cover, filterKey.takeIf { cover != null },
+                updateCover = covers.containsKey(pool.id) && filterKey == currentPoolCoverFilter(),
+                expected = bookmark,
             )
         }
     }
@@ -581,6 +591,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             gateway.notes(post.id, auth, current)
         }
     }
+
+    internal suspend fun loadReadingProgress(poolId: Long): ReadingProgress? = readingProgressRepository.load(poolId)
 
     internal suspend fun poolPosts(query: String): List<Post> =
         sessionScoped { auth, current ->
@@ -742,21 +754,19 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         viewModelScope.launch { subscriptionRepository.toggle(tag) }
     }
 
-    internal fun recordPoolReadingProgress(
-        poolId: Long,
-        lastPostId: Long,
-        lastPageIndex: Int,
-        totalPosts: Int,
-        completed: Boolean,
-    ) {
+    private val progressWrites = Mutex()
+
+    internal fun recordPoolReadingProgress(poolId: Long, settlement: PoolPageSettlement) {
         viewModelScope.launch {
-            readingProgressRepository.save(
-                poolId = poolId,
-                lastPostId = lastPostId,
-                lastPageIndex = lastPageIndex,
-                totalPosts = totalPosts,
-                completed = completed,
-            )
+            progressWrites.withLock {
+                readingProgressRepository.save(
+                    poolId = poolId,
+                    lastPostId = settlement.postId,
+                    lastPageIndex = settlement.pageIndex,
+                    totalPosts = settlement.totalPosts,
+                    completed = settlement.completed,
+                )
+            }
         }
     }
 

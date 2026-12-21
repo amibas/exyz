@@ -1,6 +1,14 @@
 package net.exyz.app.ui.navigation
 
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.foundation.layout.Column
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.ui.rememberPoolNavigation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -90,6 +98,30 @@ class PoolNavigationTest {
         composeRule.onNodeWithText("Popular").assertIsDisplayed()
         composeRule.onNodeWithText("Pools").assertIsDisplayed()
         composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
+    }
+
+    @Test
+    fun switchingSiteClearsBothReaderAndDetailForTheSamePoolId() {
+        var site by mutableStateOf(Site.E621)
+        composeRule.setContent {
+            val navigation = rememberPoolNavigation(site, "reader")
+            Column {
+                Button(onClick = {
+                    navigation.detail.value = PoolSummary(48, "comic", "", "series", true, 2, listOf(1, 2))
+                    navigation.readerId.value = 48
+                    navigation.startPost.value = 2
+                    navigation.fromSnapshot.value = true
+                }) { Text("Open comic") }
+                if (navigation.readerId.value == 48L && navigation.startPost.value == 2L) Text("Reader open")
+                if (navigation.detail.value?.id == 48L && navigation.fromSnapshot.value) Text("Detail open")
+            }
+        }
+        composeRule.onNodeWithText("Open comic").performClick()
+        composeRule.onNodeWithText("Reader open").assertIsDisplayed()
+        composeRule.onNodeWithText("Detail open").assertIsDisplayed()
+        composeRule.runOnIdle { site = Site.BLEP }
+        composeRule.onNodeWithText("Reader open").assertDoesNotExist()
+        composeRule.onNodeWithText("Detail open").assertDoesNotExist()
     }
 
     @Test

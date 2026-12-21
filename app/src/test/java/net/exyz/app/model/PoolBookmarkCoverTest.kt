@@ -6,6 +6,14 @@ import org.junit.Test
 
 class PoolBookmarkCoverTest {
     @Test
+    fun whitespaceCommentsAndRuleOrderDoNotInvalidateCover() {
+        val first = poolCoverFilterKey(true, Blacklist("wolf cat\n-rating:s"))
+        val edited = poolCoverFilterKey(true, Blacklist("# comment\n-rating:s\ncat   wolf # same rule"))
+        assertEquals(first, edited)
+        org.junit.Assert.assertNotEquals(first, poolCoverFilterKey(true, Blacklist("dog cat\n-rating:s")))
+    }
+
+    @Test
     fun offlineCoverRequiresTheSameContentFiltersThatSelectedIt() {
         val rules = Blacklist("blocked_tag")
         val bookmark = PoolBookmark(

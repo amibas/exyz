@@ -49,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,6 +64,7 @@ import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.resolveResumeTarget
+import net.exyz.app.model.resolvePositionedResumeTarget
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.PostCard
@@ -101,6 +104,8 @@ internal fun PoolDetailScreen(
     onTogglePoolBookmark: (() -> Unit)? = null,
     localPosts: List<Post>? = null,
     loadingPool: Boolean = false,
+    localPagesFiltered: Boolean = false,
+    localPositions: Map<Long, Int> = emptyMap(),
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
@@ -124,8 +129,8 @@ internal fun PoolDetailScreen(
 
     val poolEmpty = !waitingForOpen && state.poolEmpty
     val localPagesUnavailable = localPosts?.isEmpty() == true && pool.postCount > 0
-    val resumePostId = remember(pool, state, readingProgress) {
-        if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress)
+    val resumePostId = remember(pool, state, readingProgress, localPositions) {
+        if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress, localPositions)
     }
     val progressPostId = resumePostId.takeIf { readingProgress != null && !readingProgress.completed }
 
@@ -169,7 +174,11 @@ internal fun PoolDetailScreen(
                     downloadAction = downloadAction,
                     onStartReading = onStartReading,
                     startPostId = resumePostId,
-                    continueReading = readingProgress != null && !readingProgress.completed,
+                    continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
+                        val index = if (localPosts != null) localPositions[resumePostId]
+                        else resumePostId?.let(pool.postIds::indexOf)?.takeIf { it >= 0 }
+                        ((index ?: progress.lastPageIndex).toLong() + 1).coerceIn(1L, maxOf(1L, pool.postCount))
+                    },
                     poolBookmarked = poolBookmarked,
                     onTogglePoolBookmark = onTogglePoolBookmark,
                 )
@@ -186,8 +195,11 @@ internal fun PoolDetailScreen(
                 poolEmpty || localPagesUnavailable -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailEmptyState(
                         message = stringResource(
-                            if (localPagesUnavailable) R.string.pool_bookmarks_pages_unavailable
-                            else R.string.pool_detail_empty,
+                            when {
+                                localPagesFiltered -> R.string.pool_detail_filtered_all
+                                localPagesUnavailable -> R.string.pool_bookmarks_pages_unavailable
+                                else -> R.string.pool_detail_empty
+                            },
                         ),
                         showLoadMore = false,
                         onLoadMore = {},
@@ -205,7 +217,7 @@ internal fun PoolDetailScreen(
                         Box(
                             Modifier
                                 .then(
-                                    if (current) Modifier.border(
+                                    if (current) Modifier.semantics { selected = true }.border(
                                         2.dp,
                                         MaterialTheme.colorScheme.primary,
                                         MaterialTheme.shapes.large,
@@ -267,7 +279,7 @@ private fun PoolHeaderCard(
     downloadAction: PoolDownloadAction,
     onStartReading: (Long) -> Unit,
     startPostId: Long? = null,
-    continueReading: Boolean = false,
+    continuePage: Long? = null,
     poolBookmarked: Boolean,
     onTogglePoolBookmark: (() -> Unit)?,
 ) {
@@ -338,11 +350,11 @@ private fun PoolHeaderCard(
                     shape = appFullShape(),
                 ) {
                     Text(
-                        if (continueReading) {
+                        if (continuePage != null) {
                             stringResource(
                                 R.string.pool_detail_continue_reading,
-                                (startPostId?.let { pool.postIds.indexOf(it) } ?: 0) + 1,
-                                pool.postCount,
+                                continuePage,
+                                maxOf(1L, pool.postCount),
                             )
                         } else {
                             stringResource(R.string.pool_detail_start_reading)
@@ -463,14 +475,20 @@ internal fun resolvePoolResumeTarget(
     pool: PoolSummary,
     state: net.exyz.app.state.PoolDetailUiState,
     progress: ReadingProgress?,
+    localPositions: Map<Long, Int> = emptyMap(),
 ): Long? {
     if (state.visiblePosts.isEmpty()) return null
     if (progress == null || progress.completed) return state.visiblePosts.first().id
     val loadedVisibleIds = state.visiblePosts.map { it.id }
-    if (progress.lastPostId != null && progress.lastPostId !in loadedVisibleIds && !state.endReached) {
+    if (!state.endReached && progress.lastPostId in pool.postIds &&
+        state.loadedPosts.none { it.id == progress.lastPostId }
+    ) {
         return progress.lastPostId
     }
-    return resolveResumeTarget(pool.postIds, loadedVisibleIds, progress)
+    if (localPositions.isEmpty()) return resolveResumeTarget(pool.postIds, loadedVisibleIds, progress)
+    return resolvePositionedResumeTarget(pool.postIds, loadedVisibleIds, progress) { index ->
+        localPositions[pool.postIds[index]] ?: index
+    }
 }
 
 internal fun formatPoolUpdatedAt(value: String, locale: Locale): String = try {

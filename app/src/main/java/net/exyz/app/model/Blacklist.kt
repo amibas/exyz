@@ -1,5 +1,7 @@
 package net.exyz.app.model
 
+import java.security.MessageDigest
+
 /**
  * Parser and matcher for e621-style post blacklists.
  *
@@ -17,7 +19,12 @@ package net.exyz.app.model
  * cannot accidentally hide content.
  */
 internal class Blacklist(raw: String) {
-    internal val source = raw
+    private val source = raw
+    private val canonicalRules: List<String>
+    val fingerprint: String by lazy {
+        if (isEmpty) "" else MessageDigest.getInstance("SHA-256")
+            .digest(canonicalRules.joinToString("\n").encodeToByteArray()).toHexString()
+    }
     private val rules: List<Rule>
     private val authorRules: List<AuthorRule>
 
@@ -27,6 +34,7 @@ internal class Blacklist(raw: String) {
 
     init {
         val parsedRules = ArrayList<Rule>()
+        val canonical = ArrayList<String>()
         val parsedAuthors = ArrayList<AuthorRule>()
 
         for (line in raw.split('\n')) {
@@ -61,6 +69,7 @@ internal class Blacklist(raw: String) {
                 }
             }
             parsedRules.add(Rule(pos, neg, ors))
+            canonical += tokens.sorted().joinToString(" ")
 
             // The site only treats a user as globally blacklisted when the line
             // consists solely of a plain userid/username equality.
@@ -76,6 +85,7 @@ internal class Blacklist(raw: String) {
             }
         }
 
+        canonicalRules = canonical.distinct().sorted()
         rules = parsedRules
         authorRules = parsedAuthors
         isEmpty = parsedRules.isEmpty()

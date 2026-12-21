@@ -19,6 +19,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.IOException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.first
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
@@ -43,12 +46,20 @@ internal class ConnectionRequests<K, T>(private val scope: CoroutineScope) {
         results[request] = Result.success(value)
     }
 
+    suspend fun await(request: K, fetch: suspend (K) -> T, retry: Boolean = false): Result<T> {
+        load(request, fetch, retry)
+        return snapshotFlow { results[request] }.first { it != null }!!
+    }
+
     fun load(request: K, fetch: suspend (K) -> T, retry: Boolean = false) {
         if (request in results && !(retry && results[request]?.isFailure == true)) return
         results[request] = null
         scope.launch {
             results[request] = try {
                 Result.success(fetch(request))
+            } catch (cancelled: CancellationException) {
+                results[request] = Result.failure(cancelled)
+                throw cancelled
             } catch (error: IOException) {
                 Result.failure(error)
             }
