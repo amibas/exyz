@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import android.content.Context
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -116,6 +117,13 @@ internal class OfflineNotesRepository(
 
     suspend fun clear() = store.clear(site.id)
 }
+
+/** Loads raw stored offline Notes for a downloaded Post without any network request. */
+internal suspend fun loadStoredOfflineNotes(context: Context, site: Site, postId: Long): List<Note>? =
+    OfflineNotesRepository(
+        RoomOfflineNotesStore(AppDatabase.get(context).offlineNoteDao()),
+        site,
+    ).load(postId)?.notes
 
 private fun OfflineNoteEntity.toRecord() = OfflineNotesRecord(
     site = site,

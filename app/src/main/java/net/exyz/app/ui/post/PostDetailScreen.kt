@@ -33,6 +33,7 @@ import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
+import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.displayArtists
@@ -93,6 +94,8 @@ internal fun PostDetailScreen(
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
     noteCache: NotesCache,
     loadNotes: suspend (Post) -> List<Note>,
+    loadOfflineNotes: suspend (Post) -> List<Note>? = { null },
+    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult(skipped = 1) },
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
     onPoolPageSettled: (Long, PoolPageSettlement) -> Unit = { _, _ -> },
@@ -137,7 +140,11 @@ internal fun PostDetailScreen(
             loadedNotes = emptyList()
         } else {
             try {
-                loadedNotes = noteCache.get(post) { loadNotes(post) }
+                loadedNotes = noteCache.getWithFallback(
+                    post,
+                    load = { loadNotes(post) },
+                    fallback = { loadOfflineNotes(post) },
+                )
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 loadedNotes = emptyList()
@@ -166,6 +173,8 @@ internal fun PostDetailScreen(
                 loadPool = loadPool,
                 loadRelated = loadRelated,
                 loadNotes = loadNotes,
+                loadOfflineNotes = loadOfflineNotes,
+                onRefreshNotes = onRefreshNotes,
                 showNotes = showNotes,
                 onToggleShowNotes = setShowNotes,
                 onPageSettled = { onPoolPageSettled(poolId, it) },

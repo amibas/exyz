@@ -56,9 +56,11 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.loadStoredOfflineNotes
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.ImageQuality
-import net.exyz.app.model.Post
+import net.exyz.app.model.Note
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.ui.pools.inPoolOrder
@@ -97,6 +99,8 @@ internal fun DownloadsScreen(
     onRefreshPoolNotes: suspend (DownloadPoolKey) -> OfflineNotesRefreshResult = {
         OfflineNotesRefreshResult(skipped = 1)
     },
+    onRefreshNotesForPost: (suspend (Long) -> OfflineNotesRefreshResult)? = null,
+    loadOfflineNotes: (suspend (Long) -> List<Note>?)? = null,
 ) {
     val context = LocalContext.current
     val records by Downloads.records.collectAsStateWithLifecycle()
@@ -115,6 +119,8 @@ internal fun DownloadsScreen(
         speeds,
         onRefreshNotes = onRefreshNotes,
         onRefreshPoolNotes = onRefreshPoolNotes,
+        onRefreshNotesForPost = onRefreshNotesForPost,
+        loadOfflineNotes = loadOfflineNotes,
     )
 }
 
@@ -136,6 +142,10 @@ internal fun DownloadsScreenContent(
     onRefreshPoolNotes: suspend (DownloadPoolKey) -> OfflineNotesRefreshResult = {
         OfflineNotesRefreshResult(skipped = 1)
     },
+    onRefreshNotesForPost: (suspend (Long) -> OfflineNotesRefreshResult)? = null,
+    loadOfflineNotes: (suspend (Long) -> List<Note>?)? = null,
+    showNotes: Boolean? = null,
+    onToggleShowNotes: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -475,17 +485,19 @@ internal fun DownloadsScreenContent(
         )
     }
 
-    viewingRecord?.takeIf { mediaAllowed(it) }?.let { record ->
-        val viewerPost = remember(record) { record.toViewerPost() }
-        Dialog(
-            onDismissRequest = { viewingRecord = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            ImageViewer(
-                post = viewerPost,
-                quality = ImageQuality.ORIGINAL,
-                localUri = Downloads.displayUri(context, record),
-                close = { viewingRecord = null },
+    viewingRecord?.let { initial ->
+        val record = allRecords[initial.key] ?: initial
+        if (mediaAllowed(record)) {
+            DownloadedImageViewer(
+                record = record,
+                snackbar = snackbar,
+                loadOfflineNotes = loadOfflineNotes ?: { postId ->
+                    loadStoredOfflineNotes(context, site, postId)
+                },
+                refreshNotes = { onRefreshNotesForPost?.invoke(record.postId) ?: onRefreshNotes(record) },
+                showNotesOverride = showNotes,
+                onToggleShowNotes = onToggleShowNotes,
+                onClose = { viewingRecord = null },
             )
         }
     }
@@ -996,6 +1008,74 @@ private fun DownloadRow(
 }
 
 @Composable
+private fun DownloadedImageViewer(
+    record: DownloadRecord,
+    snackbar: SnackbarHostState,
+    loadOfflineNotes: suspend (Long) -> List<Note>?,
+    refreshNotes: suspend () -> OfflineNotesRefreshResult,
+    showNotesOverride: Boolean?,
+    onToggleShowNotes: ((Boolean) -> Unit)?,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val settingsRepository = remember(context) { SettingsRepository.get(context) }
+    val settings by settingsRepository.settings.collectAsStateWithLifecycle()
+    val showNotes = showNotesOverride ?: settings.showNotes
+    val toggleShowNotes: (Boolean) -> Unit = onToggleShowNotes ?: { settingsRepository.setShowNotes(it) }
+    val scope = rememberCoroutineScope()
+    val post = remember(record) { record.toLocalPost() }
+    var notes by remember(record.site, record.postId) { mutableStateOf<List<Note>?>(null) }
+    var notesError by remember(record.site, record.postId) { mutableStateOf(false) }
+    var notesVersion by remember(record.site, record.postId) { mutableIntStateOf(0) }
+    var refreshing by remember(record.site, record.postId) { mutableStateOf(false) }
+    LaunchedEffect(record.site, record.postId, notesVersion) {
+        notesError = false
+        notes = try {
+            loadOfflineNotes(record.postId)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            notesError = true
+            null
+        }
+    }
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        ImageViewer(
+            post = post,
+            quality = ImageQuality.ORIGINAL,
+            localUri = Downloads.displayUri(context, record),
+            notes = notes.orEmpty(),
+            showNotes = showNotes,
+            onToggleShowNotes = toggleShowNotes,
+            noteLoadError = notesError,
+            onRetryNotes = { notesVersion++ },
+            onRefreshNotes = {
+                if (!refreshing) {
+                    refreshing = true
+                    scope.launch {
+                        val result = try {
+                            refreshNotes()
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            OfflineNotesRefreshResult(failed = 1)
+                        } finally {
+                            refreshing = false
+                        }
+                        notesVersion++
+                        snackbar.showSnackbar(result.message(context))
+                    }
+                }
+            },
+            close = onClose,
+        )
+    }
+}
+
+@Composable
 private fun downloadSpeedLabel(speed: Long): String? {
     if (speed <= 0L) return null
     val context = LocalContext.current
@@ -1080,25 +1160,6 @@ private fun DownloadThumbnailPlaceholder(record: DownloadRecord, modifier: Modif
         )
     }
 }
-
-private fun DownloadRecord.toViewerPost(): Post = Post(
-    id = postId,
-    preview = "",
-    sample = "",
-    original = "",
-    video = "",
-    ext = ext,
-    width = 0,
-    height = 0,
-    score = 0,
-    favorites = 0,
-    rating = rating?.trim().orEmpty(),
-    artists = artists,
-    tags = tags,
-    description = "",
-    favorited = false,
-    site = siteValue,
-)
 
 private fun stateOrder(state: DownloadState): Int = when (state) {
     DownloadState.DOWNLOADING -> 0

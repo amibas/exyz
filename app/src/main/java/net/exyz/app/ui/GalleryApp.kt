@@ -630,6 +630,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                     readingProgress = readingProgress,
                     onRefreshNotes = model::refreshOfflineNotes,
                     onRefreshPoolNotes = model::refreshOfflinePoolNotes,
+                    onRefreshNotesForPost = model::refreshOfflineNotesForPost,
+                    loadOfflineNotes = model::storedOfflineNotes,
                 )
             } else {
                 if (browse) DiscoveryFilters(
@@ -1016,7 +1018,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             loadRelated = model::artworkSuggestions,
                             loadPool = model::artworkPool,
                             noteCache = model.notesCache,
-                            loadNotes = model::artworkNotes,
+                            loadNotes = model::artworkNotesForViewer,
+                            loadOfflineNotes = model::offlineNotesForPost,
+                            onRefreshNotes = model::refreshOfflineNotesForPost,
                             showNotes = appSettings.showNotes,
                             setShowNotes = model::setShowNotes,
                             onPoolPageSettled = model::recordPoolReadingProgress,
@@ -1116,7 +1120,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             cache = poolCache,
                             noteCache = model.notesCache,
                             loadPool = model::artworkPool,
-                            loadNotes = model::artworkNotes,
+                            loadNotes = model::artworkNotesForViewer,
+                            loadOfflineNotes = model::offlineNotesForPost,
+                            onRefreshNotes = model::refreshOfflineNotesForPost,
                             showNotes = appSettings.showNotes,
                             onToggleShowNotes = model::setShowNotes,
                             loadRelated = model::poolPosts,

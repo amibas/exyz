@@ -25,12 +25,14 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadKey
 import net.exyz.app.data.DownloadPoolKey
 import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesCoordinator
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.OfflineNotesRepository
+import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.RoomArtistSubscriptionStore
@@ -53,6 +55,7 @@ import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.Note
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.poolCoverFilterKey
@@ -98,12 +101,22 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal val sessionSeenSubscriptionPosts: StateFlow<Set<Long>> = _sessionSeenSubscriptionPosts.asStateFlow()
     private val gateway = GalleryGateway(site)
     internal val notesCache = NotesCache()
+    private val offlineNotesRepository = OfflineNotesRepository(
+        RoomOfflineNotesStore(AppDatabase.get(application).offlineNoteDao()),
+        site,
+    )
+    private val offlineNotesResolver = OfflineNotesResolver(
+        repository = offlineNotesRepository,
+        site = site,
+        shouldPersist = { post ->
+            Downloads.records.value[Downloads.key(post)]?.let {
+                it.state == DownloadState.DONE && it.isImage
+            } == true
+        },
+    )
     private val offlineNotesCoordinator = OfflineNotesCoordinator(
         site = site,
-        repository = OfflineNotesRepository(
-            RoomOfflineNotesStore(AppDatabase.get(application).offlineNoteDao()),
-            site,
-        ),
+        repository = offlineNotesRepository,
         scope = viewModelScope,
         loadNotes = { post -> artworkNotes(post) },
         loadPostMetadata = { postId -> artworkPostMetadata(postId) },
@@ -609,12 +622,24 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
     }
 
-    internal suspend fun artworkNotes(post: Post): List<net.exyz.app.model.Note> {
+    internal suspend fun artworkNotes(post: Post): List<Note> {
         if (post.site != site || !post.supportsNotes) return emptyList()
         return sessionScoped { auth, current ->
             gateway.notes(post.id, auth, current)
         }
     }
+
+    /** Live Notes for viewers, refreshing stored offline Notes when the Post is downloaded. */
+    internal suspend fun artworkNotesForViewer(post: Post): List<Note> =
+        offlineNotesResolver.loadLive(post) { artworkNotes(post) }
+
+    /** Saved Room offline Notes for viewers, normalized to known Post dimensions. */
+    internal suspend fun offlineNotesForPost(post: Post): List<Note>? =
+        offlineNotesResolver.loadOffline(post)
+
+    /** Raw stored offline Notes for a downloaded Post on this Site. */
+    internal suspend fun storedOfflineNotes(postId: Long): List<Note>? =
+        offlineNotesRepository.load(postId)?.notes
 
     internal fun scheduleOfflineNotes(posts: List<Post>) {
         offlineNotesCoordinator.scheduleDownload(posts)

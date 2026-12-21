@@ -1279,6 +1279,59 @@ class DownloadEngineTest {
         assertTrue(notesStore.rows.isEmpty())
     }
 
+    @Test
+    fun offlineNotesStayInRoomWithoutSidecarsAndExportsRemainMediaOnly() = runBlocking {
+        val path = "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg"
+        val source = file(DownloadLocation.PRIVATE, path, "private page")
+        val record = record(
+            postId = 119,
+            filename = source.name,
+            relativePath = path,
+            state = DownloadState.DONE,
+            localUri = source.toURI().toString(),
+            artists = listOf("Artist"),
+            location = DownloadLocation.PRIVATE,
+            poolId = 48,
+            poolName = "Forest Walk",
+            poolPosition = 0,
+        ).copy(width = 400, height = 400, hasNotes = true)
+        val store = MemoryStore(listOf(record))
+        val engine = DownloadEngine(store, storage, FakeTransfer())
+        engine.initialize()
+        val notesStore = MemoryOfflineNotesStore()
+        val repository = OfflineNotesRepository(notesStore, Site.E621, now = { 20L })
+        val coordinator = OfflineNotesCoordinator(
+            site = Site.E621,
+            repository = repository,
+            scope = this,
+            loadNotes = { listOf(Note(1, 119, 10, 10, 20, 20, true, "translation")) },
+            loadPostMetadata = { null },
+            records = { engine.records.value.values.toList() },
+            updateRecordMetadata = { id, width, height, hasNotes ->
+                engine.updatePostMetadata(DownloadKey("e621", id), width, height, hasNotes)
+            },
+            saveNotesEnabled = { true },
+        )
+
+        assertEquals(OfflineNotesRefreshResult(updated = 1), coordinator.refreshSingle(119))
+        assertEquals(setOf("e621" to 119L), notesStore.rows.keys)
+        assertEquals(setOf(path), filesUnder(DownloadLocation.PRIVATE))
+
+        assertEquals(DownloadExportResult.Copies(exported = 1, failed = 0), engine.exportDownload(record.key))
+        assertEquals(setOf(path), filesUnder(DownloadLocation.DOWNLOADS))
+        assertEquals("private page", File(root(DownloadLocation.DOWNLOADS), path).readText())
+        assertTrue(filesUnder(DownloadLocation.PRIVATE).none { it.endsWith(".json") || it.contains(".notes") })
+        assertTrue(filesUnder(DownloadLocation.DOWNLOADS).none { it.endsWith(".json") || it.contains(".notes") })
+    }
+
+    private fun filesUnder(location: DownloadLocation): Set<String> {
+        val base = root(location)
+        return base.walkTopDown()
+            .filter(File::isFile)
+            .map { it.relativeTo(base).invariantSeparatorsPath }
+            .toSet()
+    }
+
     private fun root(location: DownloadLocation): File = roots.getValue(location)
 
     private fun file(location: DownloadLocation, relativePath: String, content: String): File {

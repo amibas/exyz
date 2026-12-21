@@ -25,8 +25,8 @@ internal fun DownloadRecord.toLocalPost(): Post = Post(
     original = sourceUrl,
     video = "",
     ext = ext,
-    width = 0,
-    height = 0,
+    width = (width ?: 0).coerceAtLeast(0),
+    height = (height ?: 0).coerceAtLeast(0),
     score = 0,
     favorites = 0,
     rating = rating?.trim().orEmpty(),
@@ -35,4 +35,5 @@ internal fun DownloadRecord.toLocalPost(): Post = Post(
     description = "",
     favorited = false,
     site = siteValue,
+    hasNotes = hasNotes ?: false,
 )
