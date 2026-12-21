@@ -27,28 +27,34 @@ Exyz is an unofficial Android client for e621 and Blep. Kotlin and Jetpack Compo
 ### Browsing and search
 
 - Sort Discover by upload date, trending activity, score, or favorite count. Browse the official daily, weekly, and monthly charts in Popular, including past dates.
-- Switch galleries between masonry, aligned grid, and list views. Set a fixed column count and preview height, choose a thumbnail title (post ID, artist, or hidden) and which artwork details to show, including the score, bookmark and favorite buttons, and optionally animate GIFs. Choose pages or infinite scrolling and set the request size for Discover, Search, and Favorites. Each gallery page can follow the global display settings or keep its own.
+- Browse and search **Pools** across e621 and Blep by name or description, filter by series or collection, sort by update time, post count, creation date, or name, and preview content-filtered covers. Open a pool detail screen for its rich-text description, ordered post grid, **Continue reading / Start reading** action, and **Download pool**.
+- Follow artists locally without signing in via **Subscriptions** (drawer and wide-screen rail). Subscribe from artwork details, long-press an artist tag, or manage subscriptions with artist-category autocomplete. Browse an aggregated deduplicated feed with a per-artist filter strip, `NEW` badges, and unread counts.
+- Revisit recently opened artworks in **History** (drawer and wide-screen rail, capped at 500 posts per site, recording artwork detail opens only). Entries are filtered dynamically against active safe mode and blacklist rules without deleting hidden rows; pause/resume recording, delete individual items, or clear history from History or **Settings → General**.
+- Switch galleries (Discover, Search, Popular, Bookmarks, Favorites, Subscriptions, and History) between masonry, aligned grid, and list views. Set a fixed column count and preview height, choose a thumbnail title (post ID, artist, or hidden) and which artwork details to show, including score, bookmark and favorite buttons, and optionally animate GIFs. Each gallery page can follow global display settings or keep its own.
 - Search with tag suggestions and autocomplete for filters such as `order:` and `rating:`. Use Advanced search to filter by sort order, upload date, file type, and more. Save frequently used queries to run again later.
-- Open Bookmarks, Favorites, Downloads, and Settings from the drawer. Pull down to refresh, or use the floating menu to refresh or jump to the top. The bottom bar hides as you scroll down the artwork grid.
+- Open Pools, Subscriptions, Bookmarks, History, Favorites, Downloads, and Settings from the drawer or wide-screen navigation rail while keeping the compact 3-item bottom bar. Pull down to refresh, or use the floating menu to refresh or jump to the top.
 
 ### Artwork and reading
 
-- View images, GIFs, videos, and comments in artwork details. Tags are grouped by category, and long groups are collapsed by default. Long-press a tag to look up its meaning, add it to a search, or exclude it.
-- Swipe through pools in site order, jump to the first or last page, or zoom in on the current image. Open parent or child posts or browse more work by the same artist from artwork details.
+- View images, GIFs, videos, and comments in artwork details. Tags are grouped by category, and long groups are collapsed by default. Long-press a tag to look up its meaning, add it to a search, exclude it, or subscribe to an artist.
+- Read community **Image notes** and translations in artwork details, the fullscreen image viewer, and the pool reader. Note boxes stay aligned while zooming and panning; tap any box to open the reading card with formatted markup (`<tn>` translator notes, inline styles, HTML entities), copy text, step prev/next, retry on load failure, and toggle note visibility globally.
+- Swipe through pools in site order, jump to the first or last page, or zoom in on the current image. **Reading progress** is recorded automatically per `(Site, poolId)` across online reading, pool bookmarks, and offline downloads, showing **Continue reading (N/M)** with safe fallback when a saved page is hidden or removed.
+- Open parent or child posts or browse more work by the same artist from artwork details, with inline switching on multi-artist collaborations.
 - Scrub through videos, skip forward or back, change playback speed, or loop playback. Playback position and speed carry over when entering or leaving fullscreen.
 
 ### Downloads and offline viewing
 
-- Download the original file for a single artwork or download all visible posts in a pool. Each pool appears as one entry in Downloads; tap it to open the reader.
-- Search downloads by filename, artist, tag, pool name or ID. Filter by status, media or grouping. Opening a matching pool jumps to a match; deleting the pool still removes all its files.
-- Track progress and real-time speed, cancel tasks, or retry failed downloads. Tap an individual entry for artwork details. Tap its overflow button or long-press it to view a downloaded image, open the file in another app, or delete the download.
-- View media from its downloaded file, with video thumbnails generated offline. Set the concurrent download limit, Wi-Fi-only downloads, completion notifications, and the save location (`Exyz` under Download, Pictures, or Movies).
+- Download the original file for a single artwork or download all visible posts in a pool. Each pool appears as one entry in Downloads; tap it to resume at your shared reading progress (or jump directly to a match while filtering).
+- Optionally **Save image notes on download** (enabled by default): notes and original image dimensions are fetched non-blockingly and stored in Room with zero `.notes.json` sidecar files, keeping exported and shared media clean. Offline notes render with zoom/pan alignment in both the Downloads image viewer and offline pool reader, serve as fallback when live note fetches fail on downloaded posts, and can be manually refreshed or backfilled for legacy downloads.
+- Search downloads by filename, artist, tag, pool name or ID. Filter by status, media or grouping. Track progress and real-time speed, cancel tasks, or retry failed downloads. Deleting a single download or pool removes its files and cleans up its offline notes atomically in Room.
+- View media from its downloaded file, with video thumbnails generated offline. New installs default to app-private storage (with export/share to public folders), and you can switch save locations (`Exyz` under Download, Pictures, or Movies), concurrent download limits, Wi-Fi-only downloads, and completion notifications.
 
 ### Accounts and local data
 
-- Starred bookmarks stay on your device; heart favorites sync with the selected site. Sign in with that site’s username and API key to sync the supported profile, blacklist, safe-mode and comment preferences. Guest settings stay on the device.
-- Search all your online favorites by tag, artist tag or post ID (such as `#12345`). Filter by file type or rating and change the sort order. Other ratings are unavailable while safe mode is on.
-- Preferences DataStore holds settings, and Room 3 holds bookmarks and download records. Existing data migrates automatically during upgrades, and sign-in credentials are stored separately with encryption.
+- **Post Bookmarks** stay on your device; heart **Favorites** sync with the selected site. Single-tap the bookmark star to save directly to **Uncategorized**, or long-press the star to assign a site-scoped **Bookmark Folder**. Bookmarks includes a top **Posts / Pools** switcher: the **Posts** tab provides an `All / Uncategorized / <folders>` filter strip, folder CRUD (deleting a folder returns bookmarks to Uncategorized), and single or batch moving; the **Pools** tab renders offline-capable **Pool Bookmarks** with reading progress and one-tap **Continue / Start reading**.
+- Sign in with each site’s username and API key to sync supported profile, blacklist, safe-mode and comment preferences. Guest settings stay on the device. Search all online favorites by tag, artist tag or post ID (such as `#12345`), filter by file type or rating, and change sort order.
+- Export and restore a single versioned JSON **Backup** covering both sites (`e621` and `blep`) under **Settings → General → Backup & Restore** using Android’s system file picker (SAF, no broad storage permissions). Backups include settings, saved searches, guest preferences/blacklists, post bookmarks, bookmark folders, pool bookmarks, reading progress, artist subscriptions, optional browsing history, and optional signed-in accounts while excluding downloaded media, download records, recent searches, and offline notes. Including accounts requires a confirmed passphrase and encrypts the entire payload with PBKDF2-HMAC-SHA256 + AES-256-GCM; imports preview counts, support **Merge (default)** and **Replace**, re-seal credentials into `AndroidKeyStore`, and refresh live UI state immediately.
+- Preferences DataStore holds settings, and Room 3 holds post bookmarks, bookmark folders, pool bookmarks, reading progress, artist subscriptions, browsing history, download records, and offline notes. Existing data migrates automatically during upgrades, and sign-in credentials are stored separately with `AndroidKeyStore` encryption.
 
 ### Appearance and updates
 
@@ -74,7 +80,7 @@ Both clients use [reqwest](https://github.com/seanmonstar/reqwest) and [rustls](
 
 Site palettes are pre-generated. Regular builds do not require Bun. After changing the seed colors or tone assignments, run `bun tools/generate-site-palettes.mjs` to regenerate both sites’ light and dark schemes with Material Color Utilities.
 
-Install JDK 17, Android SDK Platform 37.0, Build Tools 36.0.0, NDK 27.2.12479018, stable Rust and rustup. The project uses Gradle 9.9.4, Android Gradle Plugin 9.5.3 and built-in Kotlin support. Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
+Install JDK 17 (or 21), Android SDK Platform 37.1, Build Tools 36.0.0, NDK 27.2.12479018, stable Rust and rustup. The project uses Gradle 9.9.4, Android Gradle Plugin 9.5.3 and built-in Kotlin support, targeting Android SDK 37 (`compileSdk 37.1`). Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -90,28 +96,16 @@ The second command calls public Blep endpoints without modifying any account. Th
 ```sh
 cargo test --locked -p e621-api -p blep-api
 cargo test --locked -p blep-api --test client -- --ignored
-./gradlew :app:testDebugUnitTest :app:lintDebug
+./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug
 ```
 
 ## GitHub Actions
 
-Branch pushes, pull requests and manual [Android CI](.github/workflows/android.yml) runs check Rust formatting and tests, run Android lint, and build and verify a dual-ABI APK. Download `Exyz-debug` from the run page for 14 days. Debug signing keys may differ between runs.
+Pull requests, `main` pushes, release tags, and manual [Android CI](.github/workflows/android.yml) runs check Rust formatting and tests, run JVM unit tests, Android test compilation, and Android lint, and build and verify a dual-ABI APK (using Gradle build cache and parallel workers; docs-only pull requests take a fast path that skips heavy builds). Download `Exyz-debug` from the run page for 14 days. Debug signing keys may differ between runs.
 
-Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to sign the release APK in a separate job and publish it with its SHA-256 checksum to GitHub Releases. Missing signing credentials stop publication.
+Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to build the unsigned release APK alongside verification in one Gradle pass, then sign and publish it with its SHA-256 checksum to GitHub Releases in a separate job. Missing signing credentials stop publication.
 
 ## Roadmap
-
-### Top priorities
-
-- [ ] **Image notes:** Tap annotated regions in artwork details and the pool reader to read community notes or translations. Keep annotations aligned while zooming and panning.
-- [ ] **Pool browser:** Add a dedicated page to search pools by name or description, filter by series or collection, and sort by last update.
-- [ ] **Artist subscriptions:** Follow artist tags and browse new work from those artists in one feed.
-
-### Reading and library management
-
-- [ ] Bookmark entire pools, track reading progress and resume from the last page viewed.
-- [ ] Optionally save image notes with downloads for offline reading.
-- [ ] View browsing history, organize local bookmarks into folders, and back up and restore local data.
 
 ### Users and community
 
