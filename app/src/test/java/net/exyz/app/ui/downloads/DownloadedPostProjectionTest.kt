@@ -2,6 +2,7 @@ package net.exyz.app.ui.downloads
 
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.toLocalPost
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Note

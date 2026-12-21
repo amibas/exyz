@@ -202,27 +202,22 @@ internal abstract class OfflineNoteDao {
     @Query("SELECT * FROM offline_notes WHERE site = :site AND postId = :postId LIMIT 1")
     abstract suspend fun load(site: String, postId: Long): OfflineNoteEntity?
 
-    @Query("SELECT * FROM offline_notes WHERE site = :site AND postId IN (:postIds) ORDER BY postId ASC")
-    abstract suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNoteEntity>
-
-    @Query("SELECT * FROM offline_notes WHERE site = :site ORDER BY postId ASC")
-    abstract suspend fun loadAll(site: String): List<OfflineNoteEntity>
+    @Query("SELECT EXISTS(SELECT 1 FROM downloads WHERE site = :site AND postId = :postId)")
+    abstract suspend fun hasDownload(site: String, postId: Long): Boolean
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun upsert(item: OfflineNoteEntity)
 
-    @Query("DELETE FROM offline_notes WHERE site = :site AND postId = :postId")
-    abstract suspend fun delete(site: String, postId: Long)
-
+    /**
+     * Atomically persists Notes only while the matching download still exists, preventing a
+     * concurrent delete from leaving an orphaned offline_notes row behind.
+     */
     @Transaction
-    open suspend fun deleteBatch(site: String, postIds: Collection<Long>) {
-        val ids = postIds.distinct()
-        if (ids.isEmpty()) return
-        for (id in ids) delete(site, id)
+    open suspend fun upsertIfDownloaded(item: OfflineNoteEntity): Boolean {
+        if (!hasDownload(item.site, item.postId)) return false
+        upsert(item)
+        return true
     }
-
-    @Query("DELETE FROM offline_notes WHERE site = :site")
-    abstract suspend fun clear(site: String)
 }
 
 @Dao
@@ -242,11 +237,11 @@ internal abstract class DownloadDao {
     @Transaction
     open suspend fun replaceAll(
         items: List<DownloadEntity>,
-        removedOfflineNotes: List<Pair<String, Long>> = emptyList(),
+        removedOfflineNotes: Collection<DownloadKey> = emptyList(),
     ) {
         clear()
         insertAll(items)
-        for ((site, postId) in removedOfflineNotes) deleteOfflineNote(site, postId)
+        for (key in removedOfflineNotes) deleteOfflineNote(key.site, key.postId)
     }
 }
 

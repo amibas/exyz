@@ -2,7 +2,6 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -33,7 +32,7 @@ class OfflineNotesCoordinatorTest {
 
     @Test
     fun automaticDownloadFetchesAndStoresNormalizedNotes() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 50L })
         val cache = NotesCache()
         val post = post(20, width = 100, height = 100, hasNotes = true)
@@ -66,7 +65,7 @@ class OfflineNotesCoordinatorTest {
 
     @Test
     fun automaticDownloadSkipsVideosPostsWithoutNotesAndDisabledSetting() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
         val loaded = mutableListOf<Long>()
         var saveNotes = true
@@ -100,7 +99,7 @@ class OfflineNotesCoordinatorTest {
 
     @Test
     fun poolNoteFetchIsSerializedAndIsolatedBySite() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
         var active = 0
         var maxActive = 0
@@ -127,13 +126,13 @@ class OfflineNotesCoordinatorTest {
 
         assertEquals(1, maxActive)
         assertEquals(listOf(20L, 21L, 22L), loaded)
-        assertEquals(setOf(20L, 21L, 22L), repository.loadMany(listOf(20, 21, 22, 99)).keys)
+        assertEquals(listOf(20L, 21L, 22L), listOf(20L, 21L, 22L).mapNotNull { repository.load(it)?.postId })
         assertNull(repository.load(99))
     }
 
     @Test
     fun manualRefreshBackfillsLegacyMetadataAndFetchesNotes() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
         val legacy = record(30, state = DownloadState.DONE).copy(
             width = null,
@@ -155,12 +154,16 @@ class OfflineNotesCoordinatorTest {
                 notesPosts += target
                 listOf(activeNote.copy(postId = target.id))
             },
-            updateRecordMetadata = { id, width, height, hasNotes ->
+            updateRecordMetadata = { id, metadata ->
                 val index = records.indexOfFirst { it.postId == id && it.site == Site.E621.id }
                 if (index < 0) {
                     false
                 } else {
-                    records[index] = records[index].copy(width = width, height = height, hasNotes = hasNotes)
+                    records[index] = records[index].copy(
+                        width = metadata.width,
+                        height = metadata.height,
+                        hasNotes = metadata.hasNotes,
+                    )
                     true
                 }
             },
@@ -181,7 +184,7 @@ class OfflineNotesCoordinatorTest {
 
     @Test
     fun manualPoolRefreshBackfillsLegacyItemsAndSkipsNoNoteAndIncompleteItems() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
         val legacy = record(40, state = DownloadState.DONE, position = 0).copy(
             width = null,
@@ -208,18 +211,22 @@ class OfflineNotesCoordinatorTest {
             records = { records },
             loadPostMetadata = { id ->
                 metadataCalls += id
-                post(id, width = 400, height = 300, hasNotes = true)
+                post(id, width = if (id == 42L) 500 else 400, height = if (id == 42L) 500 else 300, hasNotes = id != 42L)
             },
             loadNotes = { target ->
                 notesPosts += target.id
                 listOf(activeNote.copy(postId = target.id))
             },
-            updateRecordMetadata = { id, width, height, hasNotes ->
+            updateRecordMetadata = { id, metadata ->
                 val index = records.indexOfFirst { it.postId == id && it.site == Site.E621.id }
                 if (index < 0) {
                     false
                 } else {
-                    records[index] = records[index].copy(width = width, height = height, hasNotes = hasNotes)
+                    records[index] = records[index].copy(
+                        width = metadata.width,
+                        height = metadata.height,
+                        hasNotes = metadata.hasNotes,
+                    )
                     true
                 }
             },
@@ -228,7 +235,7 @@ class OfflineNotesCoordinatorTest {
         val result = coordinator.refreshPool(48)
 
         assertEquals(OfflineNotesRefreshResult(updated = 2, skipped = 1), result)
-        assertEquals(listOf(40L), metadataCalls)
+        assertEquals(listOf(40L, 42L), metadataCalls)
         assertEquals(listOf(40L, 41L), notesPosts)
         assertEquals(400, records[0].width)
         assertEquals(300, records[0].height)
@@ -241,7 +248,7 @@ class OfflineNotesCoordinatorTest {
 
     @Test
     fun manualRefreshPreservesExistingNotesWhenFetchFailsAndSkipsDeletedRecord() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
         repository.save(50, listOf(activeNote.copy(postId = 50)))
         val record = record(50, state = DownloadState.DONE).copy(width = 100, height = 100, hasNotes = true)
@@ -267,7 +274,7 @@ class OfflineNotesCoordinatorTest {
 
     @Test
     fun manualRefreshSkipsSavingWhenRecordIsDeletedDuringNoteFetch() = runBlocking {
-        val store = FakeNotesStore()
+        val store = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
         val record = record(60, state = DownloadState.DONE).copy(width = 100, height = 100, hasNotes = true)
         val records = mutableListOf(record)
@@ -282,7 +289,7 @@ class OfflineNotesCoordinatorTest {
                 listOf(activeNote.copy(postId = 60))
             },
         )
-        val job = CoroutineScope(Dispatchers.Default).launch {
+        val job = launch {
             coordinator.refreshSingle(60)
         }
         started.await()
@@ -291,10 +298,103 @@ class OfflineNotesCoordinatorTest {
         job.join()
 
         assertNull(repository.load(60))
-        assertTrue(store.savedSitePostIds.isEmpty())
+        assertTrue(store.rows.isEmpty())
     }
 
-    private fun coordinator(
+    @Test
+    fun manualRefreshRechecksMetadataForPostsSavedWithoutNotes() = runBlocking {
+        val store = FakeOfflineNotesStore()
+        val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
+        val record = record(70, state = DownloadState.DONE).copy(width = 100, height = 100, hasNotes = false)
+        val records = mutableListOf(record)
+        val cache = NotesCache()
+        val metadataCalls = mutableListOf<Long>()
+        val coordinator = coordinator(
+            repository = repository,
+            cache = cache,
+            records = { records },
+            loadPostMetadata = { id ->
+                metadataCalls += id
+                post(id, width = 400, height = 300, hasNotes = true)
+            },
+            loadNotes = { target -> listOf(activeNote.copy(postId = target.id)) },
+            updateRecordMetadata = { id, metadata ->
+                val index = records.indexOfFirst { it.postId == id && it.site == Site.E621.id }
+                if (index < 0) {
+                    false
+                } else {
+                    records[index] = records[index].copy(
+                        width = metadata.width,
+                        height = metadata.height,
+                        hasNotes = metadata.hasNotes,
+                    )
+                    true
+                }
+            },
+        )
+
+        val result = coordinator.refreshSingle(70)
+
+        assertEquals(OfflineNotesRefreshResult(updated = 1), result)
+        assertEquals(listOf(70L), metadataCalls)
+        assertEquals(400, records.single().width)
+        assertEquals(300, records.single().height)
+        assertEquals(true, records.single().hasNotes)
+        assertEquals(listOf(activeNote.copy(postId = 70)), repository.load(70)?.notes)
+        val refreshedPost = post(70, width = 400, height = 300, hasNotes = true)
+        assertEquals(listOf(activeNote.copy(postId = 70)), cache.get(refreshedPost) { error("Should be cached") })
+    }
+
+    @Test
+    fun manualRefreshClearsStaleCacheWhenMetadataDropsNotesSupport() = runBlocking {
+        val store = FakeOfflineNotesStore()
+        val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
+        val record = record(71, state = DownloadState.DONE).copy(width = 100, height = 100, hasNotes = false)
+        val records = mutableListOf(record)
+        val cache = NotesCache()
+        val stalePost = post(71, width = 400, height = 300, hasNotes = true)
+        cache.put(stalePost, listOf(activeNote.copy(postId = 71)))
+        var loadNotesCalled = false
+        val coordinator = coordinator(
+            repository = repository,
+            cache = cache,
+            records = { records },
+            loadPostMetadata = { id -> post(id, width = 400, height = 300, hasNotes = false) },
+            loadNotes = {
+                loadNotesCalled = true
+                error("Posts without Notes must not request Notes")
+            },
+            updateRecordMetadata = { id, metadata ->
+                val index = records.indexOfFirst { it.postId == id && it.site == Site.E621.id }
+                if (index < 0) {
+                    false
+                } else {
+                    records[index] = records[index].copy(
+                        width = metadata.width,
+                        height = metadata.height,
+                        hasNotes = metadata.hasNotes,
+                    )
+                    true
+                }
+            },
+        )
+
+        val result = coordinator.refreshSingle(71)
+
+        assertEquals(OfflineNotesRefreshResult(skipped = 1), result)
+        assertTrue(!loadNotesCalled)
+        assertEquals(false, records.single().hasNotes)
+        assertEquals(emptyList<Note>(), repository.load(71)?.notes)
+        var cacheLoadCalled = false
+        val fresh = listOf(activeNote.copy(postId = 71, body = "fresh"))
+        assertEquals(fresh, cache.get(stalePost) {
+            cacheLoadCalled = true
+            fresh
+        })
+        assertTrue(cacheLoadCalled)
+    }
+
+    private fun CoroutineScope.coordinator(
         repository: OfflineNotesRepository,
         loadNotes: suspend (Post) -> List<Note>,
         cache: NotesCache? = null,
@@ -306,12 +406,12 @@ class OfflineNotesCoordinatorTest {
             )
         },
         loadPostMetadata: suspend (Long) -> Post? = { null },
-        updateRecordMetadata: suspend (Long, Int, Int, Boolean) -> Boolean = { _, _, _, _ -> true },
+        updateRecordMetadata: suspend (Long, PostNoteMetadata) -> Boolean = { _, _ -> true },
         saveNotesEnabled: () -> Boolean = { true },
     ) = OfflineNotesCoordinator(
         site = Site.E621,
         repository = repository,
-        scope = CoroutineScope(Dispatchers.Default),
+        scope = this,
         loadNotes = loadNotes,
         loadPostMetadata = loadPostMetadata,
         records = records,
@@ -370,30 +470,4 @@ class OfflineNotesCoordinatorTest {
         height = 100,
         hasNotes = true,
     )
-
-    private class FakeNotesStore : OfflineNotesStore {
-        private val rows = linkedMapOf<Pair<String, Long>, OfflineNotesRecord>()
-        val savedSitePostIds: List<Pair<String, Long>> get() = rows.keys.toList()
-
-        override suspend fun load(site: String, postId: Long): OfflineNotesRecord? = rows[site to postId]
-
-        override suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNotesRecord> =
-            postIds.distinct().mapNotNull { rows[site to it] }
-
-        override suspend fun save(record: OfflineNotesRecord) {
-            rows[record.site to record.postId] = record
-        }
-
-        override suspend fun delete(site: String, postId: Long) {
-            rows.remove(site to postId)
-        }
-
-        override suspend fun deleteBatch(site: String, postIds: List<Long>) {
-            postIds.distinct().forEach { rows.remove(site to it) }
-        }
-
-        override suspend fun clear(site: String) {
-            rows.keys.filter { it.first == site }.forEach(rows::remove)
-        }
-    }
 }

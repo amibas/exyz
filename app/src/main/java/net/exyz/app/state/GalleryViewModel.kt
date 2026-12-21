@@ -25,7 +25,6 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadKey
 import net.exyz.app.data.DownloadPoolKey
 import net.exyz.app.data.DownloadRecord
-import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
@@ -109,9 +108,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         repository = offlineNotesRepository,
         site = site,
         shouldPersist = { post ->
-            Downloads.records.value[Downloads.key(post)]?.let {
-                it.state == DownloadState.DONE && it.isImage
-            } == true
+            val record = Downloads.records.value[Downloads.key(post)]
+            record?.isCompletedImage == true && (
+                settingsStore.settings.value.downloadPreferences.saveNotes ||
+                    offlineNotesRepository.load(post.id) != null
+            )
         },
     )
     private val offlineNotesCoordinator = OfflineNotesCoordinator(
@@ -121,8 +122,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         loadNotes = { post -> artworkNotes(post) },
         loadPostMetadata = { postId -> artworkPostMetadata(postId) },
         records = { Downloads.records.value.values.filter { it.site == site.id } },
-        updateRecordMetadata = { postId, width, height, hasNotes ->
-            Downloads.updatePostMetadata(getApplication(), DownloadKey(site.id, postId), width, height, hasNotes)
+        updateRecordMetadata = { postId, metadata ->
+            Downloads.updatePostMetadata(getApplication(), DownloadKey(site.id, postId), metadata)
         },
         saveNotesEnabled = { settingsStore.settings.value.downloadPreferences.saveNotes },
         cache = notesCache,
@@ -658,21 +659,12 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         return offlineNotesCoordinator.refreshPool(pool.poolId)
     }
 
-    private suspend fun artworkPostMetadata(postId: Long): Post? {
-        val auth = credentials.get()
-        val requestSession = sessionEpoch.get()
-        return try {
-            val post = gateway.post(postId, auth)
-            if (requestSession == sessionEpoch.get() && credentials.get() === auth && post.site == site) {
-                post
-            } else {
-                null
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
-        }
+    private suspend fun artworkPostMetadata(postId: Long): Post? = try {
+        sessionScoped { auth, _ -> gateway.post(postId, auth) }.takeIf { it.site == site }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
     }
 
     internal suspend fun loadReadingProgress(poolId: Long): ReadingProgress? = readingProgressRepository.load(poolId)

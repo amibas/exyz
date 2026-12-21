@@ -1,6 +1,8 @@
 package net.exyz.app.data
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -17,7 +19,7 @@ import net.exyz.app.model.supportsNotes
 internal class OfflineNotesResolver(
     private val repository: OfflineNotesRepository,
     private val site: Site,
-    private val shouldPersist: (Post) -> Boolean = { true },
+    private val shouldPersist: suspend (Post) -> Boolean = { true },
 ) {
     /** Loads live Notes and refreshes stored offline Notes for downloaded Posts. */
     suspend fun loadLive(post: Post, live: suspend () -> List<Note>): List<Note> {
@@ -34,10 +36,10 @@ internal class OfflineNotesResolver(
         return notes
     }
 
-    suspend fun loadOffline(post: Post): List<Note>? {
-        if (post.site != site) return null
-        val record = repository.load(post.id) ?: return null
-        return if (post.width > 0 && post.height > 0) {
+    suspend fun loadOffline(post: Post): List<Note>? = withContext(Dispatchers.IO) {
+        if (post.site != site) return@withContext null
+        val record = repository.load(post.id) ?: return@withContext null
+        if (post.width > 0 && post.height > 0) {
             normalizeNotes(post.width, post.height, record.notes)
         } else {
             record.notes

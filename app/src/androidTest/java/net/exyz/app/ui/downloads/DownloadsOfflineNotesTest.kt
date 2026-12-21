@@ -29,6 +29,7 @@ import net.exyz.app.model.Note
 import net.exyz.app.model.Site
 import net.exyz.app.state.DownloadFilter
 import net.exyz.app.ui.theme.ExyzTheme
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -41,6 +42,13 @@ class DownloadsOfflineNotesTest {
     val compose = createComposeRule()
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val tempFiles = mutableListOf<File>()
+
+    @After
+    fun deleteTempFiles() {
+        tempFiles.forEach(File::delete)
+        tempFiles.clear()
+    }
 
     @Test
     fun downloadedImageViewerRendersOfflineNotesWithCardSteppingCopyAndShowHideToggle() {
@@ -63,9 +71,11 @@ class DownloadsOfflineNotesTest {
                     readingProgress = emptyMap(),
                     allRecords = mapOf(record.key to record),
                     speeds = emptyMap(),
-                    loadOfflineNotes = { notes },
-                    showNotes = showNotes,
-                    onToggleShowNotes = { showNotes = it },
+                    noteActions = DownloadNoteActions(
+                        loadOfflineNotes = { notes },
+                        showNotes = showNotes,
+                        onToggleShowNotes = { showNotes = it },
+                    ),
                 )
             }
         }
@@ -114,15 +124,17 @@ class DownloadsOfflineNotesTest {
                     readingProgress = emptyMap(),
                     allRecords = records,
                     speeds = emptyMap(),
-                    loadOfflineNotes = { listOf(note) },
-                    onRefreshNotesForPost = { postId ->
-                        refreshedPostId = postId
-                        val updated = initial.copy(width = 400, height = 400, hasNotes = true)
-                        records = mapOf(updated.key to updated)
-                        OfflineNotesRefreshResult(updated = 1)
-                    },
-                    showNotes = true,
-                    onToggleShowNotes = {},
+                    noteActions = DownloadNoteActions(
+                        refreshPost = { refreshed ->
+                            refreshedPostId = refreshed.postId
+                            val updated = initial.copy(width = 400, height = 400, hasNotes = true)
+                            records = mapOf(updated.key to updated)
+                            OfflineNotesRefreshResult(updated = 1)
+                        },
+                        loadOfflineNotes = { listOf(note) },
+                        showNotes = true,
+                        onToggleShowNotes = {},
+                    ),
                 )
             }
         }
@@ -137,6 +149,11 @@ class DownloadsOfflineNotesTest {
             compose.onAllNodesWithContentDescription(context.getString(R.string.note_item, 1))
                 .fetchSemanticsNodes().isNotEmpty()
         }
+        val refreshedMessage = context.resources.getQuantityString(R.plurals.download_notes_refreshed, 1, 1)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(refreshedMessage).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(refreshedMessage).assertIsDisplayed()
         compose.runOnIdle { assertEquals(initial.postId, refreshedPostId) }
         compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).performClick()
         compose.onNodeWithText("Backfilled translation").assertIsDisplayed()
@@ -163,7 +180,9 @@ class DownloadsOfflineNotesTest {
                         readingProgress = emptyMap(),
                         allRecords = mapOf(record.key to record),
                         speeds = emptyMap(),
-                        loadOfflineNotes = { listOf(note) },
+                        noteActions = DownloadNoteActions(
+                            loadOfflineNotes = { listOf(note) },
+                        ),
                     )
                 }
             }
@@ -203,6 +222,7 @@ class DownloadsOfflineNotesTest {
     ): DownloadRecord {
         val file = File(context.cacheDir, "offline_notes_${System.nanoTime()}.png")
         file.writeBytes(Base64.decode(ONE_PIXEL_PNG, Base64.DEFAULT))
+        tempFiles += file
         return DownloadRecord(
             site = Site.E621.id,
             postId = 201,

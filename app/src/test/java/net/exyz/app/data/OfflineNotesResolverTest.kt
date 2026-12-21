@@ -6,6 +6,7 @@ import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -153,6 +154,30 @@ class OfflineNotesResolverTest {
     }
 
     @Test
+    fun livePersistenceRespectsSuspendOptOutPolicyAndUpdatesExistingRows() = runBlocking {
+        val store = FakeOfflineNotesStore()
+        val repository = OfflineNotesRepository(store, Site.E621, now = { 10L })
+        val post = post(20, Site.E621)
+        var saveNotes = false
+        val resolver = OfflineNotesResolver(repository, Site.E621) {
+            saveNotes || repository.load(it.id) != null
+        }
+        val live = listOf(Note(2, 20, 80, 20, 40, 40, true, "Live translation"))
+
+        resolver.loadLive(post) { live }
+        assertNull(repository.load(20))
+
+        saveNotes = true
+        resolver.loadLive(post) { live }
+        assertNotNull(repository.load(20))
+
+        saveNotes = false
+        val newer = listOf(Note(3, 20, 10, 10, 20, 20, true, "Newer translation"))
+        resolver.loadLive(post) { newer }
+        assertEquals(newer, repository.load(20)?.notes)
+    }
+
+    @Test
     fun notesCacheDoesNotFallbackOnCancellationAndPropagatesWhenFallbackMissing() {
         val cache = NotesCache()
         val post = post(20, Site.E621)
@@ -196,28 +221,4 @@ class OfflineNotesResolverTest {
         hasNotes = true,
     )
 
-    private class FakeOfflineNotesStore : OfflineNotesStore {
-        val rows = linkedMapOf<Pair<String, Long>, OfflineNotesRecord>()
-
-        override suspend fun load(site: String, postId: Long): OfflineNotesRecord? = rows[site to postId]
-
-        override suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNotesRecord> =
-            postIds.distinct().mapNotNull { rows[site to it] }
-
-        override suspend fun save(record: OfflineNotesRecord) {
-            rows[record.site to record.postId] = record
-        }
-
-        override suspend fun delete(site: String, postId: Long) {
-            rows.remove(site to postId)
-        }
-
-        override suspend fun deleteBatch(site: String, postIds: List<Long>) {
-            postIds.distinct().forEach { rows.remove(site to it) }
-        }
-
-        override suspend fun clear(site: String) {
-            rows.keys.filter { it.first == site }.forEach(rows::remove)
-        }
-    }
 }

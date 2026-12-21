@@ -6,7 +6,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppDatabaseMigrationTest {
@@ -154,27 +156,26 @@ class AppDatabaseMigrationTest {
         val notes = database.offlineNoteDao()
         val e621 = OfflineNoteEntity("e621", 7, "[]", 1000)
         val blep = OfflineNoteEntity("blep", 7, "[{\"id\":1}]", 2000)
-        notes.upsert(e621)
-        notes.upsert(blep)
+        assertTrue(notes.upsertIfDownloaded(e621))
+        assertFalse(notes.upsertIfDownloaded(blep))
         assertEquals(e621, notes.load("e621", 7))
-        assertEquals(blep, notes.load("blep", 7))
-        assertEquals(listOf(e621), notes.loadBatch("e621", listOf(7, 8)))
+        assertNull(notes.load("blep", 7))
         assertNull(notes.load("e621", 8))
 
         val downloads = database.downloadDao()
         downloads.replaceAll(
             items = downloads.loadAll().map { it.copy(width = 800, height = 600, hasNotes = true) },
-            removedOfflineNotes = listOf("e621" to 7L),
+            removedOfflineNotes = listOf(DownloadKey("e621", 7)),
         )
         assertNull(notes.load("e621", 7))
-        assertEquals(blep, notes.load("blep", 7))
         val migrated = downloads.loadAll().single()
         assertEquals(800, migrated.width)
         assertEquals(600, migrated.height)
         assertEquals(true, migrated.hasNotes)
 
-        notes.deleteBatch("blep", listOf(7, 8))
-        assertNull(notes.load("blep", 7))
+        downloads.replaceAll(items = emptyList())
+        assertFalse(notes.upsertIfDownloaded(e621))
+        assertNull(notes.load("e621", 7))
     }
 
     private suspend fun verifyPoolDaos(database: AppDatabase) {

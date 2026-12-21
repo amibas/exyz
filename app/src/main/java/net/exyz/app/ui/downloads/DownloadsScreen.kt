@@ -58,6 +58,8 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.loadStoredOfflineNotes
+import net.exyz.app.data.runOfflineNotesRefresh
+import net.exyz.app.data.toLocalPost
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Note
@@ -78,6 +80,18 @@ internal data class DownloadPoolGroup(
     val matchCount: Int,
 )
 
+internal data class DownloadNoteActions(
+    val refreshPost: suspend (DownloadRecord) -> OfflineNotesRefreshResult = {
+        OfflineNotesRefreshResult(skipped = 1)
+    },
+    val refreshPool: suspend (DownloadPoolKey) -> OfflineNotesRefreshResult = {
+        OfflineNotesRefreshResult(skipped = 1)
+    },
+    val loadOfflineNotes: (suspend (Long) -> List<Note>?)? = null,
+    val showNotes: Boolean? = null,
+    val onToggleShowNotes: ((Boolean) -> Unit)? = null,
+)
+
 private sealed interface ExportTarget {
     data class File(val key: DownloadKey) : ExportTarget
     data class Pool(val key: DownloadPoolKey) : ExportTarget
@@ -93,14 +107,7 @@ internal fun DownloadsScreen(
     onOpenDetails: (DownloadRecord) -> Unit,
     onOpenPool: (Long, Long) -> Unit,
     readingProgress: Map<Long, ReadingProgress> = emptyMap(),
-    onRefreshNotes: suspend (DownloadRecord) -> OfflineNotesRefreshResult = {
-        OfflineNotesRefreshResult(skipped = 1)
-    },
-    onRefreshPoolNotes: suspend (DownloadPoolKey) -> OfflineNotesRefreshResult = {
-        OfflineNotesRefreshResult(skipped = 1)
-    },
-    onRefreshNotesForPost: (suspend (Long) -> OfflineNotesRefreshResult)? = null,
-    loadOfflineNotes: (suspend (Long) -> List<Note>?)? = null,
+    noteActions: DownloadNoteActions = DownloadNoteActions(),
 ) {
     val context = LocalContext.current
     val records by Downloads.records.collectAsStateWithLifecycle()
@@ -117,10 +124,7 @@ internal fun DownloadsScreen(
         readingProgress,
         records,
         speeds,
-        onRefreshNotes = onRefreshNotes,
-        onRefreshPoolNotes = onRefreshPoolNotes,
-        onRefreshNotesForPost = onRefreshNotesForPost,
-        loadOfflineNotes = loadOfflineNotes,
+        noteActions = noteActions,
     )
 }
 
@@ -136,17 +140,13 @@ internal fun DownloadsScreenContent(
     readingProgress: Map<Long, ReadingProgress>,
     allRecords: Map<DownloadKey, DownloadRecord>,
     speeds: Map<DownloadKey, Long>,
-    onRefreshNotes: suspend (DownloadRecord) -> OfflineNotesRefreshResult = {
-        OfflineNotesRefreshResult(skipped = 1)
-    },
-    onRefreshPoolNotes: suspend (DownloadPoolKey) -> OfflineNotesRefreshResult = {
-        OfflineNotesRefreshResult(skipped = 1)
-    },
-    onRefreshNotesForPost: (suspend (Long) -> OfflineNotesRefreshResult)? = null,
-    loadOfflineNotes: (suspend (Long) -> List<Note>?)? = null,
-    showNotes: Boolean? = null,
-    onToggleShowNotes: ((Boolean) -> Unit)? = null,
+    noteActions: DownloadNoteActions = DownloadNoteActions(),
 ) {
+    val onRefreshNotes = noteActions.refreshPost
+    val onRefreshPoolNotes = noteActions.refreshPool
+    val loadOfflineNotes = noteActions.loadOfflineNotes
+    val showNotes = noteActions.showNotes
+    val onToggleShowNotes = noteActions.onToggleShowNotes
     val context = LocalContext.current
     val resources = LocalResources.current
     val activity = LocalActivity.current
@@ -311,20 +311,13 @@ internal fun DownloadsScreenContent(
 
     fun refreshNotes(action: suspend () -> OfflineNotesRefreshResult) {
         scope.launch {
-            val result = try {
-                action()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                OfflineNotesRefreshResult(failed = 1)
-            }
-            snackbar.showSnackbar(result.message(context))
+            snackbar.showSnackbar(runOfflineNotesRefresh(action).message(context))
         }
     }
 
     fun open(record: DownloadRecord) {
         if (!mediaAllowed(record)) return
-        if (record.state == DownloadState.DONE && record.isImage && !record.localUri.isNullOrBlank()) {
+        if (record.isCompletedImage && !record.localUri.isNullOrBlank()) {
             viewingRecord = record
         } else {
             openExternal(record)
@@ -490,11 +483,10 @@ internal fun DownloadsScreenContent(
         if (mediaAllowed(record)) {
             DownloadedImageViewer(
                 record = record,
-                snackbar = snackbar,
                 loadOfflineNotes = loadOfflineNotes ?: { postId ->
                     loadStoredOfflineNotes(context, site, postId)
                 },
-                refreshNotes = { onRefreshNotesForPost?.invoke(record.postId) ?: onRefreshNotes(record) },
+                refreshNotes = { onRefreshNotes(record) },
                 showNotesOverride = showNotes,
                 onToggleShowNotes = onToggleShowNotes,
                 onClose = { viewingRecord = null },
@@ -540,10 +532,10 @@ internal fun DownloadsScreenContent(
     }
 }
 
-private fun OfflineNotesRefreshResult.message(context: Context): String = when {
+internal fun OfflineNotesRefreshResult.message(context: Context): String = when {
     updated > 0 && failed > 0 -> context.resources.getQuantityString(
         R.plurals.download_notes_refresh_partial,
-        updated,
+        total,
         updated,
         total,
     )
@@ -650,7 +642,7 @@ internal fun DownloadPoolRow(
                                 onViewDetails()
                             },
                         )
-                        if (group.records.any { it.state == DownloadState.DONE && it.isImage }) {
+                        if (group.records.any(DownloadRecord::isCompletedImage)) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.download_refresh_notes)) },
                                 onClick = {
@@ -750,7 +742,7 @@ internal fun PoolDownloadDetailsView(
                     Text(stringResource(R.string.download_pool_retry_all_failed))
                 }
             }
-            if (records.any { it.state == DownloadState.DONE && it.isImage }) {
+            if (records.any(DownloadRecord::isCompletedImage)) {
                 TextButton(onClick = onRefreshPoolNotes) {
                     Text(stringResource(R.string.download_refresh_notes))
                 }
@@ -1010,7 +1002,6 @@ private fun DownloadRow(
 @Composable
 private fun DownloadedImageViewer(
     record: DownloadRecord,
-    snackbar: SnackbarHostState,
     loadOfflineNotes: suspend (Long) -> List<Note>?,
     refreshNotes: suspend () -> OfflineNotesRefreshResult,
     showNotesOverride: Boolean?,
@@ -1023,11 +1014,16 @@ private fun DownloadedImageViewer(
     val showNotes = showNotesOverride ?: settings.showNotes
     val toggleShowNotes: (Boolean) -> Unit = onToggleShowNotes ?: { settingsRepository.setShowNotes(it) }
     val scope = rememberCoroutineScope()
+    val dialogSnackbar = remember { SnackbarHostState() }
     val post = remember(record) { record.toLocalPost() }
+    var localUri by remember(record) { mutableStateOf<String?>(null) }
     var notes by remember(record.site, record.postId) { mutableStateOf<List<Note>?>(null) }
     var notesError by remember(record.site, record.postId) { mutableStateOf(false) }
     var notesVersion by remember(record.site, record.postId) { mutableIntStateOf(0) }
     var refreshing by remember(record.site, record.postId) { mutableStateOf(false) }
+    LaunchedEffect(context, record) {
+        localUri = withContext(Dispatchers.IO) { Downloads.displayUri(context, record) }
+    }
     LaunchedEffect(record.site, record.postId, notesVersion) {
         notesError = false
         notes = try {
@@ -1043,35 +1039,37 @@ private fun DownloadedImageViewer(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        ImageViewer(
-            post = post,
-            quality = ImageQuality.ORIGINAL,
-            localUri = Downloads.displayUri(context, record),
-            notes = notes.orEmpty(),
-            showNotes = showNotes,
-            onToggleShowNotes = toggleShowNotes,
-            noteLoadError = notesError,
-            onRetryNotes = { notesVersion++ },
-            onRefreshNotes = {
-                if (!refreshing) {
-                    refreshing = true
-                    scope.launch {
-                        val result = try {
-                            refreshNotes()
-                        } catch (cancelled: CancellationException) {
-                            throw cancelled
-                        } catch (_: Exception) {
-                            OfflineNotesRefreshResult(failed = 1)
-                        } finally {
-                            refreshing = false
+        Box(Modifier.fillMaxSize()) {
+            ImageViewer(
+                post = post,
+                quality = ImageQuality.ORIGINAL,
+                localUri = localUri,
+                notes = notes.orEmpty(),
+                showNotes = showNotes,
+                onToggleShowNotes = toggleShowNotes,
+                noteLoadError = notesError,
+                onRetryNotes = { notesVersion++ },
+                onRefreshNotes = {
+                    if (!refreshing) {
+                        refreshing = true
+                        scope.launch {
+                            val result = try {
+                                runOfflineNotesRefresh { refreshNotes() }
+                            } finally {
+                                refreshing = false
+                            }
+                            notesVersion++
+                            dialogSnackbar.showSnackbar(result.message(context))
                         }
-                        notesVersion++
-                        snackbar.showSnackbar(result.message(context))
                     }
-                }
-            },
-            close = onClose,
-        )
+                },
+                close = onClose,
+            )
+            SnackbarHost(
+                hostState = dialogSnackbar,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+            )
+        }
     }
 }
 

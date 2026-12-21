@@ -34,6 +34,8 @@ import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.runOfflineNotesRefresh
+import net.exyz.app.ui.downloads.message
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.displayArtists
@@ -126,6 +128,7 @@ internal fun PostDetailScreen(
     val mediaRatio = (if (post.height > 0) post.width.toFloat() / post.height else 1f).coerceIn(.65f, 2f)
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
     val artworkConnectionsScope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     val artworkConnectionsCache = remember(post.site, post.id, safe, accountName) {
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
@@ -219,11 +222,18 @@ internal fun PostDetailScreen(
                 onToggleShowNotes = setShowNotes,
                 noteLoadError = noteError,
                 onRetryNotes = { retryNotes++ },
+                onRefreshNotes = {
+                    scope.launch {
+                        val result = runOfflineNotesRefresh { onRefreshNotes(post.id) }
+                        noteCache.remove(post.site, post.id)
+                        retryNotes++
+                        snacks.showSnackbar(result.message(context))
+                    }
+                },
             ) { zoom = false }
         }
         return
     }
-    val scope = rememberCoroutineScope()
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     var fullscreen by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     var selectedVideo by remember(post.site, post.id) { mutableStateOf<VideoSource?>(null) }

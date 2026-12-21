@@ -116,12 +116,13 @@
     <string name="download_save_notes_hint">Keep image notes in the app database so translations stay available offline</string>
     <string name="download_refresh_notes">Refresh / Download notes</string>
     <plurals name="download_notes_refreshed">
-        <item quantity="one">Offline notes updated for %1$d item.</item>
-        <item quantity="other">Offline notes updated for %1$d items.</item>
+        <item quantity="one">Offline notes updated for %1$d post.</item>
+        <item quantity="other">Offline notes updated for %1$d posts.</item>
     </plurals>
     <plurals name="download_notes_refresh_partial">
-        <item quantity="other">Updated notes for %1$d of %2$d items.</item>
+        <item quantity="one">Updated notes for %1$d of %2$d post.</item>
+        <item quantity="other">Updated notes for %1$d of %2$d posts.</item>
     </plurals>
-    <string name="download_notes_refresh_none">No notes available for these items.</string>
+    <string name="download_notes_refresh_none">No downloadable notes available.</string>
     <string name="download_notes_refresh_failed">Could not download notes. Try again.</string>
 </resources>

@@ -1207,7 +1207,7 @@ class DownloadEngineTest {
         destination.parentFile?.mkdirs()
         destination.writeBytes(byteArrayOf(-1, -40, -1, 1, 2, 3))
         transfer.complete(requireNotNull(started.downloadId), destination)
-        val notesStore = MemoryOfflineNotesStore()
+        val notesStore = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(notesStore, Site.E621)
         val coordinator = OfflineNotesCoordinator(
             site = Site.E621,
@@ -1216,8 +1216,8 @@ class DownloadEngineTest {
             loadNotes = { throw IOException("notes endpoint unavailable") },
             loadPostMetadata = { null },
             records = { engine.records.value.values.toList() },
-            updateRecordMetadata = { id, width, height, hasNotes ->
-                engine.updatePostMetadata(DownloadKey(Site.E621.id, id), width, height, hasNotes)
+            updateRecordMetadata = { id, metadata ->
+                engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata)
             },
             saveNotesEnabled = { true },
         )
@@ -1242,7 +1242,7 @@ class DownloadEngineTest {
         val engine = DownloadEngine(store, storage, transfer)
         val post = post(119, width = 400, height = 300, hasNotes = true)
         assertTrue(engine.start(post))
-        val notesStore = MemoryOfflineNotesStore()
+        val notesStore = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(notesStore, Site.E621, now = { 25L })
         val fetchStarted = CompletableDeferred<Unit>()
         val releaseFetch = CompletableDeferred<Unit>()
@@ -1262,8 +1262,8 @@ class DownloadEngineTest {
             },
             loadPostMetadata = { null },
             records = { engine.records.value.values.toList() },
-            updateRecordMetadata = { id, width, height, hasNotes ->
-                engine.updatePostMetadata(DownloadKey(Site.E621.id, id), width, height, hasNotes)
+            updateRecordMetadata = { id, metadata ->
+                engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata)
             },
             saveNotesEnabled = { true },
         )
@@ -1298,7 +1298,7 @@ class DownloadEngineTest {
         val store = MemoryStore(listOf(record))
         val engine = DownloadEngine(store, storage, FakeTransfer())
         engine.initialize()
-        val notesStore = MemoryOfflineNotesStore()
+        val notesStore = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(notesStore, Site.E621, now = { 20L })
         val coordinator = OfflineNotesCoordinator(
             site = Site.E621,
@@ -1307,8 +1307,8 @@ class DownloadEngineTest {
             loadNotes = { listOf(Note(1, 119, 10, 10, 20, 20, true, "translation")) },
             loadPostMetadata = { null },
             records = { engine.records.value.values.toList() },
-            updateRecordMetadata = { id, width, height, hasNotes ->
-                engine.updatePostMetadata(DownloadKey("e621", id), width, height, hasNotes)
+            updateRecordMetadata = { id, metadata ->
+                engine.updatePostMetadata(DownloadKey("e621", id), metadata)
             },
             saveNotesEnabled = { true },
         )
@@ -1407,31 +1407,6 @@ class DownloadEngineTest {
         site = Site.E621,
         hasNotes = hasNotes,
     )
-
-    private class MemoryOfflineNotesStore : OfflineNotesStore {
-        val rows = linkedMapOf<Pair<String, Long>, OfflineNotesRecord>()
-
-        override suspend fun load(site: String, postId: Long): OfflineNotesRecord? = rows[site to postId]
-
-        override suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNotesRecord> =
-            postIds.distinct().mapNotNull { rows[site to it] }
-
-        override suspend fun save(record: OfflineNotesRecord) {
-            rows[record.site to record.postId] = record
-        }
-
-        override suspend fun delete(site: String, postId: Long) {
-            rows.remove(site to postId)
-        }
-
-        override suspend fun deleteBatch(site: String, postIds: List<Long>) {
-            postIds.distinct().forEach { rows.remove(site to it) }
-        }
-
-        override suspend fun clear(site: String) {
-            rows.keys.filter { it.first == site }.forEach(rows::remove)
-        }
-    }
 
     private class MemoryStore(
         initial: List<DownloadRecord>,

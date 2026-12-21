@@ -24,6 +24,16 @@ internal data class OfflineNotesRefreshResult(
     val total: Int get() = updated + failed
 }
 
+internal suspend fun runOfflineNotesRefresh(
+    block: suspend () -> OfflineNotesRefreshResult,
+): OfflineNotesRefreshResult = try {
+    block()
+} catch (cancelled: CancellationException) {
+    throw cancelled
+} catch (_: Exception) {
+    OfflineNotesRefreshResult(failed = 1)
+}
+
 /**
  * Fetches and persists Room-only offline Notes for a single Site without blocking media downloads.
  * Remote Note and Post metadata requests are serialized so Pool downloads never issue unbounded
@@ -36,7 +46,7 @@ internal class OfflineNotesCoordinator(
     private val loadNotes: suspend (Post) -> List<Note>,
     private val loadPostMetadata: suspend (Long) -> Post?,
     private val records: () -> List<DownloadRecord>,
-    private val updateRecordMetadata: suspend (Long, Int, Int, Boolean) -> Boolean,
+    private val updateRecordMetadata: suspend (Long, PostNoteMetadata) -> Boolean,
     private val saveNotesEnabled: () -> Boolean,
     private val cache: NotesCache? = null,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -64,7 +74,7 @@ internal class OfflineNotesCoordinator(
     /** Fetches or refreshes offline Notes for one completed static image download. */
     suspend fun refreshSingle(postId: Long): OfflineNotesRefreshResult = withContext(io) {
         val record = findRecord(postId)
-        if (record == null || record.state != DownloadState.DONE || !record.isImage) {
+        if (record == null || !record.isCompletedImage) {
             return@withContext OfflineNotesRefreshResult(skipped = 1)
         }
         refreshRecords(listOf(record))
@@ -73,8 +83,7 @@ internal class OfflineNotesCoordinator(
     /** Fetches or refreshes offline Notes for completed static image downloads in one Pool. */
     suspend fun refreshPool(poolId: Long): OfflineNotesRefreshResult = withContext(io) {
         val targets = records().filter { record ->
-            record.site == site.id && record.poolId == poolId &&
-                record.state == DownloadState.DONE && record.isImage
+            record.site == site.id && record.poolId == poolId && record.isCompletedImage
         }
         if (targets.isEmpty()) return@withContext OfflineNotesRefreshResult(skipped = 1)
         refreshRecords(targets)
@@ -96,14 +105,12 @@ internal class OfflineNotesCoordinator(
 
     private suspend fun refreshOne(postId: Long): Outcome {
         val initial = findRecord(postId) ?: return Outcome.Skipped
-        if (initial.state != DownloadState.DONE || !initial.isImage) return Outcome.Skipped
+        if (!initial.isCompletedImage) return Outcome.Skipped
 
         var record = initial
         var metadataPost: Post? = null
-        val missingMetadata = (record.width ?: 0) <= 0 ||
-            (record.height ?: 0) <= 0 ||
-            record.hasNotes == null
-        if (missingMetadata) {
+        val missingMetadata = !record.hasNoteProjectionMetadata
+        if (missingMetadata || record.hasNotes != true) {
             val metadata = try {
                 paced { loadPostMetadata(postId) }
             } catch (cancelled: CancellationException) {
@@ -112,7 +119,10 @@ internal class OfflineNotesCoordinator(
                 null
             } ?: return Outcome.Failed
             val updated = try {
-                updateRecordMetadata(postId, metadata.width, metadata.height, metadata.hasNotes)
+                updateRecordMetadata(
+                    postId,
+                    PostNoteMetadata(metadata.width, metadata.height, metadata.hasNotes),
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -123,18 +133,18 @@ internal class OfflineNotesCoordinator(
             metadataPost = metadata
         }
 
-        val notesPost = metadataPost ?: record.toNotesPost()
+        val notesPost = metadataPost ?: record.toLocalPost()
         if (notesPost.site != site || notesPost.width <= 0 || notesPost.height <= 0) {
             return Outcome.Failed
         }
         val staticImage = notesPost.video.isBlank() && notesPost.videoSources.isEmpty()
         if (!notesPost.supportsNotes) {
+            cache?.remove(site, postId)
             // A static Post without Notes has refreshed metadata but no Note endpoint to call.
             if (staticImage && !notesPost.hasNotes && record.isImage) {
                 if (!recordExists(postId)) return Outcome.Skipped
                 return try {
-                    val saved = repository.save(notesPost, emptyList())
-                    cache?.put(notesPost, saved.notes)
+                    repository.save(notesPost, emptyList())
                     Outcome.Skipped
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -154,8 +164,8 @@ internal class OfflineNotesCoordinator(
         }
         if (!recordExists(postId)) return Outcome.Skipped
         return try {
-            val saved = repository.save(notesPost, fetched)
-            cache?.put(notesPost, saved.notes)
+            repository.save(notesPost, fetched)
+            if (recordExists(postId)) cache?.put(notesPost, fetched) else cache?.remove(site, postId)
             Outcome.Updated
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -192,26 +202,6 @@ internal class OfflineNotesCoordinator(
 
     private fun recordExists(postId: Long): Boolean =
         records().any { it.site == site.id && it.postId == postId }
-
-    private fun DownloadRecord.toNotesPost(): Post = Post(
-        id = postId,
-        preview = "",
-        sample = "",
-        original = sourceUrl,
-        video = "",
-        ext = ext,
-        width = width ?: 0,
-        height = height ?: 0,
-        score = 0,
-        favorites = 0,
-        rating = rating.orEmpty(),
-        artists = artists,
-        tags = tags,
-        description = "",
-        favorited = false,
-        site = siteValue,
-        hasNotes = hasNotes ?: false,
-    )
 
     private enum class Outcome { Updated, Skipped, Failed }
 }

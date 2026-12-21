@@ -72,7 +72,39 @@ internal data class DownloadRecord(
     val isImage: Boolean
         get() = mime.startsWith("image/", ignoreCase = true) ||
             ext.lowercase(Locale.ROOT) in IMAGE_EXTS
+    val isCompletedImage: Boolean
+        get() = state == DownloadState.DONE && isImage
+    val hasNoteProjectionMetadata: Boolean
+        get() = (width ?: 0) > 0 && (height ?: 0) > 0 && hasNotes != null
 }
+
+/** Post projection metadata persisted with a download for offline Notes. */
+internal data class PostNoteMetadata(
+    val width: Int,
+    val height: Int,
+    val hasNotes: Boolean,
+)
+
+/** Minimal Post reconstructed from stored download metadata for offline reading. */
+internal fun DownloadRecord.toLocalPost(): Post = Post(
+    id = postId,
+    preview = "",
+    sample = "",
+    original = sourceUrl,
+    video = "",
+    ext = ext,
+    width = (width ?: 0).coerceAtLeast(0),
+    height = (height ?: 0).coerceAtLeast(0),
+    score = 0,
+    favorites = 0,
+    rating = rating?.trim().orEmpty(),
+    artists = artists,
+    tags = tags,
+    description = "",
+    favorited = false,
+    site = siteValue,
+    hasNotes = hasNotes ?: false,
+)
 
 internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif")
 internal val VIDEO_EXTS = setOf("mp4", "webm")
@@ -175,10 +207,8 @@ internal object Downloads {
     suspend fun updatePostMetadata(
         context: Context,
         key: DownloadKey,
-        width: Int,
-        height: Int,
-        hasNotes: Boolean,
-    ): Boolean = engine(context).updatePostMetadata(key, width, height, hasNotes)
+        metadata: PostNoteMetadata,
+    ): Boolean = engine(context).updatePostMetadata(key, metadata)
 
     suspend fun start(context: Context, post: Post): Boolean = engine(context).start(post)
 
@@ -343,7 +373,7 @@ private class AndroidDownloadStore(
         try {
             downloadDao.replaceAll(
                 items = records.sortedBy { it.createdAt }.map { it.toEntity() },
-                removedOfflineNotes = removedNotes.map { it.site to it.postId }.distinct(),
+                removedOfflineNotes = removedNotes.distinct(),
             )
             true
         } catch (_: Exception) {

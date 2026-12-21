@@ -102,21 +102,19 @@ internal class DownloadEngine(
     /** Backfills or refreshes Post projection metadata without recreating a deleted record. */
     suspend fun updatePostMetadata(
         key: DownloadKey,
-        width: Int,
-        height: Int,
-        hasNotes: Boolean,
+        metadata: PostNoteMetadata,
     ): Boolean = mutex.withLock {
         ensureLoaded()
         val current = _records.value[key] ?: return@withLock false
-        val nextWidth = width.takeIf { it > 0 } ?: current.width
-        val nextHeight = height.takeIf { it > 0 } ?: current.height
-        if (current.width == nextWidth && current.height == nextHeight && current.hasNotes == hasNotes) {
+        val nextWidth = metadata.width.takeIf { it > 0 } ?: current.width
+        val nextHeight = metadata.height.takeIf { it > 0 } ?: current.height
+        if (current.width == nextWidth && current.height == nextHeight && current.hasNotes == metadata.hasNotes) {
             return@withLock true
         }
         val next = current.copy(
             width = nextWidth,
             height = nextHeight,
-            hasNotes = hasNotes,
+            hasNotes = metadata.hasNotes,
             updatedAt = clock(),
         )
         save(LinkedHashMap(_records.value).apply { this[key] = next })

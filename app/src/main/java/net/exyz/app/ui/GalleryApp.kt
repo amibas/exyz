@@ -94,6 +94,7 @@ import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
+import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
@@ -628,10 +629,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = ::openReader,
                     readingProgress = readingProgress,
-                    onRefreshNotes = model::refreshOfflineNotes,
-                    onRefreshPoolNotes = model::refreshOfflinePoolNotes,
-                    onRefreshNotesForPost = model::refreshOfflineNotesForPost,
-                    loadOfflineNotes = model::storedOfflineNotes,
+                    noteActions = DownloadNoteActions(
+                        refreshPost = model::refreshOfflineNotes,
+                        refreshPool = model::refreshOfflinePoolNotes,
+                        loadOfflineNotes = model::storedOfflineNotes,
+                    ),
                 )
             } else {
                 if (browse) DiscoveryFilters(

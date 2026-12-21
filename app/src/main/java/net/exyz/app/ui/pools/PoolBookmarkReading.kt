@@ -25,7 +25,7 @@ import net.exyz.app.model.resolveResumeTarget
 import net.exyz.app.model.resolvePositionedResumeTarget
 import net.exyz.app.model.passesContentFilter
 import net.exyz.app.ui.downloads.passesContentFilter
-import net.exyz.app.ui.downloads.toLocalPost
+import net.exyz.app.data.toLocalPost
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 

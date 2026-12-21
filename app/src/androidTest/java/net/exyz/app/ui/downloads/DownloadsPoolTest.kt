@@ -386,11 +386,13 @@ class DownloadsPoolTest {
                     readingProgress = emptyMap(),
                     allRecords = mapOf(single.key to single),
                     speeds = emptyMap(),
-                    onRefreshNotes = { record ->
-                        refreshedId = record.postId
-                        OfflineNotesRefreshResult(updated = 1)
-                    },
-                    onRefreshPoolNotes = { OfflineNotesRefreshResult(skipped = 1) },
+                    noteActions = DownloadNoteActions(
+                        refreshPost = { record ->
+                            refreshedId = record.postId
+                            OfflineNotesRefreshResult(updated = 1)
+                        },
+                        refreshPool = { OfflineNotesRefreshResult(skipped = 1) },
+                    ),
                 )
             }
         }

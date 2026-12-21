@@ -1,5 +1,7 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
@@ -44,7 +46,7 @@ class OfflineNotesRepositoryTest {
     }
 
     @Test
-    fun repositoryDistinguishesAbsentFromCachedEmptyAndSupportsDelete() = runBlocking {
+    fun repositoryDistinguishesAbsentFromCachedEmpty() = runBlocking {
         val store = FakeOfflineNotesStore()
         var now = 100L
         val repository = OfflineNotesRepository(store, Site.E621, now = { now })
@@ -60,9 +62,6 @@ class OfflineNotesRepositoryTest {
         assertEquals(OfflineNotesRecord("e621", 20, emptyList(), 200), empty)
         assertTrue(repository.load(20) != null)
         assertEquals(emptyList<Note>(), repository.load(20)?.notes)
-
-        repository.delete(20)
-        assertNull(repository.load(20))
     }
 
     @Test
@@ -85,7 +84,7 @@ class OfflineNotesRepositoryTest {
     }
 
     @Test
-    fun notesAreIsolatedBySiteForEveryOperation() = runBlocking {
+    fun notesAreIsolatedBySite() = runBlocking {
         val store = FakeOfflineNotesStore()
         val e621 = OfflineNotesRepository(store, Site.E621, now = { 10 })
         val blep = OfflineNotesRepository(store, Site.BLEP, now = { 10 })
@@ -96,20 +95,7 @@ class OfflineNotesRepositoryTest {
         assertEquals(listOf(first), e621.load(7)?.notes)
         assertEquals(listOf(second), blep.load(7)?.notes)
         assertNull(blep.load(8))
-        assertEquals(setOf(7L, 8L), e621.loadMany(listOf(7, 8, 9)).keys)
-        assertEquals(setOf(7L), blep.loadMany(listOf(7, 8, 9)).keys)
-
-        e621.delete(7)
-        assertNull(e621.load(7))
-        assertEquals(listOf(second), blep.load(7)?.notes)
-
-        e621.deleteMany(listOf(8))
-        assertNull(e621.load(8))
-        assertEquals(listOf(second), blep.load(7)?.notes)
-
-        blep.clear()
-        assertNull(blep.load(7))
-        assertTrue(e621.loadMany(listOf(7, 8)).isEmpty())
+        assertEquals(listOf(first.copy(id = 9, postId = 8)), e621.load(8)?.notes)
     }
 
     @Test
@@ -124,6 +110,19 @@ class OfflineNotesRepositoryTest {
         now = 250
         assertEquals(250L, repository.save(7, emptyList()).updatedAt)
         assertEquals(250L, repository.load(7)?.updatedAt)
+    }
+
+    @Test
+    fun concurrentSavesSerializePerSite() = runBlocking {
+        val store = FakeOfflineNotesStore(loadDelayMillis = 5L)
+        val repository = OfflineNotesRepository(store, Site.E621, now = { 100L })
+        val saves = List(4) { index ->
+            launch { repository.save(20, listOf(first.copy(id = index.toLong() + 1))) }
+        }
+        saves.joinAll()
+
+        assertEquals(1, store.maxConcurrentLoads)
+        assertEquals(100L, repository.load(20)?.updatedAt)
     }
 
     private fun post(site: Site, id: Long) = Post(
@@ -146,28 +145,4 @@ class OfflineNotesRepositoryTest {
         hasNotes = true,
     )
 
-    private class FakeOfflineNotesStore : OfflineNotesStore {
-        private val rows = linkedMapOf<Pair<String, Long>, OfflineNotesRecord>()
-
-        override suspend fun load(site: String, postId: Long): OfflineNotesRecord? = rows[site to postId]
-
-        override suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNotesRecord> =
-            postIds.distinct().mapNotNull { rows[site to it] }
-
-        override suspend fun save(record: OfflineNotesRecord) {
-            rows[record.site to record.postId] = record
-        }
-
-        override suspend fun delete(site: String, postId: Long) {
-            rows.remove(site to postId)
-        }
-
-        override suspend fun deleteBatch(site: String, postIds: List<Long>) {
-            postIds.distinct().forEach { rows.remove(site to it) }
-        }
-
-        override suspend fun clear(site: String) {
-            rows.keys.filter { it.first == site }.forEach(rows::remove)
-        }
-    }
 }

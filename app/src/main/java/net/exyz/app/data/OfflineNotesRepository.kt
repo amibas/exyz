@@ -1,6 +1,10 @@
 package net.exyz.app.data
 
 import android.content.Context
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -40,11 +44,7 @@ internal fun decodeOfflineNotes(raw: String): List<Note> {
 
 internal interface OfflineNotesStore {
     suspend fun load(site: String, postId: Long): OfflineNotesRecord?
-    suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNotesRecord>
     suspend fun save(record: OfflineNotesRecord)
-    suspend fun delete(site: String, postId: Long)
-    suspend fun deleteBatch(site: String, postIds: List<Long>)
-    suspend fun clear(site: String)
 }
 
 internal class RoomOfflineNotesStore(
@@ -53,14 +53,8 @@ internal class RoomOfflineNotesStore(
     override suspend fun load(site: String, postId: Long): OfflineNotesRecord? =
         dao.load(site, postId)?.toRecord()
 
-    override suspend fun loadBatch(site: String, postIds: List<Long>): List<OfflineNotesRecord> {
-        val ids = postIds.distinct()
-        if (ids.isEmpty()) return emptyList()
-        return dao.loadBatch(site, ids).map { it.toRecord() }
-    }
-
     override suspend fun save(record: OfflineNotesRecord) {
-        dao.upsert(
+        dao.upsertIfDownloaded(
             OfflineNoteEntity(
                 site = record.site,
                 postId = record.postId,
@@ -69,12 +63,6 @@ internal class RoomOfflineNotesStore(
             ),
         )
     }
-
-    override suspend fun delete(site: String, postId: Long) = dao.delete(site, postId)
-
-    override suspend fun deleteBatch(site: String, postIds: List<Long>) = dao.deleteBatch(site, postIds)
-
-    override suspend fun clear(site: String) = dao.clear(site)
 }
 
 internal class OfflineNotesRepository(
@@ -82,40 +70,34 @@ internal class OfflineNotesRepository(
     private val site: Site,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
-    /** Returns null when no Notes have ever been stored for [postId] on this Site. */
-    suspend fun load(postId: Long): OfflineNotesRecord? =
-        store.load(site.id, postId)?.takeIf { it.site == site.id && it.postId == postId }
+    private val mutex = locks.getValue(site)
 
-    suspend fun loadMany(postIds: Collection<Long>): Map<Long, OfflineNotesRecord> {
-        val ids = postIds.distinct()
-        if (ids.isEmpty()) return emptyMap()
-        return store.loadBatch(site.id, ids)
-            .filter { it.site == site.id && it.postId in ids }
-            .associateBy { it.postId }
+    /** Returns null when no Notes have ever been stored for [postId] on this Site. */
+    suspend fun load(postId: Long): OfflineNotesRecord? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            store.load(site.id, postId)?.takeIf { it.site == site.id && it.postId == postId }
+        }
     }
 
     /** Stores already-normalized Notes, keeping [OfflineNotesRecord.updatedAt] monotonic. */
-    suspend fun save(postId: Long, notes: List<Note>): OfflineNotesRecord {
-        val previous = store.load(site.id, postId)?.updatedAt
-        val updatedAt = maxOf(now(), previous ?: Long.MIN_VALUE)
-        val record = OfflineNotesRecord(site.id, postId, notes, updatedAt)
-        store.save(record)
-        return record
+    suspend fun save(postId: Long, notes: List<Note>): OfflineNotesRecord = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val previous = store.load(site.id, postId)?.updatedAt
+            val updatedAt = maxOf(now(), previous ?: Long.MIN_VALUE)
+            val record = OfflineNotesRecord(site.id, postId, notes, updatedAt)
+            store.save(record)
+            record
+        }
     }
 
     /** Normalizes Notes against the Post's original dimensions before storing them. */
-    suspend fun save(post: Post, notes: List<Note>): OfflineNotesRecord =
+    suspend fun save(post: Post, notes: List<Note>): OfflineNotesRecord = withContext(Dispatchers.IO) {
         save(post.id, normalizeNotes(post.width, post.height, notes))
-
-    suspend fun delete(postId: Long) = store.delete(site.id, postId)
-
-    suspend fun deleteMany(postIds: Collection<Long>) {
-        val ids = postIds.distinct()
-        if (ids.isEmpty()) return
-        store.deleteBatch(site.id, ids)
     }
 
-    suspend fun clear() = store.clear(site.id)
+    private companion object {
+        val locks = Site.entries.associateWith { Mutex() }
+    }
 }
 
 /** Loads raw stored offline Notes for a downloaded Post without any network request. */
