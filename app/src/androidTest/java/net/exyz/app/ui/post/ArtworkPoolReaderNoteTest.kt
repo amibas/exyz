@@ -96,6 +96,51 @@ class ArtworkPoolReaderNoteTest {
         }
     }
 
+    @Test
+    fun settledEligiblePagesReportFullIndexAndFinalCompletion() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val cache = ArtworkConnectionsCache(scope)
+        val posts = listOf(post(7), post(8), post(9))
+        val settlements = mutableListOf<List<Any>>()
+
+        compose.setContent {
+            ArtworkPoolReader(
+                site = Site.E621,
+                poolId = 42L,
+                currentPost = 7L,
+                safe = false,
+                rules = Blacklist(""),
+                media = MediaPreferences(),
+                cache = cache,
+                noteCache = NotesCache(),
+                loadPool = { ArtworkPool("comic", posts.map(Post::id)) },
+                loadRelated = { listOf(post(7), post(9)) },
+                loadNotes = { emptyList() },
+                showNotes = false,
+                onToggleShowNotes = {},
+                onPageSettled = { postId, pageIndex, totalPosts, completed ->
+                    settlements += listOf(postId, pageIndex, totalPosts, completed)
+                },
+                close = {},
+            )
+        }
+
+        compose.waitUntil(5_000) { settlements.isNotEmpty() }
+        compose.runOnIdle { assertEquals(listOf(7L, 0, 2, false), settlements.last()) }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.artwork_page_number, 2, 3))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) { settlements.any { it == listOf(9L, 2, 2, true) } }
+        compose.runOnIdle {
+            assertEquals(listOf(7L, 0, 2, false), settlements.first())
+            assertEquals(listOf(9L, 2, 2, true), settlements.last())
+        }
+    }
+
     private fun post(id: Long) = Post(
         id = id,
         preview = "",

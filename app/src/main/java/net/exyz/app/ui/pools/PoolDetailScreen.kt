@@ -122,7 +122,7 @@ internal fun PoolDetailScreen(
     val resumePostId = remember(pool, state, readingProgress) {
         resolvePoolResumeTarget(pool, state, readingProgress)
     }
-    val progressPostId = readingProgress?.takeUnless { it.completed }?.lastPostId
+    val progressPostId = resumePostId.takeIf { readingProgress != null && !readingProgress.completed }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -431,7 +431,7 @@ private fun PoolDetailEmptyState(message: String, showLoadMore: Boolean, onLoadM
     }
 }
 
-private fun resolvePoolResumeTarget(
+internal fun resolvePoolResumeTarget(
     pool: PoolSummary,
     state: net.exyz.app.state.PoolDetailUiState,
     progress: ReadingProgress?,

@@ -39,6 +39,7 @@ import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.model.settlePoolPage
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.normalizeNotes
 import net.exyz.app.model.supportsNotes
@@ -118,6 +119,7 @@ internal fun ArtworkPoolReader(
             }
             .sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
             .map { it.postId }
+            .distinct()
     }
     var eligibleIds by remember(site, poolId) { mutableStateOf(emptyList<Long>()) }
     ImmersiveUi {
@@ -180,14 +182,15 @@ internal fun ArtworkPoolReader(
                             selectedNote = null
                             val settledId = ids.getOrNull(pager.settledPage)
                             settledPostId = settledId
-                            if (settledId != null && settledId in eligibleIds) {
-                                val visibleIndex = eligibleIds.indexOf(settledId)
-                                onPageSettled(
-                                    settledId,
-                                    ids.indexOf(settledId),
-                                    eligibleIds.size,
-                                    visibleIndex == eligibleIds.lastIndex,
-                                )
+                            settledId?.let { id ->
+                                settlePoolPage(ids, eligibleIds, id)?.let { settlement ->
+                                    onPageSettled(
+                                        settlement.postId,
+                                        settlement.pageIndex,
+                                        settlement.totalPosts,
+                                        settlement.completed,
+                                    )
+                                }
                             }
                         }
                         Column(Modifier.fillMaxSize()) {

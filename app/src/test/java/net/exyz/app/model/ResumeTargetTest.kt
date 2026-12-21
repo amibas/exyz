@@ -42,4 +42,18 @@ class ResumeTargetTest {
         val progress = ReadingProgress(Site.E621, 9, 2, 1, 3, false, 100)
         assertNull(resolveResumeTarget(listOf(1, 2, 3), emptyList(), progress))
     }
+
+    @Test
+    fun settledEligiblePageUsesFullPoolIndexAndVisibleCompletion() {
+        assertEquals(
+            PoolPageSettlement(postId = 4, pageIndex = 3, totalPosts = 2, completed = true),
+            settlePoolPage(listOf(1, 2, 3, 4), listOf(1, 4), 4),
+        )
+    }
+
+    @Test
+    fun hiddenOrUnavailableSettledPageDoesNotRecordProgress() {
+        assertNull(settlePoolPage(listOf(1, 2, 3), listOf(1, 3), 2))
+        assertNull(settlePoolPage(listOf(1, 2, 3), listOf(1, 3), 99))
+    }
 }

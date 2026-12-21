@@ -112,14 +112,13 @@ internal fun DownloadsScreen(
         pools.mapNotNull { (poolId, records) ->
             val matches = if (filter.active) records.filter(filter::matches) else records
             val start = resolveDownloadedPoolPost(records, readingProgress[poolId], safeOnly, rules)
-                ?: matches.firstOrNull { it.state == DownloadState.DONE } ?: matches.firstOrNull()
                 ?: return@mapNotNull null
             DownloadPoolGroup(
                 site = site,
                 poolId = poolId,
                 name = records.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) },
                 records = records,
-                startPostId = start.postId,
+                startPostId = start,
                 matchCount = matches.size,
             )
         }
@@ -280,7 +279,7 @@ internal fun DownloadsScreen(
             readingProgress[detailsId],
             safeOnly,
             rules,
-        ) ?: detailsRecords.first().postId
+        )
         PredictivePage(enabled = true, back = { detailsPoolId = null }) {
             PoolDownloadDetailsView(
                 title = detailsTitle,
@@ -288,7 +287,7 @@ internal fun DownloadsScreen(
                 speeds = speeds,
                 mediaAllowed = ::mediaAllowed,
                 onBack = { detailsPoolId = null },
-                onReadPool = { onOpenPool(detailsId, startPostId) },
+                onReadPool = { startPostId?.let { onOpenPool(detailsId, it) } },
                 onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
                 onExportPool = { exportPool(site, detailsId) },
                 onExport = ::exportFile,
@@ -977,14 +976,17 @@ private fun DownloadThumbnailPlaceholder(record: DownloadRecord, modifier: Modif
     }
 }
 
-private fun resolveDownloadedPoolPost(
+internal fun resolveDownloadedPoolPost(
     records: List<DownloadRecord>,
     progress: ReadingProgress?,
     safeOnly: Boolean,
     rules: Blacklist,
 ): Long? {
-    val ordered = records.map { it.postId }.distinct()
-    val eligible = records
+    val orderedRecords = records.sortedWith(
+        compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
+    )
+    val ordered = orderedRecords.map { it.postId }.distinct()
+    val eligible = orderedRecords
         .filter {
             it.state == DownloadState.DONE && !it.localUri.isNullOrBlank() &&
                 it.passesContentFilter(safeOnly, rules)

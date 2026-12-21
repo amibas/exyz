@@ -125,6 +125,42 @@ class DownloadsPoolTest {
     }
 
     @Test
+    fun poolCardLaunchesAtResolvedSavedPost() {
+        val records = listOf(
+            record(101L, DownloadState.DONE, "First", 0),
+            record(102L, DownloadState.DONE, "Second", 1),
+            record(103L, DownloadState.DONE, "Third", 2),
+        )
+        val group = DownloadPoolGroup(
+            site = Site.E621,
+            poolId = 48L,
+            name = "Forest Walk",
+            records = records,
+            startPostId = 103L,
+            matchCount = records.size,
+        )
+        var openedPost: Long? = null
+
+        compose.setContent {
+            ExyzTheme {
+                DownloadPoolRow(
+                    group = group,
+                    speed = 0L,
+                    onOpen = { openedPost = group.startPostId },
+                    onViewDetails = {},
+                    onRetryFailed = {},
+                    onExport = {},
+                    exportEnabled = true,
+                    onDelete = {},
+                )
+            }
+        }
+
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.runOnIdle { assertEquals(103L, openedPost) }
+    }
+
+    @Test
     fun poolDetailsListsItemsInOrderAndTriggersHeaderAndPerItemActions() {
         var records by mutableStateOf(
             listOf(

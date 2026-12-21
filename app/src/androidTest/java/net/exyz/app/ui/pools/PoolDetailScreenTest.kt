@@ -304,6 +304,84 @@ class PoolDetailScreenTest {
     }
 
     @Test
+    fun unfinishedProgressShowsContinueAndLaunchesSavedPage() {
+        val pool = PoolSummary(
+            id = 24,
+            name = "resume_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 3,
+            postIds = listOf(1, 2, 3),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(1), post(2), post(3)) },
+        )
+        var started: Long? = null
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 24, 2, 1, 3, false, 10)
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    readingProgress = progress,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Continue Reading (2/3)")
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(2L, started) }
+    }
+
+    @Test
+    fun completedProgressShowsStartReadingAndRestartsAtFirstVisiblePage() {
+        val pool = PoolSummary(
+            id = 25,
+            name = "completed_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 3,
+            postIds = listOf(1, 2, 3),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(1), post(2), post(3)) },
+        )
+        var started: Long? = null
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 25, 3, 2, 3, true, 10)
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    readingProgress = progress,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(1L, started) }
+    }
+
+    @Test
     fun downloadPoolRunsWholePoolFlowIgnoresDuplicateTapsAndReportsQueuedFeedback() {
         val pool = PoolSummary(
             id = 31,

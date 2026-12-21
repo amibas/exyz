@@ -56,6 +56,19 @@ class PoolPersistenceRepositoryTest {
         assertEquals(2, progress.observe(4).first()?.lastPageIndex)
     }
 
+    @Test
+    fun progressWithSamePoolIdIsIsolatedBySite() = runBlocking {
+        val store = FakeReadingProgressStore()
+        val e621 = ReadingProgressRepository(store, Site.E621)
+        val blep = ReadingProgressRepository(store, Site.BLEP)
+
+        e621.save(ReadingProgress(Site.E621, 8, 101, 0, 2, false, 10))
+        blep.save(ReadingProgress(Site.BLEP, 8, 202, 1, 2, false, 20))
+
+        assertEquals(101L, e621.load(8)?.lastPostId)
+        assertEquals(202L, blep.load(8)?.lastPostId)
+    }
+
     private class FakePoolBookmarkStore : PoolBookmarkStore {
         private val rows = linkedMapOf<Pair<String, Long>, PoolBookmarkEntity>()
         override suspend fun loadAll(site: String) = rows.values.filter { it.site == site }
