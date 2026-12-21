@@ -88,4 +88,23 @@ class AppDatabaseMigrationTest {
         assertTrue(sql.startsWith("ALTER TABLE `artist_subscriptions` ADD COLUMN `lastSeenPostId` INTEGER"))
         assertFalse(sql.contains("NOT NULL", ignoreCase = true))
     }
+
+    @Test
+    fun migration6To7CreatesPoolTablesWithoutTouchingExistingTables() = runBlocking {
+        val connection = RecordingConnection()
+
+        MIGRATION_6_7.migrate(connection)
+
+        assertEquals(2, connection.prepared.size)
+        assertEquals(2, connection.executed.size)
+        val bookmarkSql = connection.executed[0]
+        assertTrue(bookmarkSql.startsWith("CREATE TABLE IF NOT EXISTS `pool_bookmarks`"))
+        assertTrue(bookmarkSql.contains("PRIMARY KEY(`site`, `poolId`)"))
+        assertTrue(bookmarkSql.contains("`coverUrl` TEXT"))
+        val progressSql = connection.executed[1]
+        assertTrue(progressSql.startsWith("CREATE TABLE IF NOT EXISTS `pool_reading_progress`"))
+        assertTrue(progressSql.contains("`lastPostId` INTEGER"))
+        assertTrue(progressSql.contains("`completed` INTEGER NOT NULL"))
+        assertTrue(progressSql.contains("PRIMARY KEY(`site`, `poolId`)"))
+    }
 }

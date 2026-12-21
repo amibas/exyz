@@ -24,6 +24,10 @@ import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.RoomArtistSubscriptionStore
+import net.exyz.app.data.RoomPoolBookmarkStore
+import net.exyz.app.data.RoomReadingProgressStore
+import net.exyz.app.data.PoolBookmarkRepository
+import net.exyz.app.data.ReadingProgressRepository
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
 import net.exyz.app.model.ArtistSubscription
@@ -57,6 +61,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     private val bookmarkRepository = BookmarkRepository(application, site)
     private val subscriptionRepository = ArtistSubscriptionRepository(
         RoomArtistSubscriptionStore(AppDatabase.get(application).artistSubscriptionDao()),
+        site,
+    )
+    internal val poolBookmarkRepository = PoolBookmarkRepository(
+        RoomPoolBookmarkStore(AppDatabase.get(application).poolBookmarkDao()),
+        site,
+    )
+    internal val readingProgressRepository = ReadingProgressRepository(
+        RoomReadingProgressStore(AppDatabase.get(application).readingProgressDao()),
         site,
     )
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
