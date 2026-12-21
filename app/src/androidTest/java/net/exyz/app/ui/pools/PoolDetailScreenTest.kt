@@ -15,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolDownloadFeedback
+import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
@@ -304,6 +305,106 @@ class PoolDetailScreenTest {
     }
 
     @Test
+    fun unfinishedProgressShowsContinueAndLaunchesSavedPage() {
+        val pool = PoolSummary(
+            id = 24,
+            name = "resume_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 3,
+            postIds = listOf(1, 2, 3),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(1), post(2), post(3)) },
+        )
+        var started: Long? = null
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 24, 2, 1, 3, false, 10)
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    readingProgress = progress,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 2, 3))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.onNode(androidx.compose.ui.test.isSelected(), useUnmergedTree = true).assertExists()
+        composeRule.runOnIdle { assertEquals(2L, started) }
+    }
+
+    @Test
+    fun offlineLabelKeepsOriginalPagePositionAndFilteredDownloadsShowTheRightEmptyState() {
+        val summary = PoolSummary(25, "offline_pool", "", "series", true, 10, listOf(90))
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { error("Offline") })
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 25, 90, 8, 10, false, 10)
+        val filtered = androidx.compose.runtime.mutableStateOf(false)
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = summary, site = Site.E621, controller = controller, downloadAction = downloadAction(),
+                    readingProgress = progress, localPosts = if (filtered.value) emptyList() else listOf(post(90)),
+                    localPositions = mapOf(90L to 8), localPagesFiltered = filtered.value,
+                    back = {}, openPost = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 9, 10)).assertIsDisplayed()
+        composeRule.runOnIdle { filtered.value = true }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_filtered_all)).assertIsDisplayed()
+    }
+
+    @Test
+    fun completedProgressShowsStartReadingAndRestartsAtFirstVisiblePage() {
+        val pool = PoolSummary(
+            id = 25,
+            name = "completed_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 3,
+            postIds = listOf(1, 2, 3),
+        )
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { listOf(post(1), post(2), post(3)) },
+        )
+        var started: Long? = null
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 25, 3, 2, 3, true, 10)
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    readingProgress = progress,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(1L, started) }
+    }
+
+    @Test
     fun downloadPoolRunsWholePoolFlowIgnoresDuplicateTapsAndReportsQueuedFeedback() {
         val pool = PoolSummary(
             id = 31,
@@ -334,10 +435,10 @@ class PoolDetailScreenTest {
             safe = { true },
             rules = { Blacklist("fox") },
             needsStoragePermission = { false },
-            startPool = { poolId, name, posts ->
+            startPool = { ready ->
                 startCalls++
-                queued = Triple(poolId, name, posts.map { it.id })
-                posts.size
+                queued = Triple(ready.poolId, ready.pool.name, ready.posts.map { it.id })
+                ready.posts.size
             },
             requestStoragePermission = { error("permission not required") },
             report = { feedbacks += it },
@@ -377,9 +478,9 @@ class PoolDetailScreenTest {
             assertEquals(1, startCalls)
             assertEquals(Triple(31L, "download_pool", listOf(2L)), queued)
             val feedback = feedbacks.single()
-            assertEquals(R.string.download_pool_queued, feedback.messageRes)
+            assertEquals(R.plurals.download_pool_queued, feedback.messageRes)
             assertEquals(listOf(1), feedback.args)
-            assertEquals(context.getString(R.string.download_pool_queued, 1), feedback.text(context.resources))
+            assertEquals(context.resources.getQuantityString(R.plurals.download_pool_queued, 1, 1), feedback.text(context.resources))
         }
     }
 
@@ -389,7 +490,7 @@ class PoolDetailScreenTest {
         safe: Boolean = false,
         rules: Blacklist = Blacklist(""),
         needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-        startPool: suspend (Long, String, List<Post>) -> Int = { _, _, _ -> 0 },
+        startPool: suspend (PoolDownloadReady) -> Int = { 0 },
         requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
         report: (PoolDownloadFeedback) -> Unit = {},
     ) = PoolDownloadAction(

@@ -39,6 +39,7 @@ import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,7 +96,7 @@ private fun CommentSheetContent(
 ) {
     var draft by rememberSaveable(site, state.postId) { mutableStateOf("") }
     val listState = rememberLazyListState()
-    var handledSentId by rememberSaveable(site, state.postId) { mutableStateOf(-1L) }
+    var handledSentId by rememberSaveable(site, state.postId) { mutableLongStateOf(-1L) }
     LaunchedEffect(site, state.postId, state.sentId) {
         val id = state.sentId
         if (id != null && id != handledSentId) {

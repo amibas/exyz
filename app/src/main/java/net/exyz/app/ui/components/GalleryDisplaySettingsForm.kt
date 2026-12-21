@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
@@ -52,7 +53,7 @@ internal fun GalleryDisplaySettingsForm(
             value = current.columns.toFloat(),
             valueLabel = if (current.columns == GalleryDisplaySettings.AUTO_COLUMNS)
                 stringResource(R.string.gallery_auto_columns)
-            else stringResource(R.string.gallery_columns_value, current.columns),
+            else pluralStringResource(R.plurals.gallery_columns_value, current.columns, current.columns),
             range = GalleryDisplaySettings.AUTO_COLUMNS.toFloat()..GalleryDisplaySettings.MAX_COLUMNS.toFloat(),
             steps = GalleryDisplaySettings.MAX_COLUMNS - 1,
             onChange = { onChange(current.copy(columns = it.roundToInt())) },
@@ -114,7 +115,7 @@ internal fun GalleryDisplaySettingsForm(
             title = stringResource(R.string.gallery_page_size),
             hint = stringResource(R.string.gallery_page_size_hint),
             value = current.pageSize.toFloat(),
-            valueLabel = stringResource(R.string.gallery_page_size_value, current.pageSize),
+            valueLabel = pluralStringResource(R.plurals.gallery_page_size_value, current.pageSize, current.pageSize),
             range = GalleryDisplaySettings.MIN_PAGE_SIZE.toFloat()..
                 GalleryDisplaySettings.MAX_PAGE_SIZE.toFloat(),
             steps = (GalleryDisplaySettings.MAX_PAGE_SIZE - GalleryDisplaySettings.MIN_PAGE_SIZE) / 5 - 1,

@@ -46,8 +46,8 @@ class NoteOverlayTest {
                     selectedId = selectedId,
                     onSelect = { selectedId = it.id },
                     onOutside = { selectedId = null },
-                    onDoubleTap = { doubleTaps++ },
                     modifier = Modifier.fillMaxSize(),
+                    onDoubleTap = { doubleTaps++ },
                 )
                 if (index >= 0) {
                     NoteReadingCard(

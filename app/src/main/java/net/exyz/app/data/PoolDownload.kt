@@ -4,10 +4,12 @@ import kotlinx.coroutines.CancellationException
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
 
 internal data class PoolDownloadFeedback(
     val messageRes: Int,
     val args: List<Any> = emptyList(),
+    val quantity: Int? = null,
 )
 
 internal data class PoolDownloadReady(
@@ -24,7 +26,7 @@ internal sealed interface PoolDownloadPreparation {
 
 internal object PoolDownloads {
     fun contentFilter(safe: Boolean, rules: Blacklist): (Post) -> Boolean =
-        { post -> (!safe || post.rating == "s") && !rules.hides(post) }
+        { post -> post.passesContentFilter(safe, rules) }
 
     /**
      * Prepares a whole-Pool download from [knownPool] when it already carries Post IDs, otherwise
@@ -63,7 +65,7 @@ internal object PoolDownloads {
             val failed = loaded.failedCount
             return PoolDownloadPreparation.Failed(
                 if (failed > 0) {
-                    PoolDownloadFeedback(R.string.download_pool_metadata_failed, listOf(failed))
+                    PoolDownloadFeedback(R.plurals.download_pool_metadata_failed, listOf(failed), quantity = failed)
                 } else {
                     PoolDownloadFeedback(R.string.download_pool_empty)
                 },
@@ -81,10 +83,11 @@ internal object PoolDownloads {
 
     fun queuedFeedback(ready: PoolDownloadReady, permissionGranted: Boolean, queued: Int): PoolDownloadFeedback = when {
         ready.failedCount > 0 -> PoolDownloadFeedback(
-            R.string.download_pool_metadata_warning,
+            R.plurals.download_pool_metadata_warning,
             listOf(ready.failedCount, queued),
+            quantity = ready.failedCount,
         )
         !permissionGranted && queued == 0 -> PoolDownloadFeedback(R.string.download_permission)
-        else -> PoolDownloadFeedback(R.string.download_pool_queued, listOf(queued))
+        else -> PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(queued), quantity = queued)
     }
 }

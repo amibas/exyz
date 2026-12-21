@@ -41,6 +41,7 @@ data class PoolBrowserUiState(
     val query: PoolBrowserQuery = PoolBrowserQuery(),
     val pools: List<PoolSummary> = emptyList(),
     val covers: Map<Long, String> = emptyMap(),
+    val coverFilterKey: String? = null,
     val page: Int = 0,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,

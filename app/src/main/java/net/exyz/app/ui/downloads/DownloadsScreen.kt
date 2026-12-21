@@ -34,12 +34,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -55,7 +57,10 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Post
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.ui.pools.inPoolOrder
+import net.exyz.app.ui.pools.resolveDownloadedPoolPost
 import net.exyz.app.state.DownloadFilter
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.navigation.PredictivePage
@@ -65,7 +70,7 @@ internal data class DownloadPoolGroup(
     val poolId: Long,
     val name: String?,
     val records: List<DownloadRecord>,
-    val startPostId: Long,
+    val startPostId: Long?,
     val matchCount: Int,
 )
 
@@ -83,13 +88,32 @@ internal fun DownloadsScreen(
     snackbar: SnackbarHostState,
     onOpenDetails: (DownloadRecord) -> Unit,
     onOpenPool: (Long, Long) -> Unit,
+    readingProgress: Map<Long, ReadingProgress> = emptyMap(),
+) {
+    val context = LocalContext.current
+    val records by Downloads.records.collectAsStateWithLifecycle()
+    val speeds by Downloads.speeds.collectAsStateWithLifecycle()
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { Downloads.sync(context) } }
+    DownloadsScreenContent(site, filter, safeOnly, rules, snackbar, onOpenDetails, onOpenPool, readingProgress, records, speeds)
+}
+
+@Composable
+internal fun DownloadsScreenContent(
+    site: Site,
+    filter: DownloadFilter,
+    safeOnly: Boolean,
+    rules: Blacklist,
+    snackbar: SnackbarHostState,
+    onOpenDetails: (DownloadRecord) -> Unit,
+    onOpenPool: (Long, Long) -> Unit,
+    readingProgress: Map<Long, ReadingProgress>,
+    allRecords: Map<DownloadKey, DownloadRecord>,
+    speeds: Map<DownloadKey, Long>,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
-    val allRecords by Downloads.records.collectAsStateWithLifecycle()
-    val speeds by Downloads.speeds.collectAsStateWithLifecycle()
     val siteRecords = remember(allRecords, site) {
         allRecords.values.filter { it.siteValue == site }
     }
@@ -101,21 +125,21 @@ internal fun DownloadsScreen(
     }
     val pools = remember(siteRecords) {
         siteRecords.filter { it.poolId != null }.groupBy { it.poolId!! }.toSortedMap()
-            .mapValues { (_, items) -> items.sortedWith(
-                compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
-            ) }
+            .mapValues { (_, items) -> items.inPoolOrder() }
     }
-    val poolGroups = remember(pools, filter) {
+    val poolGroups = remember(pools, filter, safeOnly, rules, readingProgress) {
         pools.mapNotNull { (poolId, records) ->
             val matches = if (filter.active) records.filter(filter::matches) else records
-            val start = matches.firstOrNull { it.state == DownloadState.DONE } ?: matches.firstOrNull()
-                ?: return@mapNotNull null
+            if (matches.isEmpty()) return@mapNotNull null
+            val start = resolveDownloadedPoolPost(
+                matches, readingProgress[poolId].takeUnless { filter.active }, safeOnly, rules,
+            )
             DownloadPoolGroup(
                 site = site,
                 poolId = poolId,
                 name = records.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) },
                 records = records,
-                startPostId = start.postId,
+                startPostId = start,
                 matchCount = matches.size,
             )
         }
@@ -257,10 +281,6 @@ internal fun DownloadsScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { Downloads.sync(context) }
-    }
-
     val detailsId = detailsPoolId
     val detailsRecords = detailsId?.let { pools[it] }.orEmpty()
     LaunchedEffect(detailsId, detailsRecords.isEmpty()) {
@@ -271,8 +291,12 @@ internal fun DownloadsScreen(
         val detailsTitle = detailsRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }
             ?.replace('_', ' ')
             ?: stringResource(R.string.artwork_pool_id, detailsId)
-        val startPostId = (detailsRecords.firstOrNull { it.state == DownloadState.DONE }
-            ?: detailsRecords.first()).postId
+        val startPostId = resolveDownloadedPoolPost(
+            detailsRecords,
+            readingProgress[detailsId],
+            safeOnly,
+            rules,
+        )
         PredictivePage(enabled = true, back = { detailsPoolId = null }) {
             PoolDownloadDetailsView(
                 title = detailsTitle,
@@ -280,7 +304,7 @@ internal fun DownloadsScreen(
                 speeds = speeds,
                 mediaAllowed = ::mediaAllowed,
                 onBack = { detailsPoolId = null },
-                onReadPool = { onOpenPool(detailsId, startPostId) },
+                onReadPool = startPostId?.let { postId -> { onOpenPool(detailsId, postId) } },
                 onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
                 onExportPool = { exportPool(site, detailsId) },
                 onExport = ::exportFile,
@@ -340,7 +364,10 @@ internal fun DownloadsScreen(
                     DownloadPoolRow(
                         group = group,
                         speed = group.records.sumOf { speeds[it.key] ?: 0L },
-                        onOpen = { onOpenPool(group.poolId, group.startPostId) },
+                        onOpen = {
+                            val start = group.startPostId
+                            if (start != null) onOpenPool(group.poolId, start) else detailsPoolId = group.poolId
+                        },
                         onRetryFailed = { retryPoolFailed(group.site, group.poolId, group.records) },
                         onViewDetails = { detailsPoolId = group.poolId },
                         onExport = { exportPool(group.site, group.poolId) },
@@ -458,7 +485,10 @@ internal fun DownloadsScreen(
 private fun DownloadExportResult.Copies.message(context: Context): String = when {
     exported == 0 && failed > 0 -> context.getString(R.string.download_export_failed)
     exported == 0 -> context.getString(R.string.download_export_empty)
-    failed > 0 || unavailable > 0 -> context.getString(R.string.download_export_partial, exported, exported + failed + unavailable)
+    failed > 0 || unavailable > 0 -> {
+        val total = exported + failed + unavailable
+        context.resources.getQuantityString(R.plurals.download_export_partial, total, exported, total)
+    }
     else -> context.resources.getQuantityString(R.plurals.download_export_success, exported, exported)
 }
 
@@ -476,19 +506,11 @@ internal fun DownloadPoolRow(
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
     val failed = group.records.count { it.state == DownloadState.FAILED }
+    val total = group.records.size
     val summary = when {
-        failed > 0 -> stringResource(
-            R.string.download_pool_summary_failed,
-            done,
-            group.records.size,
-            failed,
-        )
-        group.matchCount < group.records.size -> stringResource(
-            R.string.download_pool_matches,
-            group.matchCount,
-            group.records.size,
-        )
-        else -> stringResource(R.string.download_pool_summary, done, group.records.size)
+        failed > 0 -> pluralStringResource(R.plurals.download_pool_summary_failed, failed, done, total, failed)
+        group.matchCount < total -> pluralStringResource(R.plurals.download_pool_matches, total, group.matchCount, total)
+        else -> pluralStringResource(R.plurals.download_pool_summary, done, done, total)
     }
     val speedLabel = downloadSpeedLabel(speed)
     val pausedReason = remember(group.records) {
@@ -599,7 +621,7 @@ internal fun PoolDownloadDetailsView(
     speeds: Map<DownloadKey, Long>,
     mediaAllowed: (DownloadRecord) -> Boolean,
     onBack: () -> Unit,
-    onReadPool: () -> Unit,
+    onReadPool: (() -> Unit)?,
     onRetryAllFailed: () -> Unit,
     onExportPool: () -> Unit,
     onExport: (DownloadRecord) -> Unit,
@@ -634,7 +656,7 @@ internal fun PoolDownloadDetailsView(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilledTonalButton(onClick = onReadPool) {
+            FilledTonalButton(onClick = { onReadPool?.invoke() }, enabled = onReadPool != null) {
                 Text(stringResource(R.string.download_pool_read))
             }
             if (failed > 0) {
@@ -919,7 +941,7 @@ private fun VideoThumbnail(localUri: String, modifier: Modifier) {
         value = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
-                val uri = Uri.parse(localUri)
+                val uri = localUri.toUri()
                 if (uri.scheme.equals("file", ignoreCase = true)) {
                     retriever.setDataSource(uri.path)
                 } else {

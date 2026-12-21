@@ -96,6 +96,117 @@ class ArtworkPoolReaderNoteTest {
         }
     }
 
+    @Test
+    fun offlineReaderKeepsOriginalPageAndBookmarksTheDownloadedIds() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val records = listOf(7L to 3, 9L to 9).map { (id, position) ->
+            net.exyz.app.data.DownloadRecord(
+                site = Site.E621.id, postId = id, filename = "$id.jpg", mime = "image/jpeg", sourceUrl = "",
+                state = net.exyz.app.data.DownloadState.DONE, localUri = "file:///$id.jpg", rating = "s",
+                poolId = 42, poolName = "comic", poolPosition = position, poolPostCount = 10,
+            )
+        }.associateBy { it.key }
+        val settlements = java.util.concurrent.CopyOnWriteArrayList<net.exyz.app.model.PoolPageSettlement>()
+        var bookmarkedIds = emptyList<Long>()
+        compose.setContent {
+            val cache = androidx.compose.runtime.remember { ArtworkConnectionsCache(scope) }
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7, safe = true, rules = Blacklist(""),
+                media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
+                loadPool = { throw java.io.IOException("Offline") }, loadRelated = { error("Offline") },
+                loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
+                onPageSettled = { settlements += it }, close = {},
+                onTogglePoolBookmark = { bookmarkedIds = it.postIds },
+                downloadRecords = kotlinx.coroutines.flow.MutableStateFlow(records),
+            )
+        }
+        compose.waitUntil(5_000) { settlements.isNotEmpty() }
+        assertEquals(net.exyz.app.model.PoolPageSettlement(7, 3, 10, false), settlements.last())
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.onNodeWithContentDescription(context.getString(R.string.pool_bookmarks_save)).performClick()
+        compose.runOnIdle { assertEquals(listOf(7L, 9L), bookmarkedIds) }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_last_page)).performClick()
+        compose.waitUntil(5_000) { settlements.last().completed }
+        assertEquals(net.exyz.app.model.PoolPageSettlement(9, 9, 10, true), settlements.last())
+    }
+
+    @Test
+    fun settlingRecordsBeforeLaterMetadataAndAFailedBatchCannotCompleteThePool() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val cache = ArtworkConnectionsCache(scope)
+        val ids = (1L..13L).toList()
+        val laterRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failLater = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val settlements = java.util.concurrent.CopyOnWriteArrayList<net.exyz.app.model.PoolPageSettlement>()
+        compose.setContent {
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 12, safe = true, rules = Blacklist(""),
+                media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
+                loadPool = { ArtworkPool("comic", ids) },
+                loadRelated = { query ->
+                    if (query == "id:13") {
+                        laterRequested.set(true)
+                        failLater.await()
+                        throw java.io.IOException("Offline")
+                    }
+                    (1L..12L).map(::post)
+                },
+                loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
+                onPageSettled = { settlements += it }, close = {},
+            )
+        }
+        compose.waitUntil(5_000) { laterRequested.get() && settlements.isNotEmpty() }
+        compose.runOnIdle {
+            assertEquals(net.exyz.app.model.PoolPageSettlement(12, 11, 13, false), settlements.single())
+            failLater.complete(Unit)
+        }
+        compose.waitUntil(5_000) { cache.searches["id:13"]?.isFailure == true }
+        compose.runOnIdle { assertEquals(false, settlements.last().completed) }
+    }
+
+    @Test
+    fun settledEligiblePagesReportFullIndexAndFinalCompletion() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val cache = ArtworkConnectionsCache(scope)
+        val posts = listOf(post(7), post(8), post(9))
+        val settlements = mutableListOf<List<Any>>()
+
+        compose.setContent {
+            ArtworkPoolReader(
+                site = Site.E621,
+                poolId = 42L,
+                currentPost = 7L,
+                safe = false,
+                rules = Blacklist(""),
+                media = MediaPreferences(),
+                cache = cache,
+                noteCache = NotesCache(),
+                loadPool = { ArtworkPool("comic", posts.map(Post::id)) },
+                loadRelated = { listOf(post(7), post(9)) },
+                loadNotes = { emptyList() },
+                showNotes = false,
+                onToggleShowNotes = {},
+                onPageSettled = { settlements += listOf(it.postId, it.pageIndex, it.totalPosts, it.completed) },
+                close = {},
+            )
+        }
+
+        compose.waitUntil(5_000) { settlements.isNotEmpty() }
+        compose.runOnIdle { assertEquals(listOf(7L, 0, 3, false), settlements.last()) }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.artwork_page_number, 2, 3))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) { settlements.any { it == listOf(9L, 2, 3, true) } }
+        compose.runOnIdle {
+            assertEquals(listOf(7L, 0, 3, false), settlements.first())
+            assertEquals(listOf(9L, 2, 3, true), settlements.last())
+        }
+    }
+
     private fun post(id: Long) = Post(
         id = id,
         preview = "",

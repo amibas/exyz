@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
+import androidx.core.net.toUri
 import net.exyz.app.model.DownloadLocation
 import java.io.File
 import java.io.IOException
@@ -247,7 +248,7 @@ internal class AndroidDownloadStorage(
     override fun isReadable(uri: String?): Boolean {
         if (uri.isNullOrBlank()) return false
         return try {
-            val parsed = Uri.parse(uri)
+            val parsed = uri.toUri()
             when (parsed.scheme?.lowercase(Locale.ROOT)) {
                 "file" -> parsed.path?.let { isReadableFile(File(it)) } == true
                 else -> app.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { true } ?: false
@@ -259,7 +260,7 @@ internal class AndroidDownloadStorage(
 
     override fun localSize(uri: String): Long? {
         return try {
-            val parsed = Uri.parse(uri)
+            val parsed = uri.toUri()
             when (parsed.scheme?.lowercase(Locale.ROOT)) {
                 "file" -> parsed.path?.let { File(it).length() }
                 else -> app.contentResolver.openAssetFileDescriptor(parsed, "r")?.use { descriptor ->
@@ -272,7 +273,7 @@ internal class AndroidDownloadStorage(
     }
 
     override fun openInputStream(uri: String): InputStream? {
-        val parsed = Uri.parse(uri)
+        val parsed = uri.toUri()
         return if (parsed.scheme.equals("file", ignoreCase = true)) {
             parsed.path?.let { File(it).inputStream() }
         } else {
@@ -318,7 +319,7 @@ internal class AndroidDownloadStorage(
 
     override fun deleteUri(uri: String?) {
         if (uri.isNullOrBlank()) return
-        val parsed = Uri.parse(uri)
+        val parsed = uri.toUri()
         try {
             when (parsed.scheme?.lowercase(Locale.ROOT)) {
                 "file" -> parsed.path?.let { File(it).delete() }
@@ -331,7 +332,7 @@ internal class AndroidDownloadStorage(
 
     override fun fileFromUri(uri: String?): File? {
         if (uri.isNullOrBlank()) return null
-        val parsed = Uri.parse(uri)
+        val parsed = uri.toUri()
         if (!parsed.scheme.equals("file", ignoreCase = true)) return null
         return parsed.path?.let(::File)
     }

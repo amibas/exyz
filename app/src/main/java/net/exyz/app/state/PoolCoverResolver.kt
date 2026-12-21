@@ -6,6 +6,7 @@ import kotlinx.coroutines.ensureActive
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.passesContentFilter
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -26,7 +27,7 @@ internal class PoolCoverResolver(
         pools: List<PoolSummary>,
         safe: Boolean,
         rules: Blacklist,
-    ): Map<Long, String> {
+    ): Map<Long, String?> {
         val attempted = HashSet<Long>()
         while (true) {
             val toFetch = ArrayList<Long>()
@@ -59,10 +60,12 @@ internal class PoolCoverResolver(
             }
             if (failed) break
         }
-        val covers = LinkedHashMap<Long, String>()
+        val covers = LinkedHashMap<Long, String?>()
         for (pool in pools) {
-            val cover = coveringPost(pool, safe, rules) ?: continue
-            covers[pool.id] = cover
+            val cover = coveringPost(pool, safe, rules)
+            if (cover != null || pool.postIds.asSequence().distinct().take(maxCandidatesPerPool).all { it in fetchedIds }) {
+                covers[pool.id] = cover
+            }
         }
         return covers
     }
@@ -71,8 +74,7 @@ internal class PoolCoverResolver(
         val candidates = pool.postIds.distinct().take(maxCandidatesPerPool)
         for (id in candidates) {
             val post = posts[id] ?: continue
-            if (safe && post.rating != "s") continue
-            if (rules.hides(post)) continue
+            if (!post.passesContentFilter(safe, rules)) continue
             val url = poolCoverUrl(post) ?: continue
             return url
         }

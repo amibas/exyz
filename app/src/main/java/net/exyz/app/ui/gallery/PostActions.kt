@@ -96,10 +96,15 @@ internal fun IconActionToggle(
 }
 
 @Composable
-internal fun BookmarkIcon(saved: Boolean, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+internal fun BookmarkIcon(
+    saved: Boolean,
+    modifier: Modifier = Modifier,
+    tint: Color = LocalContentColor.current,
+    description: String = stringResource(if (saved) R.string.unsave else R.string.save),
+) {
     Icon(
         if (saved) Icons.Filled.Star else Icons.Outlined.Star,
-        stringResource(if (saved) R.string.unsave else R.string.save),
+        description,
         modifier = modifier,
         tint = tint,
     )

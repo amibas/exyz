@@ -26,6 +26,7 @@ internal fun DownloadRecord.toEntity(): DownloadEntity = DownloadEntity(
     poolId = poolId,
     poolName = poolName,
     poolPosition = poolPosition,
+    poolPostCount = poolPostCount,
     rating = rating,
     tags = JSONArray(tags).toString(),
 )
@@ -69,5 +70,6 @@ internal fun DownloadEntity.toRecord(): DownloadRecord? {
         poolId = poolId,
         poolName = poolName,
         poolPosition = poolPosition,
+        poolPostCount = poolPostCount,
     )
 }

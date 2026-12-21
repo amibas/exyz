@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
+import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
@@ -22,7 +23,7 @@ class PoolDownloadActionTest {
         safe: Boolean = false,
         rules: Blacklist = Blacklist(""),
         needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-        startPool: suspend (Long, String, List<Post>) -> Int = { _, _, _ -> 0 },
+        startPool: suspend (PoolDownloadReady) -> Int = { 0 },
         requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
         report: (PoolDownloadFeedback) -> Unit = {},
     ) = PoolDownloadAction(
@@ -56,7 +57,9 @@ class PoolDownloadActionTest {
             },
             safe = true,
             rules = Blacklist("fox"),
-            startPool = { poolId, name, posts ->
+            startPool = { ready ->
+                val (poolId, pool, posts) = ready
+                val name = pool.name
                 startCalls++
                 started = Triple(poolId, name, posts.map { it.id })
                 posts.size
@@ -76,7 +79,7 @@ class PoolDownloadActionTest {
         assertEquals(1, startCalls)
         assertEquals(Triple(7L, "Trail", listOf(2L)), started)
         assertEquals(
-            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.string.download_pool_queued, listOf(1))),
+            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(1), quantity = 1)),
             feedbacks,
         )
     }
@@ -89,7 +92,7 @@ class PoolDownloadActionTest {
         val subject = action(
             loadRelated = { listOf(post(1)) },
             needsStoragePermission = { true },
-            startPool = { _, _, _ -> startCalls++; 0 },
+            startPool = { startCalls++; 0 },
             requestStoragePermission = { pending += it },
             report = { feedbacks += it },
         )
@@ -113,7 +116,7 @@ class PoolDownloadActionTest {
         val subject = action(
             loadRelated = { listOf(post(1)) },
             needsStoragePermission = { true },
-            startPool = { _, _, posts -> posts.size },
+            startPool = { it.posts.size },
             requestStoragePermission = { pending += it },
             report = { feedbacks += it },
         )
@@ -123,7 +126,7 @@ class PoolDownloadActionTest {
 
         assertFalse(subject.loading)
         assertEquals(
-            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.string.download_pool_queued, listOf(1))),
+            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(1), quantity = 1)),
             feedbacks,
         )
     }
