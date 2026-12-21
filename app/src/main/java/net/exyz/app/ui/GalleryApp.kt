@@ -253,6 +253,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         loadRelated = model::poolPosts,
         safe = safe,
         rules = rules,
+        onPoolStarted = model::scheduleOfflineNotes,
     )
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberPostGridScrollStates()
@@ -627,6 +628,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = ::openReader,
                     readingProgress = readingProgress,
+                    onRefreshNotes = model::refreshOfflineNotes,
+                    onRefreshPoolNotes = model::refreshOfflinePoolNotes,
                 )
             } else {
                 if (browse) DiscoveryFilters(
@@ -1049,6 +1052,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             onToggleArtistSubscription = model::toggleArtistSubscription,
                             bookmarkedPoolIds = bookmarkedPoolIds,
                             onTogglePoolBookmark = { model.togglePoolBookmark(it) },
+                            onDownloadStarted = model::scheduleOfflineNotes,
                         )
                     }
                 }

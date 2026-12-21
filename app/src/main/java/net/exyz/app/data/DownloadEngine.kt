@@ -99,6 +99,30 @@ internal class DownloadEngine(
         if (drainQueueLocked(updated, clock())) save(updated)
     }
 
+    /** Backfills or refreshes Post projection metadata without recreating a deleted record. */
+    suspend fun updatePostMetadata(
+        key: DownloadKey,
+        width: Int,
+        height: Int,
+        hasNotes: Boolean,
+    ): Boolean = mutex.withLock {
+        ensureLoaded()
+        val current = _records.value[key] ?: return@withLock false
+        val nextWidth = width.takeIf { it > 0 } ?: current.width
+        val nextHeight = height.takeIf { it > 0 } ?: current.height
+        if (current.width == nextWidth && current.height == nextHeight && current.hasNotes == hasNotes) {
+            return@withLock true
+        }
+        val next = current.copy(
+            width = nextWidth,
+            height = nextHeight,
+            hasNotes = hasNotes,
+            updatedAt = clock(),
+        )
+        save(LinkedHashMap(_records.value).apply { this[key] = next })
+        true
+    }
+
     suspend fun start(post: Post): Boolean = mutex.withLock {
         ensureLoaded()
         val source = downloadSource(post) ?: return false
@@ -191,12 +215,12 @@ internal class DownloadEngine(
                 (current.state == DownloadState.DOWNLOADING || current.state == DownloadState.QUEUED)
             ) {
                 updated[key] = if (current.state == DownloadState.QUEUED) {
-                    attachPool(current).copy(
+                    attachPool(current).withPostMetadata(post).copy(
                         filename = plan.filename,
                         relativePath = plan.relativePath,
                     )
                 } else {
-                    attachPool(current)
+                    attachPool(current).withPostMetadata(post)
                 }
                 continue
             }
@@ -209,7 +233,7 @@ internal class DownloadEngine(
                     position = position,
                     poolPostCount = poolPostCount,
                     now = now,
-                )
+                ).withPostMetadata(post)
                 continue
             }
             if (source == null) continue
@@ -834,9 +858,15 @@ internal class DownloadEngine(
         poolName = poolName,
         poolPosition = poolPosition,
         poolPostCount = poolPostCount,
-        width = existing?.width,
-        height = existing?.height,
-        hasNotes = existing?.hasNotes,
+        width = post.width.takeIf { it > 0 } ?: existing?.width,
+        height = post.height.takeIf { it > 0 } ?: existing?.height,
+        hasNotes = post.hasNotes,
+    )
+
+    private fun DownloadRecord.withPostMetadata(post: Post): DownloadRecord = copy(
+        width = post.width.takeIf { it > 0 } ?: width,
+        height = post.height.takeIf { it > 0 } ?: height,
+        hasNotes = post.hasNotes,
     )
 
     private fun planForPostStart(

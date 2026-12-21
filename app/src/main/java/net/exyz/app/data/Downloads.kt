@@ -172,6 +172,14 @@ internal object Downloads {
     suspend fun updateSettings(context: Context, preferences: DownloadPreferences) =
         engine(context).updateSettings(preferences)
 
+    suspend fun updatePostMetadata(
+        context: Context,
+        key: DownloadKey,
+        width: Int,
+        height: Int,
+        hasNotes: Boolean,
+    ): Boolean = engine(context).updatePostMetadata(key, width, height, hasNotes)
+
     suspend fun start(context: Context, post: Post): Boolean = engine(context).start(post)
 
     suspend fun poolNeedsStoragePermission(context: Context, posts: List<Post>): Boolean =

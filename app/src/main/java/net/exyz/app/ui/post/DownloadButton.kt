@@ -57,6 +57,7 @@ internal fun DownloadButton(
     loadRelated: suspend (String) -> List<Post>,
     safe: Boolean,
     rules: Blacklist,
+    onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
     val context = LocalContext.current
     if (remember(post) { Downloads.source(post) } == null) return
@@ -71,10 +72,13 @@ internal fun DownloadButton(
         loadRelated = loadRelated,
         safe = safe,
         rules = rules,
+        onPoolStarted = onDownloadStarted,
     )
 
     fun startSingle() {
-        scope.launch(Dispatchers.IO) { Downloads.start(context, post) }
+        scope.launch(Dispatchers.IO) {
+            if (Downloads.start(context, post)) onDownloadStarted(listOf(post))
+        }
     }
 
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->

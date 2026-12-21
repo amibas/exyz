@@ -106,4 +106,13 @@
     <string name="download_notification_hint">下载完成后显示系统通知</string>
     <string name="download_save_notes">下载时保存图片注释</string>
     <string name="download_save_notes_hint">将图片注释保存在应用数据库中，以便离线时仍可查看译文</string>
+    <string name="download_refresh_notes">刷新/下载注释</string>
+    <plurals name="download_notes_refreshed">
+        <item quantity="other">已更新 %1$d 项作品的离线注释。</item>
+    </plurals>
+    <plurals name="download_notes_refresh_partial">
+        <item quantity="other">已更新 %1$d / %2$d 项作品的注释。</item>
+    </plurals>
+    <string name="download_notes_refresh_none">这些作品没有可下载的注释。</string>
+    <string name="download_notes_refresh_failed">无法下载注释，请重试。</string>
 </resources>

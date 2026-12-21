@@ -35,6 +35,16 @@ internal class NotesCache {
         }
     }
 
+    fun put(post: Post, notes: List<Note>) {
+        if (!post.supportsNotes || post.width <= 0 || post.height <= 0) return
+        val normalized = normalizeNotes(post.width, post.height, notes.filter { it.postId == 0L || it.postId == post.id })
+        synchronized(values) { values[Key(post.site, post.id)] = normalized }
+    }
+
+    fun remove(site: Site, postId: Long) {
+        synchronized(values) { values.remove(Key(site, postId)) }
+    }
+
     fun clearAll() {
         synchronized(values) { values.clear() }
     }

@@ -22,9 +22,17 @@ import net.exyz.app.data.BookmarkRepository
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.DownloadKey
+import net.exyz.app.data.DownloadPoolKey
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.Downloads
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
+import net.exyz.app.data.OfflineNotesCoordinator
+import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.RoomArtistSubscriptionStore
 import net.exyz.app.data.RoomPoolBookmarkStore
 import net.exyz.app.data.RoomReadingProgressStore
@@ -90,6 +98,22 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal val sessionSeenSubscriptionPosts: StateFlow<Set<Long>> = _sessionSeenSubscriptionPosts.asStateFlow()
     private val gateway = GalleryGateway(site)
     internal val notesCache = NotesCache()
+    private val offlineNotesCoordinator = OfflineNotesCoordinator(
+        site = site,
+        repository = OfflineNotesRepository(
+            RoomOfflineNotesStore(AppDatabase.get(application).offlineNoteDao()),
+            site,
+        ),
+        scope = viewModelScope,
+        loadNotes = { post -> artworkNotes(post) },
+        loadPostMetadata = { postId -> artworkPostMetadata(postId) },
+        records = { Downloads.records.value.values.filter { it.site == site.id } },
+        updateRecordMetadata = { postId, width, height, hasNotes ->
+            Downloads.updatePostMetadata(getApplication(), DownloadKey(site.id, postId), width, height, hasNotes)
+        },
+        saveNotesEnabled = { settingsStore.settings.value.downloadPreferences.saveNotes },
+        cache = notesCache,
+    )
     private val credentials = AtomicReference(Credentials.ANONYMOUS)
     private val sessionEpoch = AtomicLong(0)
     private val loginEpoch = AtomicLong(0)
@@ -589,6 +613,40 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         if (post.site != site || !post.supportsNotes) return emptyList()
         return sessionScoped { auth, current ->
             gateway.notes(post.id, auth, current)
+        }
+    }
+
+    internal fun scheduleOfflineNotes(posts: List<Post>) {
+        offlineNotesCoordinator.scheduleDownload(posts)
+    }
+
+    internal suspend fun refreshOfflineNotes(record: DownloadRecord): OfflineNotesRefreshResult {
+        if (record.site != site.id) return OfflineNotesRefreshResult(skipped = 1)
+        return offlineNotesCoordinator.refreshSingle(record.postId)
+    }
+
+    internal suspend fun refreshOfflineNotesForPost(postId: Long): OfflineNotesRefreshResult =
+        offlineNotesCoordinator.refreshSingle(postId)
+
+    internal suspend fun refreshOfflinePoolNotes(pool: DownloadPoolKey): OfflineNotesRefreshResult {
+        if (pool.site != site) return OfflineNotesRefreshResult(skipped = 1)
+        return offlineNotesCoordinator.refreshPool(pool.poolId)
+    }
+
+    private suspend fun artworkPostMetadata(postId: Long): Post? {
+        val auth = credentials.get()
+        val requestSession = sessionEpoch.get()
+        return try {
+            val post = gateway.post(postId, auth)
+            if (requestSession == sessionEpoch.get() && credentials.get() === auth && post.site == site) {
+                post
+            } else {
+                null
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
         }
     }
 

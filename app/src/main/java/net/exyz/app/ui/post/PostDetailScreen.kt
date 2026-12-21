@@ -104,6 +104,7 @@ internal fun PostDetailScreen(
     onToggleArtistSubscription: (String) -> Unit = {},
     bookmarkedPoolIds: Set<Long> = emptySet(),
     onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
+    onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -314,7 +315,7 @@ internal fun PostDetailScreen(
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
-                DownloadButton(post, loadPool, loadRelated, safe, rules)
+                DownloadButton(post, loadPool, loadRelated, safe, rules, onDownloadStarted = onDownloadStarted)
                 if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
                     zoomOriginal = true
                     zoom = true
