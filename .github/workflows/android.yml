@@ -2,7 +2,7 @@ name: Android CI and release
 
 on:
   push:
-    branches: ['**']
+    branches: ['main']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -11,43 +11,74 @@ permissions:
   contents: read
 
 concurrency:
-  group: exyz-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  group: exyz-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
+      - name: Validate release tag format
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected vMAJOR.MINOR.PATCH'; exit 1; }
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+      - name: Detect changes
+        id: changes
+        run: |
+          if [[ "${{ github.event_name }}" == "pull_request" ]] && git rev-parse --verify -q HEAD^1 >/dev/null; then
+            changed=$(git diff --name-only HEAD^1 HEAD)
+            if [[ -n "$changed" ]] && ! printf '%s\n' "$changed" | grep -Evq '^(.*\.md|docs/.*|assets/.*|LICENSE(\..*)?)$'; then
+              echo "code=false" >> "$GITHUB_OUTPUT"
+              echo "Docs-only pull request — skipping Rust and Android builds."
+              exit 0
+            fi
+          fi
+          echo "code=true" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-java@v5
+        if: steps.changes.outputs.code == 'true'
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        if: steps.changes.outputs.code == 'true'
+        with:
+          cache-read-only: ${{ github.ref != format('refs/heads/{0}', github.event.repository.default_branch) }}
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        if: steps.changes.outputs.code == 'true'
         with:
           packages: ''
           accept-android-sdk-licenses: false
       - name: Install Android SDK packages
-        run: android --sdk="$ANDROID_HOME" sdk install platforms/android-37.1 build-tools/36.0.0 ndk/27.2.12479018
+        if: steps.changes.outputs.code == 'true'
+        run: android --no-metrics --sdk="$ANDROID_HOME" sdk install platforms/android-37.1 build-tools/36.0.0 ndk/27.2.12479018
       - name: Prepare Rust
+        if: steps.changes.outputs.code == 'true'
         run: |
           rustup default stable
           rustup component add rustfmt
           rustup target add aarch64-linux-android x86_64-linux-android
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.changes.outputs.code == 'true'
         with:
           save-if: ${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
       - name: Check Rust workspace
+        if: steps.changes.outputs.code == 'true'
         run: |
           cargo fmt --all --check
           cargo test --locked --workspace
-      - name: Build Android and lint
+      - name: Build Android, test, and lint
+        if: steps.changes.outputs.code == 'true'
         run: |
-          bash .github/gradle-ci.sh :app:assembleDebug :app:testDebugUnitTest :app:lintDebug
+          tasks=(:app:assembleDebug :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug)
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            tasks+=(:app:assembleRelease "-PappVersion=${GITHUB_REF_NAME#v}" "-PappVersionCode=$GITHUB_RUN_NUMBER")
+          fi
+          bash .github/gradle-ci.sh "${tasks[@]}"
           tools="$ANDROID_HOME/build-tools/36.0.0"
           apk=app/build/outputs/apk/debug/app-debug.apk
           "$tools/apksigner" verify "$apk"
@@ -55,18 +86,20 @@ jobs:
           for abi in arm64-v8a x86_64; do
             unzip -tq "$apk" "lib/$abi/libexyz_bridge.so"
           done
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref_type }}" == "tag" ]]; then
+            release_apk=app/build/outputs/apk/release/app-release-unsigned.apk
+            for abi in arm64-v8a x86_64; do
+              unzip -tq "$release_apk" "lib/$abi/libexyz_bridge.so"
+            done
+          fi
       - uses: actions/upload-artifact@v6
+        if: steps.changes.outputs.code == 'true'
         with:
           name: Exyz-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
-      - name: Build unsigned release
-        if: github.event_name == 'push' && github.ref_type == 'tag'
-        run: |
-          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected vMAJOR.MINOR.PATCH'; exit 1; }
-          bash .github/gradle-ci.sh :app:assembleRelease -PappVersion="${GITHUB_REF_NAME#v}" -PappVersionCode="$GITHUB_RUN_NUMBER"
       - uses: actions/upload-artifact@v6
         if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
@@ -101,7 +134,7 @@ jobs:
           packages: ''
           accept-android-sdk-licenses: false
       - name: Install Android Build Tools
-        run: android --sdk="$ANDROID_HOME" sdk install build-tools/36.0.0
+        run: android --no-metrics --sdk="$ANDROID_HOME" sdk install build-tools/36.0.0
       - name: Sign and verify release APK
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

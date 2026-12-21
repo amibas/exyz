@@ -5,7 +5,7 @@ log=$(mktemp)
 trap 'rm -f "$log"' EXIT
 mirror=true
 for attempt in 1 2 3; do
-    if bash gradlew --no-daemon --max-workers=2 --console=plain -PuseCentralMirror="$mirror" "$@" 2>&1 | tee "$log"; then
+    if bash gradlew --no-daemon --build-cache --parallel --max-workers=4 --console=plain -PuseCentralMirror="$mirror" "$@" 2>&1 | tee "$log"; then
         exit 0
     else
         status=$?
