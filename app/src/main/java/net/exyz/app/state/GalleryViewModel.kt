@@ -208,7 +208,9 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
         if (GalleryPage.BROWSE in changed) discovery.refresh()
         if (GalleryPage.SEARCH in changed) searchResults.refresh()
-        if (previous.global.pageSize != next.global.pageSize) {
+        if (previous.forPage(GalleryPage.SUBSCRIPTIONS).pageSize !=
+            next.forPage(GalleryPage.SUBSCRIPTIONS).pageSize
+        ) {
             subscriptionsFeed.refresh(keepContent = true)
         }
         if (GalleryPage.FAVORITES in changed && credentials.get().isSignedIn &&
@@ -264,7 +266,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 gateway.search(tags, page, limit, auth, isCurrent = current)
             }
         },
-        pageSize = { _galleryDisplays.value.global.pageSize },
+        pageSize = { _galleryDisplays.value.forPage(GalleryPage.SUBSCRIPTIONS).pageSize },
         safeOnly = ::effectiveSafe,
         ready = ::preferencesReady,
         autoLoad = false,

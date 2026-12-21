@@ -51,11 +51,15 @@ internal enum class GalleryPage {
     BROWSE,
     SEARCH,
     POPULAR,
+    SUBSCRIPTIONS,
     BOOKMARKS,
     FAVORITES;
 
     val supportsPaging: Boolean
         get() = this == BROWSE || this == SEARCH || this == FAVORITES
+
+    val supportsPageSize: Boolean
+        get() = supportsPaging || this == SUBSCRIPTIONS
 
     val supportsAutoHideHeader: Boolean
         get() = this == BROWSE || this == POPULAR
