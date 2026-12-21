@@ -97,6 +97,7 @@ internal fun AccountScreen(
     hasHistory: Boolean,
     onRemoveHistory: (Long) -> Unit,
     onClearBrowsingHistory: () -> Unit,
+    backupActions: @Composable () -> Unit,
 ) {
     if (section == SettingsSection.Gallery) {
         if (galleryPage != null) {
@@ -186,6 +187,8 @@ internal fun AccountScreen(
                         supportingContent = { Text(stringResource(R.string.about_hint)) },
                         modifier = Modifier.clickable(onClick = about),
                     )
+                    HorizontalDivider()
+                    backupActions()
                     HorizontalDivider()
                     Text(
                         stringResource(R.string.history),

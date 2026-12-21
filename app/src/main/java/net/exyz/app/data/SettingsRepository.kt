@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
@@ -524,7 +526,8 @@ private fun encodeGalleryDisplay(display: GalleryDisplaySettings): JSONObject = 
 internal class SettingsRepository private constructor(context: Context) {
     private val dataStore = context.applicationContext.settingsDataStore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writes = Channel<AppSettings>(Channel.CONFLATED)
+    private val writes = Channel<Unit>(Channel.CONFLATED)
+    private val diskWrites = Mutex()
     private val lock = Any()
     private val _settings = MutableStateFlow(
         runBlocking { dataStore.data.first().toAppSettings() }
@@ -533,9 +536,9 @@ internal class SettingsRepository private constructor(context: Context) {
 
     init {
         scope.launch {
-            for (snapshot in writes) {
+            for (request in writes) {
                 try {
-                    dataStore.edit { it.writeAppSettings(snapshot) }
+                    diskWrites.withLock { dataStore.edit { it.writeAppSettings(_settings.value) } }
                 } catch (_: Exception) {
                     // Keep the in-memory settings usable if storage is temporarily unavailable.
                 }
@@ -547,7 +550,7 @@ internal class SettingsRepository private constructor(context: Context) {
         synchronized(lock) {
             val next = transform(_settings.value)
             _settings.value = next
-            writes.trySend(next)
+            writes.trySend(Unit)
         }
     }
 
@@ -599,6 +602,54 @@ internal class SettingsRepository private constructor(context: Context) {
         dataStore.edit { preferences ->
             val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, account)
             if (raw == null) preferences.remove(key) else preferences[key] = raw
+        }
+    }
+
+    suspend fun allBackupSavedSearches(site: Site): List<String> {
+        val prefix = scopedKey(SAVED_SEARCHES_SCOPE, site, null).name
+        // A Backup has one saved-search list per Site, shared across its local scopes.
+        return dataStore.data.first().asMap().entries.asSequence()
+            .filter { it.key.name.startsWith(prefix) }
+            .sortedBy { it.key.name }
+            .flatMap { parseStringList(it.value as? String) }
+            .distinct()
+            .toList()
+    }
+
+    suspend fun readBackupSettings(): BackupSettings {
+        val preferences = dataStore.data.first()
+        val guests = buildMap {
+            for (site in Site.entries) {
+                val raw = preferences[scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)] ?: continue
+                put(site, decodeLocalSitePreferences(raw, site))
+            }
+        }
+        return BackupSettings.fromAppSettings(_settings.value, guests)
+    }
+
+    suspend fun restoreBackupPreferences(backup: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+        diskWrites.withLock {
+            val before = _settings.value
+            dataStore.edit { preferences ->
+                if (backup != null) {
+                    preferences.writeAppSettings(backup.applyTo(before))
+                    for (site in Site.entries) {
+                        val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)
+                        val guest = backup.guestPreferences[site]
+                        if (guest == null) preferences.remove(key)
+                        else preferences[key] = encodeSitePreferences(guest).put("name", guest.name).toString()
+                    }
+                }
+                for ((site, searches) in savedSearches) {
+                    val key = scopedKey(SAVED_SEARCHES_SCOPE, site, searches.scope)
+                    preferences[key] = JSONArray(searches.queries).toString()
+                }
+            }
+            if (backup != null) synchronized(lock) {
+                val current = _settings.value
+                _settings.value = backup.applyTo(current)
+                if (current != before) writes.trySend(Unit)
+            }
         }
     }
 

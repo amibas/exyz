@@ -1,0 +1,138 @@
+package net.exyz.app.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+
+internal data class BackupExportOptions(val includeHistory: Boolean = true, val includeAccounts: Boolean = false)
+
+internal data class BackupSavedSearches(val scope: String?, val queries: List<String>)
+
+internal data class RestoredBackupSite(
+    val bookmarks: List<Post>,
+    val savedSearches: List<String>,
+    val credentials: Credentials?,
+)
+
+internal data class BackupRestoreResult(val sites: Map<Site, RestoredBackupSite>, val settings: BackupSettings?)
+
+internal class BackupImportFile private constructor(private val rawJson: String, val info: BackupFileInfo) {
+    fun decode(passphrase: CharArray?): PreparedBackup = PreparedBackup.decode(rawJson, passphrase)
+
+    companion object {
+        fun inspect(rawJson: String) = BackupImportFile(rawJson, inspectBackup(rawJson))
+    }
+}
+
+internal class PreparedBackup private constructor(internal val payload: BackupPayload) {
+    val summary = summarizeBackup(payload)
+
+    companion object {
+        fun decode(rawJson: String, passphrase: CharArray?) = PreparedBackup(decodeBackup(rawJson, passphrase))
+    }
+}
+
+internal interface BackupRestoreStore {
+    suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot
+    suspend fun readAllSavedSearches(site: Site): List<String>
+    suspend fun readSavedSearches(site: Site, scope: String?): List<String>
+    suspend fun readSettings(): BackupSettings
+    suspend fun readCredentials(site: Site): Credentials?
+    suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot)
+    suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>)
+    suspend fun saveCredentials(site: Site, credentials: Credentials)
+}
+
+internal class BackupRestoreCoordinator(
+    private val store: BackupRestoreStore,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val restoreLock = Mutex()
+
+    /** The caller owns the passphrase array and clears it after use. */
+    suspend fun export(options: BackupExportOptions, passphrase: CharArray? = null): String {
+        if (options.includeAccounts && (passphrase == null || passphrase.isEmpty())) {
+            throw BackupException.PassphraseRequiredForAccounts()
+        }
+        val payload = withContext(Dispatchers.IO) {
+            val sites = Site.entries.associateWith { site ->
+                store.readLibrary(site, options.includeHistory).copy(savedSearches = store.readAllSavedSearches(site))
+            }
+            val accounts = if (options.includeAccounts) readAccounts() else null
+            BackupPayload(now(), BackupSnapshot(sites, accounts, store.readSettings()))
+        }
+        return withContext(Dispatchers.Default) { encodeBackup(payload, passphrase) }
+    }
+
+    suspend fun inspect(rawJson: String): BackupImportFile =
+        withContext(Dispatchers.Default) { BackupImportFile.inspect(rawJson) }
+
+    /** The caller owns the passphrase array and clears it after use. */
+    suspend fun preview(file: BackupImportFile, passphrase: CharArray? = null): PreparedBackup =
+        withContext(Dispatchers.Default) { file.decode(passphrase) }
+
+    suspend fun restore(
+        backup: PreparedBackup,
+        options: RestoreOptions,
+        refresh: (BackupRestoreResult) -> Unit,
+    ) = restoreLock.withLock {
+        // Complete persistence and publish the result even if the initiating screen closes.
+        withContext(NonCancellable) {
+            val result = withContext(Dispatchers.IO) { persist(backup.payload, options) }
+            refresh(result)
+        }
+    }
+
+    private suspend fun persist(payload: BackupPayload, options: RestoreOptions): BackupRestoreResult {
+        val localAccounts = readAccounts()
+        val localScopes = Site.entries.associateWith { localAccounts[it]?.toCredentials()?.accountScope() }
+        val localSites = Site.entries.associateWith { site ->
+            val includesHistory = payload.snapshot.sites.getValue(site).browsingHistory != null
+            store.readLibrary(site, includesHistory).copy(
+                savedSearches = store.readSavedSearches(site, localScopes[site]),
+            )
+        }
+        val restored = reconcileBackup(LocalBackupState(BackupSnapshot(localSites, localAccounts)), payload, options).snapshot
+        val accounts = restored.accounts.orEmpty()
+        val credentials = accounts.mapValues { (_, account) -> account.toCredentials() }
+        val searches = Site.entries.associateWith { site ->
+            val localScope = localScopes[site]
+            val targetScope = credentials[site]?.accountScope()
+            val restoredSearches = restored.sites.getValue(site).savedSearches
+            val queries = if (options.mode == RestoreMode.MERGE && targetScope != localScope) {
+                (localSites.getValue(site).savedSearches + store.readSavedSearches(site, targetScope) + restoredSearches).distinct()
+            } else restoredSearches
+            BackupSavedSearches(targetScope, queries)
+        }
+        for (site in Site.entries) {
+            val before = localSites.getValue(site)
+            val after = restored.sites.getValue(site)
+            store.replaceLibrary(before, after)
+        }
+        for ((site, account) in accounts) {
+            if (account != localAccounts[site]) store.saveCredentials(site, credentials.getValue(site))
+        }
+        store.restorePreferences(restored.settings, searches)
+        return BackupRestoreResult(
+            sites = Site.entries.associateWith { site ->
+                RestoredBackupSite(
+                    bookmarks = restored.sites.getValue(site).bookmarks.bookmarks.map { it.post },
+                    savedSearches = searches.getValue(site).queries,
+                    credentials = credentials[site],
+                )
+            },
+            settings = restored.settings,
+        )
+    }
+
+    private suspend fun readAccounts(): Map<Site, BackupAccount> = buildMap {
+        for (site in Site.entries) {
+            val credentials = store.readCredentials(site)
+            if (credentials?.isSignedIn == true) put(site, BackupAccount.fromCredentials(site, credentials))
+        }
+    }
+}

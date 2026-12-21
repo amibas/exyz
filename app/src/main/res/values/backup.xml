@@ -1,0 +1,74 @@
+<resources>
+    <string name="backup_restore_title">Backup &amp; Restore</string>
+    <string name="backup_export">Export backup</string>
+    <string name="backup_import">Import backup</string>
+    <string name="backup_include_history">Include browsing history</string>
+    <string name="backup_include_accounts">Include signed-in accounts (API keys)</string>
+    <string name="backup_passphrase">Passphrase</string>
+    <string name="backup_confirm_passphrase">Confirm passphrase</string>
+    <string name="backup_optional_passphrase">Add a passphrase to encrypt the backup.</string>
+    <string name="backup_required_passphrase">Enter a passphrase to include signed-in accounts.</string>
+    <string name="backup_mismatched_passphrase">Passphrases don’t match.</string>
+    <string name="backup_choose_location">Choose location</string>
+    <string name="backup_unlock">Unlock backup</string>
+    <string name="backup_unlock_action">Unlock</string>
+    <string name="backup_unlock_failed">The passphrase is incorrect or the backup is damaged. Try entering the passphrase again.</string>
+    <string name="backup_restore_preview">Restore backup</string>
+    <string name="backup_restore_action">Restore</string>
+    <string name="backup_exported_at">Exported %1$s</string>
+    <string name="backup_settings_included">Includes settings</string>
+    <string name="backup_settings_omitted">Settings omitted</string>
+    <string name="backup_history_included">Includes browsing history</string>
+    <string name="backup_history_omitted">Browsing history omitted</string>
+    <string name="backup_accounts_included">Includes signed-in accounts</string>
+    <string name="backup_accounts_omitted">Signed-in accounts omitted</string>
+    <string name="backup_merge">Merge</string>
+    <string name="backup_merge_description">Combine the backup with your current library.</string>
+    <string name="backup_replace">Replace</string>
+    <string name="backup_replace_description">Replace your current library with the data included in this backup.</string>
+    <string name="backup_apply_settings">Also apply settings from backup</string>
+    <string name="backup_preparing">Preparing backup…</string>
+    <string name="backup_reading">Reading backup…</string>
+    <string name="backup_writing">Writing backup…</string>
+    <string name="backup_restoring">Restoring backup…</string>
+    <string name="backup_export_complete">Backup exported</string>
+    <string name="backup_restore_complete">Backup restored</string>
+    <string name="backup_invalid_file">This file is damaged or is not a valid Exyz backup.</string>
+    <string name="backup_unsupported_version">This backup version is unsupported. Try opening it in a newer version of Exyz.</string>
+    <string name="backup_read_failed">Couldn’t read the backup. Try opening the file again.</string>
+    <string name="backup_export_failed">Couldn’t export the backup. Try exporting again.</string>
+    <string name="backup_restore_failed">Couldn’t finish restoring the backup. Review your library before trying again.</string>
+    <string name="backup_picker_unavailable">The system file picker is unavailable.</string>
+    <plurals name="backup_post_bookmark_count">
+        <item quantity="one">%d Post Bookmark</item>
+        <item quantity="other">%d Post Bookmarks</item>
+    </plurals>
+    <plurals name="backup_bookmark_folder_count">
+        <item quantity="one">%d Bookmark Folder</item>
+        <item quantity="other">%d Bookmark Folders</item>
+    </plurals>
+    <plurals name="backup_pool_bookmark_count">
+        <item quantity="one">%d Pool Bookmark</item>
+        <item quantity="other">%d Pool Bookmarks</item>
+    </plurals>
+    <plurals name="backup_reading_progress_count">
+        <item quantity="one">%d Pool with Reading Progress</item>
+        <item quantity="other">%d Pools with Reading Progress</item>
+    </plurals>
+    <plurals name="backup_artist_subscription_count">
+        <item quantity="one">%d Artist Subscription</item>
+        <item quantity="other">%d Artist Subscriptions</item>
+    </plurals>
+    <plurals name="backup_browsing_history_count">
+        <item quantity="one">%d Post in Browsing History</item>
+        <item quantity="other">%d Posts in Browsing History</item>
+    </plurals>
+    <plurals name="backup_saved_search_count">
+        <item quantity="one">%d saved search</item>
+        <item quantity="other">%d saved searches</item>
+    </plurals>
+    <plurals name="backup_account_count">
+        <item quantity="one">%d signed-in account</item>
+        <item quantity="other">%d signed-in accounts</item>
+    </plurals>
+</resources>

@@ -143,9 +143,13 @@ import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.state.DownloadFilter
 
 @Composable
-internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, selectSite: (Site) -> Unit) {
+internal fun GalleryApp(
+    model: GalleryViewModel,
+    updates: AppUpdateViewModel,
+    backupActions: @Composable () -> Unit,
+    selectSite: (Site) -> Unit,
+) {
     val site = model.site
-    val checkOnStartup by updates.checkOnStartup.collectAsStateWithLifecycle()
     val startupNotice by updates.startupNotice.collectAsStateWithLifecycle()
     val feed by model.discovery.state.collectAsStateWithLifecycle()
     val matches by model.searchResults.state.collectAsStateWithLifecycle()
@@ -739,7 +743,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         },
                         updateGlobalGalleryDisplay = model::setGlobalGalleryDisplay,
                         saveGalleryPageDisplay = model::saveGalleryPageDisplay,
-                        checkOnStartup = checkOnStartup,
+                        checkOnStartup = appSettings.checkUpdatesOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
                         about = { transitionForward = true; about = true },
                         site = site,
@@ -749,6 +753,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         hasHistory = browsingHistory.isNotEmpty(),
                         onRemoveHistory = model::removeBrowsingHistory,
                         onClearBrowsingHistory = model::clearBrowsingHistory,
+                        backupActions = if (preview) ({}) else backupActions,
                     )
                 } else if (target == Destination.History) {
                     HistoryScreen(

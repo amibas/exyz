@@ -6,6 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -27,18 +29,45 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import net.exyz.app.data.BackupRestoreCoordinator
+import net.exyz.app.data.BackupRestoreResult
+import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.Site
 import net.exyz.app.ui.about.SiteConsent
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.ui.GalleryApp
+import net.exyz.app.ui.account.BackupRestoreFeedback
+import net.exyz.app.ui.account.BackupRestoreHost
+import net.exyz.app.ui.account.BackupRestoreViewModel
+import net.exyz.app.ui.account.BackupSettingsSection
+import net.exyz.app.ui.account.SafBackupDocuments
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.ExyzTheme
 
 class MainActivity : AppCompatActivity() {
     private val gallery by viewModels<GallerySession>()
     private val updates by viewModels<AppUpdateViewModel>()
+    private val backup by viewModels<BackupRestoreViewModel> {
+        val app = application
+        val session = gallery
+        val updateModel = updates
+        viewModelFactory {
+            initializer {
+                BackupRestoreViewModel(
+                    BackupRestoreCoordinator(LiveBackupStore(app)),
+                    SafBackupDocuments(app.contentResolver),
+                ) { result ->
+                    session.refreshAfterBackup(result)
+                    result.settings?.let {
+                        if (!it.checkUpdatesOnStartup) updateModel.dismissStartupNotice()
+                        AppCompatDelegate.setDefaultNightMode(it.themeMode)
+                    }
+                }
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -49,34 +78,38 @@ class MainActivity : AppCompatActivity() {
             val site = settings.activeSite
             var pending by rememberSaveable(site) { mutableStateOf<Site?>(null) }
             ExyzTheme(cornerScale = settings.cornerRadiusScale, demoTheme = settings.demoTheme) {
-                if (settings.siteRevisions[site.origin] != site.revision) {
-                    val exit = site == Site.E621
-                    SiteConsent(site, exitOnDecline = exit, decline = {
-                        if (exit) finish() else store.setActiveSite(Site.E621)
-                    })
-                } else {
-                    SiteTransition(site) { displayedSite ->
-                        val model = remember(displayedSite) { gallery.forSite(application, displayedSite) }
-                        GalleryApp(model, updates, selectSite = { target ->
-                            if (displayedSite == site && target != site) {
-                                if (settings.siteRevisions[target.origin] == target.revision) {
+                Box(Modifier.fillMaxSize()) {
+                    if (settings.siteRevisions[site.origin] != site.revision) {
+                        val exit = site == Site.E621
+                        SiteConsent(site, exitOnDecline = exit, decline = {
+                            if (exit) finish() else store.setActiveSite(Site.E621)
+                        })
+                    } else {
+                        SiteTransition(site) { displayedSite ->
+                            val model = remember(displayedSite) { gallery.forSite(application, displayedSite) }
+                            GalleryApp(model, updates, backupActions = { BackupSettingsSection(backup) }) { target ->
+                                if (displayedSite == site && target != site) {
+                                    if (settings.siteRevisions[target.origin] == target.revision) {
+                                        gallery.clear()
+                                        store.setActiveSite(target)
+                                    } else pending = target
+                                }
+                            }
+                        }
+                        pending?.let { target ->
+                            Dialog(onDismissRequest = { pending = null }, properties = DialogProperties(
+                                usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false,
+                            )) {
+                                SiteConsent(target, decline = { pending = null }) {
+                                    pending = null
                                     gallery.clear()
                                     store.setActiveSite(target)
-                                } else pending = target
-                            }
-                        })
-                    }
-                    pending?.let { target ->
-                        Dialog(onDismissRequest = { pending = null }, properties = DialogProperties(
-                            usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false,
-                        )) {
-                            SiteConsent(target, decline = { pending = null }) {
-                                pending = null
-                                gallery.clear()
-                                store.setActiveSite(target)
+                                }
                             }
                         }
                     }
+                    BackupRestoreHost(backup)
+                    BackupRestoreFeedback(backup, Modifier.align(Alignment.BottomCenter))
                 }
             }
         }
@@ -118,6 +151,7 @@ private fun SiteTransition(target: Site, content: @Composable (Site) -> Unit) {
 class GallerySession : ViewModel() {
     private val store = ViewModelStore()
     private var active: Site? = null
+    private var activeModel: GalleryViewModel? = null
 
     internal fun forSite(application: Application, site: Site): GalleryViewModel {
         if (active != site) {
@@ -126,12 +160,17 @@ class GallerySession : ViewModel() {
         }
         return ViewModelProvider.create(store, viewModelFactory {
             initializer { GalleryViewModel(application, site) }
-        })[GalleryViewModel::class]
+        })[GalleryViewModel::class].also { activeModel = it }
+    }
+
+    internal fun refreshAfterBackup(result: BackupRestoreResult) {
+        activeModel?.refreshAfterBackup(result)
     }
 
     internal fun clear() {
         store.clear()
         active = null
+        activeModel = null
     }
 
     override fun onCleared() = clear()

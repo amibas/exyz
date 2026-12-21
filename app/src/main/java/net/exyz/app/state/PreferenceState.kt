@@ -7,7 +7,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.data.Credentials
-import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.model.SitePreferences
 
 internal data class PreferenceState(
@@ -21,7 +20,8 @@ internal data class PreferenceState(
 
 internal class PreferenceController(
     private val scope: CoroutineScope,
-    private val gateway: PreferencesGateway,
+    private val fetch: suspend (Credentials) -> SitePreferences,
+    private val savePreferences: suspend (Credentials, SitePreferences, SitePreferences) -> SitePreferences,
     private val credentials: () -> Credentials,
     private val session: () -> Long,
     private val applied: (SitePreferences) -> Unit,
@@ -36,6 +36,14 @@ internal class PreferenceController(
         job = null
         current.value = PreferenceState()
         launchLoad(null)
+    }
+
+    fun restoreGuest(value: SitePreferences) {
+        job?.cancel()
+        job = null
+        generation++
+        current.value = PreferenceState(value = value, ready = true)
+        applied(value)
     }
 
     fun refresh() {
@@ -61,9 +69,9 @@ internal class PreferenceController(
             try {
                 if (requestSession != session() || requestGeneration != generation) throw CancellationException()
                 val settings = if (change == null) {
-                    gateway.fetch(auth)
+                    fetch(auth)
                 } else {
-                    gateway.save(auth, before.value, change)
+                    savePreferences(auth, before.value, change)
                 }
                 if (requestSession != session() || requestGeneration != generation) return@launch
                 current.value = PreferenceState(
