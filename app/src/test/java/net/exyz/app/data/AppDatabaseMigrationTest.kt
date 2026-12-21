@@ -150,4 +150,21 @@ class AppDatabaseMigrationTest {
         assertTrue(foldersSql.contains("PRIMARY KEY(`site`, `folderId`)"))
         assertFalse(foldersSql.contains("downloads", ignoreCase = true))
     }
+
+    @Test
+    fun migration8To9CreatesBrowsingHistoryTable() = runBlocking {
+        val connection = RecordingConnection()
+
+        MIGRATION_8_9.migrate(connection)
+
+        val sql = connection.executed.single { it.startsWith("CREATE TABLE IF NOT EXISTS `browsing_history`") }
+        assertTrue(sql.contains("`site` TEXT NOT NULL"))
+        assertTrue(sql.contains("`postId` INTEGER NOT NULL"))
+        assertTrue(sql.contains("`viewedAt` INTEGER NOT NULL"))
+        assertTrue(sql.contains("`payload` TEXT NOT NULL"))
+        assertTrue(sql.contains("PRIMARY KEY(`site`, `postId`)"))
+        assertFalse(sql.contains("DROP", ignoreCase = true))
+        assertFalse(sql.contains("bookmarks", ignoreCase = true))
+        assertFalse(sql.contains("downloads", ignoreCase = true))
+    }
 }

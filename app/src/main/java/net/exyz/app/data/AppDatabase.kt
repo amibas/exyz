@@ -103,6 +103,14 @@ internal data class ReadingProgressEntity(
     val updatedAt: Long,
 )
 
+@Entity(tableName = "browsing_history", primaryKeys = ["site", "postId"])
+internal data class BrowsingHistoryEntity(
+    val site: String,
+    val postId: Long,
+    val viewedAt: Long,
+    val payload: String,
+)
+
 @Dao
 internal abstract class ArtistSubscriptionDao {
     @Query("SELECT * FROM artist_subscriptions WHERE site = :site ORDER BY createdAt DESC, artistTag ASC")
@@ -285,6 +293,46 @@ internal abstract class ReadingProgressDao {
 }
 
 @Dao
+internal abstract class BrowsingHistoryDao {
+    @Query("SELECT * FROM browsing_history WHERE site = :site ORDER BY viewedAt DESC, postId DESC")
+    abstract suspend fun loadAll(site: String): List<BrowsingHistoryEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsert(item: BrowsingHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertAll(items: List<BrowsingHistoryEntity>)
+
+    @Query("DELETE FROM browsing_history WHERE site = :site AND postId = :postId")
+    abstract suspend fun delete(site: String, postId: Long)
+
+    @Query("DELETE FROM browsing_history WHERE site = :site")
+    abstract suspend fun clear(site: String)
+
+    @Query(
+        "DELETE FROM browsing_history WHERE site = :site AND postId NOT IN (" +
+            "SELECT postId FROM browsing_history WHERE site = :site " +
+            "ORDER BY viewedAt DESC, postId DESC LIMIT :limit)",
+    )
+    abstract suspend fun prune(site: String, limit: Int)
+
+    @Transaction
+    open suspend fun record(item: BrowsingHistoryEntity, limit: Int) {
+        require(limit > 0)
+        upsert(item)
+        prune(item.site, limit)
+    }
+
+    @Transaction
+    open suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntity>, limit: Int = 500) {
+        require(items.all { it.site == site })
+        clear(site)
+        insertAll(items)
+        prune(site, limit)
+    }
+}
+
+@Dao
 internal abstract class OfflineNoteDao {
     @Query("SELECT * FROM offline_notes WHERE site = :site AND postId = :postId LIMIT 1")
     abstract suspend fun load(site: String, postId: Long): OfflineNoteEntity?
@@ -456,6 +504,14 @@ internal val MIGRATION_8_9 = object : Migration(8, 9) {
                 "`createdAt` INTEGER NOT NULL, " +
                 "PRIMARY KEY(`site`, `folderId`))",
         )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS `browsing_history` (" +
+                "`site` TEXT NOT NULL, " +
+                "`postId` INTEGER NOT NULL, " +
+                "`viewedAt` INTEGER NOT NULL, " +
+                "`payload` TEXT NOT NULL, " +
+                "PRIMARY KEY(`site`, `postId`))",
+        )
     }
 }
 
@@ -468,6 +524,7 @@ internal val MIGRATION_8_9 = object : Migration(8, 9) {
         PoolBookmarkEntity::class,
         ReadingProgressEntity::class,
         OfflineNoteEntity::class,
+        BrowsingHistoryEntity::class,
     ],
     version = 9,
     exportSchema = false,
@@ -480,6 +537,7 @@ internal abstract class AppDatabase : RoomDatabase() {
     abstract fun poolBookmarkDao(): PoolBookmarkDao
     abstract fun readingProgressDao(): ReadingProgressDao
     abstract fun offlineNoteDao(): OfflineNoteDao
+    abstract fun browsingHistoryDao(): BrowsingHistoryDao
 
     companion object {
         @Volatile

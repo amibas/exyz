@@ -16,6 +16,7 @@ internal data class AppSettings(
     val bottomBarShowLabels: Boolean = true,
     val showBottomBar: Boolean = true,
     val showNotes: Boolean = true,
+    val recordBrowsingHistory: Boolean = true,
     val siteContent: Map<Site, SiteContentSettings> = emptyMap(),
     val checkUpdatesOnStartup: Boolean = false,
     val downloadPreferences: DownloadPreferences = DownloadPreferences(),

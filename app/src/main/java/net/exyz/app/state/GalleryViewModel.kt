@@ -19,6 +19,8 @@ import net.exyz.app.R
 import net.exyz.app.data.AppDatabase
 import net.exyz.app.data.ArtistSubscriptionRepository
 import net.exyz.app.data.BookmarkRepository
+import net.exyz.app.data.BrowsingHistoryRecorder
+import net.exyz.app.data.BrowsingHistoryRepository
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
@@ -45,6 +47,7 @@ import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.ArtistTagValidation
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.watermarksForArtistsRead
@@ -89,6 +92,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         RoomReadingProgressStore(AppDatabase.get(application).readingProgressDao()),
         site,
     )
+    private val browsingHistoryRepository = BrowsingHistoryRepository.get(application, site)
+    private val browsingHistoryRecorder = BrowsingHistoryRecorder(
+        browsingHistoryRepository,
+        site,
+    ) { settingsStore.settings.value.recordBrowsingHistory }
+    internal val browsingHistory: StateFlow<List<BrowsingHistoryEntry>> = browsingHistoryRepository.history
+    private val _historyFavoriteChanges = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+    internal val historyFavoriteChanges = _historyFavoriteChanges.asStateFlow()
     internal val readingProgress: StateFlow<List<ReadingProgress>> = readingProgressRepository.progress
     internal val poolBookmarks = poolBookmarkRepository.bookmarks
     internal val bookmarkedPoolIds = poolBookmarkRepository.bookmarkedIds
@@ -414,6 +425,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             }
             bookmarkEditsDuringLoad = null
         }
+        viewModelScope.launch { browsingHistoryRepository.load() }
         viewModelScope.launch { readingProgressRepository.load() }
         viewModelScope.launch { poolBookmarkRepository.load() }
         viewModelScope.launch { subscriptionRepository.load() }
@@ -792,6 +804,22 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         return saved
     }
 
+    internal fun recordBrowsingHistory(post: Post) {
+        viewModelScope.launch { browsingHistoryRecorder.postOpened(post) }
+    }
+
+    internal fun removeBrowsingHistory(postId: Long) {
+        viewModelScope.launch { browsingHistoryRepository.remove(postId) }
+    }
+
+    internal fun clearBrowsingHistory() {
+        viewModelScope.launch { browsingHistoryRepository.clear() }
+    }
+
+    internal fun setRecordBrowsingHistory(enabled: Boolean) {
+        settingsStore.setRecordBrowsingHistory(enabled)
+    }
+
     fun ensureSubscriptionsLoaded() = subscriptionsFeed.activate()
 
     fun selectSubscriptionArtist(artistTag: String?) {
@@ -1157,6 +1185,9 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         discovery.updateFavorite(id, favorited)
         searchResults.updateFavorite(id, favorited)
         subscriptionsFeed.updateFavorite(id, favorited)
+        if (browsingHistory.value.any { it.postId == id }) {
+            _historyFavoriteChanges.update { it + (id to favorited) }
+        }
         val marks = _bookmarks.value
         if (marks.any { it.id == id && it.favorited != favorited }) {
             _bookmarks.value = marks.map { if (it.id == id) it.copy(favorited = favorited) else it }
@@ -1200,6 +1231,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     private fun clearBookmarkedFavoriteFlags() {
+        _historyFavoriteChanges.value = emptyMap()
         val current = _bookmarks.value
         if (current.none { it.favorited }) return
         _bookmarks.value = current.map { if (it.favorited) it.copy(favorited = false) else it }

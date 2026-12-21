@@ -42,6 +42,7 @@ import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
+import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import kotlin.math.roundToInt
 import net.exyz.app.model.TagDisplay
@@ -49,6 +50,7 @@ import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
+import net.exyz.app.ui.history.HistorySettings
 import net.exyz.app.ui.theme.DemoTheme
 import net.exyz.app.ui.theme.paletteFor
 import net.exyz.app.ui.theme.appFullShape
@@ -89,6 +91,12 @@ internal fun AccountScreen(
     setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
     site: Site,
+    recordBrowsingHistory: Boolean,
+    setRecordBrowsingHistory: (Boolean) -> Unit,
+    historyPosts: List<Post>,
+    hasHistory: Boolean,
+    onRemoveHistory: (Long) -> Unit,
+    onClearBrowsingHistory: () -> Unit,
 ) {
     if (section == SettingsSection.Gallery) {
         if (galleryPage != null) {
@@ -177,6 +185,22 @@ internal fun AccountScreen(
                         content = { Text(stringResource(R.string.about)) },
                         supportingContent = { Text(stringResource(R.string.about_hint)) },
                         modifier = Modifier.clickable(onClick = about),
+                    )
+                    HorizontalDivider()
+                    Text(
+                        stringResource(R.string.history),
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    HistorySettings(
+                        site = site,
+                        posts = historyPosts,
+                        hasEntries = hasHistory,
+                        recordingEnabled = recordBrowsingHistory,
+                        onToggleRecording = setRecordBrowsingHistory,
+                        onRemove = onRemoveHistory,
+                        onClear = onClearBrowsingHistory,
                     )
                 }
                 SettingsSection.Account, SettingsSection.Gallery -> Unit

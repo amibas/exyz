@@ -53,6 +53,7 @@ internal enum class GalleryPage {
     POPULAR,
     SUBSCRIPTIONS,
     BOOKMARKS,
+    HISTORY,
     FAVORITES;
 
     val supportsPaging: Boolean

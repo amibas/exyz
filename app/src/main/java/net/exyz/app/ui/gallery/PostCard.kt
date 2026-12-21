@@ -3,6 +3,7 @@ package net.exyz.app.ui.gallery
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
@@ -53,6 +54,7 @@ internal fun PostCard(
     chooseBookmarkFolder: (() -> Unit)? = null,
     moveBookmark: (() -> Unit)? = null,
     selection: Boolean? = null,
+    onRemoveHistory: (() -> Unit)? = null,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     Card(
@@ -123,6 +125,9 @@ internal fun PostCard(
                             Shortcuts(bookmarkOnImage, favoriteOnImage, saved, post.favorited,
                                 favoritePending, true, enabled, bookmark, favorite, chooseBookmarkFolder)
                         }
+                    }
+                    if (onRemoveHistory != null) {
+                        HistoryRemoveButton(post.id, onRemoveHistory, Modifier.align(Alignment.BottomEnd))
                     }
                 }
                 if (hasFooter) Column(
@@ -207,6 +212,7 @@ internal fun PostListRow(
     chooseBookmarkFolder: (() -> Unit)? = null,
     moveBookmark: (() -> Unit)? = null,
     selection: Boolean? = null,
+    onRemoveHistory: (() -> Unit)? = null,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     val bookmarkPlacement = if (selection == null) display.bookmarkPlacement else ActionPlacement.HIDDEN
@@ -227,6 +233,9 @@ internal fun PostListRow(
                         Shortcuts(bookmarkOnImage, favoriteOnImage, saved, post.favorited,
                             favoritePending, true, enabled, bookmark, favorite, chooseBookmarkFolder)
                     }
+                }
+                if (onRemoveHistory != null) {
+                    HistoryRemoveButton(post.id, onRemoveHistory, Modifier.align(Alignment.BottomEnd))
                 }
             }
             Column(Modifier.weight(1f).padding(start = 12.dp, top = 2.dp),
@@ -249,6 +258,13 @@ internal fun PostListRow(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HistoryRemoveButton(postId: Long, remove: () -> Unit, modifier: Modifier = Modifier) {
+    FilledTonalIconButton(onClick = remove, modifier = modifier) {
+        Icon(Icons.Default.Close, stringResource(R.string.history_remove_entry, postId))
     }
 }
 

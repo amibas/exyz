@@ -22,7 +22,7 @@ class AppDatabaseMigrationTest {
     fun v7DatabaseMigratesPreservingDownloadsAndSupportingOfflineNotes() = verifyMigration(7)
 
     @Test
-    fun v8PreservesBookmarksAsUncategorizedAndSupportsFolderMoves() = verifyMigration(8)
+    fun v8PreservesLibraryAndSupportsBookmarkFoldersAndBrowsingHistory() = verifyMigration(8)
 
     private fun verifyMigration(version: Int) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -175,6 +175,7 @@ class AppDatabaseMigrationTest {
             assertEquals(1, database.bookmarkDao().count(Site.E621.id))
             assertEquals(1, database.downloadDao().loadAll().size)
             verifyOfflineNotes(database)
+            if (version == 8) verifyBrowsingHistory(database)
         } finally {
             database.close()
             context.deleteDatabase(name)
@@ -205,6 +206,41 @@ class AppDatabaseMigrationTest {
         downloads.replaceAll(items = emptyList())
         assertFalse(notes.upsertIfDownloaded(e621))
         assertNull(notes.load("e621", 7))
+    }
+
+    private suspend fun verifyBrowsingHistory(database: AppDatabase) {
+        val history = database.browsingHistoryDao()
+        val first = BrowsingHistoryEntity("e621", 10, 100, "{\"id\":10}")
+        val second = BrowsingHistoryEntity("e621", 11, 100, "{\"id\":11}")
+        val other = BrowsingHistoryEntity("blep", 10, 50, "{\"id\":10}")
+        history.record(first, limit = 2)
+        history.record(second, limit = 2)
+        history.record(other, limit = 2)
+        assertEquals(listOf(second, first), history.loadAll("e621"))
+        assertEquals(listOf(other), history.loadAll("blep"))
+
+        val updated = first.copy(viewedAt = 300, payload = "{\"id\":10,\"score\":5}")
+        val third = BrowsingHistoryEntity("e621", 12, 250, "{\"id\":12}")
+        history.record(updated, limit = 2)
+        history.record(third, limit = 2)
+        assertEquals(listOf(updated, third), history.loadAll("e621"))
+        assertEquals(listOf(other), history.loadAll("blep"))
+
+        history.delete("e621", 12)
+        assertEquals(listOf(updated), history.loadAll("e621"))
+        history.replaceAll("e621", listOf(third, second, first), limit = 2)
+        assertEquals(listOf(third, second), history.loadAll("e621"))
+        history.clear("e621")
+        assertEquals(emptyList<BrowsingHistoryEntity>(), history.loadAll("e621"))
+        assertEquals(listOf(other), history.loadAll("blep"))
+
+        val store = RoomBrowsingHistoryStore(history)
+        val repository = BrowsingHistoryRepository(store, Site.BLEP, now = { 500L })
+        val post = repository.load().single().post.copy(rating = "s", tags = listOf("forest"), favorited = true)
+        repository.record(post)
+        val restored = repository.readSnapshot().single()
+        assertEquals(500L, restored.viewedAt)
+        assertEquals(post.copy(favorited = false), restored.post)
     }
 
     private suspend fun verifyPoolDaos(database: AppDatabase) {
