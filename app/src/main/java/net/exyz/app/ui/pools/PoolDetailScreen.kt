@@ -97,13 +97,18 @@ internal fun PoolDetailScreen(
     onStartReading: (Long) -> Unit = {},
     bookmark: (Post) -> Unit = {},
     favorite: (Post) -> Unit = {},
+    poolBookmarked: Boolean = false,
+    onTogglePoolBookmark: (() -> Unit)? = null,
+    localPosts: List<Post>? = null,
+    loadingPool: Boolean = false,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    LaunchedEffect(controller, pool.id, site) { controller.open(pool, site) }
+    LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
     LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
 
     val gridState = rememberLazyGridState()
-    val visiblePosts = state.visiblePosts
+    val waitingForOpen = state.pool != pool
+    val visiblePosts = if (waitingForOpen) emptyList() else state.visiblePosts
     val nearEnd by remember(gridState, visiblePosts.size) {
         derivedStateOf {
             val info = gridState.layoutInfo
@@ -117,10 +122,10 @@ internal fun PoolDetailScreen(
         }
     }
 
-    val poolEmpty = state.poolEmpty
-    val waitingForOpen = state.pool == null
+    val poolEmpty = !waitingForOpen && state.poolEmpty
+    val localPagesUnavailable = localPosts?.isEmpty() == true && pool.postCount > 0
     val resumePostId = remember(pool, state, readingProgress) {
-        resolvePoolResumeTarget(pool, state, readingProgress)
+        if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress)
     }
     val progressPostId = resumePostId.takeIf { readingProgress != null && !readingProgress.completed }
 
@@ -129,7 +134,13 @@ internal fun PoolDetailScreen(
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         topBar = {
             TopAppBar(
-                title = { Text(pool.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        pool.displayName.ifBlank { stringResource(R.string.artwork_pool_id, pool.id) },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(back) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
@@ -153,12 +164,14 @@ internal fun PoolDetailScreen(
             item(key = "pool_header", span = { GridItemSpan(maxLineSpan) }) {
                 PoolHeaderCard(
                     pool = pool,
-                    poolEmpty = poolEmpty,
+                    downloadEnabled = localPosts == null && pool.postIds.isNotEmpty(),
                     visiblePosts = visiblePosts,
                     downloadAction = downloadAction,
                     onStartReading = onStartReading,
                     startPostId = resumePostId,
                     continueReading = readingProgress != null && !readingProgress.completed,
+                    poolBookmarked = poolBookmarked,
+                    onTogglePoolBookmark = onTogglePoolBookmark,
                 )
             }
             if (pool.description.isNotBlank()) {
@@ -167,9 +180,15 @@ internal fun PoolDetailScreen(
                 }
             }
             when {
-                poolEmpty -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
+                (poolEmpty || localPagesUnavailable) && loadingPool -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolDetailLoading(stringResource(R.string.pool_detail_loading))
+                }
+                poolEmpty || localPagesUnavailable -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailEmptyState(
-                        message = stringResource(R.string.pool_detail_empty),
+                        message = stringResource(
+                            if (localPagesUnavailable) R.string.pool_bookmarks_pages_unavailable
+                            else R.string.pool_detail_empty,
+                        ),
                         showLoadMore = false,
                         onLoadMore = {},
                     )
@@ -243,12 +262,14 @@ internal fun PoolDetailScreen(
 @Composable
 private fun PoolHeaderCard(
     pool: PoolSummary,
-    poolEmpty: Boolean,
+    downloadEnabled: Boolean,
     visiblePosts: List<Post>,
     downloadAction: PoolDownloadAction,
     onStartReading: (Long) -> Unit,
     startPostId: Long? = null,
     continueReading: Boolean = false,
+    poolBookmarked: Boolean,
+    onTogglePoolBookmark: (() -> Unit)?,
 ) {
     val resources = LocalResources.current
     val locale = resources.configuration.locales[0]
@@ -261,7 +282,14 @@ private fun PoolHeaderCard(
             Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(pool.displayName, style = MaterialTheme.typography.headlineSmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    pool.displayName.ifBlank { stringResource(R.string.artwork_pool_id, pool.id) },
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (onTogglePoolBookmark != null) PoolBookmarkToggle(poolBookmarked, onTogglePoolBookmark)
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -324,7 +352,7 @@ private fun PoolHeaderCard(
                 val downloading = downloadAction.loading
                 FilledTonalButton(
                     onClick = { downloadAction.download(pool.id, ArtworkPool(pool.name, pool.postIds)) },
-                    enabled = !poolEmpty && !downloading,
+                    enabled = downloadEnabled && !downloading,
                     shape = appFullShape(),
                 ) {
                     if (downloading) {

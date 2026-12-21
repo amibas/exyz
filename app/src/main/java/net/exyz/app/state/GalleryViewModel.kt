@@ -30,8 +30,10 @@ import net.exyz.app.data.PoolBookmarkRepository
 import net.exyz.app.data.ReadingProgressRepository
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.scopeId
+import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.ArtistTagValidation
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.watermarksForArtistsRead
@@ -41,6 +43,8 @@ import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.poolCoverFilterKey
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
@@ -73,6 +77,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         site,
     )
     internal val readingProgress: StateFlow<List<ReadingProgress>> = readingProgressRepository.progress
+    internal val poolBookmarks = poolBookmarkRepository.bookmarks
+    internal val bookmarkedPoolIds = poolBookmarkRepository.bookmarkedIds
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
     private val _observedSubscriptionPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
@@ -96,6 +102,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         sessionEpoch::get,
     )
     internal val popular = PopularBoard(viewModelScope, gateway, sessionEpoch::get)
+    private val poolCovers = PoolCoverResolver { query ->
+        sessionScoped { auth, current ->
+            gateway.search(query, 1, PoolCoverResolver.BATCH_SIZE, auth, isCurrent = current)
+        }.filter { it.site == site }
+    }
     internal val pools = PoolBrowserController(
         viewModelScope,
         loadPools = { query, page, limit ->
@@ -103,10 +114,17 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 gateway.pools(query, page, limit, auth, isCurrent = current)
             }
         },
-        loadPosts = { query ->
-            sessionScoped { auth, current ->
-                gateway.search(query, 1, PoolCoverResolver.BATCH_SIZE, auth, isCurrent = current)
-            }.filter { it.site == site }
+        coverResolver = poolCovers,
+        onCoversResolved = { loaded, covers, filterKey ->
+            viewModelScope.launch {
+                val ids = bookmarkedPoolIds.value
+                val updateCover = filterKey == currentPoolCoverFilter()
+                for (pool in loaded) {
+                    if (pool.id !in ids) continue
+                    val cover = covers[pool.id]
+                    poolBookmarkRepository.refresh(pool, cover, filterKey.takeIf { cover != null }, updateCover)
+                }
+            }
         },
     )
 
@@ -342,6 +360,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     init {
         viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
         viewModelScope.launch { readingProgressRepository.load() }
+        viewModelScope.launch { poolBookmarkRepository.load() }
         viewModelScope.launch { subscriptionRepository.load() }
         viewModelScope.launch {
             subscriptions.collect { items ->
@@ -516,7 +535,45 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         _account.update { if (it.error == null) it else it.copy(error = null) }
     }
 
-    internal suspend fun artworkPool(id: Long) = gateway.pool(id, credentials.get())
+    internal suspend fun artworkPool(id: Long) = poolSummary(id).also(::refreshPoolBookmark).toArtworkPool()
+
+    private suspend fun poolSummary(id: Long) =
+        sessionScoped { auth, current -> gateway.poolSummary(id, auth, current) }
+
+    internal suspend fun loadBookmarkedPool(id: Long): PoolSummary? = try {
+        poolSummary(id)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null // The saved summary and any downloaded pages remain available offline.
+    }
+
+    internal fun togglePoolBookmark(pool: PoolSummary, coverUrl: String? = null, coverFilterKey: String? = null) {
+        viewModelScope.launch {
+            val selectedCover = coverUrl.takeIf { coverFilterKey == currentPoolCoverFilter() }
+            val added = poolBookmarkRepository.toggle(pool, selectedCover, coverFilterKey.takeIf { selectedCover != null })
+            if (added && selectedCover == null && pool.postIds.isNotEmpty()) refreshPoolBookmark(pool)
+        }
+    }
+
+    private fun currentPoolCoverFilter(): String? {
+        val prefs = preferences.state.value
+        return if (prefs.ready) poolCoverFilterKey(effectiveSafe(), Blacklist(prefs.value.blocked)) else null
+    }
+
+    internal fun refreshPoolBookmark(pool: PoolSummary) {
+        viewModelScope.launch {
+            if (!poolBookmarkRepository.isBookmarked(pool.id)) return@launch
+            val prefs = preferences.state.value
+            val safe = effectiveSafe()
+            val rules = Blacklist(prefs.value.blocked)
+            val cover = if (prefs.ready) poolCovers.resolve(listOf(pool), safe, rules)[pool.id] else null
+            val filterKey = poolCoverFilterKey(safe, rules)
+            poolBookmarkRepository.refresh(
+                pool, cover, filterKey.takeIf { cover != null }, updateCover = filterKey == currentPoolCoverFilter(),
+            )
+        }
+    }
 
     internal suspend fun artworkNotes(post: Post): List<net.exyz.app.model.Note> {
         if (post.site != site || !post.supportsNotes) return emptyList()

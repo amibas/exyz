@@ -10,4 +10,15 @@
     <string name="pool_detail_continue_reading">继续阅读（%1$d/%2$d）</string>
     <string name="pool_detail_download_pool">下载作品集</string>
     <string name="pool_detail_downloading_pool">正在下载作品集…</string>
+    <string name="bookmarks_posts_tab">投稿</string>
+    <string name="pool_bookmarks_empty">暂无作品集书签。可在作品集卡片、详情页或阅读器中添加。</string>
+    <string name="pool_bookmarks_continue">继续阅读</string>
+    <string name="pool_bookmarks_not_started">尚未开始</string>
+    <string name="pool_bookmarks_completed">已读完</string>
+    <string name="pool_bookmarks_progress">%1$d / %2$d</string>
+    <string name="pool_bookmarks_save">添加作品集书签</string>
+    <string name="pool_bookmarks_remove">移除作品集书签</string>
+    <string name="pool_bookmarks_opening">正在打开作品集…</string>
+    <string name="pool_bookmarks_pages_unavailable">请连接网络以加载此作品集的投稿。</string>
+    <string name="pool_bookmarks_read_unavailable">此作品集暂无可阅读的投稿。</string>
 </resources>

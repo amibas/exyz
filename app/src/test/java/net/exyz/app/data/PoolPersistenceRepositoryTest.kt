@@ -3,10 +3,12 @@ package net.exyz.app.data
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.PoolBookmark
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -29,6 +31,34 @@ class PoolPersistenceRepositoryTest {
     }
 
     @Test
+    fun onlineRefreshUpdatesSavedMetadataWithoutAddingOrReorderingBookmarks() = runBlocking {
+        var now = 10L
+        val store = FakePoolBookmarkStore()
+        val repository = PoolBookmarkRepository(store, Site.E621, now = { now })
+        val first = PoolSummary(4, "draft", "first description", "series", true, 2, listOf(10, 11))
+        val second = first.copy(id = 5, name = "newer")
+        assertTrue(repository.toggle(first, null, null))
+        now = 20
+        assertTrue(repository.toggle(second, null, null))
+        now = 30
+        val updated = first.copy(name = "new name", description = "new description", category = "collection", postCount = 3)
+        repository.refresh(updated, "https://example.test/cover.jpg", "true:blocked")
+
+        val reloaded = PoolBookmarkRepository(store, Site.E621).load()
+        assertEquals(listOf(5L, 4L), reloaded.map { it.poolId })
+        assertEquals(
+            PoolBookmark(Site.E621, 4, "new name", "new description", "collection", 3,
+                "https://example.test/cover.jpg", 10, 30, "true:blocked"),
+            reloaded.last(),
+        )
+
+        assertFalse(repository.toggle(first, null, null))
+        assertNull(repository.refresh(updated, "https://example.test/cover.jpg", "true:blocked"))
+        assertNull(repository.refresh(updated.copy(id = 999), null, null))
+        assertEquals(listOf(5L), repository.load().map { it.poolId })
+    }
+
+    @Test
     fun snapshotWriteMergeAndReplaceAreSiteScoped() = runBlocking {
         val store = FakePoolBookmarkStore()
         val repository = PoolBookmarkRepository(store, Site.E621)
@@ -45,9 +75,10 @@ class PoolPersistenceRepositoryTest {
         val progressStore = FakeReadingProgressStore()
         val bookmarks = PoolBookmarkRepository(bookmarkStore, Site.E621)
         val progress = ReadingProgressRepository(progressStore, Site.E621)
-        bookmarks.bookmark(PoolBookmark(Site.E621, 4, "pool", "", "", 3, null, 1, 1))
+        val pool = PoolSummary(4, "pool", "", "", true, 3, listOf(8, 9, 10))
+        bookmarks.toggle(pool, null, null)
         val saved = progress.save(ReadingProgress(Site.E621, 4, 9, 1, 3, false, 10))
-        bookmarks.unbookmark(4)
+        bookmarks.toggle(pool, null, null)
 
         assertFalse(bookmarks.isBookmarked(4))
         assertEquals(saved, progress.load(4))

@@ -10,7 +10,7 @@ import org.junit.Test
 
 class AppDatabaseMigrationTest {
     @Test
-    fun v4DatabaseMigratesToV5PreservingBookmarksAndDownloads() = runBlocking {
+    fun v4DatabaseMigratesPreservingBookmarksAndDownloads() = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val name = "migration-4-5-${System.nanoTime()}.db"
         val file = context.getDatabasePath(name)
@@ -48,7 +48,7 @@ class AppDatabaseMigrationTest {
         }
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
             .build()
         try {
             val bookmarks = database.bookmarkDao().loadAll(Site.E621.id)

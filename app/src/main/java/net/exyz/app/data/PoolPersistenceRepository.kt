@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.exyz.app.model.PoolBookmark
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 
@@ -137,13 +138,39 @@ internal class PoolBookmarkRepository(
         }
     }
 
+    suspend fun toggle(pool: PoolSummary, coverUrl: String?, filterKey: String?): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoadedLocked()
+            if (pool.id in _bookmarkedIds.value) {
+                store.delete(site.id, pool.id)
+                publish(_bookmarks.value.filterNot { it.poolId == pool.id })
+                false
+            } else {
+                val time = now()
+                val item = pool.bookmarkSnapshot(site, coverUrl, filterKey, time, time)
+                store.insert(item.toEntity())
+                publish((_bookmarks.value + item).sortedWith(order))
+                true
+            }
+        }
+    }
+
+    suspend fun refresh(pool: PoolSummary, coverUrl: String?, filterKey: String?, updateCover: Boolean = true): PoolBookmark? =
+        refresh(pool.bookmarkSnapshot(site, coverUrl, filterKey, 0L, now()), updateCover)
+
     /** Refreshes a saved bookmark and preserves its original creation time. */
-    suspend fun refresh(snapshot: PoolBookmark): PoolBookmark? = withContext(Dispatchers.IO) {
+    suspend fun refresh(snapshot: PoolBookmark, updateCover: Boolean = true): PoolBookmark? = withContext(Dispatchers.IO) {
         require(snapshot.site == site)
         mutex.withLock {
             ensureLoadedLocked()
             val existing = _bookmarks.value.firstOrNull { it.poolId == snapshot.poolId } ?: return@withLock null
-            val item = snapshot.copy(createdAt = existing.createdAt)
+            val item = snapshot.copy(
+                createdAt = existing.createdAt,
+                updatedAt = maxOf(snapshot.updatedAt, existing.updatedAt),
+                coverUrl = if (updateCover) snapshot.coverUrl else existing.coverUrl,
+                coverFilterKey = if (updateCover) snapshot.coverFilterKey else existing.coverFilterKey,
+            )
+            if (item.copy(updatedAt = existing.updatedAt) == existing) return@withLock existing
             store.insert(item.toEntity())
             publish((_bookmarks.value.filterNot { it.poolId == item.poolId } + item).sortedWith(order))
             item
@@ -340,12 +367,20 @@ internal class ReadingProgressRepository(
     }
 }
 
+private fun PoolSummary.bookmarkSnapshot(
+    site: Site,
+    coverUrl: String?,
+    filterKey: String?,
+    createdAt: Long,
+    updatedAt: Long,
+) = PoolBookmark(site, id, name, description, category, postCount, coverUrl, createdAt, updatedAt, filterKey)
+
 private fun PoolBookmark.toEntity() = PoolBookmarkEntity(
-    site.id, poolId, name, description, category, postCount, coverUrl, createdAt, updatedAt,
+    site.id, poolId, name, description, category, postCount, coverUrl, createdAt, updatedAt, coverFilterKey,
 )
 
 private fun PoolBookmarkEntity.toModel(site: Site) = PoolBookmark(
-    site, poolId, name, description, category, postCount, coverUrl, createdAt, updatedAt,
+    site, poolId, name, description, category, postCount, coverUrl, createdAt, updatedAt, coverFilterKey,
 )
 
 private fun ReadingProgress.toEntity() = ReadingProgressEntity(

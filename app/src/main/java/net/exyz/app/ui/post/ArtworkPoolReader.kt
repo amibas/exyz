@@ -38,6 +38,7 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 import net.exyz.app.model.settlePoolPage
 import net.exyz.app.model.resolveVideoSource
@@ -55,6 +56,7 @@ import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.navigation.PredictivePage
+import net.exyz.app.ui.pools.PoolBookmarkToggle
 
 private data class PageNoteState(
     val notes: List<Note> = emptyList(),
@@ -82,6 +84,8 @@ internal fun ArtworkPoolReader(
     onToggleShowNotes: (Boolean) -> Unit,
     onPageSettled: (postId: Long, pageIndex: Int, totalPosts: Int, completed: Boolean) -> Unit = { _, _, _, _ -> },
     close: () -> Unit,
+    poolBookmarked: Boolean = false,
+    onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
 ) {
     var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId) { mutableStateOf<Pair<Long, Note>?>(null) }
@@ -122,13 +126,13 @@ internal fun ArtworkPoolReader(
             .distinct()
     }
     var eligibleIds by remember(site, poolId) { mutableStateOf(emptyList<Long>()) }
+    val displayedPool = cache.pools[poolId]?.getOrNull() ?: localPool
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
                 TopAppBar(
                     title = {
-                        val title = cache.pools[poolId]?.getOrNull()?.name?.replace('_', ' ')
-                            ?: localPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')
+                        val title = displayedPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')
                             ?: stringResource(R.string.artwork_pool_id, poolId)
                         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
@@ -136,6 +140,19 @@ internal fun ArtworkPoolReader(
                         IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
                     },
                     actions = {
+                        if (onTogglePoolBookmark != null && (displayedPool != null || poolBookmarked)) {
+                            PoolBookmarkToggle(poolBookmarked) {
+                                onTogglePoolBookmark(displayedPool?.summary ?: PoolSummary(
+                                    id = poolId,
+                                    name = displayedPool?.name.orEmpty(),
+                                    description = "",
+                                    category = "",
+                                    isActive = true,
+                                    postCount = displayedPool?.postIds?.size?.toLong() ?: 0L,
+                                    postIds = emptyList(),
+                                ))
+                            }
+                        }
                         val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
                         if (settledState.notes.isNotEmpty() || settledState.loadError) {
                             FilledTonalButton(onClick = {
@@ -169,7 +186,9 @@ internal fun ArtworkPoolReader(
                         val pager = key(ids) { rememberPagerState(initialPage = initial) { ids.size } }
                         val scope = rememberCoroutineScope()
                         LaunchedEffect(pool, safe, rules) {
-                            val result = PoolMetadataLoader.load(pool, loadRelated) { post ->
+                            val result = PoolMetadataLoader.load(pool, { query ->
+                                cache.searches[query]?.getOrNull() ?: loadRelated(query)
+                            }) { post ->
                                 (!safe || post.rating == "s") && !rules.hides(post)
                             }
                             eligibleIds = if (result.posts.isNotEmpty()) {
@@ -195,7 +214,7 @@ internal fun ArtworkPoolReader(
                         }
                         Column(Modifier.fillMaxSize()) {
                             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
-                                val batchSize = 12
+                                val batchSize = PoolMetadataLoader.BATCH_SIZE
                                 val start = page / batchSize * batchSize
                                 val batchIds = ids.subList(start, minOf(start + batchSize, ids.size))
                                 val query = batchIds.joinToString(",", prefix = "id:")

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,6 +32,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -64,7 +66,11 @@ import net.exyz.app.model.PoolKind
 import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.poolCoverFilterKey
 import net.exyz.app.state.PoolBrowserController
+import net.exyz.app.ui.gallery.BookmarkIcon
+import net.exyz.app.ui.gallery.IconActionToggle
+import net.exyz.app.ui.gallery.SavedStarColor
 import net.exyz.app.ui.theme.appFullShape
 
 @Composable
@@ -72,9 +78,13 @@ internal fun PoolBrowserScreen(
     controller: PoolBrowserController,
     safe: Boolean = false,
     rules: Blacklist = remember { Blacklist("") },
+    bookmarkedIds: Set<Long> = emptySet(),
+    onToggleBookmark: ((PoolSummary, String?, String) -> Unit)? = null,
     onOpenPool: (PoolSummary) -> Unit,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
+    val filterKey = remember(safe, rules) { poolCoverFilterKey(safe, rules) }
+    val covers = if (state.coverFilterKey == filterKey) state.covers else emptyMap()
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
     val nearEnd by remember(listState, state.pools.size) {
@@ -109,7 +119,15 @@ internal fun PoolBrowserScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(state.pools, key = { it.id }) { pool ->
-                        PoolCard(pool, state.covers[pool.id], onOpenPool)
+                        val cover = covers[pool.id]
+                        PoolCard(
+                            pool = pool,
+                            coverUrl = cover,
+                            onOpenPool = { onOpenPool(pool) },
+                            titleAction = onToggleBookmark?.let { toggle ->
+                                { PoolBookmarkToggle(pool.id in bookmarkedIds) { toggle(pool, cover, filterKey) } }
+                            },
+                        )
                     }
                     if (state.loadingMore) item(key = "loading") { LoadingFooter() }
                     if (state.error != null) item(key = "error") { PoolMessage(state.error!!, controller::retry) }
@@ -258,38 +276,73 @@ internal fun PoolKind.labelRes(): Int? = when (this) {
 }
 
 @Composable
-private fun PoolCard(pool: PoolSummary, coverUrl: String?, onOpenPool: (PoolSummary) -> Unit) {
-    Card(onClick = { onOpenPool(pool) }, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
+internal fun PoolCard(
+    pool: PoolSummary,
+    coverUrl: String?,
+    onOpenPool: () -> Unit,
+    titleAction: (@Composable () -> Unit)? = null,
+    footer: (@Composable () -> Unit)? = null,
+) {
+    val title = pool.displayName.ifBlank { stringResource(R.string.artwork_pool_id, pool.id) }
+    Card(onClick = onOpenPool, shape = MaterialTheme.shapes.large, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
                 Modifier.fillMaxWidth().height(120.dp).clip(MaterialTheme.shapes.medium)
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
+                var coverLoaded by remember(coverUrl) { mutableStateOf(false) }
+                if (!coverLoaded) {
+                    Text(stringResource(R.string.pools_cover_placeholder), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 if (coverUrl != null) {
                     AsyncImage(
                         model = coverUrl,
-                        contentDescription = stringResource(R.string.pools_cover_description, pool.displayName),
+                        contentDescription = stringResource(R.string.pools_cover_description, title),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
+                        onSuccess = { coverLoaded = true },
+                        onError = { coverLoaded = false },
                     )
-                } else {
-                    Text(stringResource(R.string.pools_cover_placeholder), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            Text(pool.displayName, style = MaterialTheme.typography.titleMedium)
-            pool.categoryKind.labelRes()?.let { label ->
-                Text(
-                    stringResource(label),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium,
-                )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                titleAction?.invoke()
             }
-            Text(stringResource(R.string.pools_post_count, pool.postCount), style = MaterialTheme.typography.bodyMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                pool.categoryKind.labelRes()?.let { label ->
+                    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = MaterialTheme.shapes.small) {
+                        Text(
+                            stringResource(label),
+                            Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                }
+                Text(stringResource(R.string.pools_post_count, pool.postCount), style = MaterialTheme.typography.bodyMedium)
+            }
             if (pool.description.isNotBlank()) {
-                Text(pool.description.replace("\n", " "), maxLines = 2, style = MaterialTheme.typography.bodySmall)
+                Text(pool.description.replace('\n', ' '), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
             }
+            footer?.invoke()
         }
+    }
+}
+
+@Composable
+internal fun PoolBookmarkToggle(bookmarked: Boolean, onToggle: () -> Unit) {
+    IconActionToggle(
+        checked = bookmarked,
+        onCheckedChange = onToggle,
+        activeColor = SavedStarColor,
+    ) { checked, tint, modifier ->
+        BookmarkIcon(
+            saved = checked,
+            modifier = modifier,
+            tint = tint,
+            description = stringResource(if (checked) R.string.pool_bookmarks_remove else R.string.pool_bookmarks_save),
+        )
     }
 }
 

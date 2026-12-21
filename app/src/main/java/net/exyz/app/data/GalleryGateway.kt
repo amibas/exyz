@@ -14,7 +14,13 @@ import net.exyz.app.model.Site
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class ArtworkPool(val name: String, val postIds: List<Long>)
+internal data class ArtworkPool(
+    val name: String,
+    val postIds: List<Long>,
+    val summary: PoolSummary? = null,
+)
+
+internal fun PoolSummary.toArtworkPool() = ArtworkPool(name, postIds, this)
 
 internal data class AccountIdentity(val id: Long, val name: String)
 
@@ -84,9 +90,13 @@ internal class GalleryGateway(private val site: Site) {
         parseNotes(raw, postId)
     }
 
-    suspend fun pool(id: Long, auth: Credentials): ArtworkPool = withContext(Dispatchers.IO) {
-        val json = JSONObject(NativeClient.request(site, "pool", id.toString(), 0, auth.username, auth.key))
-        ArtworkPool(json.getString("name"), json.idList("post_ids"))
+    suspend fun poolSummary(
+        id: Long,
+        auth: Credentials,
+        isCurrent: () -> Boolean = { true },
+    ): PoolSummary = withContext(Dispatchers.IO) {
+        val raw = NativeClient.request(site, "pool", id.toString(), 0, auth.username, auth.key, isCurrent = isCurrent)
+        parsePoolSummary(JSONObject(raw))
     }
 
     suspend fun pools(
@@ -224,28 +234,24 @@ private const val ACTION_UNFAVORITE = "unfavorite"
 internal fun parsePoolSummaries(raw: String): List<PoolSummary> {
     val array = JSONArray(raw)
     return (0 until array.length()).mapNotNull { index ->
-        array.optJSONObject(index)?.let { json ->
-            PoolSummary(
-                id = json.optLong("id", 0L),
-                name = json.optString("name", ""),
-                description = json.opt("description").takeUnless { it == null || it === JSONObject.NULL }?.toString() ?: "",
-                category = json.optString("category", ""),
-                isActive = json.optBoolean("is_active", false),
-                postCount = json.optLong("post_count", 0L),
-                postIds = json.optJSONArray("post_ids").longList(),
-                createdAt = json.optNullableString("created_at"),
-                updatedAt = json.optNullableString("updated_at"),
-                creatorName = json.optNullableString("creator_name"),
-            )
-        }
+        array.optJSONObject(index)?.let(::parsePoolSummary)
     }
 }
 
+private fun parsePoolSummary(json: JSONObject): PoolSummary = PoolSummary(
+    id = json.optLong("id", 0L),
+    name = json.optString("name", ""),
+    description = json.opt("description").takeUnless { it == null || it === JSONObject.NULL }?.toString() ?: "",
+    category = json.optString("category", ""),
+    isActive = json.optBoolean("is_active", false),
+    postCount = json.optLong("post_count", 0L),
+    postIds = json.idList("post_ids"),
+    createdAt = json.optNullableString("created_at"),
+    updatedAt = json.optNullableString("updated_at"),
+    creatorName = json.optNullableString("creator_name"),
+)
+
 private fun JSONObject.optNullableString(key: String): String? =
     opt(key)?.takeUnless { it === JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }
-
-private fun JSONArray?.longList(): List<Long> = if (this == null) emptyList() else {
-    (0 until length()).mapNotNull { index -> optLong(index).takeIf { it != 0L } }
-}
 
 private const val ARG_SAFE = "safe"

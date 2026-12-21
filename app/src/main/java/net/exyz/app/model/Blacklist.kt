@@ -17,7 +17,7 @@ package net.exyz.app.model
  * cannot accidentally hide content.
  */
 internal class Blacklist(raw: String) {
-    private val source = raw
+    internal val source = raw
     private val rules: List<Rule>
     private val authorRules: List<AuthorRule>
 

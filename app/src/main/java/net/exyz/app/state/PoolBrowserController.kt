@@ -15,6 +15,7 @@ import net.exyz.app.model.PoolCategoryFilter
 import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.poolCoverFilterKey
 
 internal class PoolBrowserController(
     private val scope: CoroutineScope,
@@ -22,6 +23,7 @@ internal class PoolBrowserController(
     private val pageLimit: Int = 20,
     loadPosts: (suspend (String) -> List<Post>)? = null,
     private val coverResolver: PoolCoverResolver? = loadPosts?.let { PoolCoverResolver(loadPosts = it) },
+    private val onCoversResolved: (List<PoolSummary>, Map<Long, String>, String) -> Unit = { _, _, _ -> },
 ) {
     private val _state = MutableStateFlow(PoolBrowserUiState())
     val state: StateFlow<PoolBrowserUiState> = _state.asStateFlow()
@@ -160,11 +162,15 @@ internal class PoolBrowserController(
         val resolver = coverResolver ?: return
         coverJob?.cancel()
         val coverToken = ++coverGeneration
+        val safe = coverSafe
+        val rules = coverRules
         coverJob = scope.launch {
             try {
-                val covers = resolver.resolve(pools, coverSafe, coverRules)
+                val covers = resolver.resolve(pools, safe, rules)
                 if (token == generation && coverToken == coverGeneration) {
-                    _state.value = _state.value.copy(covers = covers)
+                    val filterKey = poolCoverFilterKey(safe, rules)
+                    _state.value = _state.value.copy(covers = covers, coverFilterKey = filterKey)
+                    onCoversResolved(pools, covers, filterKey)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

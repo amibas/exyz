@@ -1,0 +1,169 @@
+package net.exyz.app.ui.pools
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.launch
+import net.exyz.app.R
+import net.exyz.app.data.NotesCache
+import net.exyz.app.data.toArtworkPool
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.PoolBookmark
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.ReadingProgress
+import net.exyz.app.model.Site
+import net.exyz.app.model.toPoolSummary
+import net.exyz.app.state.PoolDetailController
+import net.exyz.app.ui.GalleryTopBar
+import net.exyz.app.ui.navigation.Destination
+import net.exyz.app.ui.post.ArtworkConnectionsCache
+import net.exyz.app.ui.post.ArtworkPoolReader
+import net.exyz.app.ui.post.rememberPoolDownloadAction
+import org.junit.Rule
+import org.junit.Test
+
+class PoolBookmarksScreenTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private fun label(id: Int) = context.getString(id)
+    private val bookmark = PoolBookmark(Site.E621, 42, "chapter_one", "A saved description", "series", 3, null, 1, 1)
+    private val progress = ReadingProgress(Site.E621, 42, 8, 1, 3, false, 1)
+    private val posts = listOf(savedPoolPost(7), savedPoolPost(8), savedPoolPost(9))
+    private val pool = PoolSummary(42, "chapter_one", "Online description", "series", true, 3, posts.map { it.id })
+
+    @Test
+    fun poolsTabHidesPostGridSettingsAndShowsItsOwnEmptyState() {
+        var pools by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.fillMaxSize()) {
+                    GalleryTopBar(
+                        destination = Destination.Bookmarks, hint = R.string.hint_local, openDrawer = {}, showMenu = false,
+                        section = null, settingsPage = null, closeSection = {}, today = null, refresh = null,
+                        manageSubscriptions = null, display = GalleryDisplaySettings(), useGlobal = true,
+                        updateDisplay = {}, updateUseGlobal = {}, bookmarksPools = pools,
+                    )
+                    BookmarksSwitcher(pools) { pools = it }
+                    if (pools) {
+                        PoolBookmarksScreen(emptyList(), emptyMap(), null, PaddingValues(), null, {}, {})
+                    } else {
+                        Text("Saved post")
+                    }
+                }
+            }
+        }
+        val settings = label(R.string.gallery_quick_settings_desc)
+        compose.onNodeWithText("Saved post").assertIsDisplayed()
+        compose.onNodeWithContentDescription(settings).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pools)).performClick()
+        compose.onNodeWithText(label(R.string.pool_bookmarks_empty)).assertIsDisplayed()
+        compose.onNodeWithText("Saved post").assertDoesNotExist()
+        compose.onNodeWithContentDescription(settings).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.bookmarks_posts_tab)).performClick()
+        compose.onNodeWithContentDescription(settings).assertIsDisplayed()
+    }
+
+    @Test
+    fun rendersOfflineSnapshotAndOffersRestartForCompletedPool() {
+        var completed by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                PoolBookmarksScreen(
+                    listOf(bookmark), mapOf(42L to progress.copy(completed = completed)), null,
+                    PaddingValues(0.dp), null, {}, {},
+                )
+            }
+        }
+        compose.onNodeWithText("chapter one").assertIsDisplayed()
+        compose.onNodeWithText("A saved description").assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pools_series)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.pools_post_count, 3)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pools_cover_placeholder)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.pool_bookmarks_progress, 2, 3)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pool_bookmarks_continue)).assertIsDisplayed()
+        compose.runOnIdle { completed = true }
+        compose.onNodeWithText(label(R.string.pool_bookmarks_completed)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.pool_detail_start_reading)).assertIsDisplayed()
+    }
+
+    @Test
+    fun cardOpensDetailAndQuickActionsOpenTheResolvedReaderPage() {
+        var showDetail by mutableStateOf(false)
+        var readerPage by mutableStateOf<Long?>(null)
+        var finished by mutableStateOf(false)
+        compose.setContent {
+            MaterialTheme {
+                val scope = rememberCoroutineScope()
+                val reading = progress.copy(completed = finished)
+                val rules = Blacklist("")
+                val loadPosts: suspend (String) -> List<net.exyz.app.model.Post> = { posts }
+                val controller = androidx.compose.runtime.remember(scope) { PoolDetailController(scope, loadPosts) }
+                val cache = androidx.compose.runtime.remember(scope) { ArtworkConnectionsCache(scope) }
+                val noteCache = androidx.compose.runtime.remember { NotesCache() }
+                val page = readerPage
+                when {
+                    showDetail -> PoolDetailScreen(
+                        pool = bookmark.toPoolSummary(), site = Site.E621, controller = controller,
+                        downloadAction = rememberPoolDownloadAction({ pool.toArtworkPool() }, loadPosts, false, rules),
+                        localPosts = emptyList(), back = { showDetail = false }, openPost = {},
+                    )
+                    page != null -> ArtworkPoolReader(
+                        site = Site.E621, poolId = pool.id, currentPost = page, safe = false, rules = rules,
+                        media = MediaPreferences(), cache = cache, noteCache = noteCache,
+                        loadPool = { pool.toArtworkPool() }, loadRelated = loadPosts, loadNotes = { emptyList() },
+                        showNotes = false, onToggleShowNotes = {}, close = { readerPage = null },
+                    )
+                    else -> PoolBookmarksScreen(
+                        bookmarks = listOf(bookmark), progress = mapOf(42L to reading), coverFilterKey = null,
+                        bottomPadding = PaddingValues(), openingPool = null,
+                        onOpenPool = { showDetail = true },
+                        onQuickRead = {
+                            scope.launch { readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, false, rules, loadPosts) }
+                        },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("chapter one").performClick()
+        compose.onNodeWithText(label(R.string.pool_bookmarks_pages_unavailable)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+
+        compose.onNodeWithText(label(R.string.pool_bookmarks_continue)).performClick()
+        waitForPage(2)
+        compose.onNodeWithText(label(R.string.pool_bookmarks_pages_unavailable)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+        compose.runOnIdle { finished = true }
+        compose.onNodeWithText(label(R.string.pool_detail_start_reading)).performClick()
+        waitForPage(1)
+    }
+
+    private fun waitForPage(page: Int) {
+        val text = context.getString(R.string.artwork_page_number, page, 3)
+        compose.waitUntil(5_000) { compose.onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(text).assertIsDisplayed()
+    }
+}
+
+internal fun savedPoolPost(id: Long) = net.exyz.app.model.Post(
+    id = id, preview = "", sample = "", original = "", video = "", ext = "jpg", width = 1, height = 1,
+    score = 0, favorites = 0, rating = "s", artists = emptyList(), tags = emptyList(), description = "",
+    favorited = false, site = Site.E621,
+)

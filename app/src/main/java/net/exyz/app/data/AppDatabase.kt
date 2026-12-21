@@ -68,6 +68,7 @@ internal data class PoolBookmarkEntity(
     val coverUrl: String?,
     val createdAt: Long,
     val updatedAt: Long,
+    val coverFilterKey: String? = null,
 )
 
 @Entity(tableName = "pool_reading_progress", primaryKeys = ["site", "poolId"])
@@ -312,6 +313,12 @@ internal val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+internal val MIGRATION_7_8 = object : Migration(7, 8) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `pool_bookmarks` ADD COLUMN `coverFilterKey` TEXT")
+    }
+}
+
 @Database(
     entities = [
         BookmarkEntity::class,
@@ -320,7 +327,7 @@ internal val MIGRATION_6_7 = object : Migration(6, 7) {
         PoolBookmarkEntity::class,
         ReadingProgressEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
@@ -344,6 +351,7 @@ internal abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
+                        MIGRATION_7_8,
                     )
                     .build()
                     .also { instance = it }
