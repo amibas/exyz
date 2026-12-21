@@ -1,5 +1,6 @@
 package net.exyz.app.ui.pools
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,6 +49,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,7 +61,10 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.model.resolveResumeTarget
+import net.exyz.app.model.resolvePositionedResumeTarget
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.PostCard
@@ -88,18 +94,26 @@ internal fun PoolDetailScreen(
     safe: Boolean = false,
     rules: Blacklist = EmptyBlacklist,
     pendingFavorites: Set<Long> = emptySet(),
+    readingProgress: ReadingProgress? = null,
     back: () -> Unit,
     openPost: (Post) -> Unit,
     onStartReading: (Long) -> Unit = {},
     bookmark: (Post) -> Unit = {},
     favorite: (Post) -> Unit = {},
+    poolBookmarked: Boolean = false,
+    onTogglePoolBookmark: (() -> Unit)? = null,
+    localPosts: List<Post>? = null,
+    loadingPool: Boolean = false,
+    localPagesFiltered: Boolean = false,
+    localPositions: Map<Long, Int> = emptyMap(),
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    LaunchedEffect(controller, pool.id, site) { controller.open(pool, site) }
+    LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
     LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
 
     val gridState = rememberLazyGridState()
-    val visiblePosts = state.visiblePosts
+    val waitingForOpen = state.pool != pool
+    val visiblePosts = if (waitingForOpen) emptyList() else state.visiblePosts
     val nearEnd by remember(gridState, visiblePosts.size) {
         derivedStateOf {
             val info = gridState.layoutInfo
@@ -113,15 +127,25 @@ internal fun PoolDetailScreen(
         }
     }
 
-    val poolEmpty = state.poolEmpty
-    val waitingForOpen = state.pool == null
+    val poolEmpty = !waitingForOpen && state.poolEmpty
+    val localPagesUnavailable = localPosts?.isEmpty() == true && pool.postCount > 0
+    val resumePostId = remember(pool, state, readingProgress, localPositions) {
+        if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress, localPositions)
+    }
+    val progressPostId = resumePostId.takeIf { readingProgress != null && !readingProgress.completed }
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.surfaceContainer,
         topBar = {
             TopAppBar(
-                title = { Text(pool.displayName, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = {
+                    Text(
+                        pool.displayName.ifBlank { stringResource(R.string.artwork_pool_id, pool.id) },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
                 navigationIcon = {
                     IconButton(back) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
@@ -145,10 +169,18 @@ internal fun PoolDetailScreen(
             item(key = "pool_header", span = { GridItemSpan(maxLineSpan) }) {
                 PoolHeaderCard(
                     pool = pool,
-                    poolEmpty = poolEmpty,
+                    downloadEnabled = localPosts == null && pool.postIds.isNotEmpty(),
                     visiblePosts = visiblePosts,
                     downloadAction = downloadAction,
                     onStartReading = onStartReading,
+                    startPostId = resumePostId,
+                    continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
+                        val index = if (localPosts != null) localPositions[resumePostId]
+                        else resumePostId?.let(pool.postIds::indexOf)?.takeIf { it >= 0 }
+                        ((index ?: progress.lastPageIndex).toLong() + 1).coerceIn(1L, maxOf(1L, pool.postCount))
+                    },
+                    poolBookmarked = poolBookmarked,
+                    onTogglePoolBookmark = onTogglePoolBookmark,
                 )
             }
             if (pool.description.isNotBlank()) {
@@ -157,9 +189,18 @@ internal fun PoolDetailScreen(
                 }
             }
             when {
-                poolEmpty -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
+                (poolEmpty || localPagesUnavailable) && loadingPool -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolDetailLoading(stringResource(R.string.pool_detail_loading))
+                }
+                poolEmpty || localPagesUnavailable -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailEmptyState(
-                        message = stringResource(R.string.pool_detail_empty),
+                        message = stringResource(
+                            when {
+                                localPagesFiltered -> R.string.pool_detail_filtered_all
+                                localPagesUnavailable -> R.string.pool_bookmarks_pages_unavailable
+                                else -> R.string.pool_detail_empty
+                            },
+                        ),
                         showLoadMore = false,
                         onLoadMore = {},
                     )
@@ -172,19 +213,32 @@ internal fun PoolDetailScreen(
                 }
                 else -> {
                     items(visiblePosts, key = { it.id }) { post ->
-                        PostCard(
-                            post = post,
-                            saved = post.id in saved,
-                            rank = null,
-                            display = display,
-                            previewSize = null,
-                            favoritePending = post.id in pendingFavorites,
-                            showStats = showStats && display.showScore,
-                            enabled = true,
-                            open = { openPost(post) },
-                            bookmark = { bookmark(post) },
-                            favorite = { favorite(post) },
-                        )
+                        val current = post.id == progressPostId
+                        Box(
+                            Modifier
+                                .then(
+                                    if (current) Modifier.semantics { selected = true }.border(
+                                        2.dp,
+                                        MaterialTheme.colorScheme.primary,
+                                        MaterialTheme.shapes.large,
+                                    ) else Modifier,
+                                )
+                                .padding(if (current) 2.dp else 0.dp),
+                        ) {
+                            PostCard(
+                                post = post,
+                                saved = post.id in saved,
+                                rank = null,
+                                display = display,
+                                previewSize = null,
+                                favoritePending = post.id in pendingFavorites,
+                                showStats = showStats && display.showScore,
+                                enabled = true,
+                                open = { openPost(post) },
+                                bookmark = { bookmark(post) },
+                                favorite = { favorite(post) },
+                            )
+                        }
                     }
                     if (state.loadingMore) {
                         item(key = "pool_loading_more", span = { GridItemSpan(maxLineSpan) }) {
@@ -220,10 +274,14 @@ internal fun PoolDetailScreen(
 @Composable
 private fun PoolHeaderCard(
     pool: PoolSummary,
-    poolEmpty: Boolean,
+    downloadEnabled: Boolean,
     visiblePosts: List<Post>,
     downloadAction: PoolDownloadAction,
     onStartReading: (Long) -> Unit,
+    startPostId: Long? = null,
+    continuePage: Long? = null,
+    poolBookmarked: Boolean,
+    onTogglePoolBookmark: (() -> Unit)?,
 ) {
     val resources = LocalResources.current
     val locale = resources.configuration.locales[0]
@@ -236,7 +294,14 @@ private fun PoolHeaderCard(
             Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(pool.displayName, style = MaterialTheme.typography.headlineSmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    pool.displayName.ifBlank { stringResource(R.string.artwork_pool_id, pool.id) },
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                if (onTogglePoolBookmark != null) PoolBookmarkToggle(poolBookmarked, onTogglePoolBookmark)
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -258,7 +323,7 @@ private fun PoolHeaderCard(
                     shape = MaterialTheme.shapes.small,
                 ) {
                     Text(
-                        stringResource(R.string.pools_post_count, pool.postCount),
+                        poolPostCountLabel(pool.postCount),
                         Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelMedium,
                     )
@@ -277,16 +342,29 @@ private fun PoolHeaderCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
-                    onClick = { visiblePosts.firstOrNull()?.let { onStartReading(it.id) } },
-                    enabled = visiblePosts.isNotEmpty(),
+                    onClick = {
+                        startPostId?.let(onStartReading)
+                            ?: visiblePosts.firstOrNull()?.let { onStartReading(it.id) }
+                    },
+                    enabled = startPostId != null || visiblePosts.isNotEmpty(),
                     shape = appFullShape(),
                 ) {
-                    Text(stringResource(R.string.pool_detail_start_reading))
+                    Text(
+                        if (continuePage != null) {
+                            stringResource(
+                                R.string.pool_detail_continue_reading,
+                                continuePage,
+                                maxOf(1L, pool.postCount),
+                            )
+                        } else {
+                            stringResource(R.string.pool_detail_start_reading)
+                        },
+                    )
                 }
                 val downloading = downloadAction.loading
                 FilledTonalButton(
                     onClick = { downloadAction.download(pool.id, ArtworkPool(pool.name, pool.postIds)) },
-                    enabled = !poolEmpty && !downloading,
+                    enabled = downloadEnabled && !downloading,
                     shape = appFullShape(),
                 ) {
                     if (downloading) {
@@ -390,6 +468,26 @@ private fun PoolDetailEmptyState(message: String, showLoadMore: Boolean, onLoadM
                 Text(stringResource(R.string.pool_detail_load_more))
             }
         }
+    }
+}
+
+internal fun resolvePoolResumeTarget(
+    pool: PoolSummary,
+    state: net.exyz.app.state.PoolDetailUiState,
+    progress: ReadingProgress?,
+    localPositions: Map<Long, Int> = emptyMap(),
+): Long? {
+    if (state.visiblePosts.isEmpty()) return null
+    if (progress == null || progress.completed) return state.visiblePosts.first().id
+    val loadedVisibleIds = state.visiblePosts.map { it.id }
+    if (!state.endReached && progress.lastPostId in pool.postIds &&
+        state.loadedPosts.none { it.id == progress.lastPostId }
+    ) {
+        return progress.lastPostId
+    }
+    if (localPositions.isEmpty()) return resolveResumeTarget(pool.postIds, loadedVisibleIds, progress)
+    return resolvePositionedResumeTarget(pool.postIds, loadedVisibleIds, progress) { index ->
+        localPositions[pool.postIds[index]] ?: index
     }
 }
 

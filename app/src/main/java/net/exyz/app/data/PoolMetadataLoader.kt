@@ -7,6 +7,7 @@ import java.io.IOException
 internal data class PoolMetadataLoadResult(
     val posts: List<Post>,
     val failedCount: Int,
+    val loadedBatchCount: Int,
 )
 
 internal object PoolMetadataLoader {
@@ -24,11 +25,13 @@ internal object PoolMetadataLoader {
         accept: (Post) -> Boolean = { true },
     ): PoolMetadataLoadResult {
         val byId = LinkedHashMap<Long, Post>()
+        var loadedBatchCount = 0
         for (batch in pool.postIds.chunked(BATCH_SIZE)) {
             val query = batch.joinToString(",", prefix = "id:")
             for (attempt in 0 until BATCH_ATTEMPTS) {
                 try {
                     for (item in loadRelated(query)) byId[item.id] = item
+                    loadedBatchCount++
                     break
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -46,6 +49,6 @@ internal object PoolMetadataLoader {
             }
         }
         val failedCount = pool.postIds.distinct().count { it !in byId }
-        return PoolMetadataLoadResult(posts, failedCount)
+        return PoolMetadataLoadResult(posts, failedCount, loadedBatchCount)
     }
 }

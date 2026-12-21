@@ -2,6 +2,7 @@ package net.exyz.app.data
 
 import android.content.Context
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.content.edit
 import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
@@ -130,11 +131,11 @@ private class LegacySettingsMigration(private val context: Context) : DataMigrat
     override suspend fun cleanUp() {
         if (legacyPrefsFile(LEGACY_LOCAL_PREFS).exists()) {
             val local = context.getSharedPreferences(LEGACY_LOCAL_PREFS, Context.MODE_PRIVATE)
-            local.edit().apply {
+            local.edit {
                 local.all.keys
                     .filter { it != LEGACY_BOOKMARK_KEY }
                     .forEach(::remove)
-            }.commit()
+            }
         }
         clearLegacyPrefs(LEGACY_PLAYBACK_PREFS)
         clearLegacyPrefs(LEGACY_SITE_PREFS)
@@ -146,7 +147,7 @@ private class LegacySettingsMigration(private val context: Context) : DataMigrat
 
     private fun clearLegacyPrefs(name: String) {
         if (legacyPrefsFile(name).exists()) {
-            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences(name, Context.MODE_PRIVATE).edit { clear() }
         }
     }
 

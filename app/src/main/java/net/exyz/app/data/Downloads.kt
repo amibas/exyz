@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -53,6 +55,7 @@ internal data class DownloadRecord(
     val poolId: Long? = null,
     val poolName: String? = null,
     val poolPosition: Int? = null,
+    val poolPostCount: Int? = null,
     val pauseReason: DownloadPauseReason? = null,
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
@@ -176,7 +179,8 @@ internal object Downloads {
         poolId: Long,
         poolName: String,
         posts: List<Post>,
-    ): Int = engine(context).startPool(poolId, poolName, posts)
+        poolPostIds: List<Long>,
+    ): Int = engine(context).startPool(poolId, poolName, posts, poolPostIds)
 
     suspend fun retry(context: Context, key: DownloadKey): Boolean = engine(context).retry(key)
 
@@ -253,7 +257,7 @@ internal object Downloads {
         if (record.state != DownloadState.DONE) return null
         val raw = record.localUri?.takeIf { it.isNotBlank() } ?: return null
         val parsed = try {
-            Uri.parse(raw)
+            raw.toUri()
         } catch (_: Exception) {
             return null
         }
@@ -368,9 +372,9 @@ private class AndroidDownloadStore(
             )
             migrated[record.key] = record
         }
-        prefs.edit().apply {
+        prefs.edit {
             entries.keys.forEach { remove(it) }
-        }.apply()
+        }
         return migrated
     }
 

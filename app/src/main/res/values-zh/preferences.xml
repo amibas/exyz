@@ -25,6 +25,4 @@
     <string name="pref_invalid">请输入有效整数。</string>
     <string name="filtered_page">本页作品均已被过滤。</string>
     <string name="filtered_more">加载下一页</string>
-    <string name="hide_description">收起作品说明</string>
-    <string name="show_description">展开作品说明</string>
 </resources>

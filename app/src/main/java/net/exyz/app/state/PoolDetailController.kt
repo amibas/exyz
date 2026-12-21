@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
 
@@ -45,6 +46,7 @@ internal class PoolDetailController(
     private var job: Job? = null
     private var currentPool: PoolSummary? = null
     private var currentSite: Site? = null
+    private var currentLocalPosts: List<Post>? = null
     private var orderedIds: List<Long> = emptyList()
     private var batches: List<List<Long>> = emptyList()
     private var nextBatch = 0
@@ -56,14 +58,15 @@ internal class PoolDetailController(
      * Opens [pool] on [site]. Calling this again for the same Pool and Site keeps the loaded state;
      * switching Pool or Site cancels any in-flight batch and discards late results.
      */
-    fun open(pool: PoolSummary, site: Site) {
-        if (currentPool == pool && currentSite == site && _state.value.pool != null) return
+    fun open(pool: PoolSummary, site: Site, localPosts: List<Post>? = null) {
+        if (currentPool == pool && currentSite == site && currentLocalPosts == localPosts) return
         val token = ++generation
         job?.cancel()
         currentPool = pool
         currentSite = site
+        currentLocalPosts = localPosts
         orderedIds = pool.postIds.distinct()
-        batches = orderedIds.chunked(batchSize)
+        batches = if (localPosts == null) orderedIds.chunked(batchSize) else emptyList()
         nextBatch = 0
         failedBatch = null
         fetched.clear()
@@ -74,8 +77,12 @@ internal class PoolDetailController(
             loading = !empty,
             endReached = empty,
         )
-        if (empty) return
-        job = scope.launch { fetch(token, batchIndex = 0) }
+        if (localPosts != null) {
+            for (post in localPosts) fetched[post.id] = post
+            publish()
+        } else if (!empty) {
+            job = scope.launch { fetch(token, batchIndex = 0) }
+        }
     }
 
     fun loadMore() {
@@ -110,7 +117,7 @@ internal class PoolDetailController(
 
     fun setContentFilter(safe: Boolean, rules: Blacklist) {
         updateFilter { post ->
-            (!safe || post.rating == "s") && !rules.hides(post)
+            post.passesContentFilter(safe, rules)
         }
     }
 
@@ -127,6 +134,7 @@ internal class PoolDetailController(
         job = null
         currentPool = null
         currentSite = null
+        currentLocalPosts = null
         orderedIds = emptyList()
         batches = emptyList()
         nextBatch = 0

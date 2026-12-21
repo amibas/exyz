@@ -64,8 +64,8 @@ internal fun NoteOverlay(
     selectedId: Long?,
     onSelect: (Note) -> Unit,
     onOutside: () -> Unit,
-    onDoubleTap: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onDoubleTap: (() -> Unit)? = null,
 ) {
     BoxWithConstraints(modifier) {
         val density = LocalDensity.current

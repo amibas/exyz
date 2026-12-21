@@ -25,6 +25,4 @@
     <string name="pref_invalid">Enter a valid whole number.</string>
     <string name="filtered_page">All posts on this page were filtered.</string>
     <string name="filtered_more">Load next page</string>
-    <string name="hide_description">Hide description</string>
-    <string name="show_description">Show description</string>
 </resources>

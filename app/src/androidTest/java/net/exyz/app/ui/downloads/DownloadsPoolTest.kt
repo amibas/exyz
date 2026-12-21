@@ -1,6 +1,12 @@
 package net.exyz.app.ui.downloads
 
 import android.text.format.Formatter
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.remember
+import net.exyz.app.model.Blacklist
+import net.exyz.app.model.ReadingProgress
+import net.exyz.app.state.DownloadFilter
+import net.exyz.app.state.DownloadGrouping
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -59,7 +65,7 @@ class DownloadsPoolTest {
             }
         }
 
-        compose.onNodeWithText(context.getString(R.string.download_pool_summary_failed, 2, 3, 1))
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.download_pool_summary_failed, 1, 2, 3, 1))
             .assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed, 1)).performClick()
         compose.runOnIdle { assertEquals(1, retried) }
@@ -109,7 +115,7 @@ class DownloadsPoolTest {
             }
         }
 
-        compose.onNodeWithText(context.getString(R.string.download_pool_summary, 2, 2))
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.download_pool_summary, 2, 2, 2))
             .assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action))
             .assertDoesNotExist()
@@ -122,6 +128,60 @@ class DownloadsPoolTest {
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action))
             .assertDoesNotExist()
         compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+    }
+
+    @Test
+    fun downloadsResumesUnfilteredAndJumpsToAnActiveSearchMatch() {
+        val records = listOf(
+            record(101, DownloadState.DONE, "First", 0),
+            record(103, DownloadState.DONE, "Third", 2),
+        ).associateBy { it.key }
+        var filter by mutableStateOf(DownloadFilter())
+        val opened = mutableListOf<Pair<Long, Long>>()
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    Site.E621, filter, true, Blacklist(""), remember { SnackbarHostState() },
+                    onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
+                    readingProgress = mapOf(48L to ReadingProgress(Site.E621, 48, 103, 2, 3, false, 10)),
+                    allRecords = records, speeds = emptyMap(),
+                )
+            }
+        }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.runOnIdle { filter = DownloadFilter(query = "First") }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.runOnIdle {
+            assertEquals(listOf(48L to 103L, 48L to 101L), opened)
+            filter = DownloadFilter(query = "other")
+        }
+        compose.onNodeWithText("Forest Walk").assertDoesNotExist()
+        compose.runOnIdle { filter = DownloadFilter(grouping = DownloadGrouping.SINGLE) }
+        compose.onNodeWithText("Forest Walk").assertDoesNotExist()
+    }
+
+    @Test
+    fun failedAndFilteredPoolsStayManageableAndReadIsDisabled() {
+        var records by mutableStateOf(listOf(
+            record(101, DownloadState.DOWNLOADING, "First", 0),
+            record(102, DownloadState.FAILED, "Second", 1),
+        ).associateBy { it.key })
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    Site.E621, DownloadFilter(), true, Blacklist(""), remember { SnackbarHostState() },
+                    onOpenDetails = {}, onOpenPool = { _, _ -> error("No readable post") },
+                    readingProgress = emptyMap(), allRecords = records, speeds = emptyMap(),
+                )
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed, 1)).assertIsDisplayed()
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsNotEnabled()
+        compose.runOnIdle {
+            records = listOf(record(101, DownloadState.DONE, "First", 0).copy(rating = "e")).associateBy { it.key }
+        }
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsNotEnabled()
     }
 
     @Test
@@ -296,7 +356,7 @@ class DownloadsPoolTest {
             }
         }
         val retryLabel = context.getString(R.string.download_paused_retry)
-        val summary = context.getString(R.string.download_pool_summary, 0, 1)
+        val summary = context.resources.getQuantityString(R.plurals.download_pool_summary, 0, 0, 1)
         compose.onNodeWithText("$summary · $retryLabel").assertIsDisplayed()
         compose.onNodeWithText("$retryLabel · 81%").assertIsDisplayed()
     }
@@ -322,5 +382,7 @@ class DownloadsPoolTest {
         poolId = 48L,
         poolName = "Forest Walk",
         poolPosition = position,
+        rating = "s",
+        localUri = if (state == DownloadState.DONE) "file:///pool/$postId.jpg" else null,
     )
 }

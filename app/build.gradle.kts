@@ -11,16 +11,20 @@ val nativeLibs = layout.buildDirectory.dir("generated/rust")
 val targets = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
 android {
     namespace = "net.exyz.app"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
     ndkVersion = "27.2.12479018"
     defaultConfig {
         applicationId = "net.exyz.app"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
-        targetSdk = 35
+        targetSdk = 37
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
         versionName = appVersion.get()
-        ndk { abiFilters += targets.keys }
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures {
         compose = true
@@ -84,14 +88,14 @@ val buildRust = tasks.register("buildRust") {
 tasks.named("preBuild").configure { dependsOn(buildRust) }
 
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.appcompat:appcompat:1.8.0")
     implementation("androidx.compose.material3:material3:1.5.0")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.window:window-core:1.5.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.7")
+    implementation("androidx.window:window-core:1.5.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
     val media3Version = "1.11.1"
@@ -101,7 +105,7 @@ dependencies {
     implementation("androidx.room3:room3-runtime:3.0.3")
     ksp("androidx.room3:room3-compiler:3.0.3")
     testImplementation("junit:junit:4.13.2")
-    androidTestImplementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")
     debugImplementation("androidx.compose.ui:ui-test-manifest")

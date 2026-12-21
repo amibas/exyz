@@ -32,7 +32,7 @@ jobs:
           packages: ''
           accept-android-sdk-licenses: false
       - name: Install Android SDK packages
-        run: android --sdk="$ANDROID_HOME" sdk install platforms/android-37.0 build-tools/36.0.0 ndk/27.2.12479018
+        run: android --sdk="$ANDROID_HOME" sdk install platforms/android-37.1 build-tools/36.0.0 ndk/27.2.12479018
       - name: Prepare Rust
         run: |
           rustup default stable

@@ -236,7 +236,8 @@ class PoolBrowserScreenTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Cover for chapter one").assertIsDisplayed()
         composeRule.onAllNodesWithContentDescription("Cover for chapter two").assertCountEquals(0)
-        composeRule.onNodeWithText("Pool cover").assertIsDisplayed()
+        composeRule.onNode(androidx.compose.ui.test.hasText("Pool cover") and androidx.compose.ui.test.hasText("chapter two"))
+            .assertIsDisplayed()
     }
 
     @Test

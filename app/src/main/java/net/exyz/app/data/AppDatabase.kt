@@ -11,6 +11,7 @@ import androidx.room3.Room
 import androidx.room3.RoomDatabase
 import androidx.room3.Transaction
 import androidx.room3.migration.Migration
+import kotlinx.coroutines.flow.Flow
 import androidx.sqlite.SQLiteConnection
 
 @Entity(tableName = "bookmarks", primaryKeys = ["site", "postId"])
@@ -46,6 +47,7 @@ internal data class DownloadEntity(
     val poolPosition: Int? = null,
     val rating: String? = null,
     val tags: String? = null,
+    val poolPostCount: Int? = null,
 )
 
 @Entity(tableName = "artist_subscriptions", primaryKeys = ["site", "artistTag"])
@@ -54,6 +56,31 @@ internal data class ArtistSubscriptionEntity(
     val artistTag: String,
     val createdAt: Long,
     val lastSeenPostId: Long? = null,
+)
+
+@Entity(tableName = "pool_bookmarks", primaryKeys = ["site", "poolId"])
+internal data class PoolBookmarkEntity(
+    val site: String,
+    val poolId: Long,
+    val name: String,
+    val description: String,
+    val category: String,
+    val postCount: Long,
+    val coverUrl: String?,
+    val createdAt: Long,
+    val updatedAt: Long,
+    val coverFilterKey: String? = null,
+)
+
+@Entity(tableName = "pool_reading_progress", primaryKeys = ["site", "poolId"])
+internal data class ReadingProgressEntity(
+    val site: String,
+    val poolId: Long,
+    val lastPostId: Long?,
+    val lastPageIndex: Int,
+    val totalPosts: Int,
+    val completed: Boolean,
+    val updatedAt: Long,
 )
 
 @Dao
@@ -94,6 +121,65 @@ internal abstract class BookmarkDao {
 
     @Transaction
     open suspend fun replaceAll(site: String, items: List<BookmarkEntity>) {
+        require(items.all { it.site == site })
+        clear(site)
+        insertAll(items)
+    }
+}
+
+@Dao
+internal abstract class PoolBookmarkDao {
+    @Query("SELECT * FROM pool_bookmarks WHERE site = :site ORDER BY createdAt DESC, poolId ASC")
+    abstract suspend fun loadAll(site: String): List<PoolBookmarkEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insert(item: PoolBookmarkEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertAll(items: List<PoolBookmarkEntity>)
+
+    @Transaction
+    open suspend fun mergeAll(site: String, items: List<PoolBookmarkEntity>) {
+        require(items.all { it.site == site })
+        insertAll(items)
+    }
+
+    @Query("DELETE FROM pool_bookmarks WHERE site = :site AND poolId = :poolId")
+    abstract suspend fun delete(site: String, poolId: Long)
+
+    @Query("DELETE FROM pool_bookmarks WHERE site = :site")
+    abstract suspend fun clear(site: String)
+
+    @Transaction
+    open suspend fun replaceAll(site: String, items: List<PoolBookmarkEntity>) {
+        require(items.all { it.site == site })
+        clear(site)
+        insertAll(items)
+    }
+}
+
+@Dao
+internal abstract class ReadingProgressDao {
+    @Query("SELECT * FROM pool_reading_progress WHERE site = :site ORDER BY updatedAt DESC, poolId ASC")
+    abstract suspend fun loadAll(site: String): List<ReadingProgressEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insert(item: ReadingProgressEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertAll(items: List<ReadingProgressEntity>)
+
+    @Transaction
+    open suspend fun mergeAll(site: String, items: List<ReadingProgressEntity>) {
+        require(items.all { it.site == site })
+        insertAll(items)
+    }
+
+    @Query("DELETE FROM pool_reading_progress WHERE site = :site")
+    abstract suspend fun clear(site: String)
+
+    @Transaction
+    open suspend fun replaceAll(site: String, items: List<ReadingProgressEntity>) {
         require(items.all { it.site == site })
         clear(site)
         insertAll(items)
@@ -184,15 +270,54 @@ internal val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+internal val MIGRATION_6_7 = object : Migration(6, 7) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `downloads` ADD COLUMN `poolPostCount` INTEGER")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS `pool_bookmarks` (" +
+                "`site` TEXT NOT NULL, " +
+                "`poolId` INTEGER NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`description` TEXT NOT NULL, " +
+                "`category` TEXT NOT NULL, " +
+                "`postCount` INTEGER NOT NULL, " +
+                "`coverUrl` TEXT, " +
+                "`coverFilterKey` TEXT, " +
+                "`createdAt` INTEGER NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`site`, `poolId`))",
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS `pool_reading_progress` (" +
+                "`site` TEXT NOT NULL, " +
+                "`poolId` INTEGER NOT NULL, " +
+                "`lastPostId` INTEGER, " +
+                "`lastPageIndex` INTEGER NOT NULL, " +
+                "`totalPosts` INTEGER NOT NULL, " +
+                "`completed` INTEGER NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`site`, `poolId`))",
+        )
+    }
+}
+
 @Database(
-    entities = [BookmarkEntity::class, DownloadEntity::class, ArtistSubscriptionEntity::class],
-    version = 6,
+    entities = [
+        BookmarkEntity::class,
+        DownloadEntity::class,
+        ArtistSubscriptionEntity::class,
+        PoolBookmarkEntity::class,
+        ReadingProgressEntity::class,
+    ],
+    version = 7,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
     abstract fun downloadDao(): DownloadDao
     abstract fun artistSubscriptionDao(): ArtistSubscriptionDao
+    abstract fun poolBookmarkDao(): PoolBookmarkDao
+    abstract fun readingProgressDao(): ReadingProgressDao
 
     companion object {
         @Volatile
@@ -201,7 +326,14 @@ internal abstract class AppDatabase : RoomDatabase() {
         fun get(context: Context): AppDatabase =
             instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                    )
                     .build()
                     .also { instance = it }
             }

@@ -13,10 +13,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,23 +28,29 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.StateFlow
+import net.exyz.app.data.DownloadKey
+import net.exyz.app.data.DownloadRecord
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
-import net.exyz.app.data.DownloadRecord
-import net.exyz.app.data.DownloadState
+import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
+import net.exyz.app.model.PoolPageSettlement
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.normalizeNotes
 import net.exyz.app.model.supportsNotes
 import net.exyz.app.ui.theme.appFullShape
-import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.ui.downloads.toLocalPost
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
@@ -53,6 +61,10 @@ import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.navigation.PredictivePage
+import net.exyz.app.ui.pools.PoolBookmarkToggle
+import net.exyz.app.ui.pools.downloadedPoolRecords
+import net.exyz.app.ui.pools.hasDownloadedPoolPage
+import net.exyz.app.ui.pools.isReadablePoolPage
 
 private data class PageNoteState(
     val notes: List<Note> = emptyList(),
@@ -78,42 +90,42 @@ internal fun ArtworkPoolReader(
     loadNotes: suspend (Post) -> List<Note>,
     showNotes: Boolean,
     onToggleShowNotes: (Boolean) -> Unit,
+    onPageSettled: (PoolPageSettlement) -> Unit = {},
     close: () -> Unit,
+    poolBookmarked: Boolean = false,
+    onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
+    knownPoolPostCount: Long? = null,
+    downloadRecords: StateFlow<Map<DownloadKey, DownloadRecord>> = Downloads.records,
 ) {
     var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId) { mutableStateOf<Pair<Long, Note>?>(null) }
     var settledPostId by remember(site, poolId) { mutableStateOf<Long?>(null) }
     val pageNotes = remember(site, poolId) { mutableStateMapOf<Long, PageNoteState>() }
     LaunchedEffect(showNotes) { if (!showNotes) selectedNote = null }
-    val downloads by Downloads.records.collectAsStateWithLifecycle()
-    val localPool = remember(downloads, site, poolId, currentPost) {
-        val poolRecords = downloads.values
-            .filter {
-                it.siteValue == site && it.poolId == poolId &&
-                    it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
-            }
-            .sortedWith(
-                compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
-            )
-            .toMutableList()
-        if (poolRecords.none { it.postId == currentPost }) {
-            downloads[Downloads.key(currentPost, site)]
-                ?.takeIf { it.state == DownloadState.DONE && !it.localUri.isNullOrBlank() }
-                ?.let { poolRecords += it }
-        }
-        if (poolRecords.isEmpty()) null
-        else ArtworkPool(
-            name = poolRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }.orEmpty(),
-            postIds = poolRecords.map { it.postId },
-        )
+    val downloads by downloadRecords.collectAsStateWithLifecycle()
+    val settledCallback by rememberUpdatedState(onPageSettled)
+    val localRecords = remember(downloads, site, poolId) {
+        downloadedPoolRecords(downloads.values, site, poolId)
     }
+    val localPool = remember(localRecords, downloads, site, currentPost) {
+        val available = localRecords.filter { it.hasDownloadedPoolPage() }
+        val extra = downloads[Downloads.key(currentPost, site)]
+            ?.takeIf { record -> record.hasDownloadedPoolPage() && available.none { it.postId == currentPost } }
+        val ids = available.map { it.postId } + listOfNotNull(extra?.postId)
+        ids.takeIf { it.isNotEmpty() }?.let {
+            ArtworkPool(localRecords.firstNotNullOfOrNull { record -> record.poolName }.orEmpty(), ids)
+        }
+    }
+    val offlineCount = localRecords.maxOfOrNull { it.poolPostCount ?: 0 }?.takeIf { it > 0 }
+        ?: knownPoolPostCount?.toInt() ?: 0
+    val offlineConfirmed = cache.pools[poolId]?.isFailure == true
+    val displayedPool = cache.pools[poolId]?.getOrNull() ?: localPool
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
                 TopAppBar(
                     title = {
-                        val title = cache.pools[poolId]?.getOrNull()?.name?.replace('_', ' ')
-                            ?: localPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')
+                        val title = displayedPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')
                             ?: stringResource(R.string.artwork_pool_id, poolId)
                         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     },
@@ -121,6 +133,19 @@ internal fun ArtworkPoolReader(
                         IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
                     },
                     actions = {
+                        if (onTogglePoolBookmark != null && (displayedPool != null || poolBookmarked)) {
+                            PoolBookmarkToggle(poolBookmarked) {
+                                onTogglePoolBookmark(displayedPool?.summary ?: PoolSummary(
+                                    id = poolId,
+                                    name = displayedPool?.name.orEmpty(),
+                                    description = "",
+                                    category = "",
+                                    isActive = true,
+                                    postCount = displayedPool?.postIds?.size?.toLong() ?: 0L,
+                                    postIds = displayedPool?.postIds.orEmpty(),
+                                ))
+                            }
+                        }
                         val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
                         if (settledState.notes.isNotEmpty() || settledState.loadError) {
                             FilledTonalButton(onClick = {
@@ -145,45 +170,57 @@ internal fun ArtworkPoolReader(
                     LoadConnection(poolId, cache.pools, loadPool, fallback = localPool, wrap = { content ->
                         Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
                     }) { pool ->
-                        val ids = pool.postIds
+                        val ids = remember(pool) { pool.postIds.distinct() }
                         if (ids.isEmpty()) {
                             Text(stringResource(R.string.artwork_connections_empty))
                             return@LoadConnection
                         }
-                        val initial = ids.indexOf(currentPost).takeIf { it >= 0 } ?: 0
+                        val initial = ids.indexOf(settledPostId ?: currentPost).coerceAtLeast(0)
                         val pager = key(ids) { rememberPagerState(initialPage = initial) { ids.size } }
                         val scope = rememberCoroutineScope()
-                        LaunchedEffect(pager.settledPage) {
+                        val offline = pool === localPool
+                        val page = pager.settledPage
+                        val postId = ids[page]
+                        val localPage = downloads[Downloads.key(postId, site)]
+                        val localPosition = localPage?.takeIf { it.poolId == poolId }?.poolPosition
+                        val localEligible = localPage?.isReadablePoolPage(safe, rules) == true
+                        val localLastEligible = if (offline) ids.lastOrNull { id ->
+                            downloads[Downloads.key(id, site)]?.isReadablePoolPage(safe, rules) == true
+                        } else null
+                        LaunchedEffect(ids, page) {
                             selectedNote = null
-                            settledPostId = ids.getOrNull(pager.settledPage)
+                            settledPostId = postId
+                        }
+                        LaunchedEffect(cache, ids, page, offline, safe, rules, localPage, localLastEligible, offlineConfirmed, offlineCount) {
+                            if (offline) {
+                                if (offlineConfirmed && localEligible) settledCallback(PoolPageSettlement(
+                                    postId, localPosition ?: page,
+                                    maxOf(ids.size, offlineCount, (localPosition ?: page) + 1),
+                                    offlineCount > 0 && postId == localLastEligible &&
+                                        (localPosition == offlineCount - 1 || ids.size == offlineCount),
+                                ))
+                                return@LaunchedEffect
+                            }
+                            recordOnlinePoolPage(ids, page, safe, rules, localEligible, cache, loadRelated) {
+                                settledCallback(it)
+                            }
                         }
                         Column(Modifier.fillMaxSize()) {
                             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
-                                val batchSize = 12
+                                val batchSize = PoolMetadataLoader.BATCH_SIZE
                                 val start = page / batchSize * batchSize
                                 val batchIds = ids.subList(start, minOf(start + batchSize, ids.size))
                                 val query = batchIds.joinToString(",", prefix = "id:")
                                 val (localBatch, hasLocalBatch) = remember(downloads, site, safe, rules, batchIds) {
                                     val records = batchIds.mapNotNull { id -> downloads[Downloads.key(id, site)] }
-                                        .filter {
-                                            it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
-                                        }
-                                    records.filter { it.passesContentFilter(safe, rules) }.map { it.toLocalPost() } to
+                                        .filter { it.hasDownloadedPoolPage() }
+                                    records.filter { it.isReadablePoolPage(safe, rules) }.map { it.toLocalPost() } to
                                         records.isNotEmpty()
                                 }
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    LoadConnection(
-                                        query,
-                                        cache.searches,
-                                        loadRelated,
-                                        fallback = if (hasLocalBatch) localBatch else null,
-                                        wrap = { content ->
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) { content() }
-                                        },
-                                    ) { posts ->
-                                        val localFallback = posts === localBatch
+                                    val render: @Composable (List<Post>, Boolean) -> Unit = { posts, localFallback ->
                                         val post = posts.find {
-                                            it.id == ids[page] && (localFallback || (!safe || it.rating == "s") && !rules.hides(it))
+                                            it.id == ids[page] && (localFallback || it.passesContentFilter(safe, rules))
                                         }
                                         if (post == null) {
                                             Text(stringResource(R.string.artwork_pool_hidden), Modifier.padding(16.dp))
@@ -217,6 +254,10 @@ internal fun ArtworkPoolReader(
                                             )
                                         }
                                     }
+                                    if (offline) render(localBatch, true) else LoadConnection(
+                                        query, cache.searches, loadRelated,
+                                        fallback = localBatch.takeIf { hasLocalBatch && cache.searches[query]?.isFailure == true },
+                                    ) { posts -> render(posts, posts === localBatch) }
                                 }
                             }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
@@ -305,17 +346,19 @@ private fun PoolPageMedia(
 ) {
     val context = LocalContext.current
     val downloads by Downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloads[Downloads.key(post)]?.takeIf {
-        it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
+    val localRecord = downloads[Downloads.key(post)]?.takeIf { it.hasDownloadedPoolPage() }
+    var resolvedUri by remember(context, localRecord) { mutableStateOf<String?>(null) }
+    LaunchedEffect(context, localRecord) {
+        if (localRecord != null) resolvedUri = withContext(Dispatchers.IO) { Downloads.displayUri(context, localRecord) }
     }
-    val localUri = localRecord?.let { Downloads.displayUri(context, it) }
+    val localUri = resolvedUri
     val localVideo = localRecord?.isVideo == true
     val video = remember(post, media.video) { post.resolveVideoSource(media.video) }
     val remoteVideo = post.video.isNotBlank() || post.videoSources.isNotEmpty() || video != null
     val isVideo = localVideo || remoteVideo
     var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
     var noteLoadError by remember(post.site, post.id) { mutableStateOf(false) }
-    var retryNotes by remember(post.site, post.id) { mutableStateOf(0) }
+    var retryNotes by remember(post.site, post.id) { mutableIntStateOf(0) }
     val notes = remember(post.width, post.height, loadedNotes) {
         normalizeNotes(post.width, post.height, loadedNotes.orEmpty())
     }
@@ -397,4 +440,45 @@ private fun PoolPageMedia(
             }
         }
     }
+}
+
+private suspend fun recordOnlinePoolPage(
+    ids: List<Long>,
+    page: Int,
+    safe: Boolean,
+    rules: Blacklist,
+    localEligible: Boolean,
+    cache: ArtworkConnectionsCache,
+    load: suspend (String) -> List<Post>,
+    record: (PoolPageSettlement) -> Unit,
+) {
+    val postId = ids[page]
+    val batchSize = PoolMetadataLoader.BATCH_SIZE
+    val firstBatch = page / batchSize * batchSize
+    suspend fun loadBatch(start: Int): List<Post>? {
+        val query = ids.subList(start, minOf(start + batchSize, ids.size)).joinToString(",", prefix = "id:")
+        val result = cache.searches.await(query, load)
+        (result.exceptionOrNull() as? CancellationException)?.let { throw it }
+        return result.getOrNull()
+    }
+    val batch = loadBatch(firstBatch)
+    val eligible = batch?.any { it.id == postId && it.passesContentFilter(safe, rules) } ?: localEligible
+    if (!eligible) return
+    val settlement = PoolPageSettlement(postId, page, ids.size, completed = false)
+    if (batch == null) {
+        record(settlement)
+        return
+    }
+    val laterInBatch = ids.subList(page + 1, minOf(firstBatch + batchSize, ids.size))
+    if (batch.any { it.id in laterInBatch && it.passesContentFilter(safe, rules) }) {
+        record(settlement)
+        return
+    }
+    if (firstBatch + batchSize < ids.size) record(settlement)
+    for (start in firstBatch + batchSize until ids.size step batchSize) {
+        val later = loadBatch(start) ?: return
+        val batchIds = ids.subList(start, minOf(start + batchSize, ids.size))
+        if (later.any { it.id in batchIds && it.passesContentFilter(safe, rules) }) return
+    }
+    record(settlement.copy(completed = true))
 }

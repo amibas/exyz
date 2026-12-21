@@ -24,7 +24,10 @@
     <string name="pools">Pools</string>
     <string name="pools_series">Series</string>
     <string name="pools_collection">Collection</string>
-    <string name="pools_post_count">%1$d posts</string>
+    <plurals name="pools_post_count">
+        <item quantity="one">%1$d post</item>
+        <item quantity="other">%1$d posts</item>
+    </plurals>
     <string name="pools_cover_placeholder">Pool cover</string>
     <string name="pools_empty">No pools found.</string>
     <string name="pools_end">End of pools</string>

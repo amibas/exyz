@@ -1,6 +1,7 @@
 package net.exyz.app.data
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -59,7 +60,8 @@ internal class BookmarkRepository(context: Context, private val site: Site) {
                 posts.mapIndexed(::entity),
             )
         }
-        prefs.edit().remove("bookmarks").commit()
+        // Persist the removal before Room can become empty and trigger legacy reimport on restart.
+        prefs.edit(commit = true) { remove("bookmarks") }
     }
 
     private companion object {

@@ -10,9 +10,14 @@ import org.junit.Test
 
 class AppDatabaseMigrationTest {
     @Test
-    fun v4DatabaseMigratesToV5PreservingBookmarksAndDownloads() = runBlocking {
+    fun v4DatabaseMigratesPreservingBookmarksAndDownloads() = verifyMigration(4)
+
+    @Test
+    fun v6DatabaseMigratesPreservingLibraryAndSupportingPoolDaos() = verifyMigration(6)
+
+    private fun verifyMigration(version: Int) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val name = "migration-4-5-${System.nanoTime()}.db"
+        val name = "migration-${version}-7-${System.nanoTime()}.db"
         val file = context.getDatabasePath(name)
         file.parentFile?.mkdirs()
         context.deleteDatabase(name)
@@ -44,11 +49,18 @@ class AppDatabaseMigrationTest {
                     "'downloads', 'DONE', 1.0, 10, 10, NULL, 'content://local/7', 'downloads/saved.png', 0, " +
                     "1000, 2000, NULL, NULL, NULL, 's', 'artist_one')",
             )
-            database.version = 4
+            if (version == 6) {
+                database.execSQL(
+                    "CREATE TABLE artist_subscriptions (site TEXT NOT NULL, artistTag TEXT NOT NULL, " +
+                        "createdAt INTEGER NOT NULL, lastSeenPostId INTEGER, PRIMARY KEY(site, artistTag))",
+                )
+                database.execSQL("INSERT INTO artist_subscriptions VALUES ('blep', 'legacy_artist', 80, 321)")
+            }
+            database.version = version
         }
 
         val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(*(if (version == 4) arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7) else arrayOf(MIGRATION_6_7)))
             .build()
         try {
             val bookmarks = database.bookmarkDao().loadAll(Site.E621.id)
@@ -65,6 +77,13 @@ class AppDatabaseMigrationTest {
             assertEquals("saved.png", download.filename)
             assertEquals("downloads/saved.png", download.relativePath)
             assertEquals("artist_one", download.tags)
+            assertEquals(null, download.poolPostCount)
+            if (version == 6) {
+                assertEquals(ArtistSubscriptionEntity("blep", "legacy_artist", 80L, 321L),
+                    database.artistSubscriptionDao().loadAll("blep").single())
+                verifyPoolDaos(database)
+                database.artistSubscriptionDao().delete("blep", "legacy_artist")
+            }
 
             database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("e621", "artist_one", 100L))
             database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("e621", "artist_one", 999L))
@@ -91,5 +110,31 @@ class AppDatabaseMigrationTest {
             database.close()
             context.deleteDatabase(name)
         }
+    }
+
+    private suspend fun verifyPoolDaos(database: AppDatabase) {
+        val bookmarks = database.poolBookmarkDao()
+        val progress = database.readingProgressDao()
+        val e621 = PoolBookmarkEntity("e621", 48, "comic", "story", "series", 3, "cover", 10, 20, "true:example")
+        val blep = e621.copy(site = "blep", name = "other", coverFilterKey = null)
+        bookmarks.insert(e621)
+        bookmarks.mergeAll("blep", listOf(blep))
+        assertEquals(e621, bookmarks.loadAll("e621").single())
+        assertEquals(blep, bookmarks.loadAll("blep").single())
+        bookmarks.replaceAll("e621", listOf(e621.copy(name = "renamed")))
+        assertEquals("renamed", bookmarks.loadAll("e621").single().name)
+        assertEquals(blep, bookmarks.loadAll("blep").single())
+
+        val first = ReadingProgressEntity("e621", 48, 10, 0, 3, false, 40)
+        val second = first.copy(site = "blep", lastPostId = 99, lastPageIndex = 2, completed = true)
+        progress.insert(first)
+        progress.mergeAll("blep", listOf(second))
+        bookmarks.delete("e621", 48)
+        assertEquals(emptyList<PoolBookmarkEntity>(), bookmarks.loadAll("e621"))
+        assertEquals(first, progress.loadAll("e621").single())
+        assertEquals(second, progress.loadAll("blep").single())
+        progress.replaceAll("e621", emptyList())
+        assertEquals(emptyList<ReadingProgressEntity>(), progress.loadAll("e621"))
+        assertEquals(second, progress.loadAll("blep").single())
     }
 }
