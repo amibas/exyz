@@ -48,6 +48,17 @@ internal data class DownloadEntity(
     val rating: String? = null,
     val tags: String? = null,
     val poolPostCount: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasNotes: Boolean? = null,
+)
+
+@Entity(tableName = "offline_notes", primaryKeys = ["site", "postId"])
+internal data class OfflineNoteEntity(
+    val site: String,
+    val postId: Long,
+    val notesJson: String,
+    val updatedAt: Long,
 )
 
 @Entity(tableName = "artist_subscriptions", primaryKeys = ["site", "artistTag"])
@@ -187,6 +198,29 @@ internal abstract class ReadingProgressDao {
 }
 
 @Dao
+internal abstract class OfflineNoteDao {
+    @Query("SELECT * FROM offline_notes WHERE site = :site AND postId = :postId LIMIT 1")
+    abstract suspend fun load(site: String, postId: Long): OfflineNoteEntity?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM downloads WHERE site = :site AND postId = :postId)")
+    abstract suspend fun hasDownload(site: String, postId: Long): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun upsert(item: OfflineNoteEntity)
+
+    /**
+     * Atomically persists Notes only while the matching download still exists, preventing a
+     * concurrent delete from leaving an orphaned offline_notes row behind.
+     */
+    @Transaction
+    open suspend fun upsertIfDownloaded(item: OfflineNoteEntity): Boolean {
+        if (!hasDownload(item.site, item.postId)) return false
+        upsert(item)
+        return true
+    }
+}
+
+@Dao
 internal abstract class DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt ASC")
     abstract suspend fun loadAll(): List<DownloadEntity>
@@ -194,13 +228,20 @@ internal abstract class DownloadDao {
     @Query("DELETE FROM downloads")
     abstract suspend fun clear()
 
+    @Query("DELETE FROM offline_notes WHERE site = :site AND postId = :postId")
+    abstract suspend fun deleteOfflineNote(site: String, postId: Long)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertAll(items: List<DownloadEntity>)
 
     @Transaction
-    open suspend fun replaceAll(items: List<DownloadEntity>) {
+    open suspend fun replaceAll(
+        items: List<DownloadEntity>,
+        removedOfflineNotes: Collection<DownloadKey> = emptyList(),
+    ) {
         clear()
         insertAll(items)
+        for (key in removedOfflineNotes) deleteOfflineNote(key.site, key.postId)
     }
 }
 
@@ -301,6 +342,22 @@ internal val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+internal val MIGRATION_7_8 = object : Migration(7, 8) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `downloads` ADD COLUMN `width` INTEGER")
+        connection.execute("ALTER TABLE `downloads` ADD COLUMN `height` INTEGER")
+        connection.execute("ALTER TABLE `downloads` ADD COLUMN `hasNotes` INTEGER")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS `offline_notes` (" +
+                "`site` TEXT NOT NULL, " +
+                "`postId` INTEGER NOT NULL, " +
+                "`notesJson` TEXT NOT NULL, " +
+                "`updatedAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`site`, `postId`))",
+        )
+    }
+}
+
 @Database(
     entities = [
         BookmarkEntity::class,
@@ -308,8 +365,9 @@ internal val MIGRATION_6_7 = object : Migration(6, 7) {
         ArtistSubscriptionEntity::class,
         PoolBookmarkEntity::class,
         ReadingProgressEntity::class,
+        OfflineNoteEntity::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
@@ -318,6 +376,7 @@ internal abstract class AppDatabase : RoomDatabase() {
     abstract fun artistSubscriptionDao(): ArtistSubscriptionDao
     abstract fun poolBookmarkDao(): PoolBookmarkDao
     abstract fun readingProgressDao(): ReadingProgressDao
+    abstract fun offlineNoteDao(): OfflineNoteDao
 
     companion object {
         @Volatile
@@ -333,6 +392,7 @@ internal abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_4_5,
                         MIGRATION_5_6,
                         MIGRATION_6_7,
+                        MIGRATION_7_8,
                     )
                     .build()
                     .also { instance = it }

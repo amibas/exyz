@@ -66,6 +66,7 @@ private val DOWNLOAD_MAX_CONCURRENT = intPreferencesKey("download_max_concurrent
 private val DOWNLOAD_LOCATION = stringPreferencesKey("download_location")
 private val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
 private val DOWNLOAD_NOTIFICATION = booleanPreferencesKey("download_notification")
+private val DOWNLOAD_SAVE_NOTES = booleanPreferencesKey("download_save_notes")
 private val IMAGE_QUALITY = stringPreferencesKey("image_quality")
 private val VIDEO_QUALITY = stringPreferencesKey("video_quality")
 private val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
@@ -295,7 +296,9 @@ internal fun Preferences.readDownloadLocation(): DownloadLocation {
 
 internal fun Preferences.readShowNotes(): Boolean = this[SHOW_NOTES] ?: true
 
-private fun Preferences.toAppSettings(): AppSettings {
+internal fun Preferences.readDownloadSaveNotes(): Boolean = this[DOWNLOAD_SAVE_NOTES] ?: true
+
+internal fun Preferences.toAppSettings(): AppSettings {
     val sites = buildMap {
         for ((key, value) in asMap()) {
             if (key.name.startsWith(SITE_KEY_PREFIX) && value is String) {
@@ -331,6 +334,7 @@ private fun Preferences.toAppSettings(): AppSettings {
             location = readDownloadLocation(),
             wifiOnly = this[DOWNLOAD_WIFI_ONLY] ?: false,
             showNotification = this[DOWNLOAD_NOTIFICATION] ?: true,
+            saveNotes = readDownloadSaveNotes(),
         ),
         mediaPreferences = MediaPreferences(
             image = ImageQuality.entries.firstOrNull { it.name == this[IMAGE_QUALITY] } ?: ImageQuality.SAMPLE,
@@ -368,7 +372,7 @@ private fun Preferences.toAppSettings(): AppSettings {
     )
 }
 
-private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
+internal fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[ACTIVE_SITE] = settings.activeSite.id
     this[THEME_MODE] = settings.themeMode
     this[DEMO_THEME] = settings.demoTheme
@@ -385,6 +389,7 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[DOWNLOAD_LOCATION] = settings.downloadPreferences.location.name
     this[DOWNLOAD_WIFI_ONLY] = settings.downloadPreferences.wifiOnly
     this[DOWNLOAD_NOTIFICATION] = settings.downloadPreferences.showNotification
+    this[DOWNLOAD_SAVE_NOTES] = settings.downloadPreferences.saveNotes
     this[IMAGE_QUALITY] = settings.mediaPreferences.image.name
     this[VIDEO_QUALITY] = settings.mediaPreferences.video.name
     this[FULLSCREEN_ORIENTATION] = settings.mediaPreferences.fullscreenOrientation.name
@@ -408,8 +413,8 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     remove(GALLERY_SHOW_FAVORITE)
     val pageDisplays = encodeGalleryPageDisplays(settings.galleryPageDisplays)
     if (pageDisplays == null) remove(GALLERY_PAGE_DISPLAYS) else this[GALLERY_PAGE_DISPLAYS] = pageDisplays
-    this[RECENT_SEARCHES] = JSONArray(settings.recentSearches).toString()
-    this[SAVED_SEARCHES] = JSONArray(settings.savedSearches).toString()
+    this[RECENT_SEARCHES] = if (settings.recentSearches.isEmpty()) "" else JSONArray(settings.recentSearches).toString()
+    this[SAVED_SEARCHES] = if (settings.savedSearches.isEmpty()) "" else JSONArray(settings.savedSearches).toString()
     if (settings.guestPreferences == null) remove(GUEST_PREFERENCES) else this[GUEST_PREFERENCES] = settings.guestPreferences
     this[PLAYBACK_LOOP] = settings.playbackLoop
     this[PLAYBACK_VOLUME] = settings.playbackVolume.coerceIn(0f, 1f)
@@ -483,14 +488,15 @@ private fun parseGalleryDisplay(value: JSONObject): GalleryDisplaySettings = Gal
 ).normalized()
 
 private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay>): String? {
+    val overrides = pages.filterValues { it != GalleryPageDisplay() }
+    if (overrides.isEmpty()) return null
     val root = JSONObject()
-    for ((page, entry) in pages) {
-        if (entry == GalleryPageDisplay()) continue
+    for ((page, entry) in overrides) {
         val value = JSONObject().put("useGlobal", entry.useGlobal)
         entry.custom?.let { value.put("custom", encodeGalleryDisplay(it)) }
         root.put(page.name, value)
     }
-    return if (root.length() == 0) null else root.toString()
+    return root.toString()
 }
 
 private fun encodeGalleryDisplay(display: GalleryDisplaySettings): JSONObject = JSONObject()

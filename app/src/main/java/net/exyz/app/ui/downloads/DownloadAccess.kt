@@ -1,8 +1,8 @@
 package net.exyz.app.ui.downloads
 
 import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.toLocalPost
 import net.exyz.app.model.Blacklist
-import net.exyz.app.model.Post
 
 /**
  * Decides whether a downloaded record's local media may be shown or opened.
@@ -17,22 +17,3 @@ internal fun DownloadRecord.passesContentFilter(safeOnly: Boolean, rules: Blackl
     return !rules.hides(toLocalPost())
 }
 
-/** Minimal Post reconstructed from stored download metadata for offline reading. */
-internal fun DownloadRecord.toLocalPost(): Post = Post(
-    id = postId,
-    preview = "",
-    sample = "",
-    original = sourceUrl,
-    video = "",
-    ext = ext,
-    width = 0,
-    height = 0,
-    score = 0,
-    favorites = 0,
-    rating = rating?.trim().orEmpty(),
-    artists = artists,
-    tags = tags,
-    description = "",
-    favorited = false,
-    site = siteValue,
-)

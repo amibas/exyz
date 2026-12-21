@@ -5,8 +5,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -49,6 +50,7 @@ import net.exyz.app.model.normalizeNotes
 import net.exyz.app.model.supportsNotes
 import net.exyz.app.ui.theme.appFullShape
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ImageViewer(
     post: Post,
@@ -59,6 +61,7 @@ internal fun ImageViewer(
     onToggleShowNotes: ((Boolean) -> Unit)? = null,
     noteLoadError: Boolean = false,
     onRetryNotes: (() -> Unit)? = null,
+    onRefreshNotes: (() -> Unit)? = null,
     close: () -> Unit,
 ) {
     var scale by remember(post.site, post.id) { mutableFloatStateOf(1f) }
@@ -152,22 +155,28 @@ internal fun ImageViewer(
             Text(stringResource(R.string.hint_zoom), color = Color.White, style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.background(Color.Black.copy(alpha = .7f), MaterialTheme.shapes.large).padding(12.dp))
         }
-        Row(
+        FlowRow(
             Modifier.align(Alignment.TopEnd).padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (notesAvailable) {
                 FilledTonalButton(onClick = {
-                     val enabled = !showNotes
-                     if (!enabled) selectedNoteId = null
-                     onToggleShowNotes?.invoke(enabled)
-                 }, shape = appFullShape()) {
-                     Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
-                 }
-                 if (noteLoadError) {
-                     FilledTonalButton(onClick = { onRetryNotes?.invoke() }, shape = appFullShape()) {
-                         Text(stringResource(R.string.retry_notes))
-                     }
+                    val enabled = !showNotes
+                    if (!enabled) selectedNoteId = null
+                    onToggleShowNotes?.invoke(enabled)
+                }, shape = appFullShape()) {
+                    Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
+                }
+                if (noteLoadError) {
+                    FilledTonalButton(onClick = { onRetryNotes?.invoke() }, shape = appFullShape()) {
+                        Text(stringResource(R.string.retry_notes))
+                    }
+                }
+            }
+            if (onRefreshNotes != null) {
+                FilledTonalButton(onClick = onRefreshNotes, shape = appFullShape()) {
+                    Text(stringResource(R.string.download_refresh_notes))
                 }
             }
             FilledTonalIconButton(close) {

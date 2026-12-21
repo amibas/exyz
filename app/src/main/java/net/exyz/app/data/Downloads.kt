@@ -56,6 +56,9 @@ internal data class DownloadRecord(
     val poolName: String? = null,
     val poolPosition: Int? = null,
     val poolPostCount: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasNotes: Boolean? = null,
     val pauseReason: DownloadPauseReason? = null,
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
@@ -69,7 +72,39 @@ internal data class DownloadRecord(
     val isImage: Boolean
         get() = mime.startsWith("image/", ignoreCase = true) ||
             ext.lowercase(Locale.ROOT) in IMAGE_EXTS
+    val isCompletedImage: Boolean
+        get() = state == DownloadState.DONE && isImage
+    val hasNoteProjectionMetadata: Boolean
+        get() = (width ?: 0) > 0 && (height ?: 0) > 0 && hasNotes != null
 }
+
+/** Post projection metadata persisted with a download for offline Notes. */
+internal data class PostNoteMetadata(
+    val width: Int,
+    val height: Int,
+    val hasNotes: Boolean,
+)
+
+/** Minimal Post reconstructed from stored download metadata for offline reading. */
+internal fun DownloadRecord.toLocalPost(): Post = Post(
+    id = postId,
+    preview = "",
+    sample = "",
+    original = sourceUrl,
+    video = "",
+    ext = ext,
+    width = (width ?: 0).coerceAtLeast(0),
+    height = (height ?: 0).coerceAtLeast(0),
+    score = 0,
+    favorites = 0,
+    rating = rating?.trim().orEmpty(),
+    artists = artists,
+    tags = tags,
+    description = "",
+    favorited = false,
+    site = siteValue,
+    hasNotes = hasNotes ?: false,
+)
 
 internal val IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "gif", "avif")
 internal val VIDEO_EXTS = setOf("mp4", "webm")
@@ -168,6 +203,12 @@ internal object Downloads {
 
     suspend fun updateSettings(context: Context, preferences: DownloadPreferences) =
         engine(context).updateSettings(preferences)
+
+    suspend fun updatePostMetadata(
+        context: Context,
+        key: DownloadKey,
+        metadata: PostNoteMetadata,
+    ): Boolean = engine(context).updatePostMetadata(key, metadata)
 
     suspend fun start(context: Context, post: Post): Boolean = engine(context).start(post)
 
@@ -314,8 +355,8 @@ private class AndroidDownloadStore(
         return loaded.values.toList()
     }
 
-    override suspend fun save(records: List<DownloadRecord>): Boolean =
-        persist(AppDatabase.get(app).downloadDao(), records)
+    override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean =
+        persist(AppDatabase.get(app).downloadDao(), records, removedNotes)
 
     override suspend fun loadPreferences(): DownloadPreferences =
         SettingsRepository.get(app).settings.value.downloadPreferences
@@ -324,9 +365,16 @@ private class AndroidDownloadStore(
         SettingsRepository.get(app).edit { it.copy(downloadPreferences = preferences) }
     }
 
-    private suspend fun persist(downloadDao: DownloadDao, records: Collection<DownloadRecord>): Boolean =
+    private suspend fun persist(
+        downloadDao: DownloadDao,
+        records: Collection<DownloadRecord>,
+        removedNotes: Collection<DownloadKey> = emptyList(),
+    ): Boolean =
         try {
-            downloadDao.replaceAll(records.sortedBy { it.createdAt }.map { it.toEntity() })
+            downloadDao.replaceAll(
+                items = records.sortedBy { it.createdAt }.map { it.toEntity() },
+                removedOfflineNotes = removedNotes.distinct(),
+            )
             true
         } catch (_: Exception) {
             false
@@ -445,6 +493,9 @@ private class AndroidDownloadStore(
             poolId = nullableLong("poolId"),
             poolName = nullableString("poolName"),
             poolPosition = if (has("poolPosition") && !isNull("poolPosition")) optInt("poolPosition") else null,
+            width = nullableInt("width"),
+            height = nullableInt("height"),
+            hasNotes = if (has("hasNotes") && !isNull("hasNotes")) optBoolean("hasNotes") else null,
         )
     }
 
@@ -456,4 +507,7 @@ private class AndroidDownloadStore(
 
     private fun JSONObject.nullableLong(key: String): Long? =
         if (!has(key) || isNull(key)) null else optLong(key, 0L).takeIf { it > 0L }
+
+    private fun JSONObject.nullableInt(key: String): Int? =
+        if (!has(key) || isNull(key)) null else optInt(key, 0).takeIf { it > 0 }
 }

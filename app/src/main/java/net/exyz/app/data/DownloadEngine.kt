@@ -27,7 +27,7 @@ internal sealed interface DownloadExportResult {
 
 internal interface DownloadStore {
     suspend fun load(): List<DownloadRecord>
-    suspend fun save(records: List<DownloadRecord>): Boolean
+    suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey> = emptyList()): Boolean
     suspend fun loadPreferences(): DownloadPreferences
     suspend fun savePreferences(preferences: DownloadPreferences)
 }
@@ -97,6 +97,28 @@ internal class DownloadEngine(
         this.preferences = normalized
         val updated = LinkedHashMap(_records.value)
         if (drainQueueLocked(updated, clock())) save(updated)
+    }
+
+    /** Backfills or refreshes Post projection metadata without recreating a deleted record. */
+    suspend fun updatePostMetadata(
+        key: DownloadKey,
+        metadata: PostNoteMetadata,
+    ): Boolean = mutex.withLock {
+        ensureLoaded()
+        val current = _records.value[key] ?: return@withLock false
+        val nextWidth = metadata.width.takeIf { it > 0 } ?: current.width
+        val nextHeight = metadata.height.takeIf { it > 0 } ?: current.height
+        if (current.width == nextWidth && current.height == nextHeight && current.hasNotes == metadata.hasNotes) {
+            return@withLock true
+        }
+        val next = current.copy(
+            width = nextWidth,
+            height = nextHeight,
+            hasNotes = metadata.hasNotes,
+            updatedAt = clock(),
+        )
+        save(LinkedHashMap(_records.value).apply { this[key] = next })
+        true
     }
 
     suspend fun start(post: Post): Boolean = mutex.withLock {
@@ -191,12 +213,12 @@ internal class DownloadEngine(
                 (current.state == DownloadState.DOWNLOADING || current.state == DownloadState.QUEUED)
             ) {
                 updated[key] = if (current.state == DownloadState.QUEUED) {
-                    attachPool(current).copy(
+                    attachPool(current).withPostMetadata(post).copy(
                         filename = plan.filename,
                         relativePath = plan.relativePath,
                     )
                 } else {
-                    attachPool(current)
+                    attachPool(current).withPostMetadata(post)
                 }
                 continue
             }
@@ -209,7 +231,7 @@ internal class DownloadEngine(
                     position = position,
                     poolPostCount = poolPostCount,
                     now = now,
-                )
+                ).withPostMetadata(post)
                 continue
             }
             if (source == null) continue
@@ -341,7 +363,7 @@ internal class DownloadEngine(
         val updated = LinkedHashMap(_records.value)
         updated.remove(key)
         drainQueueLocked(updated, clock())
-        save(updated)
+        save(updated, removedNotes = listOf(key))
         return true
     }
 
@@ -442,7 +464,7 @@ internal class DownloadEngine(
         val updated = LinkedHashMap(_records.value)
         updated.remove(key)
         drainQueueLocked(updated, clock())
-        save(updated)
+        save(updated, removedNotes = listOf(key))
         return true
     }
 
@@ -463,7 +485,7 @@ internal class DownloadEngine(
         for (directory in directories) storage.deleteEmptyDirectory(directory)
         if (targets.isNotEmpty()) {
             drainQueueLocked(updated, clock())
-            save(updated)
+            save(updated, removedNotes = targets.map { it.key })
         }
         return targets.size
     }
@@ -834,6 +856,15 @@ internal class DownloadEngine(
         poolName = poolName,
         poolPosition = poolPosition,
         poolPostCount = poolPostCount,
+        width = post.width.takeIf { it > 0 } ?: existing?.width,
+        height = post.height.takeIf { it > 0 } ?: existing?.height,
+        hasNotes = post.hasNotes,
+    )
+
+    private fun DownloadRecord.withPostMetadata(post: Post): DownloadRecord = copy(
+        width = post.width.takeIf { it > 0 } ?: width,
+        height = post.height.takeIf { it > 0 } ?: height,
+        hasNotes = post.hasNotes,
     )
 
     private fun planForPostStart(
@@ -969,14 +1000,20 @@ internal class DownloadEngine(
         return storage.hasValidMediaHeader(localUri)
     }
 
-    private suspend fun save(updated: Map<DownloadKey, DownloadRecord>) {
+    private suspend fun save(
+        updated: Map<DownloadKey, DownloadRecord>,
+        removedNotes: Collection<DownloadKey> = emptyList(),
+    ) {
         _records.value = updated
-        persist(updated)
+        persist(updated, removedNotes)
     }
 
-    private suspend fun persist(records: Map<DownloadKey, DownloadRecord>) {
+    private suspend fun persist(
+        records: Map<DownloadKey, DownloadRecord>,
+        removedNotes: Collection<DownloadKey> = emptyList(),
+    ) {
         try {
-            store.save(records.values.toList())
+            store.save(records.values.toList(), removedNotes)
         } catch (_: Exception) {
             // Keep the in-memory state usable if storage is temporarily unavailable.
         }

@@ -109,4 +109,26 @@ class AppDatabaseMigrationTest {
         assertTrue(progressSql.contains("`completed` INTEGER NOT NULL"))
         assertTrue(progressSql.contains("PRIMARY KEY(`site`, `poolId`)"))
     }
+
+    @Test
+    fun migration7To8AddsDownloadMetadataColumnsAndCreatesOfflineNotesTable() = runBlocking {
+        val connection = RecordingConnection()
+
+        MIGRATION_7_8.migrate(connection)
+
+        assertEquals(4, connection.prepared.size)
+        assertEquals(4, connection.executed.size)
+        assertEquals("ALTER TABLE `downloads` ADD COLUMN `width` INTEGER", connection.executed[0])
+        assertEquals("ALTER TABLE `downloads` ADD COLUMN `height` INTEGER", connection.executed[1])
+        assertEquals("ALTER TABLE `downloads` ADD COLUMN `hasNotes` INTEGER", connection.executed[2])
+        val notesSql = connection.executed[3]
+        assertTrue(notesSql.startsWith("CREATE TABLE IF NOT EXISTS `offline_notes`"))
+        assertTrue(notesSql.contains("`site` TEXT NOT NULL"))
+        assertTrue(notesSql.contains("`postId` INTEGER NOT NULL"))
+        assertTrue(notesSql.contains("`notesJson` TEXT NOT NULL"))
+        assertTrue(notesSql.contains("`updatedAt` INTEGER NOT NULL"))
+        assertTrue(notesSql.contains("PRIMARY KEY(`site`, `postId`)"))
+        assertFalse(notesSql.contains("bookmarks", ignoreCase = true))
+        assertFalse(notesSql.contains("downloads", ignoreCase = true))
+    }
 }

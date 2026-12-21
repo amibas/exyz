@@ -29,6 +29,9 @@ internal fun DownloadRecord.toEntity(): DownloadEntity = DownloadEntity(
     poolPostCount = poolPostCount,
     rating = rating,
     tags = JSONArray(tags).toString(),
+    width = width,
+    height = height,
+    hasNotes = hasNotes,
 )
 
 private fun decodeStringList(raw: String?): List<String> {
@@ -71,5 +74,8 @@ internal fun DownloadEntity.toRecord(): DownloadRecord? {
         poolName = poolName,
         poolPosition = poolPosition,
         poolPostCount = poolPostCount,
+        width = width,
+        height = height,
+        hasNotes = hasNotes,
     )
 }

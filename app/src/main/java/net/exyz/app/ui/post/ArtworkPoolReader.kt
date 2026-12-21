@@ -39,6 +39,9 @@ import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
+import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.runOfflineNotesRefresh
+import net.exyz.app.data.toLocalPost
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Note
@@ -51,7 +54,7 @@ import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.normalizeNotes
 import net.exyz.app.model.supportsNotes
 import net.exyz.app.ui.theme.appFullShape
-import net.exyz.app.ui.downloads.toLocalPost
+import net.exyz.app.ui.downloads.message
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.media.artworkLocalCandidates
@@ -88,6 +91,8 @@ internal fun ArtworkPoolReader(
     loadPool: suspend (Long) -> ArtworkPool,
     loadRelated: suspend (String) -> List<Post>,
     loadNotes: suspend (Post) -> List<Note>,
+    loadOfflineNotes: suspend (Post) -> List<Note>? = { null },
+    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult(skipped = 1) },
     showNotes: Boolean,
     onToggleShowNotes: (Boolean) -> Unit,
     onPageSettled: (PoolPageSettlement) -> Unit = {},
@@ -97,13 +102,35 @@ internal fun ArtworkPoolReader(
     knownPoolPostCount: Long? = null,
     downloadRecords: StateFlow<Map<DownloadKey, DownloadRecord>> = Downloads.records,
 ) {
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
     var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId) { mutableStateOf<Pair<Long, Note>?>(null) }
     var settledPostId by remember(site, poolId) { mutableStateOf<Long?>(null) }
     val pageNotes = remember(site, poolId) { mutableStateMapOf<Long, PageNoteState>() }
+    val refreshInFlight = remember(site, poolId) { mutableSetOf<Long>() }
     LaunchedEffect(showNotes) { if (!showNotes) selectedNote = null }
     val downloads by downloadRecords.collectAsStateWithLifecycle()
     val settledCallback by rememberUpdatedState(onPageSettled)
+    val readerScope = rememberCoroutineScope()
+    fun refreshNotes(postId: Long?) {
+        val id = postId ?: return
+        if (!refreshInFlight.add(id)) return
+        readerScope.launch {
+            val result = try {
+                runOfflineNotesRefresh { onRefreshNotes(id) }
+            } finally {
+                refreshInFlight.remove(id)
+            }
+            val current = pageNotes[id] ?: PageNoteState()
+            pageNotes[id] = if (result.failed > 0) {
+                if (current.notes.isEmpty()) current.copy(loadError = true) else current
+            } else {
+                current.copy(loadError = false, retryVersion = current.retryVersion + 1)
+            }
+            snackbarHostState.showSnackbar(result.message(context))
+        }
+    }
     val localRecords = remember(downloads, site, poolId) {
         downloadedPoolRecords(downloads.values, site, poolId)
     }
@@ -146,6 +173,11 @@ internal fun ArtworkPoolReader(
                                 ))
                             }
                         }
+                        val settledLocal = settledPostId?.let { id ->
+                            downloads[Downloads.key(id, site)]?.takeIf {
+                                it.hasDownloadedPoolPage() && !it.isVideo
+                            }
+                        }
                         val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
                         if (settledState.notes.isNotEmpty() || settledState.loadError) {
                             FilledTonalButton(onClick = {
@@ -157,10 +189,20 @@ internal fun ArtworkPoolReader(
                             }
                             if (settledState.loadError) {
                                 FilledTonalButton(onClick = {
-                                    settledPostId?.let { id -> pageNotes[id] = settledState.copy(retryVersion = settledState.retryVersion + 1) }
+                                    val id = settledPostId ?: return@FilledTonalButton
+                                    if (settledLocal != null) {
+                                        refreshNotes(id)
+                                    } else {
+                                        pageNotes[id] = settledState.copy(retryVersion = settledState.retryVersion + 1)
+                                    }
                                 }, shape = appFullShape()) {
                                     Text(stringResource(R.string.retry_notes))
                                 }
+                            }
+                        }
+                        if (settledLocal != null) {
+                            FilledTonalButton(onClick = { refreshNotes(settledPostId) }, shape = appFullShape()) {
+                                Text(stringResource(R.string.download_refresh_notes))
                             }
                         }
                     },
@@ -232,6 +274,9 @@ internal fun ArtworkPoolReader(
                                                 showNotes = showNotes,
                                                 noteCache = noteCache,
                                                 loadNotes = loadNotes,
+                                                loadOfflineNotes = loadOfflineNotes,
+                                                preferOffline = localFallback,
+                                                localRecord = downloads[Downloads.key(post)],
                                                 selectedNoteId = selectedNote?.takeIf { it.first == post.id }?.second?.id,
                                                 retryVersion = pageNotes[post.id]?.retryVersion ?: 0,
                                                 onSelectNote = { note -> selectedNote = post.id to note },
@@ -313,19 +358,43 @@ internal fun ArtworkPoolReader(
             }
             zoomTarget?.let { target ->
                 val state = pageNotes[target.post.id] ?: PageNoteState()
+                val targetLocal = downloads[Downloads.key(target.post)]?.takeIf {
+                    it.hasDownloadedPoolPage() && !it.isVideo
+                }
+                val zoomPost = remember(target.post, targetLocal) {
+                    val local = targetLocal
+                    if (local != null &&
+                        (target.post.width <= 0 || target.post.height <= 0 || !target.post.hasNotes)
+                    ) {
+                        local.toLocalPost()
+                    } else {
+                        target.post
+                    }
+                }
                 PredictivePage(enabled = true, back = { zoomTarget = null }) {
                     ImageViewer(
-                        post = target.post,
+                        post = zoomPost,
                         quality = media.image,
                         localUri = target.localUri,
                         notes = state.notes,
                         showNotes = showNotes,
                         onToggleShowNotes = onToggleShowNotes,
                         noteLoadError = state.loadError,
-                        onRetryNotes = { pageNotes[target.post.id] = state.copy(retryVersion = state.retryVersion + 1) },
+                        onRetryNotes = {
+                            if (targetLocal != null) {
+                                refreshNotes(target.post.id)
+                            } else {
+                                pageNotes[target.post.id] = state.copy(retryVersion = state.retryVersion + 1)
+                            }
+                        },
+                        onRefreshNotes = targetLocal?.let { { refreshNotes(target.post.id) } },
                     ) { zoomTarget = null }
                 }
             }
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding(),
+            )
         }
     }
 }
@@ -337,6 +406,9 @@ private fun PoolPageMedia(
     showNotes: Boolean,
     noteCache: NotesCache,
     loadNotes: suspend (Post) -> List<Note>,
+    loadOfflineNotes: suspend (Post) -> List<Note>?,
+    preferOffline: Boolean,
+    localRecord: DownloadRecord?,
     selectedNoteId: Long?,
     retryVersion: Int,
     onSelectNote: (Note) -> Unit,
@@ -345,14 +417,14 @@ private fun PoolPageMedia(
     onOpenZoom: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
-    val downloads by Downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloads[Downloads.key(post)]?.takeIf { it.hasDownloadedPoolPage() }
-    var resolvedUri by remember(context, localRecord) { mutableStateOf<String?>(null) }
-    LaunchedEffect(context, localRecord) {
-        if (localRecord != null) resolvedUri = withContext(Dispatchers.IO) { Downloads.displayUri(context, localRecord) }
+    val downloadedRecord = localRecord?.takeIf { it.hasDownloadedPoolPage() }
+    var resolvedUri by remember(context, downloadedRecord) { mutableStateOf<String?>(null) }
+    LaunchedEffect(context, downloadedRecord) {
+        if (downloadedRecord != null) resolvedUri = withContext(Dispatchers.IO) { Downloads.displayUri(context, downloadedRecord) }
     }
     val localUri = resolvedUri
-    val localVideo = localRecord?.isVideo == true
+    val localVideo = downloadedRecord?.isVideo == true
+
     val video = remember(post, media.video) { post.resolveVideoSource(media.video) }
     val remoteVideo = post.video.isNotBlank() || post.videoSources.isNotEmpty() || video != null
     val isVideo = localVideo || remoteVideo
@@ -363,14 +435,30 @@ private fun PoolPageMedia(
         normalizeNotes(post.width, post.height, loadedNotes.orEmpty())
     }
     val supportsNotes = post.supportsNotes && !isVideo
-    LaunchedEffect(active, post.site, post.id, retryNotes, retryVersion, supportsNotes) {
+    LaunchedEffect(
+        active, post.site, post.id, retryNotes, retryVersion, supportsNotes,
+        post.width, post.height, preferOffline, downloadedRecord,
+    ) {
         if (!active) return@LaunchedEffect
-        if (!supportsNotes) {
+        if (preferOffline && downloadedRecord != null && !isVideo) {
+            loadedNotes = try {
+                loadOfflineNotes(post).orEmpty()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (_: Exception) {
+                emptyList()
+            }
+            noteLoadError = false
+        } else if (!supportsNotes) {
             loadedNotes = emptyList()
             noteLoadError = false
         } else {
             try {
-                loadedNotes = noteCache.get(post) { loadNotes(post) }
+                loadedNotes = noteCache.getWithFallback(
+                    post,
+                    load = { loadNotes(post) },
+                    fallback = { loadOfflineNotes(post) },
+                )
                 noteLoadError = false
             } catch (error: Exception) {
                 if (error is CancellationException) throw error

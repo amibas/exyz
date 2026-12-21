@@ -49,6 +49,7 @@ internal class PoolDownloadAction(
     private val requestStoragePermission: ((Boolean) -> Unit) -> Unit,
     private val report: (PoolDownloadFeedback) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val onPoolStarted: (List<Post>) -> Unit = {},
 ) {
     var loading by mutableStateOf(false)
         private set
@@ -100,6 +101,7 @@ internal class PoolDownloadAction(
             val queued = withContext(io) { startPool(ready) }
             loading = false
             report(PoolDownloads.queuedFeedback(ready, permissionGranted, queued))
+            if (queued > 0) onPoolStarted(ready.posts)
         } catch (cancelled: CancellationException) {
             loading = false
             throw cancelled
@@ -117,6 +119,7 @@ internal fun rememberPoolDownloadAction(
     safe: Boolean,
     rules: Blacklist,
     report: ((PoolDownloadFeedback) -> Unit)? = null,
+    onPoolStarted: (List<Post>) -> Unit = {},
 ): PoolDownloadAction {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -132,6 +135,7 @@ internal fun rememberPoolDownloadAction(
     val currentSafe by rememberUpdatedState(safe)
     val currentRules by rememberUpdatedState(rules)
     val currentReport by rememberUpdatedState(report)
+    val currentOnPoolStarted by rememberUpdatedState(onPoolStarted)
     return remember(scope, context, resources) {
         PoolDownloadAction(
             scope = scope,
@@ -152,6 +156,7 @@ internal fun rememberPoolDownloadAction(
                 if (custom != null) custom(feedback)
                 else Toast.makeText(context, feedback.text(resources), Toast.LENGTH_SHORT).show()
             },
+            onPoolStarted = { posts -> currentOnPoolStarted(posts) },
         )
     }
 }

@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
@@ -14,7 +15,14 @@ internal class NotesCache {
     }
     private val inFlight = mutableMapOf<Key, CompletableDeferred<List<Note>>>()
 
-    suspend fun get(post: Post, load: suspend () -> List<Note>): List<Note> {
+    suspend fun get(post: Post, load: suspend () -> List<Note>): List<Note> =
+        getWithFallback(post, load, null)
+
+    suspend fun getWithFallback(
+        post: Post,
+        load: suspend () -> List<Note>,
+        fallback: (suspend () -> List<Note>?)?,
+    ): List<Note> {
         if (!post.supportsNotes || post.width <= 0 || post.height <= 0) return emptyList()
         val key = Key(post.site, post.id)
         val (deferred, owner) = synchronized(values) {
@@ -29,10 +37,41 @@ internal class NotesCache {
             deferred.complete(loaded)
             return loaded
         } catch (error: Throwable) {
+            if (fallback != null && error is Exception && error !is CancellationException) {
+                val fallbackNotes = try {
+                    fallback()
+                } catch (cancelled: CancellationException) {
+                    synchronized(values) { inFlight.remove(key) }
+                    deferred.completeExceptionally(cancelled)
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                if (fallbackNotes != null) {
+                    val normalized = normalizeNotes(
+                        post.width,
+                        post.height,
+                        fallbackNotes.filter { it.postId == 0L || it.postId == post.id },
+                    )
+                    synchronized(values) { inFlight.remove(key) }
+                    deferred.complete(normalized)
+                    return normalized
+                }
+            }
             synchronized(values) { inFlight.remove(key) }
             deferred.completeExceptionally(error)
             throw error
         }
+    }
+
+    fun put(post: Post, notes: List<Note>) {
+        if (!post.supportsNotes || post.width <= 0 || post.height <= 0) return
+        val normalized = normalizeNotes(post.width, post.height, notes.filter { it.postId == 0L || it.postId == post.id })
+        synchronized(values) { values[Key(post.site, post.id)] = normalized }
+    }
+
+    fun remove(site: Site, postId: Long) {
+        synchronized(values) { values.remove(Key(site, postId)) }
     }
 
     fun clearAll() {

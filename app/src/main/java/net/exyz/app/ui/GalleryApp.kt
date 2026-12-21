@@ -94,6 +94,7 @@ import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
+import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
@@ -253,6 +254,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         loadRelated = model::poolPosts,
         safe = safe,
         rules = rules,
+        onPoolStarted = model::scheduleOfflineNotes,
     )
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberPostGridScrollStates()
@@ -627,6 +629,11 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = ::openReader,
                     readingProgress = readingProgress,
+                    noteActions = DownloadNoteActions(
+                        refreshPost = model::refreshOfflineNotes,
+                        refreshPool = model::refreshOfflinePoolNotes,
+                        loadOfflineNotes = model::storedOfflineNotes,
+                    ),
                 )
             } else {
                 if (browse) DiscoveryFilters(
@@ -1013,7 +1020,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             loadRelated = model::artworkSuggestions,
                             loadPool = model::artworkPool,
                             noteCache = model.notesCache,
-                            loadNotes = model::artworkNotes,
+                            loadNotes = model::artworkNotesForViewer,
+                            loadOfflineNotes = model::offlineNotesForPost,
+                            onRefreshNotes = model::refreshOfflineNotesForPost,
                             showNotes = appSettings.showNotes,
                             setShowNotes = model::setShowNotes,
                             onPoolPageSettled = model::recordPoolReadingProgress,
@@ -1049,6 +1058,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             onToggleArtistSubscription = model::toggleArtistSubscription,
                             bookmarkedPoolIds = bookmarkedPoolIds,
                             onTogglePoolBookmark = { model.togglePoolBookmark(it) },
+                            onDownloadStarted = model::scheduleOfflineNotes,
                         )
                     }
                 }
@@ -1112,7 +1122,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             cache = poolCache,
                             noteCache = model.notesCache,
                             loadPool = model::artworkPool,
-                            loadNotes = model::artworkNotes,
+                            loadNotes = model::artworkNotesForViewer,
+                            loadOfflineNotes = model::offlineNotesForPost,
+                            onRefreshNotes = model::refreshOfflineNotesForPost,
                             showNotes = appSettings.showNotes,
                             onToggleShowNotes = model::setShowNotes,
                             loadRelated = model::poolPosts,

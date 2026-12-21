@@ -17,6 +17,7 @@ import net.exyz.app.R
 import net.exyz.app.data.DownloadPauseReason
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Site
 import net.exyz.app.ui.theme.ExyzTheme
@@ -359,6 +360,120 @@ class DownloadsPoolTest {
         val summary = context.resources.getQuantityString(R.plurals.download_pool_summary, 0, 0, 1)
         compose.onNodeWithText("$summary · $retryLabel").assertIsDisplayed()
         compose.onNodeWithText("$retryLabel · 81%").assertIsDisplayed()
+    }
+
+    @Test
+    fun completedSingleImageMenuRefreshesNotes() {
+        val single = record(201L, DownloadState.DONE, "Single", 0).copy(
+            filename = "e621_201_single.jpg",
+            relativePath = "singles/e621_201_single.jpg",
+            poolId = null,
+            poolName = null,
+            poolPosition = null,
+            poolPostCount = null,
+        )
+        var refreshedId: Long? = null
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    site = Site.E621,
+                    filter = DownloadFilter(),
+                    safeOnly = false,
+                    rules = Blacklist(""),
+                    snackbar = remember { SnackbarHostState() },
+                    onOpenDetails = {},
+                    onOpenPool = { _, _ -> },
+                    readingProgress = emptyMap(),
+                    allRecords = mapOf(single.key to single),
+                    speeds = emptyMap(),
+                    noteActions = DownloadNoteActions(
+                        refreshPost = { record ->
+                            refreshedId = record.postId
+                            OfflineNotesRefreshResult(updated = 1)
+                        },
+                        refreshPool = { OfflineNotesRefreshResult(skipped = 1) },
+                    ),
+                )
+            }
+        }
+
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNode(
+            hasText(context.getString(R.string.download_refresh_notes)) and hasAnyAncestor(isPopup()),
+        ).performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(201L, refreshedId) }
+    }
+
+    @Test
+    fun poolCardAndDetailsOfferRefreshNotesActions() {
+        val records = listOf(
+            record(101L, DownloadState.DONE, "First", 0),
+            record(102L, DownloadState.DONE, "Second", 1),
+        )
+        val group = DownloadPoolGroup(
+            site = Site.E621,
+            poolId = 48L,
+            name = "Forest Walk",
+            records = records,
+            startPostId = 101L,
+            matchCount = records.size,
+        )
+        var poolRefresh = 0
+        var itemRefresh: Long? = null
+        compose.setContent {
+            ExyzTheme {
+                androidx.compose.foundation.layout.Column {
+                    DownloadPoolRow(
+                        group = group,
+                        speed = 0L,
+                        onOpen = {},
+                        onViewDetails = {},
+                        onRetryFailed = {},
+                        onExport = {},
+                        exportEnabled = true,
+                        onDelete = {},
+                        onRefreshNotes = { poolRefresh++ },
+                    )
+                    PoolDownloadDetailsView(
+                        title = "Forest Walk",
+                        records = records,
+                        speeds = emptyMap(),
+                        mediaAllowed = { true },
+                        onBack = {},
+                        onReadPool = {},
+                        onRetryAllFailed = {},
+                        onExportPool = {},
+                        onExport = {},
+                        exportEnabled = true,
+                        onShare = {},
+                        onRetry = {},
+                        onCancel = {},
+                        onOpen = {},
+                        onOpenExternal = {},
+                        onDetails = {},
+                        onDelete = {},
+                        onRefreshNotes = { itemRefresh = it.postId },
+                        onRefreshPoolNotes = { poolRefresh++ },
+                    )
+                }
+            }
+        }
+        val refreshLabel = context.getString(R.string.download_refresh_notes)
+
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[0].performClick()
+        compose.onNode(hasText(refreshLabel) and hasAnyAncestor(isPopup())).performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(1, poolRefresh) }
+
+        compose.onNodeWithText(refreshLabel).performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(2, poolRefresh) }
+
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[1].performClick()
+        compose.onNode(hasText(refreshLabel) and hasAnyAncestor(isPopup())).performClick()
+        compose.waitForIdle()
+        compose.runOnIdle { assertEquals(101L, itemRefresh) }
     }
 
     private fun record(

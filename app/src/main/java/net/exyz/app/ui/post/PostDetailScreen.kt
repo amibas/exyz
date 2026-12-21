@@ -33,6 +33,9 @@ import net.exyz.app.R
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
+import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.runOfflineNotesRefresh
+import net.exyz.app.ui.downloads.message
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.displayArtists
@@ -93,6 +96,8 @@ internal fun PostDetailScreen(
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
     noteCache: NotesCache,
     loadNotes: suspend (Post) -> List<Note>,
+    loadOfflineNotes: suspend (Post) -> List<Note>? = { null },
+    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult(skipped = 1) },
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
     onPoolPageSettled: (Long, PoolPageSettlement) -> Unit = { _, _ -> },
@@ -104,6 +109,7 @@ internal fun PostDetailScreen(
     onToggleArtistSubscription: (String) -> Unit = {},
     bookmarkedPoolIds: Set<Long> = emptySet(),
     onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
+    onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -122,6 +128,7 @@ internal fun PostDetailScreen(
     val mediaRatio = (if (post.height > 0) post.width.toFloat() / post.height else 1f).coerceIn(.65f, 2f)
     val tags = rememberPostTags(post, tagDisplay, loadCounts)
     val artworkConnectionsScope = rememberCoroutineScope()
+    val scope = rememberCoroutineScope()
     val artworkConnectionsCache = remember(post.site, post.id, safe, accountName) {
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
@@ -136,7 +143,11 @@ internal fun PostDetailScreen(
             loadedNotes = emptyList()
         } else {
             try {
-                loadedNotes = noteCache.get(post) { loadNotes(post) }
+                loadedNotes = noteCache.getWithFallback(
+                    post,
+                    load = { loadNotes(post) },
+                    fallback = { loadOfflineNotes(post) },
+                )
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
                 loadedNotes = emptyList()
@@ -165,6 +176,8 @@ internal fun PostDetailScreen(
                 loadPool = loadPool,
                 loadRelated = loadRelated,
                 loadNotes = loadNotes,
+                loadOfflineNotes = loadOfflineNotes,
+                onRefreshNotes = onRefreshNotes,
                 showNotes = showNotes,
                 onToggleShowNotes = setShowNotes,
                 onPageSettled = { onPoolPageSettled(poolId, it) },
@@ -209,11 +222,18 @@ internal fun PostDetailScreen(
                 onToggleShowNotes = setShowNotes,
                 noteLoadError = noteError,
                 onRetryNotes = { retryNotes++ },
+                onRefreshNotes = {
+                    scope.launch {
+                        val result = runOfflineNotesRefresh { onRefreshNotes(post.id) }
+                        noteCache.remove(post.site, post.id)
+                        retryNotes++
+                        snacks.showSnackbar(result.message(context))
+                    }
+                },
             ) { zoom = false }
         }
         return
     }
-    val scope = rememberCoroutineScope()
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
     var fullscreen by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     var selectedVideo by remember(post.site, post.id) { mutableStateOf<VideoSource?>(null) }
@@ -314,7 +334,7 @@ internal fun PostDetailScreen(
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
-                DownloadButton(post, loadPool, loadRelated, safe, rules)
+                DownloadButton(post, loadPool, loadRelated, safe, rules, onDownloadStarted = onDownloadStarted)
                 if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
                     zoomOriginal = true
                     zoom = true
