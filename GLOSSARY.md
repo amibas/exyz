@@ -25,3 +25,29 @@ _Avoid_: Annotation, tooltip, caption, bubble
 **Artist Subscription**:
 A local, **Site**-scoped follow of an artist tag used to collect that artist's recent **Posts** in one feed, independent of uploader accounts, bookmarks, or site favorites.
 _Avoid_: Follow, watchlist, favorite artist, uploader follow
+
+### Local Library & Reading
+
+**Post Bookmark**:
+A local, **Site**-scoped saved **Post** stored on-device, independent of site favorites, optionally assigned to one **Bookmark Folder**.
+_Avoid_: Favorite, star, saved post
+
+**Bookmark Folder**:
+A local, **Site**-scoped named group holding zero or more **Post Bookmarks**, where each **Post Bookmark** belongs to at most one folder.
+_Avoid_: Tag, label, collection, album
+
+**Pool Bookmark**:
+A local, **Site**-scoped saved **Pool** stored on-device, separate from **Post Bookmarks**.
+_Avoid_: Saved pool, favorite pool, reading list
+
+**Reading Progress**:
+The last viewed **Post** position within a **Pool** on a **Site**, shared across online and offline reading.
+_Avoid_: Checkpoint, read state, resume marker
+
+**Browsing History**:
+A local, **Site**-scoped chronological record of **Posts** opened by the user.
+_Avoid_: Visit log, watch history, search history
+
+**Backup**:
+A portable, versioned snapshot of on-device user data across all **Sites**—excluding downloaded media and caches—that may carry passphrase-encrypted **Site** credentials for cross-device migration.
+_Avoid_: Sync, export archive, cloud backup
