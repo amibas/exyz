@@ -5,7 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -74,11 +74,11 @@ class ManageSubscriptionsSheetTest {
             }
         }
         composeRule.onNodeWithTag("manage_add_artist").performClick()
-        composeRule.onNodeWithTag("manage_artist_error").assertIsDisplayed()
+        composeRule.onNodeWithTag("manage_artist_error", useUnmergedTree = true).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.subscriptions_artist_error_blank)).assertIsDisplayed()
 
         composeRule.onNodeWithTag("manage_artist_input").performTextInput("unknown_artist")
-        composeRule.onNodeWithTag("manage_artist_error").assertDoesNotExist()
+        composeRule.onNodeWithTag("manage_artist_error", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("manage_add_artist").performClick()
         composeRule.onNodeWithText(context.getString(R.string.subscriptions_artist_error_placeholder)).assertIsDisplayed()
 

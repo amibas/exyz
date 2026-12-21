@@ -4,7 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.geometry.Offset
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CoroutineScope
@@ -78,6 +78,7 @@ class ArtworkPoolReaderNoteTest {
         compose.onNodeWithContentDescription(note7).performClick()
         compose.onNodeWithText("page 7").assertIsDisplayed()
         compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitForIdle()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithContentDescription(note8).fetchSemanticsNodes().isNotEmpty()
         }
@@ -86,10 +87,14 @@ class ArtworkPoolReaderNoteTest {
         compose.onNodeWithText("page 8").assertIsDisplayed()
 
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
+        compose.mainClock.advanceTimeBy(500L)
+        compose.waitForIdle()
         compose.onNodeWithText("page 8").assertDoesNotExist()
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
+        compose.mainClock.advanceTimeBy(500L)
+        compose.waitForIdle()
         compose.onNodeWithContentDescription(context.getString(R.string.close)).assertIsDisplayed()
-        compose.onNodeWithContentDescription(note8).assertIsDisplayed()
+        compose.onAllNodesWithContentDescription(note8).onLast().assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(true, showNotes)
             assertEquals(2, loads.get())
@@ -125,7 +130,7 @@ class ArtworkPoolReaderNoteTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         compose.onNodeWithContentDescription(context.getString(R.string.pool_bookmarks_save)).performClick()
         compose.runOnIdle { assertEquals(listOf(7L, 9L), bookmarkedIds) }
-        compose.onNodeWithContentDescription(context.getString(R.string.artwork_last_page)).performClick()
+        compose.onNodeWithText(context.getString(R.string.artwork_last_page)).performClick()
         compose.waitUntil(5_000) { settlements.last().completed }
         assertEquals(net.exyz.app.model.PoolPageSettlement(9, 9, 10, true), settlements.last())
     }

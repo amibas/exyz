@@ -5,7 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -46,11 +46,11 @@ class PoolBrowserScreenTest {
         )
         composeRule.setContent { PoolBrowserScreen(controller) {} }
         composeRule.onNodeWithText("chapter one").assertIsDisplayed()
-        composeRule.onAllNodesWithText("Series").assertCountEquals(2)
-        composeRule.onNodeWithText("4 posts").assertIsDisplayed()
+        composeRule.onAllNodesWithText(context.getString(R.string.pools_series)).assertCountEquals(2)
+        composeRule.onNodeWithText(context.resources.getQuantityString(R.plurals.pools_post_count, 4, 4)).assertIsDisplayed()
         composeRule.onNodeWithText("A short description").assertIsDisplayed()
-        composeRule.onNodeWithText("Pool cover").assertIsDisplayed()
-        composeRule.onNodeWithText("End of pools").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pools_cover_placeholder)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pools_end)).assertIsDisplayed()
     }
 
     @Test
@@ -60,7 +60,7 @@ class PoolBrowserScreenTest {
             loadPools = { _, _, _ -> throw java.io.IOException("network") },
         )
         composeRule.setContent { PoolBrowserScreen(controller) {} }
-        composeRule.onNodeWithText("Retry").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.retry)).assertIsDisplayed()
     }
 
     @Test
@@ -86,12 +86,12 @@ class PoolBrowserScreenTest {
         assertEquals("moon", controller.state.value.query.searchText)
         assertEquals(beforeTyping, queries.size)
 
-        composeRule.onNodeWithContentDescription("Search").performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.pools_search_submit)).performClick()
         composeRule.waitForIdle()
         assertEquals(beforeTyping + 1, queries.size)
         assertEquals("moon", queries.last().searchText)
 
-        composeRule.onNodeWithContentDescription("Clear search").performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.pools_search_clear)).performClick()
         composeRule.waitForIdle()
         assertEquals("", controller.state.value.query.searchText)
         assertEquals(beforeTyping + 2, queries.size)
@@ -195,12 +195,16 @@ class PoolBrowserScreenTest {
         assertEquals(PoolCategoryFilter.ALL, controller.state.value.query.category)
 
         composeRule.onNodeWithTag("pool_sort_selector").assertIsDisplayed()
-        composeRule.onNodeWithText("Sort: Recently updated").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(R.string.pools_sort_label, context.getString(R.string.pools_sort_updated)),
+        ).assertIsDisplayed()
         composeRule.onNodeWithTag("pool_sort_selector").performClick()
         composeRule.onNodeWithTag("pool_sort_POST_COUNT").performClick()
         composeRule.waitForIdle()
         assertEquals(PoolSortOrder.POST_COUNT, controller.state.value.query.sortOrder)
-        composeRule.onNodeWithText("Sort: Post count").assertIsDisplayed()
+        composeRule.onNodeWithText(
+            context.getString(R.string.pools_sort_label, context.getString(R.string.pools_sort_post_count)),
+        ).assertIsDisplayed()
 
         composeRule.onNodeWithTag("pool_sort_selector").performClick()
         composeRule.onNodeWithTag("pool_sort_CREATED_AT").performClick()
@@ -234,9 +238,12 @@ class PoolBrowserScreenTest {
             PoolBrowserScreen(controller, safe = true, rules = Blacklist("blocked")) {}
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Cover for chapter one").assertIsDisplayed()
-        composeRule.onAllNodesWithContentDescription("Cover for chapter two").assertCountEquals(0)
-        composeRule.onNode(androidx.compose.ui.test.hasText("Pool cover") and androidx.compose.ui.test.hasText("chapter two"))
+        val coverOne = context.getString(R.string.pools_cover_description, "chapter one")
+        val coverTwo = context.getString(R.string.pools_cover_description, "chapter two")
+        val placeholder = context.getString(R.string.pools_cover_placeholder)
+        composeRule.onNodeWithContentDescription(coverOne).assertIsDisplayed()
+        composeRule.onAllNodesWithContentDescription(coverTwo).assertCountEquals(0)
+        composeRule.onNode(androidx.compose.ui.test.hasText(placeholder) and androidx.compose.ui.test.hasText("chapter two"))
             .assertIsDisplayed()
     }
 
@@ -252,12 +259,13 @@ class PoolBrowserScreenTest {
             PoolBrowserScreen(controller, safe = safe, rules = Blacklist("")) {}
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithContentDescription("Cover for chapter one").assertIsDisplayed()
+        val coverOne = context.getString(R.string.pools_cover_description, "chapter one")
+        composeRule.onNodeWithContentDescription(coverOne).assertIsDisplayed()
 
         composeRule.runOnIdle { safe = true }
         composeRule.waitForIdle()
-        composeRule.onAllNodesWithContentDescription("Cover for chapter one").assertCountEquals(0)
-        composeRule.onNodeWithText("Pool cover").assertIsDisplayed()
+        composeRule.onAllNodesWithContentDescription(coverOne).assertCountEquals(0)
+        composeRule.onNodeWithText(context.getString(R.string.pools_cover_placeholder)).assertIsDisplayed()
     }
 
     private fun pool(id: Long, name: String, postIds: List<Int>) = PoolSummary(
