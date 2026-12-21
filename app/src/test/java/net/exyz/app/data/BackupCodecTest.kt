@@ -1,0 +1,267 @@
+package net.exyz.app.data
+
+import net.exyz.app.model.ActionPlacement
+import net.exyz.app.model.AppSettings
+import net.exyz.app.model.ArtistSubscription
+import net.exyz.app.model.BookmarkFolder
+import net.exyz.app.model.BookmarkLibrarySnapshot
+import net.exyz.app.model.BrowsingHistoryEntry
+import net.exyz.app.model.DownloadLocation
+import net.exyz.app.model.DownloadPreferences
+import net.exyz.app.model.FullscreenOrientation
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.GalleryPageDisplay
+import net.exyz.app.model.ImageQuality
+import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.PoolBookmark
+import net.exyz.app.model.Post
+import net.exyz.app.model.PostBookmark
+import net.exyz.app.model.ReadingProgress
+import net.exyz.app.model.Site
+import net.exyz.app.model.SiteContentSettings
+import net.exyz.app.model.SitePreferences
+import net.exyz.app.model.TagDisplay
+import net.exyz.app.model.ThumbnailTitleMode
+import net.exyz.app.model.VideoQuality
+import net.exyz.app.model.VideoSource
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.Base64
+
+class BackupCodecTest {
+    @Test
+    fun plaintextRoundTripPreservesBothSitesAndExportMetadata() {
+        val snapshot = BackupSnapshot(sites = mapOf(
+            Site.E621 to BackupSiteSnapshot(Site.E621, savedSearches = listOf("green \"eyes\"\n雪")),
+            Site.BLEP to BackupSiteSnapshot(Site.BLEP, savedSearches = listOf("cat \\ dog 🐾")),
+        ))
+        val payload = BackupPayload(exportedAt = 1_800_000_000_123L, snapshot = snapshot)
+        val raw = encodeBackup(payload)
+
+        assertEquals(BackupFileInfo(1, 1_800_000_000_123L, false), inspectBackup(raw))
+        assertEquals(payload, decodeBackup(raw))
+    }
+
+    @Test
+    fun signedInAccountsRequirePassphraseAndTravelInsideAuthenticatedPayload() {
+        val accounts = mapOf(
+            Site.E621 to BackupAccount(Site.E621, "one", "secret-one"),
+            Site.BLEP to BackupAccount(Site.BLEP, "two", "secret-two", "0012"),
+        )
+        val payload = BackupPayload(100, BackupSnapshot(accounts = accounts))
+        assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { encodeBackup(payload) }
+        assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { encodeBackup(payload, charArrayOf()) }
+
+        val passphrase = "雪 🐾 passphrase".toCharArray()
+        val raw = encodeBackup(payload, passphrase)
+        assertFalse(raw.contains("secret-one"))
+        assertFalse(raw.contains("secret-two"))
+        assertFalse(raw.contains("\"sites\""))
+        assertEquals(BackupFileInfo(1, 100, true), inspectBackup(raw))
+        assertThrows(BackupException.PassphraseRequired::class.java) { decodeBackup(raw) }
+        assertEquals(payload.copy(encrypted = true), decodeBackup(raw, passphrase))
+    }
+
+    @Test
+    fun backupTransfersPortableSettingsAndBothLibrariesWithoutLocalCaches() {
+        val settings = AppSettings(
+            activeSite = Site.BLEP, themeMode = 1, demoTheme = "BLEP", cornerRadiusScale = 0.75f,
+            bottomBarBlur = true, bottomBarShowLabels = false, showBottomBar = false, showNotes = false,
+            recordBrowsingHistory = false, checkUpdatesOnStartup = true,
+            downloadPreferences = DownloadPreferences(5, DownloadLocation.MOVIES, true, false, false),
+            mediaPreferences = MediaPreferences(ImageQuality.PREVIEW, VideoQuality.P480, FullscreenOrientation.SYSTEM),
+            galleryDisplay = GalleryDisplaySettings(
+                GalleryLayoutMode.GRID, 5, 130, true, 60, true, false, true, ThumbnailTitleMode.ID,
+                true, false, true, false, ActionPlacement.IMAGE, ActionPlacement.HIDDEN,
+            ),
+            galleryPageDisplays = mapOf(
+                GalleryPage.HISTORY to GalleryPageDisplay(false, GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST)),
+                GalleryPage.BOOKMARKS to GalleryPageDisplay(),
+            ),
+            siteContent = mapOf(
+                Site.E621 to SiteContentSettings(false, TagDisplay(false, true, false, true, false)),
+                Site.BLEP to SiteContentSettings(true, TagDisplay(true, false, true, false, true)),
+            ),
+            recentSearches = listOf("recent-secret"), savedSearches = listOf("legacy-saved-secret"),
+            guestPreferences = "legacy-guest-secret", siteRevisions = mapOf(Site.E621.origin to "local-consent"),
+            playbackLoop = true, playbackVolume = 0.4f, playbackLastVolume = 0.65f,
+        )
+        val guests = mapOf(
+            Site.E621 to SitePreferences(
+                avatar = 123, about = "about", artInfo = "art", blocked = "dog\n-cat", blockAuthors = true,
+                safe = true, threshold = -40, hideComments = true, collapseDescription = true, showStats = false,
+            ),
+            Site.BLEP to SitePreferences(blocked = "bird\r\ncat"),
+        )
+        val sites = Site.entries.associateWith { site ->
+            val post = backupTestPost(site, id = 9_007_199_254_740_993L)
+            val folder = BookmarkFolder(site, "shared-id", "Art", 10L)
+            BackupSiteSnapshot(
+                site = site,
+                bookmarks = BookmarkLibrarySnapshot(site, listOf(folder), listOf(PostBookmark(post, folder.folderId))),
+                poolBookmarks = listOf(PoolBookmark(site, 1, "Pool", "Description", "series", 32, null, 100, 300, "safe")),
+                readingProgress = listOf(ReadingProgress(site, 1, post.id, 4, 32, false, 500)),
+                artistSubscriptions = listOf(ArtistSubscription(site, "artist", 30, post.id)),
+                browsingHistory = listOf(BrowsingHistoryEntry(site, post, 900)),
+                savedSearches = listOf("query " + site.id),
+            )
+        }
+        val payload = BackupPayload(123, BackupSnapshot(sites = sites, settings = BackupSettings.fromAppSettings(settings, guests)))
+        val raw = encodeBackup(payload)
+        val decoded = decodeBackup(raw)
+        assertEquals(payload, decoded)
+        assertEquals(guests, decoded.snapshot.settings?.guestPreferences)
+        assertEquals(settings, decoded.snapshot.settings?.applyTo(AppSettings(
+            recentSearches = settings.recentSearches, savedSearches = settings.savedSearches,
+            guestPreferences = settings.guestPreferences, siteRevisions = settings.siteRevisions,
+        )))
+        for (excluded in listOf("recentSearches", "recent-secret", "legacy-saved-secret", "legacy-guest-secret",
+            "local-consent", "downloads", "offline_notes", "offlineNotes", "treeUri", "favorited")) {
+            assertFalse("Unexpected portable field or value: $excluded", raw.contains("\"$excluded\""))
+        }
+    }
+
+    @Test
+    fun optionalEncryptionRejectsWrongPassphrasesAndTamperedEnvelopeValues() {
+        val payload = BackupPayload(100, BackupSnapshot())
+        val passphrase = "passphrase".toCharArray()
+        val raw = encodeBackup(payload, passphrase)
+        val another = encodeBackup(payload, passphrase)
+        assertEquals(payload.copy(encrypted = true), decodeBackup(raw, passphrase))
+        assertNotEquals(envelopeString(raw, "salt"), envelopeString(another, "salt"))
+        assertNotEquals(envelopeString(raw, "iv"), envelopeString(another, "iv"))
+        assertThrows(BackupException.WrongPassphraseOrTampered::class.java) {
+            decodeBackup(raw, "wrong passphrase".toCharArray())
+        }
+
+        for ((field, mutateLastByte) in listOf("ciphertext" to false, "ciphertext" to true, "iv" to false, "salt" to false)) {
+            val value = envelopeString(raw, field)
+            val bytes = Base64.getDecoder().decode(value)
+            val index = if (mutateLastByte) bytes.lastIndex else 0
+            bytes[index] = (bytes[index].toInt() xor 1).toByte()
+            val modified = raw.replace(value, Base64.getEncoder().encodeToString(bytes))
+            assertThrows(BackupException.WrongPassphraseOrTampered::class.java) { decodeBackup(modified, passphrase) }
+        }
+        val header = raw.replace("\"exportedAt\":100", "\"exportedAt\":101")
+        assertEquals(101L, inspectBackup(header).exportedAt)
+        assertThrows(BackupException.WrongPassphraseOrTampered::class.java) { decodeBackup(header, passphrase) }
+        val iterations = requireNotNull(Regex("\"iterations\":(\\d+)").find(raw)).groupValues[1].toInt()
+        assertTrue(iterations >= 210_000)
+        val otherIterations = raw.replace("\"iterations\":$iterations", "\"iterations\":" + (iterations + 1))
+        assertThrows(BackupException.WrongPassphraseOrTampered::class.java) { decodeBackup(otherIterations, passphrase) }
+        assertThrows(BackupException.MalformedBackup::class.java) {
+            decodeBackup(raw.replace("\"encrypted\":true", "\"encrypted\":false"), passphrase)
+        }
+    }
+
+    @Test
+    fun schemaErrorsAndPlaintextAccountsAreRejectedBeforeRestore() {
+        val raw = encodeBackup(BackupPayload(100, BackupSnapshot()))
+        val future = raw.replace("\"schemaVersion\":1", "\"schemaVersion\":2")
+        assertEquals(2, assertThrows(BackupException.UnsupportedSchemaVersion::class.java) { inspectBackup(future) }.schemaVersion)
+        assertThrows(BackupException.UnsupportedSchemaVersion::class.java) { decodeBackup(future) }
+        val malformed = listOf(
+            "[", raw + "{}", raw.dropLast(1),
+            raw.replace("\"schemaVersion\":1", "\"schemaVersion\":1,\"schemaVersion\":1"),
+            raw.replace("\"exportedAt\":100", "\"exportedAt\":\"100\""),
+            raw.replace("\"exportedAt\":100", "\"exportedAt\":0100"),
+            raw.replace("\"exportedAt\":100", "\"exportedAt\":1.0"),
+            raw.replace("\"blep\":", "\"unknown-site\":"),
+            raw.replace("\"savedSearches\":[]", "\"savedSearches\":[\"\\u+123\"]"),
+            raw.replace("\"savedSearches\":[]", "\"savedSearches\":[\"line\nbreak\"]"),
+            raw.replace("\"savedSearches\":[]", "\"savedSearches\":[" + "[".repeat(64) + "]".repeat(64) + "]"),
+        )
+        for (file in malformed) assertThrows(BackupException.MalformedBackup::class.java) { decodeBackup(file) }
+
+        val plaintextAccount = raw.replace("\"payload\":{", "\"payload\":{\"accounts\":{\"e621\":{\"username\":\"u\",\"key\":\"k\",\"accountId\":null}},")
+        assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { decodeBackup(plaintextAccount, "passphrase".toCharArray()) }
+    }
+
+    private fun envelopeString(raw: String, key: String): String =
+        requireNotNull(Regex("\"$key\":\"([^\"]+)\"").find(raw)).groupValues[1]
+
+    @Test
+    fun previewIdentifiesIncludedCategoriesAndCountsEachSiteIndependently() {
+        val account = BackupAccount(Site.BLEP, "user", "key", "87")
+        val e621Post = backupTestPost(Site.E621)
+        val blepPost = backupTestPost(Site.BLEP)
+        val snapshot = BackupSnapshot(
+            sites = mapOf(
+                Site.E621 to BackupSiteSnapshot(
+                    Site.E621, savedSearches = listOf("one"),
+                    bookmarks = BookmarkLibrarySnapshot(Site.E621, bookmarks = listOf(PostBookmark(e621Post))),
+                    artistSubscriptions = listOf(ArtistSubscription(Site.E621, "artist", 99)),
+                    browsingHistory = listOf(BrowsingHistoryEntry(Site.E621, e621Post, 40)),
+                ),
+                Site.BLEP to BackupSiteSnapshot(
+                    Site.BLEP, savedSearches = listOf("one", "two"),
+                    bookmarks = BookmarkLibrarySnapshot(
+                        Site.BLEP, listOf(BookmarkFolder(Site.BLEP, "folder", "Blep", 52)),
+                        listOf(PostBookmark(blepPost, "folder")),
+                    ),
+                    poolBookmarks = listOf(PoolBookmark(Site.BLEP, 1, "Pool", "", "series", 2, "cover", 2, 4)),
+                    readingProgress = listOf(ReadingProgress(Site.BLEP, 1, null, 5, 6, true, 5)),
+                    browsingHistory = emptyList(),
+                ),
+            ),
+            settings = BackupSettings.fromAppSettings(AppSettings()),
+            accounts = mapOf(Site.BLEP to account),
+        )
+        val passphrase = "passphrase".toCharArray()
+        val summary = summarizeBackup(decodeBackup(encodeBackup(BackupPayload(321, snapshot), passphrase), passphrase))
+        assertEquals(BackupPreviewSummary(
+            schemaVersion = 1, exportedAt = 321, encrypted = true,
+            includesSettings = true, includesBrowsingHistory = true, includesAccounts = true,
+            perSite = mapOf(
+                Site.E621 to BackupItemCounts(postBookmarks = 1, artistSubscriptions = 1, browsingHistory = 1, savedSearches = 1),
+                Site.BLEP to BackupItemCounts(postBookmarks = 1, bookmarkFolders = 1, poolBookmarks = 1,
+                    readingProgress = 1, savedSearches = 2, accounts = 1),
+            ),
+            totals = BackupItemCounts(2, 1, 1, 1, 1, 1, 3, 1),
+        ), summary)
+
+        val omitted = summarizeBackup(decodeBackup(encodeBackup(BackupPayload(321, BackupSnapshot()))))
+        assertFalse(omitted.includesSettings)
+        assertFalse(omitted.includesAccounts)
+        assertFalse(omitted.includesBrowsingHistory)
+        assertEquals(BackupItemCounts(), omitted.totals)
+        val emptyHistory = BackupSnapshot(sites = Site.entries.associateWith { BackupSiteSnapshot(it, browsingHistory = emptyList()) })
+        val preview = summarizeBackup(decodeBackup(encodeBackup(BackupPayload(321, emptyHistory))))
+        assertTrue(preview.includesBrowsingHistory)
+        assertEquals(0, preview.totals.browsingHistory)
+    }
+}
+
+internal fun backupTestPost(site: Site, id: Long = 7, description: String = "description") = Post(
+    id = id,
+    preview = "https://example.test/preview",
+    sample = "https://example.test/sample",
+    original = "https://example.test/original",
+    video = "https://example.test/video",
+    videoSources = listOf(VideoSource("mp4", "https://example.test/mp4", 320, 180, "avc", 1L shl 35)),
+    ext = "mp4",
+    width = 1920,
+    height = 1080,
+    score = -3,
+    favorites = 123,
+    rating = "s",
+    artists = listOf("artist"),
+    tags = listOf("tag", "control\u0000/雪🐾"),
+    description = description,
+    favorited = false,
+    tagGroups = mapOf("artist" to 1, "tag" to 0),
+    uploaderId = 3,
+    uploaderName = "uploader",
+    poolIds = listOf(4, 5),
+    parentId = 2,
+    childIds = listOf(13),
+    relationshipsKnown = true,
+    site = site,
+    hasNotes = true,
+)

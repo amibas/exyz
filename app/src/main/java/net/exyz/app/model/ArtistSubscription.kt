@@ -45,6 +45,27 @@ private val placeholderArtistTags = setOf(
 fun normalizeArtistTag(raw: String): String =
     raw.trim().lowercase(Locale.ROOT).replace(whitespace, "_")
 
+internal val artistSubscriptionOrder = compareByDescending<ArtistSubscription> { it.createdAt }.thenBy { it.artistTag }
+
+/** Combines a single Site's subscriptions by normalized tag, preserving the unread watermark. */
+internal fun mergeArtistSubscriptionSnapshots(items: Sequence<ArtistSubscription>): List<ArtistSubscription> {
+    val byTag = HashMap<String, ArtistSubscription>()
+    for (item in items) {
+        val tag = normalizeArtistTag(item.artistTag)
+        val previous = byTag[tag]
+        val next = if (previous == null) {
+            if (tag == item.artistTag) item else item.copy(artistTag = tag)
+        } else {
+            val watermark = previous.lastSeenPostId
+            val candidate = item.lastSeenPostId
+            val latest = if (watermark == null || candidate != null && candidate > watermark) candidate else watermark
+            previous.copy(createdAt = minOf(previous.createdAt, item.createdAt), lastSeenPostId = latest)
+        }
+        byTag[tag] = next
+    }
+    return byTag.values.sortedWith(artistSubscriptionOrder)
+}
+
 /** Validates and normalizes an artist tag for manual entry and persisted subscriptions. */
 fun validateArtistTag(raw: String): ArtistTagValidation {
     val tag = normalizeArtistTag(raw)

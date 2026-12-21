@@ -45,8 +45,8 @@ internal fun validateBookmarkFolderName(
 ): BookmarkFolderNameValidation {
     val name = raw.trim()
     if (name.isEmpty()) return BookmarkFolderNameValidation.Blank
-    val key = name.lowercase(Locale.ROOT)
-    if (existing.any { it.folderId != excludeFolderId && it.name.trim().lowercase(Locale.ROOT) == key }) {
+    val key = bookmarkFolderNameKey(name)
+    if (existing.any { it.folderId != excludeFolderId && bookmarkFolderNameKey(it.name) == key }) {
         return BookmarkFolderNameValidation.Duplicate
     }
     return BookmarkFolderNameValidation.Valid(name)
@@ -66,4 +66,47 @@ internal fun List<Post>.filterByBookmarkFolder(
     BookmarkFilter.All -> this
     BookmarkFilter.Uncategorized -> filter { folderByPostId[it.id] == null }
     is BookmarkFilter.Folder -> filter { folderByPostId[it.id] == filter.folderId }
+}
+
+internal val bookmarkFolderOrder = compareBy<BookmarkFolder> { it.createdAt }.thenBy { it.folderId }
+
+internal fun bookmarkFolderNameKey(name: String): String = name.trim().lowercase(Locale.ROOT)
+
+internal fun mergeBookmarkLibraries(
+    local: BookmarkLibrarySnapshot,
+    incoming: BookmarkLibrarySnapshot,
+): BookmarkLibrarySnapshot {
+    require(local.site == incoming.site)
+    val folders = local.folders.toMutableList()
+    val byId = local.folders.associateByTo(HashMap()) { it.folderId }
+    val byName = local.folders.associateByTo(HashMap()) { bookmarkFolderNameKey(it.name) }
+    val remap = HashMap<String, String>()
+    for (folder in incoming.folders) {
+        val name = folder.name.trim()
+        if (name.isEmpty()) continue
+        val key = bookmarkFolderNameKey(name)
+        val existing = byName[key] ?: byId[folder.folderId]
+        if (existing != null) {
+            remap[folder.folderId] = existing.folderId
+        } else {
+            val added = if (name == folder.name) folder else folder.copy(name = name)
+            folders += added
+            byId[added.folderId] = added
+            byName[key] = added
+            remap[folder.folderId] = added.folderId
+        }
+    }
+
+    val bookmarks = local.bookmarks.associateByTo(LinkedHashMap()) { it.post.id }
+    for (bookmark in incoming.bookmarks) {
+        val folderId = bookmark.folderId?.let(remap::get)
+        val existing = bookmarks[bookmark.post.id]
+        if (existing == null) {
+            bookmarks[bookmark.post.id] = if (folderId == bookmark.folderId) bookmark else bookmark.copy(folderId = folderId)
+        } else if (existing.folderId == null && folderId != null) {
+            bookmarks[bookmark.post.id] = existing.copy(folderId = folderId)
+        }
+    }
+    folders.sortWith(bookmarkFolderOrder)
+    return BookmarkLibrarySnapshot(local.site, folders, bookmarks.values.toList())
 }

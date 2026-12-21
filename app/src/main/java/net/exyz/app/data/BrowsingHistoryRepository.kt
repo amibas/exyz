@@ -8,9 +8,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import net.exyz.app.model.BROWSING_HISTORY_LIMIT
 import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.model.boundedBrowsingHistory
+import net.exyz.app.model.browsingHistoryOrder
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -74,12 +77,12 @@ internal class BrowsingHistoryRepository(
         mutex.withLock {
             ensureLoadedLocked()
             val entry = BrowsingHistoryEntry(site, post.withoutFavorite(), now())
-            store.record(site.id, entry, MAX_ENTRIES)
+            store.record(site.id, entry, BROWSING_HISTORY_LIMIT)
             _history.value = buildList(_history.value.size + 1) {
                 _history.value.filterTo(this) { it.postId != entry.postId }
                 add(entry)
-                sortWith(order)
-                if (size > MAX_ENTRIES) removeAt(lastIndex)
+                sortWith(browsingHistoryOrder)
+                if (size > BROWSING_HISTORY_LIMIT) removeAt(lastIndex)
             }
         }
     }
@@ -107,7 +110,7 @@ internal class BrowsingHistoryRepository(
     suspend fun replaceSnapshot(items: List<BrowsingHistoryEntry>) = withContext(Dispatchers.IO) {
         require(items.all { it.site == site })
         mutex.withLock {
-            val next = boundedSnapshot(items.asSequence())
+            val next = boundedBrowsingHistory(items.asSequence())
             store.replaceAll(site.id, next)
             _history.value = next
             loaded = true
@@ -119,21 +122,10 @@ internal class BrowsingHistoryRepository(
         if (items.isEmpty()) return@withContext
         mutex.withLock {
             val current = store.loadAll(site.id)
-            val next = boundedSnapshot(current.asSequence() + items.asSequence())
+            val next = boundedBrowsingHistory(current.asSequence() + items.asSequence())
             if (next != current) store.replaceAll(site.id, next)
             _history.value = next
             loaded = true
-        }
-    }
-
-    private fun boundedSnapshot(items: Sequence<BrowsingHistoryEntry>): List<BrowsingHistoryEntry> {
-        val unique = HashMap<Long, BrowsingHistoryEntry>()
-        for (item in items) {
-            val current = unique[item.postId]
-            if (current == null || item.viewedAt > current.viewedAt) unique[item.postId] = item
-        }
-        return unique.values.sortedWith(order).take(MAX_ENTRIES).map { entry ->
-            if (entry.post.favorited) entry.copy(post = entry.post.withoutFavorite()) else entry
         }
     }
 
@@ -143,18 +135,15 @@ internal class BrowsingHistoryRepository(
 
     private suspend fun reloadLocked(): List<BrowsingHistoryEntry> {
         val stored = store.loadAll(site.id)
-        val bounded = if (stored.size > MAX_ENTRIES) stored.take(MAX_ENTRIES) else stored
+        val bounded = if (stored.size > BROWSING_HISTORY_LIMIT) stored.take(BROWSING_HISTORY_LIMIT) else stored
         _history.value = bounded
         loaded = true
         return bounded
     }
 
     companion object {
-        private const val MAX_ENTRIES = 500
         private val locks = Site.entries.associateWith { Mutex() }
         private val repositories = mutableMapOf<Site, BrowsingHistoryRepository>()
-        private val order = compareByDescending<BrowsingHistoryEntry> { it.viewedAt }
-            .thenByDescending { it.postId }
 
         fun get(context: Context, site: Site): BrowsingHistoryRepository = synchronized(repositories) {
             repositories.getOrPut(site) {

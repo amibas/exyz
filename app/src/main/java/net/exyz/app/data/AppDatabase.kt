@@ -131,6 +131,25 @@ internal abstract class ArtistSubscriptionDao {
 
     @Query("DELETE FROM artist_subscriptions WHERE site = :site AND artistTag = :artistTag")
     abstract suspend fun delete(site: String, artistTag: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertAll(items: List<ArtistSubscriptionEntity>)
+
+    @Query("DELETE FROM artist_subscriptions WHERE site = :site")
+    abstract suspend fun clear(site: String)
+
+    @Transaction
+    open suspend fun mergeAll(site: String, items: List<ArtistSubscriptionEntity>) {
+        require(items.all { it.site == site })
+        insertAll(items)
+    }
+
+    @Transaction
+    open suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
+        require(items.all { it.site == site })
+        clear(site)
+        insertAll(items)
+    }
 }
 
 @Dao

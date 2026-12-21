@@ -1,6 +1,7 @@
 package net.exyz.app.data
 
 import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +35,46 @@ class ArtistSubscriptionRepositoryTest {
         override suspend fun delete(site: String, artistTag: String) {
             rows.remove(site to artistTag)
         }
+
+        override suspend fun mergeAll(site: String, items: List<ArtistSubscriptionEntity>) {
+            require(items.all { it.site == site })
+            items.forEach { rows[site to it.artistTag] = it }
+        }
+
+        override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
+            require(items.all { it.site == site })
+            rows.keys.removeAll { it.first == site }
+            mergeAll(site, items)
+        }
+    }
+
+    @Test
+    fun snapshotRestoreNormalizesTagsPreservesWatermarksAndLeavesTheOtherSiteAlone() = runBlocking {
+        val store = FakeStore(listOf(
+            ArtistSubscriptionEntity("e621", "shared_artist", 15, 71),
+            ArtistSubscriptionEntity("e621", "local_only", 30),
+            ArtistSubscriptionEntity("blep", "shared_artist", 99, 32),
+        ))
+        val repository = ArtistSubscriptionRepository(store, Site.E621)
+        val otherSite = ArtistSubscriptionRepository(store, Site.BLEP)
+        repository.mergeSnapshot(listOf(
+            ArtistSubscription(Site.E621, "Shared Artist", 10, 70),
+            ArtistSubscription(Site.E621, "shared_artist", 20, 99),
+            ArtistSubscription(Site.E621, "new_artist", 2, 15),
+        ))
+        val merged = listOf(
+            ArtistSubscription(Site.E621, "local_only", 30),
+            ArtistSubscription(Site.E621, "shared_artist", 10, 99),
+            ArtistSubscription(Site.E621, "new_artist", 2, 15),
+        )
+        assertEquals(merged, repository.subscriptions.value)
+        assertEquals(merged, ArtistSubscriptionRepository(store, Site.E621).readSnapshot())
+
+        repository.replaceSnapshot(listOf(ArtistSubscription(Site.E621, " SHARED ARTIST ", 40, 22)))
+        assertEquals(setOf("shared_artist"), repository.subscribedArtistTags.value)
+        assertEquals(listOf(ArtistSubscription(Site.E621, "shared_artist", 40, 22)),
+            ArtistSubscriptionRepository(store, Site.E621).readSnapshot())
+        assertEquals(listOf(ArtistSubscription(Site.BLEP, "shared_artist", 99, 32)), otherSite.readSnapshot())
     }
 
     @Test
