@@ -168,6 +168,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)
     val searchDisplay = displays.forPage(GalleryPage.SEARCH)
     val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
+    val subscriptionsDisplay = displays.forPage(GalleryPage.SUBSCRIPTIONS)
     var destination by rememberSaveable { mutableStateOf(Destination.Browse) }
     val activePage = destination.galleryPage
     val activeDisplay = activePage?.let(displays::forPage) ?: displays.global
@@ -458,7 +459,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     LaunchedEffect(subscriptionFeed.selectedArtist, subscriptionFeed.loading) {
         if (subscriptionFeed.loading) subscriptionsGrid.reset()
         else if (subscriptionFeed.page > 0) {
-            subscriptionsGrid.animateScrollToTop(displays.global.layoutMode)
+            subscriptionsGrid.animateScrollToTop(subscriptionsDisplay.layoutMode)
         }
     }
 
@@ -1298,7 +1299,7 @@ internal fun GalleryTopBar(
 ) {
     var showQuickSettings by remember { mutableStateOf(false) }
     val showQuickSettingsButton = section == null && when (destination) {
-        Destination.Bookmarks -> true
+        Destination.Bookmarks, Destination.Subscriptions -> true
         Destination.Favorites -> refresh != null
         else -> false
     }

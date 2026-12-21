@@ -22,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import net.exyz.app.model.SubscriptionUnreadState
@@ -452,6 +453,51 @@ class SubscriptionsScreenTest {
         composeRule.waitUntil(5_000) {
             composeRule.onAllNodesWithTag("post_new_badge_20", useUnmergedTree = true).fetchSemanticsNodes().isEmpty() &&
                 composeRule.onAllNodesWithTag("subscriptions_unread_all", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun topBarOpensQuickSettingsForSubscriptionsAndUpdatesDisplayMode() {
+        var useGlobal by mutableStateOf(true)
+        var display by mutableStateOf(GalleryDisplaySettings(layoutMode = GalleryLayoutMode.MASONRY))
+
+        composeRule.setContent {
+            MaterialTheme {
+                GalleryTopBar(
+                    destination = Destination.Subscriptions,
+                    hint = R.string.hint_subscriptions,
+                    openDrawer = {},
+                    showMenu = false,
+                    section = null,
+                    settingsPage = null,
+                    closeSection = {},
+                    today = null,
+                    refresh = {},
+                    manageSubscriptions = {},
+                    display = display,
+                    useGlobal = useGlobal,
+                    updateDisplay = { display = it },
+                    updateUseGlobal = { useGlobal = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription(context.getString(R.string.gallery_quick_settings_desc))
+            .assertIsDisplayed()
+            .performClick()
+
+        composeRule.onNodeWithText(context.getString(R.string.gallery_quick_settings)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.gallery_view_list)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.gallery_page_size)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.gallery_paging)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.gallery_auto_hide_header)).assertDoesNotExist()
+
+        composeRule.onNodeWithText(context.getString(R.string.gallery_use_global)).performClick()
+        composeRule.onNodeWithText(context.getString(R.string.gallery_view_list)).performClick()
+
+        composeRule.runOnIdle {
+            assertEquals(false, useGlobal)
+            assertEquals(GalleryLayoutMode.LIST, display.layoutMode)
         }
     }
 

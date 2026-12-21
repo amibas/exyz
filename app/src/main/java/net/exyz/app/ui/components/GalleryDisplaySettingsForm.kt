@@ -33,6 +33,7 @@ internal fun GalleryDisplaySettingsForm(
 ) {
     val current by rememberUpdatedState(draft)
     val showPaging = page == null || page.supportsPaging
+    val showPageSize = page == null || page.supportsPageSize
     val showAutoHideHeader = page == null || page.supportsAutoHideHeader
     val select: (GalleryDisplaySettings) -> Unit = { updated ->
         onChange(updated)
@@ -109,7 +110,7 @@ internal fun GalleryDisplaySettingsForm(
             checked = current.autoHideHeader,
             onChange = { select(current.copy(autoHideHeader = it)) },
         )
-        if (showPaging) GallerySliderSetting(
+        if (showPageSize) GallerySliderSetting(
             title = stringResource(R.string.gallery_page_size),
             hint = stringResource(R.string.gallery_page_size_hint),
             value = current.pageSize.toFloat(),

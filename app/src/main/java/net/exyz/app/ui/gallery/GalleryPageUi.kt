@@ -9,9 +9,10 @@ internal val Destination.galleryPage: GalleryPage?
         Destination.Browse -> GalleryPage.BROWSE
         Destination.Search -> GalleryPage.SEARCH
         Destination.Popular -> GalleryPage.POPULAR
+        Destination.Subscriptions -> GalleryPage.SUBSCRIPTIONS
         Destination.Bookmarks -> GalleryPage.BOOKMARKS
         Destination.Favorites -> GalleryPage.FAVORITES
-        Destination.Pools, Destination.Subscriptions, Destination.Downloads,
+        Destination.Pools, Destination.Downloads,
         Destination.Account, Destination.Login -> null
     }
 
@@ -20,6 +21,7 @@ internal val GalleryPage.titleRes: Int
         GalleryPage.BROWSE -> R.string.browse
         GalleryPage.SEARCH -> R.string.search_page
         GalleryPage.POPULAR -> R.string.popular
+        GalleryPage.SUBSCRIPTIONS -> R.string.subscriptions
         GalleryPage.BOOKMARKS -> R.string.bookmarks
         GalleryPage.FAVORITES -> R.string.favorites
     }
