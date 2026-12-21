@@ -56,6 +56,9 @@ internal data class DownloadRecord(
     val poolName: String? = null,
     val poolPosition: Int? = null,
     val poolPostCount: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hasNotes: Boolean? = null,
     val pauseReason: DownloadPauseReason? = null,
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
@@ -314,8 +317,8 @@ private class AndroidDownloadStore(
         return loaded.values.toList()
     }
 
-    override suspend fun save(records: List<DownloadRecord>): Boolean =
-        persist(AppDatabase.get(app).downloadDao(), records)
+    override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean =
+        persist(AppDatabase.get(app).downloadDao(), records, removedNotes)
 
     override suspend fun loadPreferences(): DownloadPreferences =
         SettingsRepository.get(app).settings.value.downloadPreferences
@@ -324,9 +327,16 @@ private class AndroidDownloadStore(
         SettingsRepository.get(app).edit { it.copy(downloadPreferences = preferences) }
     }
 
-    private suspend fun persist(downloadDao: DownloadDao, records: Collection<DownloadRecord>): Boolean =
+    private suspend fun persist(
+        downloadDao: DownloadDao,
+        records: Collection<DownloadRecord>,
+        removedNotes: Collection<DownloadKey> = emptyList(),
+    ): Boolean =
         try {
-            downloadDao.replaceAll(records.sortedBy { it.createdAt }.map { it.toEntity() })
+            downloadDao.replaceAll(
+                items = records.sortedBy { it.createdAt }.map { it.toEntity() },
+                removedOfflineNotes = removedNotes.map { it.site to it.postId }.distinct(),
+            )
             true
         } catch (_: Exception) {
             false
@@ -445,6 +455,9 @@ private class AndroidDownloadStore(
             poolId = nullableLong("poolId"),
             poolName = nullableString("poolName"),
             poolPosition = if (has("poolPosition") && !isNull("poolPosition")) optInt("poolPosition") else null,
+            width = nullableInt("width"),
+            height = nullableInt("height"),
+            hasNotes = if (has("hasNotes") && !isNull("hasNotes")) optBoolean("hasNotes") else null,
         )
     }
 
@@ -456,4 +469,7 @@ private class AndroidDownloadStore(
 
     private fun JSONObject.nullableLong(key: String): Long? =
         if (!has(key) || isNull(key)) null else optLong(key, 0L).takeIf { it > 0L }
+
+    private fun JSONObject.nullableInt(key: String): Int? =
+        if (!has(key) || isNull(key)) null else optInt(key, 0).takeIf { it > 0 }
 }

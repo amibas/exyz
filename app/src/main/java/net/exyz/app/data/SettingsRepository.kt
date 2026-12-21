@@ -66,6 +66,7 @@ private val DOWNLOAD_MAX_CONCURRENT = intPreferencesKey("download_max_concurrent
 private val DOWNLOAD_LOCATION = stringPreferencesKey("download_location")
 private val DOWNLOAD_WIFI_ONLY = booleanPreferencesKey("download_wifi_only")
 private val DOWNLOAD_NOTIFICATION = booleanPreferencesKey("download_notification")
+private val DOWNLOAD_SAVE_NOTES = booleanPreferencesKey("download_save_notes")
 private val IMAGE_QUALITY = stringPreferencesKey("image_quality")
 private val VIDEO_QUALITY = stringPreferencesKey("video_quality")
 private val FULLSCREEN_ORIENTATION = stringPreferencesKey("fullscreen_orientation")
@@ -295,6 +296,8 @@ internal fun Preferences.readDownloadLocation(): DownloadLocation {
 
 internal fun Preferences.readShowNotes(): Boolean = this[SHOW_NOTES] ?: true
 
+internal fun Preferences.readDownloadSaveNotes(): Boolean = this[DOWNLOAD_SAVE_NOTES] ?: true
+
 private fun Preferences.toAppSettings(): AppSettings {
     val sites = buildMap {
         for ((key, value) in asMap()) {
@@ -331,6 +334,7 @@ private fun Preferences.toAppSettings(): AppSettings {
             location = readDownloadLocation(),
             wifiOnly = this[DOWNLOAD_WIFI_ONLY] ?: false,
             showNotification = this[DOWNLOAD_NOTIFICATION] ?: true,
+            saveNotes = readDownloadSaveNotes(),
         ),
         mediaPreferences = MediaPreferences(
             image = ImageQuality.entries.firstOrNull { it.name == this[IMAGE_QUALITY] } ?: ImageQuality.SAMPLE,
@@ -385,6 +389,7 @@ private fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[DOWNLOAD_LOCATION] = settings.downloadPreferences.location.name
     this[DOWNLOAD_WIFI_ONLY] = settings.downloadPreferences.wifiOnly
     this[DOWNLOAD_NOTIFICATION] = settings.downloadPreferences.showNotification
+    this[DOWNLOAD_SAVE_NOTES] = settings.downloadPreferences.saveNotes
     this[IMAGE_QUALITY] = settings.mediaPreferences.image.name
     this[VIDEO_QUALITY] = settings.mediaPreferences.video.name
     this[FULLSCREEN_ORIENTATION] = settings.mediaPreferences.fullscreenOrientation.name

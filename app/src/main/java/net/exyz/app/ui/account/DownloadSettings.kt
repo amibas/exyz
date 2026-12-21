@@ -96,6 +96,14 @@ internal fun DownloadSettings() {
             update(preferences.copy(showNotification = it))
         },
     )
+    ListItem(
+        content = { Text(stringResource(R.string.download_save_notes)) },
+        supportingContent = { Text(stringResource(R.string.download_save_notes_hint)) },
+        trailingContent = { Switch(preferences.saveNotes, onCheckedChange = null) },
+        modifier = Modifier.toggleable(preferences.saveNotes, role = Role.Switch) {
+            update(preferences.copy(saveNotes = it))
+        },
+    )
 }
 
 @Composable

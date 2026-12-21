@@ -765,6 +765,136 @@ class DownloadEngineTest {
     }
 
     @Test
+    fun deletingSingleDownloadRemovesOnlyItsOfflineNotes() = runBlocking {
+        val targetFile = file(DownloadLocation.DOWNLOADS, "singles/e621_119.jpg", "one")
+        val unrelatedFile = file(DownloadLocation.DOWNLOADS, "singles/e621_120.jpg", "other")
+        val otherSiteFile = file(DownloadLocation.DOWNLOADS, "singles/blep_119.jpg", "blep")
+        val target = record(
+            postId = 119,
+            filename = "e621_119.jpg",
+            relativePath = "singles/e621_119.jpg",
+            state = DownloadState.DONE,
+            localUri = targetFile.toURI().toString(),
+            artists = listOf("Artist"),
+        )
+        val unrelated = record(
+            postId = 120,
+            filename = "e621_120.jpg",
+            relativePath = "singles/e621_120.jpg",
+            state = DownloadState.DONE,
+            localUri = unrelatedFile.toURI().toString(),
+            artists = listOf("Artist"),
+        )
+        val otherSite = record(
+            postId = 119,
+            filename = "blep_119.jpg",
+            relativePath = "singles/blep_119.jpg",
+            state = DownloadState.DONE,
+            localUri = otherSiteFile.toURI().toString(),
+            artists = listOf("Artist"),
+        ).copy(site = "blep")
+        val store = MemoryStore(listOf(target, unrelated, otherSite))
+        store.offlineNotes["e621" to 119L] = "[]"
+        store.offlineNotes["e621" to 120L] = "[]"
+        store.offlineNotes["blep" to 119L] = "[]"
+        val engine = DownloadEngine(store, storage, FakeTransfer())
+
+        engine.initialize()
+        assertTrue(engine.delete(DownloadKey("e621", 119)))
+
+        assertEquals(setOf("e621" to 120L, "blep" to 119L), store.offlineNotes.keys)
+        assertFalse(targetFile.exists())
+        assertTrue(unrelatedFile.isFile)
+        assertTrue(otherSiteFile.isFile)
+    }
+
+    @Test
+    fun deletingPoolRemovesMemberOfflineNotesWithoutTouchingSinglesOrOtherSites() = runBlocking {
+        val firstFile = file(DownloadLocation.DOWNLOADS, "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg", "one")
+        val secondFile = file(DownloadLocation.DOWNLOADS, "pools/e621_48_Forest_Walk/002_e621_120_artist.jpg", "two")
+        val singleFile = file(DownloadLocation.DOWNLOADS, "singles/e621_121.jpg", "single")
+        val otherSiteFile = file(DownloadLocation.DOWNLOADS, "pools/blep_48_Other/001_blep_119_artist.jpg", "blep")
+        val poolFirst = record(
+            postId = 119,
+            filename = "001_e621_119_artist.jpg",
+            relativePath = "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg",
+            state = DownloadState.DONE,
+            localUri = firstFile.toURI().toString(),
+            artists = listOf("Artist"),
+            poolId = 48L,
+            poolName = "Forest Walk",
+            poolPosition = 0,
+        )
+        val poolSecond = record(
+            postId = 120,
+            filename = "002_e621_120_artist.jpg",
+            relativePath = "pools/e621_48_Forest_Walk/002_e621_120_artist.jpg",
+            state = DownloadState.DONE,
+            localUri = secondFile.toURI().toString(),
+            artists = listOf("Artist"),
+            poolId = 48L,
+            poolName = "Forest Walk",
+            poolPosition = 1,
+        )
+        val single = record(
+            postId = 121,
+            filename = "e621_121.jpg",
+            relativePath = "singles/e621_121.jpg",
+            state = DownloadState.DONE,
+            localUri = singleFile.toURI().toString(),
+            artists = emptyList(),
+        )
+        val otherSiteMember = record(
+            postId = 119,
+            filename = "001_blep_119_artist.jpg",
+            relativePath = "pools/blep_48_Other/001_blep_119_artist.jpg",
+            state = DownloadState.DONE,
+            localUri = otherSiteFile.toURI().toString(),
+            artists = listOf("Artist"),
+            poolId = 48L,
+            poolName = "Other",
+            poolPosition = 0,
+        ).copy(site = "blep")
+        val store = MemoryStore(listOf(poolFirst, poolSecond, single, otherSiteMember))
+        store.offlineNotes["e621" to 119L] = "[]"
+        store.offlineNotes["e621" to 120L] = "[]"
+        store.offlineNotes["e621" to 121L] = "[]"
+        store.offlineNotes["blep" to 119L] = "[]"
+        val engine = DownloadEngine(store, storage, FakeTransfer())
+
+        engine.initialize()
+        assertEquals(2, engine.deletePool(DownloadPoolKey(Site.E621, 48)))
+
+        assertEquals(setOf("e621" to 121L, "blep" to 119L), store.offlineNotes.keys)
+        assertFalse(firstFile.exists())
+        assertFalse(secondFile.exists())
+        assertTrue(singleFile.isFile)
+        assertTrue(otherSiteFile.isFile)
+    }
+
+    @Test
+    fun cancellingDownloadRemovesItsOfflineNotes() = runBlocking {
+        val active = record(
+            postId = 119,
+            filename = "e621_119.jpg",
+            relativePath = "singles/e621_119.jpg",
+            state = DownloadState.DOWNLOADING,
+            localUri = null,
+            artists = listOf("Artist"),
+            downloadId = 55L,
+        )
+        val store = MemoryStore(listOf(active))
+        store.offlineNotes["e621" to 119L] = "[]"
+        store.offlineNotes["blep" to 119L] = "[]"
+        val engine = DownloadEngine(store, storage, FakeTransfer())
+
+        engine.initialize()
+        assertTrue(engine.cancel(DownloadKey("e621", 119)))
+
+        assertEquals(setOf("blep" to 119L), store.offlineNotes.keys)
+    }
+
+    @Test
     fun retryPoolFailedRequeuesOnlyFailedRecordsForThatPoolAndClearsStaleState() = runBlocking {
         val doneFile = file(
             DownloadLocation.DOWNLOADS,
@@ -1078,12 +1208,14 @@ class DownloadEngineTest {
             initial.forEach { put(it.key, it) }
         }
         private var preferences = initialPreferences
+        val offlineNotes = linkedMapOf<Pair<String, Long>, String>()
 
         override suspend fun load(): List<DownloadRecord> = records.values.toList()
 
-        override suspend fun save(records: List<DownloadRecord>): Boolean {
+        override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean {
             this.records.clear()
             records.forEach { this.records[it.key] = it }
+            removedNotes.forEach { offlineNotes.remove(it.site to it.postId) }
             return true
         }
 

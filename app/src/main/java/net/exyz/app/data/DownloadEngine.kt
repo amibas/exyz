@@ -27,7 +27,7 @@ internal sealed interface DownloadExportResult {
 
 internal interface DownloadStore {
     suspend fun load(): List<DownloadRecord>
-    suspend fun save(records: List<DownloadRecord>): Boolean
+    suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey> = emptyList()): Boolean
     suspend fun loadPreferences(): DownloadPreferences
     suspend fun savePreferences(preferences: DownloadPreferences)
 }
@@ -341,7 +341,7 @@ internal class DownloadEngine(
         val updated = LinkedHashMap(_records.value)
         updated.remove(key)
         drainQueueLocked(updated, clock())
-        save(updated)
+        save(updated, removedNotes = listOf(key))
         return true
     }
 
@@ -442,7 +442,7 @@ internal class DownloadEngine(
         val updated = LinkedHashMap(_records.value)
         updated.remove(key)
         drainQueueLocked(updated, clock())
-        save(updated)
+        save(updated, removedNotes = listOf(key))
         return true
     }
 
@@ -463,7 +463,7 @@ internal class DownloadEngine(
         for (directory in directories) storage.deleteEmptyDirectory(directory)
         if (targets.isNotEmpty()) {
             drainQueueLocked(updated, clock())
-            save(updated)
+            save(updated, removedNotes = targets.map { it.key })
         }
         return targets.size
     }
@@ -834,6 +834,9 @@ internal class DownloadEngine(
         poolName = poolName,
         poolPosition = poolPosition,
         poolPostCount = poolPostCount,
+        width = existing?.width,
+        height = existing?.height,
+        hasNotes = existing?.hasNotes,
     )
 
     private fun planForPostStart(
@@ -969,14 +972,20 @@ internal class DownloadEngine(
         return storage.hasValidMediaHeader(localUri)
     }
 
-    private suspend fun save(updated: Map<DownloadKey, DownloadRecord>) {
+    private suspend fun save(
+        updated: Map<DownloadKey, DownloadRecord>,
+        removedNotes: Collection<DownloadKey> = emptyList(),
+    ) {
         _records.value = updated
-        persist(updated)
+        persist(updated, removedNotes)
     }
 
-    private suspend fun persist(records: Map<DownloadKey, DownloadRecord>) {
+    private suspend fun persist(
+        records: Map<DownloadKey, DownloadRecord>,
+        removedNotes: Collection<DownloadKey> = emptyList(),
+    ) {
         try {
-            store.save(records.values.toList())
+            store.save(records.values.toList(), removedNotes)
         } catch (_: Exception) {
             // Keep the in-memory state usable if storage is temporarily unavailable.
         }

@@ -7,6 +7,7 @@ internal data class DownloadPreferences(
     val location: DownloadLocation = DownloadLocation.PRIVATE,
     val wifiOnly: Boolean = false,
     val showNotification: Boolean = true,
+    val saveNotes: Boolean = true,
 ) {
     companion object {
         const val DEFAULT_MAX_CONCURRENT = 3

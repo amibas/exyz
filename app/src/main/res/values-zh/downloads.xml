@@ -104,4 +104,6 @@
     <string name="download_wifi_only_hint">仅在 Wi-Fi 网络下下载</string>
     <string name="download_notification">下载完成通知</string>
     <string name="download_notification_hint">下载完成后显示系统通知</string>
+    <string name="download_save_notes">下载时保存图片注释</string>
+    <string name="download_save_notes_hint">将图片注释保存在应用数据库中，以便离线时仍可查看译文</string>
 </resources>

@@ -112,4 +112,6 @@
     <string name="download_wifi_only_hint">Allow downloads only over Wi-Fi</string>
     <string name="download_notification">Completion notification</string>
     <string name="download_notification_hint">Show a system notification when a download completes</string>
+    <string name="download_save_notes">Save image notes on download</string>
+    <string name="download_save_notes_hint">Keep image notes in the app database so translations stay available offline</string>
 </resources>
