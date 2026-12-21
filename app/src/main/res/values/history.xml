@@ -1,0 +1,16 @@
+<resources>
+    <string name="history">History</string>
+    <string name="hint_history">Posts you recently viewed</string>
+    <string name="history_record_title">Record browsing history</string>
+    <string name="history_record_hint">Save posts you open in the artwork detail screen.</string>
+    <string name="history_paused_notice">Recording paused</string>
+    <string name="history_empty">No browsing history yet.</string>
+    <string name="history_filtered_empty">All history entries are hidden by safe mode or filters.</string>
+    <string name="history_clear">Clear history</string>
+    <string name="history_clear_hint">Remove all browsing history for this site.</string>
+    <string name="history_clear_confirm_title">Clear browsing history?</string>
+    <string name="history_clear_confirm_text">Remove all browsing history for %1$s on this device?</string>
+    <string name="history_clear_confirm_action">Clear</string>
+    <string name="history_remove_entry">Remove history entry for post #%1$d</string>
+    <string name="history_manage">Remove individual posts from history</string>
+</resources>

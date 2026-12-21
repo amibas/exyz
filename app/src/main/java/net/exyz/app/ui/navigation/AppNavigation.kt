@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Icon
@@ -61,6 +63,7 @@ internal enum class Destination(
     Pools(R.string.pools, Icons.AutoMirrored.Filled.List, Icons.AutoMirrored.Outlined.List),
     Subscriptions(R.string.subscriptions, Icons.Filled.Notifications, Icons.Outlined.Notifications),
     Bookmarks(R.string.bookmarks, Icons.Filled.Star, Icons.Outlined.Star),
+    History(R.string.history, Icons.Filled.Refresh, Icons.Outlined.Refresh),
     Favorites(R.string.favorites, Icons.Filled.Favorite, Icons.Outlined.FavoriteBorder),
     Downloads(R.string.downloads, Icons.Filled.KeyboardArrowDown, Icons.Outlined.KeyboardArrowDown),
     Account(R.string.settings, Icons.Filled.Settings, Icons.Outlined.Settings),
@@ -68,7 +71,7 @@ internal enum class Destination(
 }
 
 internal val mainDestinations = listOf(Destination.Browse, Destination.Search, Destination.Popular)
-internal val railDestinations = mainDestinations + listOf(Destination.Pools, Destination.Subscriptions)
+internal val railDestinations = mainDestinations + listOf(Destination.Pools, Destination.Subscriptions, Destination.History)
 
 @Composable
 internal fun AppNavigationRail(

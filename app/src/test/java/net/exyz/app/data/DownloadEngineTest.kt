@@ -2,6 +2,7 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Note
@@ -610,6 +611,29 @@ class DownloadEngineTest {
         assertTrue(engine.records.value.getValue(publicRecord.key).permissionDenied)
         assertTrue(engine.records.value.getValue(DownloadKey("e621", 121)).permissionDenied)
         assertEquals(DownloadLocation.PRIVATE, transfer.requests.single().location)
+    }
+
+    @Test
+    fun applyingBackupPreferencesChangesTheNextTransferWithoutRestartingTheEngine() = runBlocking {
+        val store = MemoryStore(emptyList())
+        val transfer = FakeTransfer()
+        val engine = DownloadEngine(store, storage, transfer)
+        engine.initialize()
+
+        val backup = BackupSettings.fromAppSettings(AppSettings(downloadPreferences = DownloadPreferences(
+            maxConcurrent = 1, location = DownloadLocation.PICTURES, wifiOnly = true,
+            showNotification = false, saveNotes = false,
+        )))
+        val restored = checkNotNull(decodeBackup(encodeBackup(BackupPayload(1, BackupSnapshot(settings = backup)))).snapshot.settings)
+        engine.updateSettings(restored.applyTo(AppSettings()).downloadPreferences)
+        assertEquals(2, engine.startPool(48, "Forest Walk", listOf(post(119), post(120))))
+
+        val request = transfer.requests.single()
+        assertEquals(DownloadLocation.PICTURES, request.location)
+        assertTrue(request.wifiOnly)
+        assertFalse(request.showNotification)
+        assertFalse(store.loadPreferences().saveNotes)
+        assertEquals(DownloadState.QUEUED, engine.record(120, Site.E621)?.state)
     }
 
     @Test

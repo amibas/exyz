@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
@@ -41,6 +43,8 @@ import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.model.VideoQuality
 import net.exyz.app.model.normalizeCornerRadiusScale
+import net.exyz.app.model.normalizePlaybackLastVolume
+import net.exyz.app.model.normalizePlaybackVolume
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -59,6 +63,7 @@ private val BOTTOM_BAR_BLUR = booleanPreferencesKey("bottom_bar_blur")
 private val BOTTOM_BAR_SHOW_LABELS = booleanPreferencesKey("bottom_bar_show_labels")
 private val SHOW_BOTTOM_BAR = booleanPreferencesKey("show_bottom_bar")
 private val SHOW_NOTES = booleanPreferencesKey("show_notes")
+private val RECORD_BROWSING_HISTORY = booleanPreferencesKey("record_browsing_history")
 private val CHECK_UPDATES = booleanPreferencesKey("check_updates_on_startup")
 private val CARD_BOOKMARK = stringPreferencesKey("card_bookmark")
 private val CARD_FAVORITE = stringPreferencesKey("card_favorite")
@@ -296,6 +301,8 @@ internal fun Preferences.readDownloadLocation(): DownloadLocation {
 
 internal fun Preferences.readShowNotes(): Boolean = this[SHOW_NOTES] ?: true
 
+internal fun Preferences.readRecordBrowsingHistory(): Boolean = this[RECORD_BROWSING_HISTORY] ?: true
+
 internal fun Preferences.readDownloadSaveNotes(): Boolean = this[DOWNLOAD_SAVE_NOTES] ?: true
 
 internal fun Preferences.toAppSettings(): AppSettings {
@@ -325,17 +332,16 @@ internal fun Preferences.toAppSettings(): AppSettings {
         bottomBarShowLabels = this[BOTTOM_BAR_SHOW_LABELS] ?: true,
         showBottomBar = this[SHOW_BOTTOM_BAR] ?: true,
         showNotes = this[SHOW_NOTES] ?: true,
+        recordBrowsingHistory = readRecordBrowsingHistory(),
         siteContent = readSiteContent(),
         checkUpdatesOnStartup = this[CHECK_UPDATES] ?: false,
         downloadPreferences = DownloadPreferences(
-            maxConcurrent = this[DOWNLOAD_MAX_CONCURRENT]
-                ?.takeIf { it in DownloadPreferences.MAX_CONCURRENT_OPTIONS }
-                ?: DownloadPreferences.DEFAULT_MAX_CONCURRENT,
+            maxConcurrent = this[DOWNLOAD_MAX_CONCURRENT] ?: DownloadPreferences.DEFAULT_MAX_CONCURRENT,
             location = readDownloadLocation(),
             wifiOnly = this[DOWNLOAD_WIFI_ONLY] ?: false,
             showNotification = this[DOWNLOAD_NOTIFICATION] ?: true,
             saveNotes = readDownloadSaveNotes(),
-        ),
+        ).normalized(),
         mediaPreferences = MediaPreferences(
             image = ImageQuality.entries.firstOrNull { it.name == this[IMAGE_QUALITY] } ?: ImageQuality.SAMPLE,
             video = VideoQuality.entries.firstOrNull { it.name == this[VIDEO_QUALITY] } ?: VideoQuality.AUTO,
@@ -366,8 +372,8 @@ internal fun Preferences.toAppSettings(): AppSettings {
         savedSearches = parseStringList(this[SAVED_SEARCHES]),
         guestPreferences = this[GUEST_PREFERENCES],
         playbackLoop = this[PLAYBACK_LOOP] ?: false,
-        playbackVolume = this[PLAYBACK_VOLUME] ?: 1f,
-        playbackLastVolume = this[PLAYBACK_LAST_VOLUME] ?: 1f,
+        playbackVolume = normalizePlaybackVolume(this[PLAYBACK_VOLUME] ?: 1f),
+        playbackLastVolume = normalizePlaybackLastVolume(this[PLAYBACK_LAST_VOLUME] ?: 1f),
         siteRevisions = sites,
     )
 }
@@ -381,6 +387,7 @@ internal fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[BOTTOM_BAR_SHOW_LABELS] = settings.bottomBarShowLabels
     this[SHOW_BOTTOM_BAR] = settings.showBottomBar
     this[SHOW_NOTES] = settings.showNotes
+    this[RECORD_BROWSING_HISTORY] = settings.recordBrowsingHistory
     writeSiteContent(settings.siteContent)
     this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
     remove(CARD_BOOKMARK)
@@ -417,8 +424,8 @@ internal fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[SAVED_SEARCHES] = if (settings.savedSearches.isEmpty()) "" else JSONArray(settings.savedSearches).toString()
     if (settings.guestPreferences == null) remove(GUEST_PREFERENCES) else this[GUEST_PREFERENCES] = settings.guestPreferences
     this[PLAYBACK_LOOP] = settings.playbackLoop
-    this[PLAYBACK_VOLUME] = settings.playbackVolume.coerceIn(0f, 1f)
-    this[PLAYBACK_LAST_VOLUME] = settings.playbackLastVolume.coerceIn(0.01f, 1f)
+    this[PLAYBACK_VOLUME] = normalizePlaybackVolume(settings.playbackVolume)
+    this[PLAYBACK_LAST_VOLUME] = normalizePlaybackLastVolume(settings.playbackLastVolume)
     asMap().keys
         .filter { it.name.startsWith(SITE_KEY_PREFIX) }
         .forEach { remove(it) }
@@ -467,24 +474,16 @@ private fun parseGalleryPageDisplays(raw: String?): Map<GalleryPage, GalleryPage
     }.getOrDefault(emptyMap())
 }
 
-private fun parseGalleryDisplay(value: JSONObject): GalleryDisplaySettings = GalleryDisplaySettings(
-    layoutMode = GalleryLayoutMode.entries.firstOrNull { it.name == value.optString("layoutMode") }
-        ?: GalleryLayoutMode.MASONRY,
-    columns = value.optInt("columns", GalleryDisplaySettings.AUTO_COLUMNS),
-    imageHeightPercent = value.optInt("imageHeightPercent", GalleryDisplaySettings.DEFAULT_IMAGE_HEIGHT_PERCENT),
-    uniformImageHeight = value.optBoolean("uniformImageHeight", false),
-    pageSize = value.optInt("pageSize", GalleryDisplaySettings.DEFAULT_PAGE_SIZE),
-    paginated = value.optBoolean("paginated", false),
-    autoHideHeader = value.optBoolean("autoHideHeader", true),
-    animateGifs = value.optBoolean("animateGifs", false),
-    titleMode = ThumbnailTitleMode.entries.firstOrNull { it.name == value.optString("titleMode") }
-        ?: ThumbnailTitleMode.ARTIST,
-    showUploader = value.optBoolean("showUploader", false),
-    showArtist = value.optBoolean("showArtist", true),
-    showTags = value.optBoolean("showTags", false),
-    showScore = value.optBoolean("showScore", true),
-    bookmarkPlacement = parseStoredPlacement(value, "bookmarkPlacement", "showBookmark"),
-    favoritePlacement = parseStoredPlacement(value, "favoritePlacement", "showFavorite"),
+private fun parseGalleryDisplay(value: JSONObject) = decodeGalleryDisplay(
+    readString = { key, fallback ->
+        when (key) {
+            "bookmarkPlacement" -> parseStoredPlacement(value, key, "showBookmark").name
+            "favoritePlacement" -> parseStoredPlacement(value, key, "showFavorite").name
+            else -> value.optString(key, fallback)
+        }
+    },
+    readInt = value::optInt,
+    readBoolean = value::optBoolean,
 ).normalized()
 
 private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay>): String? {
@@ -493,33 +492,17 @@ private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay
     val root = JSONObject()
     for ((page, entry) in overrides) {
         val value = JSONObject().put("useGlobal", entry.useGlobal)
-        entry.custom?.let { value.put("custom", encodeGalleryDisplay(it)) }
+        entry.custom?.let { value.put("custom", JSONObject(it.toJsonFields())) }
         root.put(page.name, value)
     }
     return root.toString()
 }
 
-private fun encodeGalleryDisplay(display: GalleryDisplaySettings): JSONObject = JSONObject()
-    .put("layoutMode", display.layoutMode.name)
-    .put("columns", display.columns)
-    .put("imageHeightPercent", display.imageHeightPercent)
-    .put("uniformImageHeight", display.uniformImageHeight)
-    .put("pageSize", display.pageSize)
-    .put("paginated", display.paginated)
-    .put("autoHideHeader", display.autoHideHeader)
-    .put("animateGifs", display.animateGifs)
-    .put("titleMode", display.titleMode.name)
-    .put("showUploader", display.showUploader)
-    .put("showArtist", display.showArtist)
-    .put("showTags", display.showTags)
-    .put("showScore", display.showScore)
-    .put("bookmarkPlacement", display.bookmarkPlacement.name)
-    .put("favoritePlacement", display.favoritePlacement.name)
-
 internal class SettingsRepository private constructor(context: Context) {
     private val dataStore = context.applicationContext.settingsDataStore
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writes = Channel<AppSettings>(Channel.CONFLATED)
+    private val writes = Channel<Unit>(Channel.CONFLATED)
+    private val diskWrites = Mutex()
     private val lock = Any()
     private val _settings = MutableStateFlow(
         runBlocking { dataStore.data.first().toAppSettings() }
@@ -528,9 +511,9 @@ internal class SettingsRepository private constructor(context: Context) {
 
     init {
         scope.launch {
-            for (snapshot in writes) {
+            for (request in writes) {
                 try {
-                    dataStore.edit { it.writeAppSettings(snapshot) }
+                    diskWrites.withLock { dataStore.edit { it.writeAppSettings(_settings.value) } }
                 } catch (_: Exception) {
                     // Keep the in-memory settings usable if storage is temporarily unavailable.
                 }
@@ -542,7 +525,7 @@ internal class SettingsRepository private constructor(context: Context) {
         synchronized(lock) {
             val next = transform(_settings.value)
             _settings.value = next
-            writes.trySend(next)
+            writes.trySend(Unit)
         }
     }
 
@@ -559,6 +542,8 @@ internal class SettingsRepository private constructor(context: Context) {
     fun setBottomBarShowLabels(enabled: Boolean) = edit { it.copy(bottomBarShowLabels = enabled) }
     fun setShowBottomBar(enabled: Boolean) = edit { it.copy(showBottomBar = enabled) }
     fun setShowNotes(enabled: Boolean) = edit { it.copy(showNotes = enabled) }
+
+    fun setRecordBrowsingHistory(enabled: Boolean) = edit { it.copy(recordBrowsingHistory = enabled) }
 
     fun setCornerRadiusScale(scale: Float) = edit { it.copy(cornerRadiusScale = scale) }
 
@@ -592,6 +577,55 @@ internal class SettingsRepository private constructor(context: Context) {
         dataStore.edit { preferences ->
             val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, account)
             if (raw == null) preferences.remove(key) else preferences[key] = raw
+        }
+    }
+
+    suspend fun allBackupSavedSearches(site: Site): List<String> {
+        val prefix = scopedKey(SAVED_SEARCHES_SCOPE, site, null).name
+        // A Backup has one saved-search list per Site, shared across its local scopes.
+        return dataStore.data.first().asMap().entries.asSequence()
+            .filter { it.key.name.startsWith(prefix) }
+            .sortedBy { it.key.name }
+            .flatMap { parseStringList(it.value as? String) }
+            .distinct()
+            .toList()
+    }
+
+    suspend fun readBackupSettings(): BackupSettings {
+        val preferences = dataStore.data.first()
+        val guests = buildMap {
+            for (site in Site.entries) {
+                val raw = preferences[scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)] ?: continue
+                put(site, decodeLocalSitePreferences(raw, site))
+            }
+        }
+        return BackupSettings.fromAppSettings(_settings.value, guests)
+    }
+
+    suspend fun restoreBackupPreferences(backup: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+        diskWrites.withLock {
+            val before = _settings.value
+            val restored = backup?.applyTo(before)
+            dataStore.edit { preferences ->
+                if (backup != null && restored != null) {
+                    preferences.writeAppSettings(restored)
+                    for (site in Site.entries) {
+                        val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)
+                        val guest = backup.guestPreferences[site]
+                        if (guest == null) preferences.remove(key)
+                        else preferences[key] = encodeSitePreferences(guest).put("name", guest.name).toString()
+                    }
+                }
+                for ((site, searches) in savedSearches) {
+                    val key = scopedKey(SAVED_SEARCHES_SCOPE, site, searches.scope)
+                    preferences[key] = JSONArray(searches.queries).toString()
+                }
+            }
+            if (backup != null && restored != null) synchronized(lock) {
+                val current = _settings.value
+                _settings.value = if (current == before) restored else backup.applyTo(current)
+                if (current != before) writes.trySend(Unit)
+            }
         }
     }
 

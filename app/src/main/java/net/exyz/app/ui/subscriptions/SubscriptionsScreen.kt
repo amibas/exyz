@@ -63,6 +63,7 @@ internal fun SubscriptionsScreen(
     bottomBarHeight: Dp = 0.dp,
     onManageSubscriptions: (() -> Unit)? = null,
     unread: SubscriptionUnreadState = SubscriptionUnreadState(),
+    chooseBookmarkFolder: ((Post) -> Unit)? = null,
 ) {
     if (subscriptions.isEmpty()) {
         SubscriptionsEmptyState(
@@ -90,6 +91,7 @@ internal fun SubscriptionsScreen(
             refresh = onRefresh,
             open = onOpen,
             bookmark = onBookmark,
+            chooseBookmarkFolder = chooseBookmarkFolder,
             pendingFavorites = pendingFavorites,
             showStats = showStats,
             filtered = posts.isEmpty() &&

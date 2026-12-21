@@ -110,6 +110,7 @@ internal fun PostDetailScreen(
     bookmarkedPoolIds: Set<Long> = emptySet(),
     onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
     onDownloadStarted: (List<Post>) -> Unit = {},
+    chooseBookmarkFolder: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -400,6 +401,8 @@ internal fun PostDetailScreen(
                 checked = saved,
                 onCheckedChange = { bookmark() },
                 activeColor = SavedStarColor,
+                onLongClick = chooseBookmarkFolder,
+                onLongClickLabel = stringResource(R.string.bookmark_choose_folder),
                 visualSize = 34.dp,
                 iconSize = 20.dp,
             ) { checked, tint, modifier -> BookmarkIcon(checked, modifier, tint) }

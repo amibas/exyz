@@ -10,6 +10,9 @@ import kotlinx.coroutines.withContext
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.ArtistTagValidation
 import net.exyz.app.model.Site
+import net.exyz.app.model.artistSubscriptionOrder
+import net.exyz.app.model.isEligibleArtistTag
+import net.exyz.app.model.mergeArtistSubscriptionSnapshots
 import net.exyz.app.model.validateArtistTag
 
 internal interface ArtistSubscriptionStore {
@@ -17,6 +20,7 @@ internal interface ArtistSubscriptionStore {
     suspend fun insert(item: ArtistSubscriptionEntity)
     suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
     suspend fun delete(site: String, artistTag: String)
+    suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>)
 }
 
 internal class RoomArtistSubscriptionStore(
@@ -30,6 +34,8 @@ internal class RoomArtistSubscriptionStore(
         dao.updateLastSeen(site, artistTag, postId)
 
     override suspend fun delete(site: String, artistTag: String) = dao.delete(site, artistTag)
+
+    override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) = dao.replaceAll(site, items)
 }
 
 internal class ArtistSubscriptionRepository(
@@ -53,7 +59,7 @@ internal class ArtistSubscriptionRepository(
         if (tag in _subscribedArtistTags.value) return@mutate true
         val createdAt = now()
         store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt))
-        publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(order))
+        publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(artistSubscriptionOrder))
         true
     }
 
@@ -75,7 +81,7 @@ internal class ArtistSubscriptionRepository(
         } else {
             val createdAt = now()
             store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt))
-            publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(order))
+            publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt)).sortedWith(artistSubscriptionOrder))
             true
         }
     }
@@ -111,6 +117,24 @@ internal class ArtistSubscriptionRepository(
         }
     }
 
+    suspend fun readSnapshot(): List<ArtistSubscription> = load()
+
+    suspend fun replaceSnapshot(items: List<ArtistSubscription>) = withContext(Dispatchers.IO) {
+        validateSnapshot(items)
+        mutex.withLock {
+            val next = mergeArtistSubscriptionSnapshots(items.asSequence())
+            store.replaceAll(site.id, next.map { it.toEntity() })
+            publish(next)
+            loaded = true
+        }
+    }
+
+    private fun validateSnapshot(items: List<ArtistSubscription>) {
+        require(items.all { it.site == site && isEligibleArtistTag(it.artistTag) })
+    }
+
+    private fun ArtistSubscription.toEntity() = ArtistSubscriptionEntity(site.id, artistTag, createdAt, lastSeenPostId)
+
     private suspend fun mutate(rawTag: String, action: suspend (String) -> Boolean): Boolean {
         val validation = validateArtistTag(rawTag)
         if (validation !is ArtistTagValidation.Valid) return false
@@ -128,22 +152,24 @@ internal class ArtistSubscriptionRepository(
     }
 
     private suspend fun reloadLocked(): List<ArtistSubscription> {
-        val items = store.loadAll(site.id)
-            .mapNotNull { entity ->
-                if (entity.site != site.id) return@mapNotNull null
-                val validation = validateArtistTag(entity.artistTag)
-                if (validation is ArtistTagValidation.Valid) {
-                    ArtistSubscription(site, validation.tag, entity.createdAt, entity.lastSeenPostId)
-                } else {
-                    null
-                }
-            }
-            .distinctBy { it.artistTag }
-            .sortedWith(order)
+        val items = readStored()
         publish(items)
         loaded = true
         return items
     }
+
+    private suspend fun readStored(): List<ArtistSubscription> = store.loadAll(site.id)
+        .mapNotNull { entity ->
+            if (entity.site != site.id) return@mapNotNull null
+            val validation = validateArtistTag(entity.artistTag)
+            if (validation is ArtistTagValidation.Valid) {
+                ArtistSubscription(site, validation.tag, entity.createdAt, entity.lastSeenPostId)
+            } else {
+                null
+            }
+        }
+        .distinctBy { it.artistTag }
+        .sortedWith(artistSubscriptionOrder)
 
     private fun publish(items: List<ArtistSubscription>) {
         _subscriptions.value = items
@@ -152,6 +178,5 @@ internal class ArtistSubscriptionRepository(
 
     private companion object {
         val locks = Site.entries.associateWith { Mutex() }
-        val order = compareByDescending<ArtistSubscription> { it.createdAt }.thenBy { it.artistTag }
     }
 }

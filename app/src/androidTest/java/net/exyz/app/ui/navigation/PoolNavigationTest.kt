@@ -15,10 +15,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.model.Site
 import net.exyz.app.state.AccountUiState
 import org.junit.Assert.assertEquals
@@ -29,8 +31,11 @@ class PoolNavigationTest {
     @get:Rule
     val composeRule = createComposeRule()
 
+    private fun label(destination: Destination): String =
+        InstrumentationRegistry.getInstrumentation().targetContext.getString(destination.label)
+
     @Test
-    fun drawerShowsPoolsAndSubscriptionsAndBottomBarKeepsThreePrimaryItems() {
+    fun drawerShowsPoolsSubscriptionsAndHistory() {
         composeRule.setContent {
             MaterialTheme {
                 LibraryDrawer(
@@ -46,8 +51,31 @@ class PoolNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Pools").assertIsDisplayed()
-        composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Pools)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Subscriptions)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.History)).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun drawerNavigatesToHistory() {
+        var navigated: Destination? = null
+        composeRule.setContent {
+            MaterialTheme {
+                LibraryDrawer(
+                    drawer = rememberDrawerState(DrawerValue.Closed),
+                    site = Site.E621,
+                    selectSite = {},
+                    selected = Destination.Pools,
+                    account = AccountUiState(),
+                    bookmarks = 0,
+                    downloading = 0,
+                    about = {},
+                    navigate = { navigated = it },
+                )
+            }
+        }
+        composeRule.onNodeWithText(label(Destination.History)).performScrollTo().performClick()
+        composeRule.runOnIdle { assertEquals(Destination.History, navigated) }
     }
 
     @Test
@@ -68,12 +96,12 @@ class PoolNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Subscriptions").performClick()
+        composeRule.onNodeWithText(label(Destination.Subscriptions)).performClick()
         composeRule.runOnIdle { assertEquals(Destination.Subscriptions, navigated) }
     }
 
     @Test
-    fun wideScreenNavigationRailIncludesPoolsAndSubscriptionsAlongsideMainDestinations() {
+    fun wideScreenNavigationRailIncludesPoolsSubscriptionsAndHistory() {
         assertEquals(
             listOf(
                 Destination.Browse,
@@ -81,6 +109,7 @@ class PoolNavigationTest {
                 Destination.Popular,
                 Destination.Pools,
                 Destination.Subscriptions,
+                Destination.History,
             ),
             railDestinations,
         )
@@ -93,11 +122,10 @@ class PoolNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Browse").assertIsDisplayed()
-        composeRule.onNodeWithText("Search").assertIsDisplayed()
-        composeRule.onNodeWithText("Popular").assertIsDisplayed()
-        composeRule.onNodeWithText("Pools").assertIsDisplayed()
-        composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
+        for (destination in mainDestinations) composeRule.onNodeWithText(label(destination)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Pools)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Subscriptions)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.History)).assertIsDisplayed()
     }
 
     @Test
@@ -133,10 +161,9 @@ class PoolNavigationTest {
         composeRule.setContent {
             MaterialTheme { AppNavigationBar(Destination.Browse, {}) }
         }
-        composeRule.onAllNodesWithText("Browse").assertCountEquals(1)
-        composeRule.onAllNodesWithText("Search").assertCountEquals(1)
-        composeRule.onAllNodesWithText("Popular").assertCountEquals(1)
-        composeRule.onAllNodesWithText("Pools").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Subscriptions").assertCountEquals(0)
+        for (destination in mainDestinations) composeRule.onAllNodesWithText(label(destination)).assertCountEquals(1)
+        composeRule.onAllNodesWithText(label(Destination.Pools)).assertCountEquals(0)
+        composeRule.onAllNodesWithText(label(Destination.Subscriptions)).assertCountEquals(0)
+        composeRule.onAllNodesWithText(label(Destination.History)).assertCountEquals(0)
     }
 }

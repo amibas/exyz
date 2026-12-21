@@ -28,6 +28,8 @@ class Credentials(
 internal fun Credentials.scopeId(): String =
     accountId?.let { "id:$it" } ?: username.trim().lowercase(java.util.Locale.ROOT)
 
+internal fun Credentials.accountScope(): String? = if (isSignedIn) scopeId().takeIf { it.isNotBlank() } else null
+
 class CredentialStore(context: Context, private val site: Site) {
     private val prefsName = "${site.id}_credentials"
     private val keyAlias = "${site.id}_credentials"

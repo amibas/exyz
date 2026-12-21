@@ -1,0 +1,341 @@
+package net.exyz.app.ui.account
+
+import android.app.Application
+import android.net.Uri
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
+import net.exyz.app.GallerySession
+import net.exyz.app.R
+import net.exyz.app.data.BackupPayload
+import net.exyz.app.data.BackupRestoreCoordinator
+import net.exyz.app.data.BackupRestoreStore
+import net.exyz.app.data.BackupSavedSearches
+import net.exyz.app.data.BackupSettings
+import net.exyz.app.data.BackupSiteSnapshot
+import net.exyz.app.data.BackupSnapshot
+import net.exyz.app.data.Downloads
+import net.exyz.app.data.LiveBackupStore
+import net.exyz.app.data.accountScope
+import net.exyz.app.data.encodeBackup
+import net.exyz.app.data.inspectBackup
+import net.exyz.app.model.AppSettings
+import net.exyz.app.model.ArtistSubscription
+import net.exyz.app.model.BookmarkFolder
+import net.exyz.app.model.BookmarkLibrarySnapshot
+import net.exyz.app.model.BrowsingHistoryEntry
+import net.exyz.app.model.DownloadLocation
+import net.exyz.app.model.DownloadPreferences
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.PoolBookmark
+import net.exyz.app.model.Post
+import net.exyz.app.model.PostBookmark
+import net.exyz.app.model.ReadingProgress
+import net.exyz.app.model.Site
+import net.exyz.app.state.GalleryViewModel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
+
+class BackupRestoreSettingsTest {
+    @get:Rule
+    val compose = createComposeRule()
+
+    private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private val context get() = instrumentation.targetContext
+    private val uri = Uri.parse("content://net.exyz.app.test/backup.json")
+    private val session = GallerySession()
+
+    @After
+    fun clearSession() = instrumentation.runOnMainSync { session.clear() }
+
+    @Test
+    fun generalShowsBackupActionsAndExportDefaultsAllowPlaintext() {
+        val documents = TestDocuments()
+        openGeneral(documents)
+
+        node(R.string.backup_restore_title).performScrollTo().assertIsDisplayed()
+        node(R.string.backup_import).performScrollTo().assertIsDisplayed()
+        node(R.string.backup_export).performScrollTo().performClick()
+        node(R.string.backup_include_history).assertIsOn()
+        node(R.string.backup_include_accounts).assertIsOff()
+        node(R.string.backup_choose_location).assertIsEnabled().performClick()
+
+        waitForText(R.string.backup_export_complete)
+        assertFalse(inspectBackup(checkNotNull(documents.written.get())).encrypted)
+    }
+
+    @Test
+    fun exportAccountsRequireMatchingPassphrasesAndOptionalPassphrasesAlsoEncrypt() {
+        val documents = TestDocuments()
+        openGeneral(documents)
+        node(R.string.backup_export).performScrollTo().performClick()
+        node(R.string.backup_include_accounts).performClick().assertIsOn()
+        node(R.string.backup_required_passphrase).assertExists()
+        node(R.string.backup_choose_location).assertIsNotEnabled()
+        compose.onNodeWithTag("backup_password").performTextInput("secret")
+        compose.onNodeWithTag("backup_confirmation").performTextInput("other")
+        node(R.string.backup_mismatched_passphrase).assertExists()
+        node(R.string.backup_choose_location).assertIsNotEnabled()
+        compose.onNodeWithTag("backup_confirmation").performTextReplacement("secret")
+        node(R.string.backup_choose_location).assertIsEnabled().performClick()
+        waitForText(R.string.backup_export_complete)
+        assertTrue(inspectBackup(checkNotNull(documents.written.get())).encrypted)
+        documents.written.set(null)
+
+        node(R.string.backup_export).performClick()
+        node(R.string.backup_include_accounts).assertIsOff()
+        compose.onNodeWithTag("backup_password").performTextInput("optional")
+        node(R.string.backup_choose_location).assertIsNotEnabled()
+        compose.onNodeWithTag("backup_confirmation").performTextInput("optional")
+        node(R.string.backup_choose_location).assertIsEnabled().performClick()
+        compose.waitUntil(10_000) { documents.written.get() != null }
+        assertTrue(inspectBackup(checkNotNull(documents.written.get())).encrypted)
+    }
+
+    @Test
+    fun encryptedImportRetriesThenReplaceRefreshesTheOpenSessionAndDownloadEngine() = withLiveStore { store ->
+        val restored = library(721L)
+        val restoredDownload = DownloadPreferences(1, DownloadLocation.PRIVATE, wifiOnly = true, showNotification = false, saveNotes = false)
+        runBlocking {
+            store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(720L))
+            store.restorePreferences(BackupSettings.fromAppSettings(AppSettings(
+                downloadPreferences = DownloadPreferences(location = DownloadLocation.PICTURES),
+            )), emptyMap())
+            Downloads.initialize(context)
+        }
+        val passphrase = "backup password".toCharArray()
+        val backup = try {
+            encodeBackup(
+                BackupPayload(1_800_000_000_000L, BackupSnapshot(
+                    sites = mapOf(Site.E621 to restored, Site.BLEP to BackupSiteSnapshot(Site.BLEP)),
+                    settings = BackupSettings.fromAppSettings(AppSettings(
+                        activeSite = Site.BLEP,
+                        galleryDisplay = GalleryDisplaySettings(columns = -1, imageHeightPercent = 0),
+                        cornerRadiusScale = 7f,
+                        downloadPreferences = restoredDownload,
+                    )),
+                )),
+                passphrase,
+            )
+        } finally {
+            passphrase.fill('\u0000')
+        }
+        openGeneral(TestDocuments(backup), store, observeLibrary = true)
+        waitForLibrary("720|folder-720|folder-720|pool-720|720|720|artist_720|")
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_unlock)
+        compose.onNodeWithTag("backup_unlock_password").performTextInput("wrong")
+        node(R.string.backup_unlock_action).performClick()
+        waitForText(R.string.backup_unlock_failed)
+        compose.onNodeWithTag("backup_live_library").assertTextEquals("720|folder-720|folder-720|pool-720|720|720|artist_720|")
+        compose.onNodeWithTag("backup_unlock_password").performTextInput("backup password")
+        node(R.string.backup_unlock_action).performClick()
+
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_settings_included).assertExists()
+        node(R.string.backup_history_included).assertExists()
+        node(R.string.backup_accounts_omitted).assertExists()
+        compose.onNodeWithText(Site.E621.title).assertExists()
+        compose.onNodeWithText(Site.BLEP.title).assertExists()
+        node(R.string.backup_merge).assertIsSelected()
+        node(R.string.backup_apply_settings).assertIsOff()
+        node(R.string.backup_replace).performClick().assertIsSelected()
+        node(R.string.backup_apply_settings).assertIsOn()
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_restore_complete)
+        waitForLibrary("721|folder-721|folder-721|pool-721|721|721|artist_721|search-721")
+        compose.onNodeWithTag("backup_live_display").assertTextEquals("0|70|1.5")
+        val downloadPost = restored.bookmarks.bookmarks.single().post.copy(id = 722L, original = "https://localhost:1/722.jpg")
+        runBlocking {
+            assertEquals(Site.BLEP, store.readSettings().activeSite)
+            assertEquals(restoredDownload, store.readSettings().download)
+            try {
+                Downloads.start(context, downloadPost)
+                assertEquals(DownloadLocation.PRIVATE, Downloads.record(downloadPost)?.location)
+            } finally {
+                Downloads.cancel(context, Downloads.key(downloadPost))
+            }
+        }
+    }
+
+    @Test
+    fun replaceKeepsTheDisabledSettingsCheckboxUncheckedWhenSettingsWereOmitted() {
+        openGeneral(TestDocuments(encodeBackup(BackupPayload(123, BackupSnapshot()))))
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_settings_omitted).assertExists()
+        node(R.string.backup_apply_settings).assertIsNotEnabled().assertIsOff()
+        node(R.string.backup_replace).performClick().assertIsSelected()
+        node(R.string.backup_apply_settings).assertIsNotEnabled().assertIsOff()
+    }
+
+    @Test
+    fun aFailedPreferencesWriteStillUpdatesTheOpenRoomLibrary() = withLiveStore { store ->
+        val failingStore = object : BackupRestoreStore by store {
+            override suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+                throw IOException("preference write failed")
+            }
+        }
+        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(730L)) }
+        val imported = BackupSnapshot(sites = mapOf(Site.E621 to library(731L), Site.BLEP to BackupSiteSnapshot(Site.BLEP)))
+        openGeneral(TestDocuments(encodeBackup(BackupPayload(123, imported))), failingStore, observeLibrary = true)
+        waitForLibrary("730|folder-730|folder-730|pool-730|730|730|artist_730|")
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_replace).performClick()
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_restore_failed)
+        waitForLibrary("731|folder-731|folder-731|pool-731|731|731|artist_731|")
+    }
+
+    private fun openGeneral(
+        documents: TestDocuments,
+        store: BackupRestoreStore = LiveBackupStore(context),
+        observeLibrary: Boolean = false,
+    ) {
+        val flow = BackupRestoreViewModel(BackupRestoreCoordinator(store), documents, session::refreshAfterBackup)
+        compose.setContent {
+            MaterialTheme {
+                var section by remember { mutableStateOf<SettingsSection?>(null) }
+                val model = remember { session.forSite(context.applicationContext as Application, Site.E621) }
+                val account by model.account.collectAsState()
+                val display by model.galleryDisplays.collectAsState()
+                val corner by model.cornerRadiusScale.collectAsState()
+                val media by model.mediaPreferences.collectAsState()
+                val safeOnly by model.safeOnly.collectAsState()
+                val tags by model.tagDisplay.collectAsState()
+                Box {
+                    AccountScreen(
+                        account = account, safeOnly = safeOnly, loginOnly = false, section = section,
+                        openSection = { section = it }, login = { _, _ -> }, logout = {}, setSafeOnly = {},
+                        tagDisplay = tags, updateTags = {}, mediaPreferences = media,
+                        updateMediaPreferences = {}, cornerRadiusScale = corner, updateCornerRadiusScale = {},
+                        persistCornerRadiusScale = {}, preferences = model.preferences, galleryDisplays = display,
+                        galleryPage = null, openGalleryPage = {}, updateGlobalGalleryDisplay = {},
+                        saveGalleryPageDisplay = { _, _, _ -> }, checkOnStartup = false, setCheckOnStartup = {},
+                        about = {}, site = Site.E621, recordBrowsingHistory = true, setRecordBrowsingHistory = {},
+                        historyPosts = emptyList(), hasHistory = false, onRemoveHistory = {}, onClearBrowsingHistory = {},
+                        backupActions = { BackupSettingsSection(flow) },
+                    )
+                    if (observeLibrary) {
+                        LiveLibrary(model)
+                        Text("${display.global.columns}|${display.global.imageHeightPercent}|$corner", Modifier.testTag("backup_live_display"))
+                    }
+                }
+                BackupRestoreDialogs(flow, chooseDocument = { flow.exportDocument(uri) }, openDocument = { flow.importDocument(uri) })
+                BackupRestoreFeedback(flow)
+            }
+        }
+        node(R.string.settings_general).performScrollTo().performClick()
+    }
+
+    private fun node(id: Int) = compose.onNodeWithText(context.getString(id))
+
+    private fun waitForText(id: Int) {
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(context.getString(id)).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private class TestDocuments(private val raw: String = "") : BackupDocuments {
+        val written = AtomicReference<String?>()
+        override suspend fun read(uri: Uri): String = raw
+        override suspend fun write(uri: Uri, backup: String) { written.set(backup) }
+    }
+
+    private fun waitForLibrary(summary: String) {
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(summary).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("backup_live_library").assertTextEquals(summary)
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun LiveLibrary(model: GalleryViewModel) {
+        val posts by model.bookmarks.collectAsState()
+        val folders by model.bookmarkFolders.collectAsState()
+        val assignments by model.bookmarkFolderByPostId.collectAsState()
+        val pools by model.poolBookmarks.collectAsState()
+        val progress by model.readingProgress.collectAsState()
+        val history by model.browsingHistory.collectAsState()
+        val subscriptions by model.subscriptions.collectAsState()
+        val searches by model.savedSearches.collectAsState()
+        Text(listOf(
+            posts.joinToString { it.id.toString() },
+            folders.joinToString { it.folderId },
+            posts.joinToString { assignments[it.id].orEmpty() },
+            pools.joinToString { it.name },
+            progress.joinToString { it.poolId.toString() },
+            history.joinToString { it.postId.toString() },
+            subscriptions.joinToString { it.artistTag },
+            searches.joinToString(),
+        ).joinToString("|"), Modifier.testTag("backup_live_library"))
+    }
+
+    private fun withLiveStore(test: (LiveBackupStore) -> Unit) {
+        val store = LiveBackupStore(context)
+        val (settings, libraries, searches) = runBlocking {
+            Triple(store.readSettings(), Site.entries.associateWith { store.readLibrary(it, includeHistory = true) },
+                Site.entries.associateWith { site ->
+                    val scope = store.readCredentials(site)?.accountScope()
+                    BackupSavedSearches(scope, store.readSavedSearches(site, scope))
+                })
+        }
+        try {
+            runBlocking { store.restorePreferences(null, searches.mapValues { (_, value) -> value.copy(queries = emptyList()) }) }
+            test(store)
+        } finally {
+            clearSession()
+            runBlocking {
+                libraries.forEach { (site, original) -> store.replaceLibrary(store.readLibrary(site, includeHistory = true), original) }
+                store.restorePreferences(settings, searches)
+            }
+        }
+    }
+
+    private fun library(id: Long): BackupSiteSnapshot {
+        val site = Site.E621
+        val folder = BookmarkFolder(site, "folder-$id", "Folder $id", id)
+        val post = Post(
+            id = id, preview = "", sample = "", original = "", video = "", ext = "jpg", width = 20, height = 20,
+            score = 0, favorites = 0, rating = "s", artists = emptyList(), tags = emptyList(), description = "",
+            favorited = false, site = site,
+        )
+        return BackupSiteSnapshot(
+            site, savedSearches = listOf("search-$id"),
+            bookmarks = BookmarkLibrarySnapshot(site, listOf(folder), listOf(PostBookmark(post, folder.folderId))),
+            poolBookmarks = listOf(PoolBookmark(site, id, "pool-$id", "", "series", 10, null, id, id)),
+            readingProgress = listOf(ReadingProgress(site, id, id, 2, 10, false, id)),
+            artistSubscriptions = listOf(ArtistSubscription(site, "artist_$id", id, id)),
+            browsingHistory = listOf(BrowsingHistoryEntry(site, post, id)),
+        )
+    }
+}

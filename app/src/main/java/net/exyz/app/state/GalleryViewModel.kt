@@ -7,9 +7,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
@@ -17,8 +20,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.exyz.app.R
 import net.exyz.app.data.AppDatabase
-import net.exyz.app.data.ArtistSubscriptionRepository
-import net.exyz.app.data.BookmarkRepository
+import net.exyz.app.data.BackupRestoreResult
+import net.exyz.app.data.BrowsingHistoryRecorder
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
@@ -34,17 +37,14 @@ import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.RoomOfflineNotesStore
-import net.exyz.app.data.RoomArtistSubscriptionStore
-import net.exyz.app.data.RoomPoolBookmarkStore
-import net.exyz.app.data.RoomReadingProgressStore
-import net.exyz.app.data.PoolBookmarkRepository
-import net.exyz.app.data.ReadingProgressRepository
 import net.exyz.app.data.SettingsRepository
-import net.exyz.app.data.scopeId
+import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.data.accountScope
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.ArtistTagValidation
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.watermarksForArtistsRead
@@ -62,11 +62,11 @@ import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.supportsNotes
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.normalizeCornerRadiusScale
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 class GalleryViewModel(application: Application, val site: Site) : AndroidViewModel(application) {
     private val credentialStore = CredentialStore(application, site)
@@ -76,22 +76,24 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
     )
     internal val galleryDisplays = _galleryDisplays.asStateFlow()
-    private val bookmarkRepository = BookmarkRepository(application, site)
-    private val subscriptionRepository = ArtistSubscriptionRepository(
-        RoomArtistSubscriptionStore(AppDatabase.get(application).artistSubscriptionDao()),
+    private val libraryRepositories = SiteLibraryRepositories.get(application, site)
+    private val bookmarkRepository = libraryRepositories.bookmarks
+    private val subscriptionRepository = libraryRepositories.artistSubscriptions
+    private val poolBookmarkRepository = libraryRepositories.poolBookmarks
+    private val readingProgressRepository = libraryRepositories.readingProgress
+    private val browsingHistoryRepository = libraryRepositories.browsingHistory
+    private val browsingHistoryRecorder = BrowsingHistoryRecorder(
+        browsingHistoryRepository,
         site,
-    )
-    private val poolBookmarkRepository = PoolBookmarkRepository(
-        RoomPoolBookmarkStore(AppDatabase.get(application).poolBookmarkDao()),
-        site,
-    )
-    private val readingProgressRepository = ReadingProgressRepository(
-        RoomReadingProgressStore(AppDatabase.get(application).readingProgressDao()),
-        site,
-    )
+    ) { settingsStore.settings.value.recordBrowsingHistory }
+    internal val browsingHistory: StateFlow<List<BrowsingHistoryEntry>> = browsingHistoryRepository.history
+    private val _historyFavoriteChanges = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+    internal val historyFavoriteChanges = _historyFavoriteChanges.asStateFlow()
     internal val readingProgress: StateFlow<List<ReadingProgress>> = readingProgressRepository.progress
     internal val poolBookmarks = poolBookmarkRepository.bookmarks
     internal val bookmarkedPoolIds = poolBookmarkRepository.bookmarkedIds
+    internal val bookmarkFolders = bookmarkRepository.folders
+    internal val bookmarkFolderByPostId: StateFlow<Map<Long, String?>> = bookmarkRepository.folderByPostId
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
     private val _observedSubscriptionPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
@@ -128,8 +130,9 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         saveNotesEnabled = { settingsStore.settings.value.downloadPreferences.saveNotes },
         cache = notesCache,
     )
-    private val credentials = AtomicReference(Credentials.ANONYMOUS)
-    private val sessionEpoch = AtomicLong(0)
+    private val accountSession = GalleryAccountSession()
+    private val credentials = accountSession.credentials
+    private val sessionEpoch = accountSession.epoch
     private val loginEpoch = AtomicLong(0)
     private val suggestionEpoch = AtomicLong(0)
     private val recentLoadEpoch = AtomicLong(0)
@@ -313,8 +316,10 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     private val _suggestions = MutableStateFlow<List<String>>(emptyList())
     val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
 
-    private val _bookmarks = MutableStateFlow<List<Post>>(emptyList())
-    val bookmarks: StateFlow<List<Post>> = _bookmarks.asStateFlow()
+    private val bookmarkFavorites = MutableStateFlow<Set<Long>>(emptySet())
+    val bookmarks: StateFlow<List<Post>> = combine(bookmarkRepository.bookmarks, bookmarkFavorites) { posts, favorites ->
+        if (favorites.isEmpty()) posts else posts.map { if (it.id in favorites) it.copy(favorited = true) else it }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, bookmarkRepository.bookmarks.value)
 
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
@@ -323,12 +328,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     private val _favoriteFilter = MutableStateFlow(FavoriteFilter())
     internal val favoriteFilter = _favoriteFilter.asStateFlow()
-    private val _account = MutableStateFlow(AccountUiState())
+    private val _account = accountSession.account
     val account: StateFlow<AccountUiState> = _account.asStateFlow()
 
+    private val preferenceGateway = PreferencesGateway(application, site)
     internal val preferences = PreferenceController(
         scope = viewModelScope,
-        gateway = PreferencesGateway(application, site),
+        fetch = preferenceGateway::fetch,
+        savePreferences = preferenceGateway::save,
         credentials = credentials::get,
         session = sessionEpoch::get,
     ) {
@@ -403,7 +410,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     init {
-        viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
+        viewModelScope.launch { bookmarkRepository.load() }
+        viewModelScope.launch { browsingHistoryRepository.load() }
         viewModelScope.launch { readingProgressRepository.load() }
         viewModelScope.launch { poolBookmarkRepository.load() }
         viewModelScope.launch { subscriptionRepository.load() }
@@ -412,20 +420,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 subscriptionsFeed.onSubscriptionsChanged(items.map { it.artistTag })
             }
         }
-        val stored = credentialStore.load()
-        if (stored != null && stored.isSignedIn) {
-            credentials.set(stored)
-            _account.value = AccountUiState(username = stored.username, signedIn = true)
-        }
-        loadScopedSearches()
-        preferences.switchAccount()
+        accountSession.switchAccount(credentialStore.load() ?: Credentials.ANONYMOUS, preferences, ::loadScopedSearches)
     }
 
-    private fun accountScope(creds: Credentials): String? =
-        if (creds.isSignedIn) creds.scopeId().takeIf { it.isNotBlank() } else null
-
     private fun loadScopedSearches() {
-        val account = accountScope(credentials.get())
+        val account = credentials.get().accountScope()
         val requestSession = sessionEpoch.get()
         val requestRecentEpoch = recentLoadEpoch.get()
         val requestSavedEpoch = savedLoadEpoch.get()
@@ -450,18 +449,18 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
     }
 
-    private fun resetSearchesForAccount() {
+    private fun resetSearchesForAccount(restoredSearches: List<String> = emptyList()) {
         _favoriteFilter.value = FavoriteFilter()
         recentLoadEpoch.incrementAndGet()
         savedLoadEpoch.incrementAndGet()
         _recentSearches.value = emptyList()
-        _savedSearches.value = emptyList()
+        _savedSearches.value = restoredSearches
         loadScopedSearches()
     }
 
     private fun persistRecentSearches(queries: List<String>) {
         val requestSession = sessionEpoch.get()
-        val account = accountScope(credentials.get())
+        val account = credentials.get().accountScope()
         viewModelScope.launch {
             if (requestSession != sessionEpoch.get()) return@launch
             try {
@@ -476,7 +475,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     private fun persistSavedSearches(queries: List<String>) {
         val requestSession = sessionEpoch.get()
-        val account = accountScope(credentials.get())
+        val account = credentials.get().accountScope()
         viewModelScope.launch {
             if (requestSession != sessionEpoch.get()) return@launch
             try {
@@ -732,29 +731,58 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
         if (requestSession != sessionEpoch.get() || credentials.get() !== auth) return
         if (fresh.site != site || (effectiveSafe() && fresh.rating != "s")) return
-        updateBookmarks(_bookmarks.value.map {
-            if (it.id != id || it.site != site) it else it.copy(
-                tags = if (fresh.tagGroups.isEmpty()) it.tags else fresh.tags,
-                tagGroups = fresh.tagGroups.ifEmpty { it.tagGroups },
-                uploaderId = fresh.uploaderId,
-                uploaderName = fresh.uploaderName,
-                poolIds = fresh.poolIds,
-                parentId = fresh.parentId,
-                childIds = fresh.childIds,
-                relationshipsKnown = fresh.relationshipsKnown,
-            )
-        })
+        val existing = bookmarkRepository.bookmarks.value.firstOrNull { it.id == id } ?: return
+        val updated = existing.copy(
+            tags = if (fresh.tagGroups.isEmpty()) existing.tags else fresh.tags,
+            tagGroups = fresh.tagGroups.ifEmpty { existing.tagGroups },
+            uploaderId = fresh.uploaderId,
+            uploaderName = fresh.uploaderName,
+            poolIds = fresh.poolIds,
+            parentId = fresh.parentId,
+            childIds = fresh.childIds,
+            relationshipsKnown = fresh.relationshipsKnown,
+        )
+        bookmarkRepository.refreshBookmark(updated)
     }
 
     fun toggleBookmark(post: Post) {
         if (post.site != site) return
-        val current = _bookmarks.value
-        val next = if (current.any { it.id == post.id }) {
-            current.filterNot { it.id == post.id }
-        } else {
-            listOf(post) + current
-        }
-        updateBookmarks(next)
+        setBookmarkFavorite(post.id, post.favorited)
+        bookmarkRepository.toggleBookmark(post)
+    }
+
+    internal suspend fun createBookmarkFolder(name: String) = bookmarkRepository.createFolder(name)
+
+    internal suspend fun renameBookmarkFolder(folderId: String, name: String) =
+        bookmarkRepository.renameFolder(folderId, name)
+
+    internal suspend fun deleteBookmarkFolder(folderId: String) = bookmarkRepository.deleteFolder(folderId)
+
+    internal suspend fun moveBookmarksToFolder(postIds: Set<Long>, folderId: String?) =
+        bookmarkRepository.moveBookmarks(postIds, folderId)
+
+    internal suspend fun assignBookmarkToFolder(post: Post, folderId: String?): Boolean {
+        if (post.site != site) return false
+        val wasBookmarked = post.id in bookmarkRepository.folderByPostId.value
+        val saved = bookmarkRepository.bookmarkInFolder(post, folderId)
+        if (saved && !wasBookmarked) setBookmarkFavorite(post.id, post.favorited)
+        return saved
+    }
+
+    internal fun recordBrowsingHistory(post: Post) {
+        viewModelScope.launch { browsingHistoryRecorder.postOpened(post) }
+    }
+
+    internal fun removeBrowsingHistory(postId: Long) {
+        viewModelScope.launch { browsingHistoryRepository.remove(postId) }
+    }
+
+    internal fun clearBrowsingHistory() {
+        viewModelScope.launch { browsingHistoryRepository.clear() }
+    }
+
+    internal fun setRecordBrowsingHistory(enabled: Boolean) {
+        settingsStore.setRecordBrowsingHistory(enabled)
     }
 
     fun ensureSubscriptionsLoaded() = subscriptionsFeed.activate()
@@ -903,25 +931,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 val newCredentials = Credentials(canonicalName, key, accountId)
                 credentialStore.save(newCredentials)
                 if (attempt != loginEpoch.get()) return@launch
-                credentials.set(newCredentials)
-                sessionEpoch.incrementAndGet()
-                dismissSuggestions()
-                clearArtistSuggestions()
-                comments.reset()
-                popular.invalidate()
-                pools.resetForSite()
-                subscriptionsFeed.reset()
-                _observedSubscriptionPosts.value = emptyMap()
-                _sessionSeenSubscriptionPosts.value = emptySet()
-                favoritesPager.invalidate()
-                _account.value = AccountUiState(username = newCredentials.username, signedIn = true)
-                clearBookmarkedFavoriteFlags()
-                counts.evictAll()
-                notesCache.clearAll()
-                discovery.clearContent()
-                searchResults.clearContent()
-                resetSearchesForAccount()
-                preferences.switchAccount()
+                activateAccount(newCredentials)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -934,26 +944,61 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     fun logout() {
         loginEpoch.incrementAndGet()
-        dismissSuggestions()
-        clearArtistSuggestions()
-        credentials.set(Credentials.ANONYMOUS)
-        sessionEpoch.incrementAndGet()
-        comments.reset()
-        popular.invalidate()
-        pools.resetForSite()
-        subscriptionsFeed.reset()
-        _observedSubscriptionPosts.value = emptyMap()
-        _sessionSeenSubscriptionPosts.value = emptySet()
         credentialStore.clear()
-        favoritesPager.invalidate()
-        _account.value = AccountUiState()
-        clearBookmarkedFavoriteFlags()
-        counts.evictAll()
-        notesCache.clearAll()
-        discovery.clearContent()
-        searchResults.clearContent()
-        resetSearchesForAccount()
-        preferences.switchAccount()
+        activateAccount(Credentials.ANONYMOUS)
+    }
+
+    internal fun refreshAfterBackup(result: BackupRestoreResult) {
+        val restored = result.sites.getValue(site)
+        val currentCredentials = credentials.get()
+        val restoredCredentials = restored.credentials ?: Credentials.ANONYMOUS
+        val accountChanged = currentCredentials.username != restoredCredentials.username ||
+            currentCredentials.key != restoredCredentials.key || currentCredentials.accountId != restoredCredentials.accountId
+        val settings = result.settings
+        if (settings != null) {
+            val applied = settingsStore.settings.value
+            _galleryDisplays.value = GalleryDisplayState(applied.galleryDisplay, applied.galleryPageDisplays)
+            val content = applied.contentFor(site)
+            _safeOnly.value = content.safeOnly
+            _tagDisplay.value = content.tagDisplay
+            _mediaPreferences.value = applied.mediaPreferences
+            _cornerRadiusScale.value = applied.cornerRadiusScale
+        }
+        if (accountChanged) {
+            loginEpoch.incrementAndGet()
+            activateAccount(restoredCredentials, restored.savedSearches)
+            return
+        }
+        savedLoadEpoch.incrementAndGet()
+        _savedSearches.value = restored.savedSearches
+        if (settings != null) {
+            if (credentials.get().isSignedIn) {
+                onPreferencesApplied()
+                preferences.refresh()
+            } else {
+                preferences.restoreGuest(settings.guestPreferences[site] ?: SitePreferences())
+            }
+        }
+    }
+
+    private fun activateAccount(auth: Credentials, restoredSearches: List<String> = emptyList()) {
+        accountSession.switchAccount(auth, preferences) {
+            dismissSuggestions()
+            clearArtistSuggestions()
+            comments.reset()
+            popular.invalidate()
+            pools.resetForSite()
+            subscriptionsFeed.reset()
+            _observedSubscriptionPosts.value = emptyMap()
+            _sessionSeenSubscriptionPosts.value = emptySet()
+            favoritesPager.invalidate()
+            clearBookmarkedFavoriteFlags()
+            counts.evictAll()
+            notesCache.clearAll()
+            discovery.clearContent()
+            searchResults.clearContent()
+            resetSearchesForAccount(restoredSearches)
+        }
     }
 
     fun toggleFavorite(post: Post) {
@@ -1122,10 +1167,10 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         discovery.updateFavorite(id, favorited)
         searchResults.updateFavorite(id, favorited)
         subscriptionsFeed.updateFavorite(id, favorited)
-        val marks = _bookmarks.value
-        if (marks.any { it.id == id && it.favorited != favorited }) {
-            _bookmarks.value = marks.map { if (it.id == id) it.copy(favorited = favorited) else it }
+        if (browsingHistory.value.any { it.postId == id }) {
+            _historyFavoriteChanges.update { it + (id to favorited) }
         }
+        if (id in bookmarkRepository.folderByPostId.value) setBookmarkFavorite(id, favorited)
         // Only the server knows whether a new favorite matches aliases and where it ranks.
         if (favorited && _favoriteFilter.value.active) {
             loadFavorites(reset = true)
@@ -1150,29 +1195,25 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     private fun syncBookmarkFavorites(flags: Map<Long, Boolean>) {
         if (flags.isEmpty()) return
-        val marks = _bookmarks.value
-        var changed = false
-        val updated = marks.map { post ->
-            val favorited = flags[post.id]
-            if (favorited != null && favorited != post.favorited) {
-                changed = true
-                post.copy(favorited = favorited)
-            } else {
-                post
+        val bookmarked = bookmarkRepository.folderByPostId.value
+        bookmarkFavorites.update { current ->
+            var changed: MutableSet<Long>? = null
+            for ((id, favorited) in flags) {
+                if (id !in bookmarked || favorited == (id in current)) continue
+                val next = changed ?: current.toMutableSet().also { changed = it }
+                if (favorited) next.add(id) else next.remove(id)
             }
+            changed ?: current
         }
-        if (changed) _bookmarks.value = updated
+    }
+
+    private fun setBookmarkFavorite(id: Long, favorited: Boolean) {
+        bookmarkFavorites.update { if (favorited) it + id else it - id }
     }
 
     private fun clearBookmarkedFavoriteFlags() {
-        val current = _bookmarks.value
-        if (current.none { it.favorited }) return
-        _bookmarks.value = current.map { if (it.favorited) it.copy(favorited = false) else it }
-    }
-
-    private fun updateBookmarks(posts: List<Post>) {
-        _bookmarks.value = posts
-        bookmarkRepository.replaceAll(posts)
+        _historyFavoriteChanges.value = emptyMap()
+        bookmarkFavorites.value = emptySet()
     }
 
     private fun addRecentSearch(query: String) {

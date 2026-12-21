@@ -17,7 +17,7 @@ internal class PreferencesGateway(context: Context, private val site: Site) {
     suspend fun fetch(auth: Credentials): SitePreferences = withContext(Dispatchers.IO) {
         if (!auth.isSignedIn) {
             val raw = store.localPreferences(site) ?: return@withContext SitePreferences()
-            return@withContext decodeLocal(raw)
+            return@withContext decodeLocalSitePreferences(raw, site)
         }
         val settings = decodeRemote(JSONObject(NativeClient.request(site, "settings", "", 0, auth.username, auth.key)))
         if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) throw IOException("auth")
@@ -28,13 +28,13 @@ internal class PreferencesGateway(context: Context, private val site: Site) {
         withContext(Dispatchers.IO) {
             if (!auth.isSignedIn) {
                 currentCoroutineContext().ensureActive()
-                store.setLocalPreferences(site, raw = encode(updated).toString())
+                store.setLocalPreferences(site, raw = encodeSitePreferences(updated).toString())
                 return@withContext updated
             }
             val normalized = if (site.supportsAvatars) updated else updated.copy(avatar = before.avatar)
             require(before.id > 0 && before.id == normalized.id)
-            val old = encode(before)
-            val values = encode(normalized)
+            val old = encodeSitePreferences(before)
+            val values = encodeSitePreferences(normalized)
             val changes = JSONObject()
             for (field in values.keys()) {
                 if (values.get(field) != old.get(field)) changes.put(field, values.get(field))
@@ -44,20 +44,12 @@ internal class PreferencesGateway(context: Context, private val site: Site) {
             val saved = decodeRemote(
                 JSONObject(NativeClient.request(site, "save_settings", body.toString(), 0, auth.username, auth.key)),
             )
-            val confirmed = encode(saved)
+            val confirmed = encodeSitePreferences(saved)
             if (changes.keys().asSequence().any { confirmed.get(it) != changes.get(it) }) {
                 throw IOException("bad_request")
             }
             saved
         }
-
-    private fun encode(p: SitePreferences) = JSONObject()
-        .put("avatar_id", p.avatar ?: JSONObject.NULL)
-        .put("profile_about", p.about).put("profile_artinfo", p.artInfo)
-        .put("blacklisted_tags", p.blocked).put("blacklist_users", p.blockAuthors)
-        .put("enable_safe_mode", p.safe).put("comment_threshold", p.threshold)
-        .put("hide_comments", p.hideComments).put("description_collapsed_initially", p.collapseDescription)
-        .put("show_post_statistics", p.showStats)
 
     private fun decodeRemote(json: JSONObject) = SitePreferences(
         id = json.optLong("id"), name = json.optString("name"),
@@ -70,29 +62,38 @@ internal class PreferencesGateway(context: Context, private val site: Site) {
         showStats = json.getBoolean("show_post_statistics"),
     )
 
-    private fun decodeLocal(raw: String): SitePreferences {
-        val defaults = SitePreferences()
-        val json = try {
-            JSONObject(raw)
-        } catch (_: org.json.JSONException) {
-            return defaults
-        }
-        return SitePreferences(
-            id = 0,
-            name = json.optString("name", ""),
-            avatar = if (!site.supportsAvatars) null else json.optLong("avatar_id", 0).takeIf { it > 0 },
-            about = json.optString("profile_about", defaults.about),
-            artInfo = json.optString("profile_artinfo", defaults.artInfo),
-            blocked = json.optString("blacklisted_tags", defaults.blocked),
-            blockAuthors = json.optBoolean("blacklist_users", defaults.blockAuthors),
-            safe = json.optBoolean("enable_safe_mode", defaults.safe),
-            threshold = json.optInt("comment_threshold", defaults.threshold),
-            hideComments = json.optBoolean("hide_comments", defaults.hideComments),
-            collapseDescription = json.optBoolean(
-                "description_collapsed_initially",
-                defaults.collapseDescription,
-            ),
-            showStats = json.optBoolean("show_post_statistics", defaults.showStats),
-        )
+}
+
+internal fun encodeSitePreferences(p: SitePreferences) = JSONObject()
+    .put("avatar_id", p.avatar ?: JSONObject.NULL)
+    .put("profile_about", p.about).put("profile_artinfo", p.artInfo)
+    .put("blacklisted_tags", p.blocked).put("blacklist_users", p.blockAuthors)
+    .put("enable_safe_mode", p.safe).put("comment_threshold", p.threshold)
+    .put("hide_comments", p.hideComments).put("description_collapsed_initially", p.collapseDescription)
+    .put("show_post_statistics", p.showStats)
+
+internal fun decodeLocalSitePreferences(raw: String, site: Site): SitePreferences {
+    val defaults = SitePreferences()
+    val json = try {
+        JSONObject(raw)
+    } catch (_: org.json.JSONException) {
+        return defaults
     }
+    return SitePreferences(
+        id = 0,
+        name = json.optString("name", ""),
+        avatar = if (!site.supportsAvatars) null else json.optLong("avatar_id", 0).takeIf { it > 0 },
+        about = json.optString("profile_about", defaults.about),
+        artInfo = json.optString("profile_artinfo", defaults.artInfo),
+        blocked = json.optString("blacklisted_tags", defaults.blocked),
+        blockAuthors = json.optBoolean("blacklist_users", defaults.blockAuthors),
+        safe = json.optBoolean("enable_safe_mode", defaults.safe),
+        threshold = json.optInt("comment_threshold", defaults.threshold),
+        hideComments = json.optBoolean("hide_comments", defaults.hideComments),
+        collapseDescription = json.optBoolean(
+            "description_collapsed_initially",
+            defaults.collapseDescription,
+        ),
+        showStats = json.optBoolean("show_post_statistics", defaults.showStats),
+    )
 }

@@ -42,6 +42,7 @@ import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
+import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import kotlin.math.roundToInt
 import net.exyz.app.model.TagDisplay
@@ -49,6 +50,7 @@ import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
+import net.exyz.app.ui.history.HistorySettings
 import net.exyz.app.ui.theme.DemoTheme
 import net.exyz.app.ui.theme.paletteFor
 import net.exyz.app.ui.theme.appFullShape
@@ -89,6 +91,13 @@ internal fun AccountScreen(
     setCheckOnStartup: (Boolean) -> Unit,
     about: () -> Unit,
     site: Site,
+    recordBrowsingHistory: Boolean,
+    setRecordBrowsingHistory: (Boolean) -> Unit,
+    historyPosts: List<Post>,
+    hasHistory: Boolean,
+    onRemoveHistory: (Long) -> Unit,
+    onClearBrowsingHistory: () -> Unit,
+    backupActions: @Composable () -> Unit,
 ) {
     if (section == SettingsSection.Gallery) {
         if (galleryPage != null) {
@@ -178,6 +187,24 @@ internal fun AccountScreen(
                         supportingContent = { Text(stringResource(R.string.about_hint)) },
                         modifier = Modifier.clickable(onClick = about),
                     )
+                    HorizontalDivider()
+                    backupActions()
+                    HorizontalDivider()
+                    Text(
+                        stringResource(R.string.history),
+                        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    HistorySettings(
+                        site = site,
+                        posts = historyPosts,
+                        hasEntries = hasHistory,
+                        recordingEnabled = recordBrowsingHistory,
+                        onToggleRecording = setRecordBrowsingHistory,
+                        onRemove = onRemoveHistory,
+                        onClear = onClearBrowsingHistory,
+                    )
                 }
                 SettingsSection.Account, SettingsSection.Gallery -> Unit
             }
@@ -222,7 +249,7 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit,
 private fun ThemeSetting() {
     val context = LocalContext.current
     val store = remember(context) { SettingsRepository.get(context) }
-    var mode by remember { mutableIntStateOf(store.settings.value.themeMode) }
+    val settings by store.settings.collectAsState()
     val options = listOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to stringResource(R.string.system),
         AppCompatDelegate.MODE_NIGHT_NO to stringResource(R.string.theme_light),
@@ -236,11 +263,8 @@ private fun ThemeSetting() {
         )
         ToggleButtonGroup(
             options = options,
-            selected = mode,
-            onSelect = {
-                mode = it
-                store.setThemeMode(it)
-            },
+            selected = settings.themeMode,
+            onSelect = store::setThemeMode,
         )
     }
 }

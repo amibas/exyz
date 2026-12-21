@@ -106,6 +106,7 @@ internal fun PoolDetailScreen(
     loadingPool: Boolean = false,
     localPagesFiltered: Boolean = false,
     localPositions: Map<Long, Int> = emptyMap(),
+    chooseBookmarkFolder: ((Post) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
@@ -236,6 +237,7 @@ internal fun PoolDetailScreen(
                                 enabled = true,
                                 open = { openPost(post) },
                                 bookmark = { bookmark(post) },
+                                chooseBookmarkFolder = chooseBookmarkFolder?.let { choose -> { choose(post) } },
                                 favorite = { favorite(post) },
                             )
                         }

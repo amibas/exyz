@@ -148,6 +148,10 @@ internal fun PostGrid(
     reserveBottomBar: Boolean = false,
     bottomBarHeight: Dp = 0.dp,
     newPostIds: Set<Long> = emptySet(),
+    chooseBookmarkFolder: ((Post) -> Unit)? = null,
+    moveBookmark: ((Post) -> Unit)? = null,
+    selectedPostIds: Set<Long>? = null,
+    onRemoveHistory: ((Post) -> Unit)? = null,
 ) {
     val showGallery = !loading || posts.isNotEmpty()
     val reveal = remember { Animatable(if (showGallery) 1f else 0f) }
@@ -189,6 +193,10 @@ internal fun PostGrid(
             bookmark = { bookmark(post) },
             favorite = { favorite(post) },
             isNew = post.id in newPostIds,
+            chooseBookmarkFolder = chooseBookmarkFolder?.let { choose -> { choose(post) } },
+            moveBookmark = moveBookmark?.let { move -> { move(post) } },
+            selection = selectedPostIds?.contains(post.id),
+            onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
         )
     }
     val padding = galleryContentPadding(reserveBottomBar, bottomBarHeight)
@@ -322,6 +330,10 @@ internal fun PostGrid(
                                 bookmark = { bookmark(post) },
                                 favorite = { favorite(post) },
                                 isNew = post.id in newPostIds,
+                                chooseBookmarkFolder = chooseBookmarkFolder?.let { choose -> { choose(post) } },
+                                moveBookmark = moveBookmark?.let { move -> { move(post) } },
+                                selection = selectedPostIds?.contains(post.id),
+                                onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
                             )
                         }
                         if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more) }

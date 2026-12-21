@@ -1,0 +1,16 @@
+<resources>
+    <string name="history">历史</string>
+    <string name="hint_history">最近查看过的作品</string>
+    <string name="history_record_title">记录浏览历史</string>
+    <string name="history_record_hint">保存你在作品详情页打开的作品。</string>
+    <string name="history_paused_notice">已暂停记录</string>
+    <string name="history_empty">暂无浏览历史。</string>
+    <string name="history_filtered_empty">所有历史记录都被安全模式或过滤规则隐藏。</string>
+    <string name="history_clear">清空历史记录</string>
+    <string name="history_clear_hint">移除本机上当前站点的全部浏览历史。</string>
+    <string name="history_clear_confirm_title">清空浏览历史？</string>
+    <string name="history_clear_confirm_text">清空本机上 %1$s 的全部浏览历史？</string>
+    <string name="history_clear_confirm_action">清空</string>
+    <string name="history_remove_entry">从历史记录中移除作品 #%1$d</string>
+    <string name="history_manage">逐项移除历史作品</string>
+</resources>

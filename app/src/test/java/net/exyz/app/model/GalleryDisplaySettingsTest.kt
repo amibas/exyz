@@ -38,4 +38,22 @@ class GalleryDisplaySettingsTest {
         assertEquals(custom, overridden.forPage(GalleryPage.SUBSCRIPTIONS))
         assertEquals(global, overridden.forPage(GalleryPage.BROWSE))
     }
+
+    @Test
+    fun historyPageSupportsDisplaySettingsWithoutPagingOrAutoHideHeader() {
+        assertEquals(GalleryPage.HISTORY, Destination.History.galleryPage)
+        assertEquals(R.string.history, GalleryPage.HISTORY.titleRes)
+        assertFalse(GalleryPage.HISTORY.supportsPaging)
+        assertFalse(GalleryPage.HISTORY.supportsPageSize)
+        assertFalse(GalleryPage.HISTORY.supportsAutoHideHeader)
+
+        val global = GalleryDisplaySettings(layoutMode = GalleryLayoutMode.MASONRY)
+        val custom = GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST)
+        val overridden = GalleryDisplayState(
+            global = global,
+            pages = mapOf(GalleryPage.HISTORY to GalleryPageDisplay(useGlobal = false, custom = custom)),
+        )
+        assertFalse(overridden.usesGlobal(GalleryPage.HISTORY))
+        assertEquals(custom, overridden.forPage(GalleryPage.HISTORY))
+    }
 }

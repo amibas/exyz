@@ -80,6 +80,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
@@ -96,11 +97,16 @@ import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
 import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
+import net.exyz.app.ui.gallery.BookmarkFolderPicker
+import net.exyz.app.ui.gallery.BookmarkPostsContent
+import net.exyz.app.ui.gallery.rememberBookmarkPostsState
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.gallery.galleryPage
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
 import net.exyz.app.ui.gallery.titleRes
+import net.exyz.app.ui.history.HistoryScreen
+import net.exyz.app.ui.history.visibleHistoryPosts
 import net.exyz.app.ui.media.LocalMediaCacheScope
 import net.exyz.app.ui.media.MediaCacheScope
 import net.exyz.app.ui.navigation.AppNavigationBar
@@ -138,9 +144,13 @@ import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.state.DownloadFilter
 
 @Composable
-internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, selectSite: (Site) -> Unit) {
+internal fun GalleryApp(
+    model: GalleryViewModel,
+    updates: AppUpdateViewModel,
+    backupActions: @Composable () -> Unit,
+    selectSite: (Site) -> Unit,
+) {
     val site = model.site
-    val checkOnStartup by updates.checkOnStartup.collectAsStateWithLifecycle()
     val startupNotice by updates.startupNotice.collectAsStateWithLifecycle()
     val feed by model.discovery.state.collectAsStateWithLifecycle()
     val matches by model.searchResults.state.collectAsStateWithLifecycle()
@@ -152,6 +162,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val displays by model.galleryDisplays.collectAsStateWithLifecycle()
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
+    val bookmarkFolders by model.bookmarkFolders.collectAsStateWithLifecycle()
+    val bookmarkAssignments by model.bookmarkFolderByPostId.collectAsStateWithLifecycle()
+    val bookmarkPostsState = rememberBookmarkPostsState(site)
+    var bookmarkPickerPost by remember(site) { mutableStateOf<Post?>(null) }
+    val browsingHistory by model.browsingHistory.collectAsStateWithLifecycle()
+    val historyFavoriteChanges by model.historyFavoriteChanges.collectAsStateWithLifecycle()
     val progressItems by model.readingProgress.collectAsStateWithLifecycle()
     val readingProgress = remember(progressItems) { progressItems.associateBy { it.poolId } }
     val poolBookmarks by model.poolBookmarks.collectAsStateWithLifecycle()
@@ -172,6 +188,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
     val waiting = !prefState.ready
     val safe = safeOnly || prefs.safe || waiting
+    val knownFavorites = remember(account.favorites) { account.favorites.mapTo(HashSet()) { it.id } }
+    val historyPosts = remember(browsingHistory, safe, rules, waiting, knownFavorites, historyFavoriteChanges) {
+        if (waiting) emptyList() else visibleHistoryPosts(browsingHistory, safe, rules).map { post ->
+            if (historyFavoriteChanges[post.id] ?: (post.id in knownFavorites)) post.copy(favorited = true) else post
+        }
+    }
     val coverFilterKey = remember(safe, rules, waiting) { if (waiting) null else poolCoverFilterKey(safe, rules) }
     val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefState.ready) {
         if (!prefState.ready) {
@@ -229,8 +251,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         model.clearArtistSuggestions()
     }
     var about by rememberSaveable { mutableStateOf(false) }
-    var opened by rememberSaveable(account.username) { mutableStateOf<Long?>(null) }
-    var openedExternal by remember(account.username) { mutableStateOf<Post?>(null) }
+    var opened by rememberSaveable(site.id, account.username) { mutableStateOf<Long?>(null) }
+    var openedExternal by remember(site.id, account.username) { mutableStateOf<Post?>(null) }
+    var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
     var loadingDetails by remember { mutableStateOf(false) }
     val poolNavigation = rememberPoolNavigation(site, account.username)
     var openPoolId by poolNavigation.readerId
@@ -260,6 +283,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val feedGrid = rememberPostGridScrollStates()
     val searchGrid = rememberPostGridScrollStates()
     val bookmarksGrid = rememberPostGridScrollStates()
+    val historyGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
     val subscriptionsGrid = rememberPostGridScrollStates()
     val popular = destination == Destination.Popular
@@ -278,13 +302,18 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Search -> matches.posts
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
+        Destination.History -> historyPosts
         Destination.Favorites -> account.favorites
         Destination.Subscriptions -> subscriptionFeed.posts
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
     val source = sourceFor(destination)
-    val posts = remember(source, safe, rules, prefState.ready) {
-        if (!prefState.ready) emptyList() else source.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+    val posts = remember(destination, source, safe, rules, prefState.ready) {
+        when {
+            destination == Destination.History -> source
+            !prefState.ready -> emptyList()
+            else -> source.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+        }
     }
     val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
     val externalPost = openedExternal?.takeIf { prefState.ready && (!safe || it.rating == "s") && !rules.hides(it) }
@@ -529,6 +558,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         Destination.Search -> searchGrid
         Destination.Popular -> popularGrid
         Destination.Bookmarks -> bookmarksGrid.takeUnless { bookmarksPools }
+        Destination.History -> historyGrid
         Destination.Favorites -> favoritesGrid
         Destination.Subscriptions -> subscriptionsGrid
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> null
@@ -587,8 +617,21 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
             else -> null
         }
         val rawPosts = if (target == destination) source else sourceFor(target)
-        val visiblePosts = if (target == destination) posts else remember(rawPosts, safe, rules, prefState.ready) {
-            if (!prefState.ready) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+        val visiblePosts = when (target) {
+            destination -> posts
+            Destination.History -> historyPosts
+            else -> remember(rawPosts, safe, rules, prefState.ready) {
+                if (!prefState.ready) emptyList() else rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            }
+        }
+        val preferenceStatus: @Composable () -> Unit = {
+            if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+            else {
+                Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
+                Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp), shape = appFullShape()) {
+                    Text(stringResource(R.string.retry))
+                }
+            }
         }
         val pageContent: @Composable () -> Unit = {
             if (target == Destination.Bookmarks) {
@@ -608,6 +651,28 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                     openingPool = quickReadBookmark?.poolId,
                     onOpenPool = { if (!preview) openDetail(it.toPoolSummary(), fromSnapshot = true) },
                     onQuickRead = { if (!preview) quickReadBookmark = it },
+                )
+            } else if (target == Destination.Bookmarks) {
+                BookmarkPostsContent(
+                    state = bookmarkPostsState, folders = bookmarkFolders, assignments = bookmarkAssignments,
+                    posts = visiblePosts, contentFiltered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
+                    grid = bookmarksGrid, display = targetDisplay, showStats = prefs.showStats,
+                    pendingFavorites = account.pendingFavoriteIds,
+                    open = {
+                        transitionForward = true
+                        relatedStack = emptyList()
+                        opened = it.id
+                    },
+                    bookmark = model::toggleBookmark,
+                    favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                    chooseFolder = { bookmarkPickerPost = it },
+                    createFolder = model::createBookmarkFolder,
+                    renameFolder = model::renameBookmarkFolder,
+                    deleteFolder = model::deleteBookmarkFolder,
+                    moveBookmarks = model::moveBookmarksToFolder,
+                    reserveBottomBar = !useRail && appSettings.showBottomBar,
+                    bottomBarHeight = bottomBarHeight,
+                    interactive = !preview,
                 )
             } else if (target == Destination.Pools) {
                 PoolBrowserScreen(
@@ -679,17 +744,49 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         },
                         updateGlobalGalleryDisplay = model::setGlobalGalleryDisplay,
                         saveGalleryPageDisplay = model::saveGalleryPageDisplay,
-                        checkOnStartup = checkOnStartup,
+                        checkOnStartup = appSettings.checkUpdatesOnStartup,
                         setCheckOnStartup = updates::setCheckOnStartup,
                         about = { transitionForward = true; about = true },
                         site = site,
+                        recordBrowsingHistory = appSettings.recordBrowsingHistory,
+                        setRecordBrowsingHistory = model::setRecordBrowsingHistory,
+                        historyPosts = historyPosts,
+                        hasHistory = browsingHistory.isNotEmpty(),
+                        onRemoveHistory = model::removeBrowsingHistory,
+                        onClearBrowsingHistory = model::clearBrowsingHistory,
+                        backupActions = if (preview) ({}) else backupActions,
+                    )
+                } else if (target == Destination.History) {
+                    HistoryScreen(
+                        posts = visiblePosts,
+                        hasEntries = browsingHistory.isNotEmpty(),
+                        recordingEnabled = appSettings.recordBrowsingHistory,
+                        site = site,
+                        saved = savedIds,
+                        states = historyGrid,
+                        display = targetDisplay,
+                        showStats = prefs.showStats,
+                        pendingFavorites = account.pendingFavoriteIds,
+                        onToggleRecording = model::setRecordBrowsingHistory,
+                        onRemove = model::removeBrowsingHistory,
+                        onClear = model::clearBrowsingHistory,
+                        preferenceStatus = preferenceStatus.takeIf { waiting },
+                        onOpen = {
+                            if (!preview) {
+                                transitionForward = true
+                                relatedStack = emptyList()
+                                historyDetailOrder = visiblePosts.map { post -> post.id }
+                                opened = it.id
+                            }
+                        },
+                        onBookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = if (preview) null else { { bookmarkPickerPost = it } },
+                        onFavorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                        reserveBottomBar = !useRail && appSettings.showBottomBar,
+                        bottomBarHeight = bottomBarHeight,
                     )
                 } else if (waiting) {
-                    if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                    else {
-                        Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
-                        Button(model.preferences::refresh, Modifier.padding(horizontal = 16.dp), shape = appFullShape()) { Text(stringResource(R.string.retry)) }
-                    }
+                    preferenceStatus()
                 } else if (target == Destination.Subscriptions) {
                     SubscriptionsScreen(
                         subscriptions = subscriptions.map { it.artistTag },
@@ -714,6 +811,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             }
                         },
                         onBookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = if (preview) null else { { bookmarkPickerPost = it } },
                         onFavorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
                         toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = !useRail && appSettings.showBottomBar,
@@ -726,7 +824,6 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         Destination.Browse -> feedGrid
                         Destination.Search -> searchGrid
                         Destination.Popular -> popularGrid
-                        Destination.Bookmarks -> bookmarksGrid
                         else -> favoritesGrid
                     }
                     PostGrid(
@@ -771,6 +868,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             relatedStack = emptyList()
                             opened = it.id
                         }, bookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = if (preview) null else { { bookmarkPickerPost = it } },
                         pendingFavorites = account.pendingFavoriteIds,
                         showStats = prefs.showStats,
                         filtered = visiblePosts.isEmpty() && (rawPosts.isNotEmpty() || when {
@@ -900,6 +998,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val pageTarget = PageTarget(
         destination, about, post?.id, openPoolId, openPoolDetail, settingsSection, galleryPage, poolDetailIsSnapshot,
     )
+    val detailPost = pageTarget.visibleDetailPost(post)
+    LaunchedEffect(detailPost?.site, detailPost?.id) {
+        detailPost?.let(model::recordBrowsingHistory)
+    }
     val immersiveUi = remember { ImmersiveUiState() }
     val mediaScope = remember(site, account.username) { MediaCacheScope(site, account.username) }
     CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {
@@ -992,7 +1094,20 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         ?: posts.find { it.id == target.postId }
                         ?: externalPost?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
-                        val (previousPost, nextPost) = adjacentPosts(posts, targetPost.id)
+                        val navigationPosts = when (target.destination) {
+                            Destination.History -> remember(posts, historyDetailOrder) {
+                                val byId = posts.associateBy { it.id }
+                                historyDetailOrder?.mapNotNull(byId::get) ?: posts
+                            }
+                            Destination.Bookmarks -> {
+                                val filter = bookmarkPostsState.effectiveFilter(bookmarkFolders)
+                                remember(posts, bookmarkAssignments, filter) {
+                                    posts.filterByBookmarkFolder(bookmarkAssignments, filter)
+                                }
+                            }
+                            else -> posts
+                        }
+                        val (previousPost, nextPost) = adjacentPosts(navigationPosts, targetPost.id)
                         PostDetailScreen(
                             post = targetPost,
                             wideLayout = adaptiveLayout.useArtworkTwoPaneLayout,
@@ -1004,6 +1119,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             snacks = snacks,
                             back = ::closePost,
                             bookmark = { model.toggleBookmark(targetPost) },
+                            chooseBookmarkFolder = { bookmarkPickerPost = targetPost },
                             favorite = {
                                 if (account.signedIn) model.toggleFavorite(targetPost) else navigate(Destination.Login)
                             },
@@ -1104,6 +1220,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         loadingPool = loadingBookmarkedDetail || local.loading,
                         readingProgress = readingProgress[detail.id],
                         bookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = { bookmarkPickerPost = it },
                         favorite = {
                             if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login)
                         },
@@ -1143,6 +1260,15 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
         }
     }
+    }
+    bookmarkPickerPost?.let { picked ->
+        BookmarkFolderPicker(
+            folders = bookmarkFolders,
+            title = stringResource(if (picked.id in savedIds) R.string.bookmark_move_to_folder else R.string.bookmark_choose_folder),
+            dismiss = { bookmarkPickerPost = null },
+            createFolder = model::createBookmarkFolder,
+            choose = { model.assignBookmarkToFolder(picked, it) },
+        )
     }
     if (manageSubscriptions) {
         ManageSubscriptionsSheet(
@@ -1250,7 +1376,7 @@ private val PoolSummarySaver = listSaver<PoolSummary?, Any>(
     },
 )
 
-private data class PageTarget(
+internal data class PageTarget(
     val destination: Destination,
     val about: Boolean,
     val postId: Long?,
@@ -1261,6 +1387,8 @@ private data class PageTarget(
     val poolDetailIsSnapshot: Boolean = false,
 ) {
     val overlay: Boolean get() = about || postId != null || poolId != null || poolDetail != null
+
+    fun visibleDetailPost(post: Post?): Post? = post?.takeIf { !about && it.id == postId }
 }
 
 @Composable
@@ -1405,6 +1533,7 @@ internal fun GalleryTopBar(
 ) {
     val showQuickSettingsButton = section == null && when (destination) {
         Destination.Bookmarks -> !bookmarksPools
+        Destination.History -> true
         Destination.Subscriptions -> true
         Destination.Favorites -> refresh != null
         else -> false

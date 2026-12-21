@@ -26,20 +26,17 @@ internal sealed interface UpdateStatus {
 internal class AppUpdateViewModel(application: Application) : AndroidViewModel(application) {
     private val store = SettingsRepository.get(application)
     private val gateway = ReleaseGateway()
-    private val _checkOnStartup = MutableStateFlow(store.settings.value.checkUpdatesOnStartup)
-    val checkOnStartup = _checkOnStartup.asStateFlow()
     private val _status = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val status = _status.asStateFlow()
     private val _startupNotice = MutableStateFlow<AppRelease?>(null)
     val startupNotice = _startupNotice.asStateFlow()
 
     init {
-        if (_checkOnStartup.value) check(startup = true)
+        if (store.settings.value.checkUpdatesOnStartup) check(startup = true)
     }
 
     fun setCheckOnStartup(enabled: Boolean) {
         store.edit { it.copy(checkUpdatesOnStartup = enabled) }
-        _checkOnStartup.value = enabled
         if (!enabled) dismissStartupNotice()
     }
 
@@ -61,7 +58,7 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
                 UpdateStatus.Failed
             }
             _status.value = result
-            if (startup && _checkOnStartup.value && result is UpdateStatus.Available) {
+            if (startup && store.settings.value.checkUpdatesOnStartup && result is UpdateStatus.Available) {
                 _startupNotice.value = result.release
             }
         }

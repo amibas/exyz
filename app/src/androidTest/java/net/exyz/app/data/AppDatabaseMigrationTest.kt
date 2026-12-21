@@ -21,9 +21,12 @@ class AppDatabaseMigrationTest {
     @Test
     fun v7DatabaseMigratesPreservingDownloadsAndSupportingOfflineNotes() = verifyMigration(7)
 
+    @Test
+    fun v8PreservesLibraryAndSupportsBookmarkFoldersAndBrowsingHistory() = verifyMigration(8)
+
     private fun verifyMigration(version: Int) = runBlocking {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val name = "migration-${version}-8-${System.nanoTime()}.db"
+        val name = "migration-$version-9-${System.nanoTime()}.db"
         val file = context.getDatabasePath(name)
         file.parentFile?.mkdirs()
         context.deleteDatabase(name)
@@ -34,6 +37,7 @@ class AppDatabaseMigrationTest {
                     "`position` INTEGER NOT NULL, `payload` TEXT NOT NULL, PRIMARY KEY(`site`, `postId`))",
             )
             val poolCountColumn = if (version >= 7) ", `poolPostCount` INTEGER" else ""
+            val metadataColumns = if (version >= 8) ", `width` INTEGER, `height` INTEGER, `hasNotes` INTEGER" else ""
             database.execSQL(
                 "CREATE TABLE IF NOT EXISTS `downloads` (`site` TEXT NOT NULL, `postId` INTEGER NOT NULL, " +
                     "`filename` TEXT NOT NULL, `mime` TEXT NOT NULL, `sourceUrl` TEXT NOT NULL, `artists` TEXT NOT NULL, " +
@@ -41,7 +45,8 @@ class AppDatabaseMigrationTest {
                     "`bytesDownloaded` INTEGER NOT NULL, `totalBytes` INTEGER NOT NULL, `downloadId` INTEGER, " +
                     "`localUri` TEXT, `relativePath` TEXT, `permissionDenied` INTEGER NOT NULL, " +
                     "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL, `poolId` INTEGER, `poolName` TEXT, " +
-                    "`poolPosition` INTEGER, `rating` TEXT, `tags` TEXT$poolCountColumn, PRIMARY KEY(`site`, `postId`))",
+                    "`poolPosition` INTEGER, `rating` TEXT, `tags` TEXT$poolCountColumn$metadataColumns, " +
+                    "PRIMARY KEY(`site`, `postId`))",
             )
             database.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
             database.execSQL("INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'v4-identity')")
@@ -81,13 +86,21 @@ class AppDatabaseMigrationTest {
                 )
                 database.execSQL("INSERT INTO pool_reading_progress VALUES ('e621', 80, 7, 0, 2, 0, 300)")
             }
+            if (version >= 8) {
+                database.execSQL(
+                    "CREATE TABLE offline_notes (site TEXT NOT NULL, postId INTEGER NOT NULL, " +
+                        "notesJson TEXT NOT NULL, updatedAt INTEGER NOT NULL, PRIMARY KEY(site, postId))",
+                )
+                database.execSQL("INSERT INTO offline_notes VALUES ('e621', 7, '[]', 1000)")
+            }
             database.version = version
         }
 
         val migrations = when (version) {
-            4 -> arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
-            6 -> arrayOf(MIGRATION_6_7, MIGRATION_7_8)
-            else -> arrayOf(MIGRATION_7_8)
+            4 -> arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            6 -> arrayOf(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
+            7 -> arrayOf(MIGRATION_7_8, MIGRATION_8_9)
+            else -> arrayOf(MIGRATION_8_9)
         }
         val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
             .addMigrations(*migrations)
@@ -98,6 +111,22 @@ class AppDatabaseMigrationTest {
             assertEquals(42L, bookmarks.single().postId)
             assertEquals(0, bookmarks.single().position)
             assertEquals("bookmark payload", bookmarks.single().payload)
+            assertNull(bookmarks.single().folderId)
+            if (version == 8) {
+                assertEquals(OfflineNoteEntity("e621", 7, "[]", 1000), database.offlineNoteDao().load("e621", 7))
+                val folders = database.bookmarkFolderDao()
+                val bookmarkDao = database.bookmarkDao()
+                val folder = BookmarkFolderEntity("e621", "studies", "Studies", 500)
+                folders.insert(folder)
+                folders.insert(folder.copy(site = "blep"))
+                assertEquals(listOf(folder), folders.loadAll("e621"))
+                assertEquals(1, bookmarkDao.moveFolder("e621", listOf(42L), folder.folderId))
+                assertEquals(folder.folderId, bookmarkDao.loadAll("e621").single().folderId)
+                assertTrue(folders.deleteFolderUncategorizing("e621", folder.folderId))
+                assertEquals(bookmarks, bookmarkDao.loadAll("e621"))
+                assertTrue(folders.loadAll("e621").isEmpty())
+                assertEquals(listOf(folder.copy(site = "blep")), folders.loadAll("blep"))
+            }
 
             val downloads = database.downloadDao().loadAll()
             assertEquals(1, downloads.size)
@@ -146,6 +175,7 @@ class AppDatabaseMigrationTest {
             assertEquals(1, database.bookmarkDao().count(Site.E621.id))
             assertEquals(1, database.downloadDao().loadAll().size)
             verifyOfflineNotes(database)
+            if (version == 8) verifyBrowsingHistory(database)
         } finally {
             database.close()
             context.deleteDatabase(name)
@@ -176,6 +206,41 @@ class AppDatabaseMigrationTest {
         downloads.replaceAll(items = emptyList())
         assertFalse(notes.upsertIfDownloaded(e621))
         assertNull(notes.load("e621", 7))
+    }
+
+    private suspend fun verifyBrowsingHistory(database: AppDatabase) {
+        val history = database.browsingHistoryDao()
+        val first = BrowsingHistoryEntity("e621", 10, 100, "{\"id\":10}")
+        val second = BrowsingHistoryEntity("e621", 11, 100, "{\"id\":11}")
+        val other = BrowsingHistoryEntity("blep", 10, 50, "{\"id\":10}")
+        history.record(first, limit = 2)
+        history.record(second, limit = 2)
+        history.record(other, limit = 2)
+        assertEquals(listOf(second, first), history.loadAll("e621"))
+        assertEquals(listOf(other), history.loadAll("blep"))
+
+        val updated = first.copy(viewedAt = 300, payload = "{\"id\":10,\"score\":5}")
+        val third = BrowsingHistoryEntity("e621", 12, 250, "{\"id\":12}")
+        history.record(updated, limit = 2)
+        history.record(third, limit = 2)
+        assertEquals(listOf(updated, third), history.loadAll("e621"))
+        assertEquals(listOf(other), history.loadAll("blep"))
+
+        history.delete("e621", 12)
+        assertEquals(listOf(updated), history.loadAll("e621"))
+        history.replaceAll("e621", listOf(third, second, first), limit = 2)
+        assertEquals(listOf(third, second), history.loadAll("e621"))
+        history.clear("e621")
+        assertEquals(emptyList<BrowsingHistoryEntity>(), history.loadAll("e621"))
+        assertEquals(listOf(other), history.loadAll("blep"))
+
+        val store = RoomBrowsingHistoryStore(history)
+        val repository = BrowsingHistoryRepository(store, Site.BLEP, now = { 500L })
+        val post = repository.load().single().post.copy(rating = "s", tags = listOf("forest"), favorited = true)
+        repository.record(post)
+        val restored = repository.readSnapshot().single()
+        assertEquals(500L, restored.viewedAt)
+        assertEquals(post.copy(favorited = false), restored.post)
     }
 
     private suspend fun verifyPoolDaos(database: AppDatabase) {
