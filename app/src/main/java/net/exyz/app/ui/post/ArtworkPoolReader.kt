@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.NotesCache
@@ -78,6 +79,7 @@ internal fun ArtworkPoolReader(
     loadNotes: suspend (Post) -> List<Note>,
     showNotes: Boolean,
     onToggleShowNotes: (Boolean) -> Unit,
+    onPageSettled: (postId: Long, pageIndex: Int, totalPosts: Int, completed: Boolean) -> Unit = { _, _, _, _ -> },
     close: () -> Unit,
 ) {
     var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
@@ -107,6 +109,17 @@ internal fun ArtworkPoolReader(
             postIds = poolRecords.map { it.postId },
         )
     }
+    val localEligibleIds = remember(downloads, site, poolId, safe, rules) {
+        downloads.values
+            .filter {
+                it.siteValue == site && it.poolId == poolId &&
+                    it.state == DownloadState.DONE && !it.localUri.isNullOrBlank() &&
+                    it.passesContentFilter(safe, rules)
+            }
+            .sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+            .map { it.postId }
+    }
+    var eligibleIds by remember(site, poolId) { mutableStateOf(emptyList<Long>()) }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
@@ -153,9 +166,29 @@ internal fun ArtworkPoolReader(
                         val initial = ids.indexOf(currentPost).takeIf { it >= 0 } ?: 0
                         val pager = key(ids) { rememberPagerState(initialPage = initial) { ids.size } }
                         val scope = rememberCoroutineScope()
-                        LaunchedEffect(pager.settledPage) {
+                        LaunchedEffect(pool, safe, rules) {
+                            val result = PoolMetadataLoader.load(pool, loadRelated) { post ->
+                                (!safe || post.rating == "s") && !rules.hides(post)
+                            }
+                            eligibleIds = if (result.posts.isNotEmpty()) {
+                                result.posts.map { it.id }
+                            } else {
+                                localEligibleIds.filter { it in ids }
+                            }
+                        }
+                        LaunchedEffect(pager.settledPage, eligibleIds) {
                             selectedNote = null
-                            settledPostId = ids.getOrNull(pager.settledPage)
+                            val settledId = ids.getOrNull(pager.settledPage)
+                            settledPostId = settledId
+                            if (settledId != null && settledId in eligibleIds) {
+                                val visibleIndex = eligibleIds.indexOf(settledId)
+                                onPageSettled(
+                                    settledId,
+                                    ids.indexOf(settledId),
+                                    eligibleIds.size,
+                                    visibleIndex == eligibleIds.lastIndex,
+                                )
+                            }
                         }
                         Column(Modifier.fillMaxSize()) {
                             HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->

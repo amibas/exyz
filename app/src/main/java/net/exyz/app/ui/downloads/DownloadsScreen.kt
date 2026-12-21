@@ -55,7 +55,9 @@ import net.exyz.app.data.Downloads
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Post
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.model.resolveResumeTarget
 import net.exyz.app.state.DownloadFilter
 import net.exyz.app.ui.media.ImageViewer
 import net.exyz.app.ui.navigation.PredictivePage
@@ -83,6 +85,7 @@ internal fun DownloadsScreen(
     snackbar: SnackbarHostState,
     onOpenDetails: (DownloadRecord) -> Unit,
     onOpenPool: (Long, Long) -> Unit,
+    readingProgress: Map<Long, ReadingProgress> = emptyMap(),
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -105,10 +108,11 @@ internal fun DownloadsScreen(
                 compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt },
             ) }
     }
-    val poolGroups = remember(pools, filter) {
+    val poolGroups = remember(pools, filter, safeOnly, rules, readingProgress) {
         pools.mapNotNull { (poolId, records) ->
             val matches = if (filter.active) records.filter(filter::matches) else records
-            val start = matches.firstOrNull { it.state == DownloadState.DONE } ?: matches.firstOrNull()
+            val start = resolveDownloadedPoolPost(records, readingProgress[poolId], safeOnly, rules)
+                ?: matches.firstOrNull { it.state == DownloadState.DONE } ?: matches.firstOrNull()
                 ?: return@mapNotNull null
             DownloadPoolGroup(
                 site = site,
@@ -271,8 +275,12 @@ internal fun DownloadsScreen(
         val detailsTitle = detailsRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }
             ?.replace('_', ' ')
             ?: stringResource(R.string.artwork_pool_id, detailsId)
-        val startPostId = (detailsRecords.firstOrNull { it.state == DownloadState.DONE }
-            ?: detailsRecords.first()).postId
+        val startPostId = resolveDownloadedPoolPost(
+            detailsRecords,
+            readingProgress[detailsId],
+            safeOnly,
+            rules,
+        ) ?: detailsRecords.first().postId
         PredictivePage(enabled = true, back = { detailsPoolId = null }) {
             PoolDownloadDetailsView(
                 title = detailsTitle,
@@ -967,6 +975,23 @@ private fun DownloadThumbnailPlaceholder(record: DownloadRecord, modifier: Modif
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+private fun resolveDownloadedPoolPost(
+    records: List<DownloadRecord>,
+    progress: ReadingProgress?,
+    safeOnly: Boolean,
+    rules: Blacklist,
+): Long? {
+    val ordered = records.map { it.postId }.distinct()
+    val eligible = records
+        .filter {
+            it.state == DownloadState.DONE && !it.localUri.isNullOrBlank() &&
+                it.passesContentFilter(safeOnly, rules)
+        }
+        .map { it.postId }
+        .distinct()
+    return resolveResumeTarget(ordered, eligible, progress)
 }
 
 private fun DownloadRecord.toViewerPost(): Post = Post(

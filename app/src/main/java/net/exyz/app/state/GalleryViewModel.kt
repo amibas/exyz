@@ -43,6 +43,7 @@ import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.supportsNotes
 import net.exyz.app.model.TagDisplay
@@ -71,6 +72,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         RoomReadingProgressStore(AppDatabase.get(application).readingProgressDao()),
         site,
     )
+    internal val readingProgress: StateFlow<List<ReadingProgress>> = readingProgressRepository.progress
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
     private val _observedSubscriptionPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
@@ -339,6 +341,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     init {
         viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
+        viewModelScope.launch { readingProgressRepository.load() }
         viewModelScope.launch { subscriptionRepository.load() }
         viewModelScope.launch {
             subscriptions.collect { items ->
@@ -680,6 +683,24 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     fun toggleArtistSubscription(tag: String) {
         viewModelScope.launch { subscriptionRepository.toggle(tag) }
+    }
+
+    internal fun recordPoolReadingProgress(
+        poolId: Long,
+        lastPostId: Long,
+        lastPageIndex: Int,
+        totalPosts: Int,
+        completed: Boolean,
+    ) {
+        viewModelScope.launch {
+            readingProgressRepository.save(
+                poolId = poolId,
+                lastPostId = lastPostId,
+                lastPageIndex = lastPageIndex,
+                totalPosts = totalPosts,
+                completed = completed,
+            )
+        }
     }
 
     fun removeRecentSearch(query: String) {

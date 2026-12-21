@@ -93,6 +93,7 @@ internal fun PostDetailScreen(
     loadNotes: suspend (Post) -> List<Note>,
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
+    onPoolPageSettled: (poolId: Long, postId: Long, pageIndex: Int, totalPosts: Int, completed: Boolean) -> Unit = { _, _, _, _, _ -> },
     openRelated: (Post) -> Unit,
     previousPost: Post?,
     nextPost: Post?,
@@ -162,6 +163,9 @@ internal fun PostDetailScreen(
                 loadNotes = loadNotes,
                 showNotes = showNotes,
                 onToggleShowNotes = setShowNotes,
+                onPageSettled = { postId, pageIndex, totalPosts, completed ->
+                    onPoolPageSettled(poolId, postId, pageIndex, totalPosts, completed)
+                },
                 close = { readingPool = null },
             )
         }

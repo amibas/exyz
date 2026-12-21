@@ -141,6 +141,8 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val displays by model.galleryDisplays.collectAsStateWithLifecycle()
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
+    val progressItems by model.readingProgress.collectAsStateWithLifecycle()
+    val readingProgress = remember(progressItems) { progressItems.associateBy { it.poolId } }
     val subscribedArtists by model.subscribedArtistTags.collectAsStateWithLifecycle()
     val subscriptions by model.subscriptions.collectAsStateWithLifecycle()
     val subscriptionFeed by model.subscriptionsFeed.state.collectAsStateWithLifecycle()
@@ -570,6 +572,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         openPoolId = poolId
                         openPoolStartPost = startPostId
                     },
+                    readingProgress = readingProgress,
                 )
             } else {
                 if (browse) DiscoveryFilters(
@@ -961,6 +964,9 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             loadNotes = model::artworkNotes,
                             showNotes = appSettings.showNotes,
                             setShowNotes = model::setShowNotes,
+                            onPoolPageSettled = { poolId, postId, pageIndex, totalPosts, completed ->
+                                model.recordPoolReadingProgress(poolId, postId, pageIndex, totalPosts, completed)
+                            },
                             openRelated = { related ->
                                 val index = relatedStack.indexOfFirst { it.id == related.id }
                                 when {
@@ -1010,10 +1016,12 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         back = { transitionForward = false; closePoolDetail() },
                         openPost = { tapped ->
                             transitionForward = true
-                            relatedStack = emptyList()
-                            openedFromPoolDetail = true
-                            openedExternal = tapped
-                            opened = tapped.id
+                            openedFromPoolDetail = false
+                            if (detail.postIds.isNotEmpty()) {
+                                poolCache.pools.prime(detail.id, ArtworkPool(detail.name, detail.postIds))
+                            }
+                            openPoolId = detail.id
+                            openPoolStartPost = tapped.id
                         },
                         onStartReading = { startPostId ->
                             transitionForward = true
@@ -1023,6 +1031,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             openPoolId = detail.id
                             openPoolStartPost = startPostId
                         },
+                        readingProgress = readingProgress[detail.id],
                         bookmark = model::toggleBookmark,
                         favorite = {
                             if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login)
@@ -1046,6 +1055,15 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             showNotes = appSettings.showNotes,
                             onToggleShowNotes = model::setShowNotes,
                             loadRelated = model::artworkSuggestions,
+                            onPageSettled = { postId, pageIndex, totalPosts, completed ->
+                                model.recordPoolReadingProgress(
+                                    target.poolId,
+                                    postId,
+                                    pageIndex,
+                                    totalPosts,
+                                    completed,
+                                )
+                            },
                             close = { transitionForward = false; closePool() },
                         )
                     }
