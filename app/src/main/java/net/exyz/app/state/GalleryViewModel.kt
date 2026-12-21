@@ -76,7 +76,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
     )
     internal val galleryDisplays = _galleryDisplays.asStateFlow()
-    private val bookmarkRepository = BookmarkRepository(application, site)
+    private val bookmarkRepository = BookmarkRepository.forContext(application, site)
     private val subscriptionRepository = ArtistSubscriptionRepository(
         RoomArtistSubscriptionStore(AppDatabase.get(application).artistSubscriptionDao()),
         site,
@@ -92,6 +92,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal val readingProgress: StateFlow<List<ReadingProgress>> = readingProgressRepository.progress
     internal val poolBookmarks = poolBookmarkRepository.bookmarks
     internal val bookmarkedPoolIds = poolBookmarkRepository.bookmarkedIds
+    internal val bookmarkFolders = bookmarkRepository.folders
+    internal val bookmarkFolderByPostId: StateFlow<Map<Long, String?>> = bookmarkRepository.folderByPostId
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
     private val _observedSubscriptionPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
@@ -314,6 +316,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
 
     private val _bookmarks = MutableStateFlow<List<Post>>(emptyList())
+    private var bookmarkEditsDuringLoad: LinkedHashMap<Long, Post?>? = linkedMapOf()
     val bookmarks: StateFlow<List<Post>> = _bookmarks.asStateFlow()
 
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
@@ -403,7 +406,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     init {
-        viewModelScope.launch { _bookmarks.value = bookmarkRepository.load() }
+        viewModelScope.launch {
+            val loaded = bookmarkRepository.load()
+            val edits = checkNotNull(bookmarkEditsDuringLoad)
+            _bookmarks.value = if (edits.isEmpty()) loaded else {
+                edits.values.toList().asReversed().filterNotNull() + loaded.filterNot { it.id in edits }
+            }
+            bookmarkEditsDuringLoad = null
+        }
         viewModelScope.launch { readingProgressRepository.load() }
         viewModelScope.launch { poolBookmarkRepository.load() }
         viewModelScope.launch { subscriptionRepository.load() }
@@ -732,29 +742,54 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         }
         if (requestSession != sessionEpoch.get() || credentials.get() !== auth) return
         if (fresh.site != site || (effectiveSafe() && fresh.rating != "s")) return
-        updateBookmarks(_bookmarks.value.map {
-            if (it.id != id || it.site != site) it else it.copy(
-                tags = if (fresh.tagGroups.isEmpty()) it.tags else fresh.tags,
-                tagGroups = fresh.tagGroups.ifEmpty { it.tagGroups },
-                uploaderId = fresh.uploaderId,
-                uploaderName = fresh.uploaderName,
-                poolIds = fresh.poolIds,
-                parentId = fresh.parentId,
-                childIds = fresh.childIds,
-                relationshipsKnown = fresh.relationshipsKnown,
-            )
-        })
+        val existing = _bookmarks.value.firstOrNull { it.id == id } ?: return
+        val updated = existing.copy(
+            tags = if (fresh.tagGroups.isEmpty()) existing.tags else fresh.tags,
+            tagGroups = fresh.tagGroups.ifEmpty { existing.tagGroups },
+            uploaderId = fresh.uploaderId,
+            uploaderName = fresh.uploaderName,
+            poolIds = fresh.poolIds,
+            parentId = fresh.parentId,
+            childIds = fresh.childIds,
+            relationshipsKnown = fresh.relationshipsKnown,
+        )
+        _bookmarks.value = _bookmarks.value.map { if (it.id == id) updated else it }
+        bookmarkRepository.refreshBookmark(updated)
     }
 
     fun toggleBookmark(post: Post) {
         if (post.site != site) return
         val current = _bookmarks.value
-        val next = if (current.any { it.id == post.id }) {
-            current.filterNot { it.id == post.id }
-        } else {
-            listOf(post) + current
+        val saved = current.none { it.id == post.id }
+        _bookmarks.value = if (saved) listOf(post) + current else current.filterNot { it.id == post.id }
+        bookmarkEditsDuringLoad?.apply {
+            remove(post.id)
+            put(post.id, post.takeIf { saved })
         }
-        updateBookmarks(next)
+        bookmarkRepository.setBookmarked(post, saved)
+    }
+
+    internal suspend fun createBookmarkFolder(name: String) = bookmarkRepository.createFolder(name)
+
+    internal suspend fun renameBookmarkFolder(folderId: String, name: String) =
+        bookmarkRepository.renameFolder(folderId, name)
+
+    internal suspend fun deleteBookmarkFolder(folderId: String) = bookmarkRepository.deleteFolder(folderId)
+
+    internal suspend fun moveBookmarksToFolder(postIds: Set<Long>, folderId: String?) =
+        bookmarkRepository.moveBookmarks(postIds, folderId)
+
+    internal suspend fun assignBookmarkToFolder(post: Post, folderId: String?): Boolean {
+        if (post.site != site) return false
+        val saved = bookmarkRepository.bookmarkInFolder(post, folderId)
+        if (saved) {
+            val current = _bookmarks.value
+            if (current.none { it.id == post.id }) {
+                _bookmarks.value = listOf(post) + current
+                bookmarkEditsDuringLoad?.apply { remove(post.id); put(post.id, post) }
+            }
+        }
+        return saved
     }
 
     fun ensureSubscriptionsLoaded() = subscriptionsFeed.activate()
@@ -1168,11 +1203,6 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         val current = _bookmarks.value
         if (current.none { it.favorited }) return
         _bookmarks.value = current.map { if (it.favorited) it.copy(favorited = false) else it }
-    }
-
-    private fun updateBookmarks(posts: List<Post>) {
-        _bookmarks.value = posts
-        bookmarkRepository.replaceAll(posts)
     }
 
     private fun addRecentSearch(query: String) {

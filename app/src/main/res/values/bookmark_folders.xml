@@ -1,0 +1,26 @@
+<resources>
+    <string name="bookmark_all">All</string>
+    <string name="bookmark_uncategorized">Uncategorized</string>
+    <string name="bookmark_choose_folder">Choose Bookmark Folder</string>
+    <string name="bookmark_move_to_folder">Move to folder</string>
+    <string name="bookmark_new_folder">+ New folder</string>
+    <string name="bookmark_create_folder">Create Bookmark Folder</string>
+    <string name="bookmark_rename_folder">Rename Bookmark Folder</string>
+    <string name="bookmark_delete_folder">Delete Bookmark Folder</string>
+    <string name="bookmark_folder_name">Folder name</string>
+    <string name="bookmark_folder_blank">Enter a folder name.</string>
+    <string name="bookmark_folder_duplicate">A folder with this name already exists.</string>
+    <string name="bookmark_folder_deleted">This Bookmark Folder is no longer available.</string>
+    <string name="bookmark_folder_delete_hint">Post Bookmarks in “%1$s” will move to Uncategorized.</string>
+    <string name="bookmark_folder_empty">No Post Bookmarks here.</string>
+    <string name="bookmark_create">Create</string>
+    <string name="bookmark_rename">Rename</string>
+    <string name="bookmark_delete">Delete</string>
+    <string name="bookmark_select">Select</string>
+    <string name="bookmark_select_all">Select all</string>
+    <string name="bookmark_move">Move</string>
+    <plurals name="bookmark_selected_count">
+        <item quantity="one">%1$d Post selected</item>
+        <item quantity="other">%1$d Posts selected</item>
+    </plurals>
+</resources>

@@ -1,0 +1,25 @@
+<resources>
+    <string name="bookmark_all">全部</string>
+    <string name="bookmark_uncategorized">未分类</string>
+    <string name="bookmark_choose_folder">选择收藏夹</string>
+    <string name="bookmark_move_to_folder">移至收藏夹</string>
+    <string name="bookmark_new_folder">+ 新建收藏夹</string>
+    <string name="bookmark_create_folder">创建收藏夹</string>
+    <string name="bookmark_rename_folder">重命名收藏夹</string>
+    <string name="bookmark_delete_folder">删除收藏夹</string>
+    <string name="bookmark_folder_name">收藏夹名称</string>
+    <string name="bookmark_folder_blank">请输入收藏夹名称。</string>
+    <string name="bookmark_folder_duplicate">已存在同名收藏夹。</string>
+    <string name="bookmark_folder_deleted">此收藏夹已不存在。</string>
+    <string name="bookmark_folder_delete_hint">“%1$s”中的作品书签将移至未分类。</string>
+    <string name="bookmark_folder_empty">这里暂无作品书签。</string>
+    <string name="bookmark_create">创建</string>
+    <string name="bookmark_rename">重命名</string>
+    <string name="bookmark_delete">删除</string>
+    <string name="bookmark_select">选择</string>
+    <string name="bookmark_select_all">全选</string>
+    <string name="bookmark_move">移动</string>
+    <plurals name="bookmark_selected_count">
+        <item quantity="other">已选 %1$d 个作品</item>
+    </plurals>
+</resources>

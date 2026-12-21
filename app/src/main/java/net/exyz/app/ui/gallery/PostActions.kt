@@ -4,6 +4,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -22,6 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import androidx.compose.ui.unit.dp
@@ -49,6 +54,7 @@ internal fun IconActionToggle(
     iconSize: Dp = if (onMedia) 18.dp else 19.dp,
     touchSize: Dp = 48.dp,
     enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
     icon: @Composable (checked: Boolean, tint: Color, modifier: Modifier) -> Unit,
 ) {
     val scale = animateFloatAsState(
@@ -70,12 +76,7 @@ internal fun IconActionToggle(
         pending -> inactive.copy(alpha = 0.45f)
         else -> inactive
     }
-    IconToggleButton(
-        checked = checked,
-        onCheckedChange = { onCheckedChange() },
-        enabled = enabled && !pending,
-        modifier = modifier.size(touchSize),
-    ) {
+    val content: @Composable () -> Unit = {
         Box(
             Modifier.size(visualSize).background(background.value, CircleShape),
             contentAlignment = Alignment.Center,
@@ -92,6 +93,24 @@ internal fun IconActionToggle(
                 )
             }
         }
+    }
+    if (onLongClick == null) {
+        IconToggleButton(checked, { onCheckedChange() }, modifier.size(touchSize), enabled && !pending) {
+            content()
+        }
+    } else {
+        Box(
+            modifier.size(touchSize)
+                .combinedClickable(
+                    enabled = enabled && !pending,
+                    role = Role.Checkbox,
+                    onClick = onCheckedChange,
+                    onLongClick = onLongClick,
+                    onLongClickLabel = stringResource(R.string.bookmark_choose_folder),
+                )
+                .semantics { toggleableState = ToggleableState(checked) },
+            contentAlignment = Alignment.Center,
+        ) { content() }
     }
 }
 

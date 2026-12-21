@@ -20,6 +20,15 @@ internal data class BookmarkEntity(
     val postId: Long,
     val position: Int,
     val payload: String,
+    val folderId: String? = null,
+)
+
+@Entity(tableName = "bookmark_folders", primaryKeys = ["site", "folderId"])
+internal data class BookmarkFolderEntity(
+    val site: String,
+    val folderId: String,
+    val name: String,
+    val createdAt: Long,
 )
 
 @Entity(tableName = "downloads", primaryKeys = ["site", "postId"])
@@ -130,11 +139,89 @@ internal abstract class BookmarkDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     abstract suspend fun insertAll(items: List<BookmarkEntity>)
 
+    @Query(
+        "UPDATE bookmarks SET folderId = :folderId WHERE site = :site AND postId IN (:postIds) " +
+            "AND (:folderId IS NULL OR EXISTS (SELECT 1 FROM bookmark_folders WHERE site = :site AND folderId = :folderId))",
+    )
+    abstract suspend fun moveFolder(site: String, postIds: List<Long>, folderId: String?): Int
+
+    @Transaction
+    open suspend fun moveFolders(site: String, postIds: Set<Long>, folderId: String?): Int =
+        postIds.chunked(900).sumOf { moveFolder(site, it, folderId) }
+
+    @Query("SELECT COALESCE(MIN(position) - 1, 0) FROM bookmarks WHERE site = :site")
+    abstract suspend fun firstPosition(site: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    abstract suspend fun insert(item: BookmarkEntity)
+
+    @Transaction
+    open suspend fun prepend(item: BookmarkEntity) {
+        insert(item.copy(position = firstPosition(item.site)))
+    }
+
+    @Query("DELETE FROM bookmarks WHERE site = :site AND postId = :postId")
+    abstract suspend fun delete(site: String, postId: Long)
+
+    @Query("UPDATE bookmarks SET payload = :payload WHERE site = :site AND postId = :postId")
+    abstract suspend fun updatePayload(site: String, postId: Long, payload: String)
+
     @Transaction
     open suspend fun replaceAll(site: String, items: List<BookmarkEntity>) {
         require(items.all { it.site == site })
         clear(site)
         insertAll(items)
+    }
+}
+
+@Dao
+internal abstract class BookmarkFolderDao {
+    @Query("SELECT * FROM bookmark_folders WHERE site = :site ORDER BY createdAt ASC, folderId ASC")
+    abstract suspend fun loadAll(site: String): List<BookmarkFolderEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insert(item: BookmarkFolderEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertAll(items: List<BookmarkFolderEntity>)
+
+    @Query("UPDATE bookmark_folders SET name = :name WHERE site = :site AND folderId = :folderId")
+    abstract suspend fun rename(site: String, folderId: String, name: String): Int
+
+    @Query("UPDATE bookmarks SET folderId = NULL WHERE site = :site AND folderId = :folderId")
+    abstract suspend fun clearAssignments(site: String, folderId: String)
+
+    @Query("DELETE FROM bookmark_folders WHERE site = :site AND folderId = :folderId")
+    abstract suspend fun deleteRow(site: String, folderId: String): Int
+
+    @Query("DELETE FROM bookmark_folders WHERE site = :site")
+    abstract suspend fun clear(site: String)
+
+    @Query("DELETE FROM bookmarks WHERE site = :site")
+    abstract suspend fun clearBookmarks(site: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    abstract suspend fun insertBookmarks(items: List<BookmarkEntity>)
+
+    /** Atomically returns every Post Bookmark in the folder to Uncategorized before removing it. */
+    @Transaction
+    open suspend fun deleteFolderUncategorizing(site: String, folderId: String): Boolean {
+        clearAssignments(site, folderId)
+        return deleteRow(site, folderId) > 0
+    }
+
+    @Transaction
+    open suspend fun replaceLibrary(
+        site: String,
+        folders: List<BookmarkFolderEntity>,
+        bookmarks: List<BookmarkEntity>,
+    ) {
+        require(folders.all { it.site == site })
+        require(bookmarks.all { it.site == site })
+        clearBookmarks(site)
+        clear(site)
+        insertAll(folders)
+        insertBookmarks(bookmarks)
     }
 }
 
@@ -358,20 +445,36 @@ internal val MIGRATION_7_8 = object : Migration(7, 8) {
     }
 }
 
+internal val MIGRATION_8_9 = object : Migration(8, 9) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE `bookmarks` ADD COLUMN `folderId` TEXT")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS `bookmark_folders` (" +
+                "`site` TEXT NOT NULL, " +
+                "`folderId` TEXT NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`site`, `folderId`))",
+        )
+    }
+}
+
 @Database(
     entities = [
         BookmarkEntity::class,
+        BookmarkFolderEntity::class,
         DownloadEntity::class,
         ArtistSubscriptionEntity::class,
         PoolBookmarkEntity::class,
         ReadingProgressEntity::class,
         OfflineNoteEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
     abstract fun bookmarkDao(): BookmarkDao
+    abstract fun bookmarkFolderDao(): BookmarkFolderDao
     abstract fun downloadDao(): DownloadDao
     abstract fun artistSubscriptionDao(): ArtistSubscriptionDao
     abstract fun poolBookmarkDao(): PoolBookmarkDao
@@ -393,6 +496,7 @@ internal abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
+                        MIGRATION_8_9,
                     )
                     .build()
                     .also { instance = it }

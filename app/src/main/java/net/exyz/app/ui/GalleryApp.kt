@@ -96,6 +96,9 @@ import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.openWeb
 import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
+import net.exyz.app.ui.gallery.BookmarkFolderPicker
+import net.exyz.app.ui.gallery.BookmarkPostsContent
+import net.exyz.app.ui.gallery.rememberBookmarkPostsState
 import net.exyz.app.ui.gallery.DiscoveryFilters
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.gallery.galleryPage
@@ -152,6 +155,10 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     val displays by model.galleryDisplays.collectAsStateWithLifecycle()
     val popularGrid = rememberPostGridScrollStates()
     val saved by model.bookmarks.collectAsStateWithLifecycle()
+    val bookmarkFolders by model.bookmarkFolders.collectAsStateWithLifecycle()
+    val bookmarkAssignments by model.bookmarkFolderByPostId.collectAsStateWithLifecycle()
+    val bookmarkPostsState = rememberBookmarkPostsState(site)
+    var bookmarkPickerPost by remember(site) { mutableStateOf<Post?>(null) }
     val progressItems by model.readingProgress.collectAsStateWithLifecycle()
     val readingProgress = remember(progressItems) { progressItems.associateBy { it.poolId } }
     val poolBookmarks by model.poolBookmarks.collectAsStateWithLifecycle()
@@ -609,6 +616,28 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                     onOpenPool = { if (!preview) openDetail(it.toPoolSummary(), fromSnapshot = true) },
                     onQuickRead = { if (!preview) quickReadBookmark = it },
                 )
+            } else if (target == Destination.Bookmarks) {
+                BookmarkPostsContent(
+                    state = bookmarkPostsState, folders = bookmarkFolders, assignments = bookmarkAssignments,
+                    posts = visiblePosts, contentFiltered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
+                    grid = bookmarksGrid, display = targetDisplay, showStats = prefs.showStats,
+                    pendingFavorites = account.pendingFavoriteIds,
+                    open = {
+                        transitionForward = true
+                        relatedStack = emptyList()
+                        opened = it.id
+                    },
+                    bookmark = model::toggleBookmark,
+                    favorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
+                    chooseFolder = { bookmarkPickerPost = it },
+                    createFolder = model::createBookmarkFolder,
+                    renameFolder = model::renameBookmarkFolder,
+                    deleteFolder = model::deleteBookmarkFolder,
+                    moveBookmarks = model::moveBookmarksToFolder,
+                    reserveBottomBar = !useRail && appSettings.showBottomBar,
+                    bottomBarHeight = bottomBarHeight,
+                    interactive = !preview,
+                )
             } else if (target == Destination.Pools) {
                 PoolBrowserScreen(
                     model.pools,
@@ -714,6 +743,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             }
                         },
                         onBookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = if (preview) null else { { bookmarkPickerPost = it } },
                         onFavorite = { if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login) },
                         toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = !useRail && appSettings.showBottomBar,
@@ -726,7 +756,6 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         Destination.Browse -> feedGrid
                         Destination.Search -> searchGrid
                         Destination.Popular -> popularGrid
-                        Destination.Bookmarks -> bookmarksGrid
                         else -> favoritesGrid
                     }
                     PostGrid(
@@ -771,6 +800,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             relatedStack = emptyList()
                             opened = it.id
                         }, bookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = if (preview) null else { { bookmarkPickerPost = it } },
                         pendingFavorites = account.pendingFavoriteIds,
                         showStats = prefs.showStats,
                         filtered = visiblePosts.isEmpty() && (rawPosts.isNotEmpty() || when {
@@ -1004,6 +1034,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                             snacks = snacks,
                             back = ::closePost,
                             bookmark = { model.toggleBookmark(targetPost) },
+                            chooseBookmarkFolder = { bookmarkPickerPost = targetPost },
                             favorite = {
                                 if (account.signedIn) model.toggleFavorite(targetPost) else navigate(Destination.Login)
                             },
@@ -1104,6 +1135,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
                         loadingPool = loadingBookmarkedDetail || local.loading,
                         readingProgress = readingProgress[detail.id],
                         bookmark = model::toggleBookmark,
+                        chooseBookmarkFolder = { bookmarkPickerPost = it },
                         favorite = {
                             if (account.signedIn) model.toggleFavorite(it) else navigate(Destination.Login)
                         },
@@ -1143,6 +1175,15 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
         }
         }
     }
+    }
+    bookmarkPickerPost?.let { picked ->
+        BookmarkFolderPicker(
+            folders = bookmarkFolders,
+            title = stringResource(if (picked.id in savedIds) R.string.bookmark_move_to_folder else R.string.bookmark_choose_folder),
+            dismiss = { bookmarkPickerPost = null },
+            createFolder = model::createBookmarkFolder,
+            choose = { model.assignBookmarkToFolder(picked, it) },
+        )
     }
     if (manageSubscriptions) {
         ManageSubscriptionsSheet(
