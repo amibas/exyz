@@ -56,7 +56,7 @@ internal fun BackupJsonObject.toBackupSettings() = BackupSettings(
     playbackLastVolume = float("playbackLastVolume"),
     siteContent = objectField("siteContent").readSiteValues { it.toSiteContentSettings() },
     guestPreferences = objectField("guestPreferences").readSiteValues { it.toSitePreferences() },
-)
+).normalized()
 
 private fun BackupJsonObject.toGalleryDisplayState() = GalleryDisplayState(
     global = objectField("global").toGalleryDisplaySettings(),
@@ -76,40 +76,13 @@ private inline fun <T> BackupJsonObject.readSiteValues(decode: (BackupJsonObject
         site to decode(value.asBackupObject())
     }
 
-private fun GalleryDisplaySettings.toBackupJson() = backupObject(
-    "layoutMode" to layoutMode.name,
-    "columns" to columns,
-    "imageHeightPercent" to imageHeightPercent,
-    "uniformImageHeight" to uniformImageHeight,
-    "pageSize" to pageSize,
-    "paginated" to paginated,
-    "autoHideHeader" to autoHideHeader,
-    "animateGifs" to animateGifs,
-    "titleMode" to titleMode.name,
-    "showUploader" to showUploader,
-    "showArtist" to showArtist,
-    "showTags" to showTags,
-    "showScore" to showScore,
-    "bookmarkPlacement" to bookmarkPlacement.name,
-    "favoritePlacement" to favoritePlacement.name,
-)
+private fun GalleryDisplaySettings.toBackupJson() = BackupJsonObject(toJsonFields())
 
-private fun BackupJsonObject.toGalleryDisplaySettings() = GalleryDisplaySettings(
-    layoutMode = enum("layoutMode"),
-    columns = int("columns"),
-    imageHeightPercent = int("imageHeightPercent"),
-    uniformImageHeight = boolean("uniformImageHeight"),
-    pageSize = int("pageSize"),
-    paginated = boolean("paginated"),
-    autoHideHeader = boolean("autoHideHeader"),
-    animateGifs = boolean("animateGifs"),
-    titleMode = enum("titleMode"),
-    showUploader = boolean("showUploader"),
-    showArtist = boolean("showArtist"),
-    showTags = boolean("showTags"),
-    showScore = boolean("showScore"),
-    bookmarkPlacement = enum("bookmarkPlacement"),
-    favoritePlacement = enum("favoritePlacement"),
+private fun BackupJsonObject.toGalleryDisplaySettings() = decodeGalleryDisplay(
+    readString = { key, _ -> string(key) },
+    readInt = { key, _ -> int(key) },
+    readBoolean = { key, _ -> boolean(key) },
+    unknownEnum = ::malformedBackup,
 )
 
 private fun MediaPreferences.toBackupJson() = backupObject(

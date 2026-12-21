@@ -80,6 +80,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.ui.gallery.PopularCalendar
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryViewModel
@@ -1093,12 +1094,19 @@ internal fun GalleryApp(
                         ?: posts.find { it.id == target.postId }
                         ?: externalPost?.takeIf { it.id == target.postId }
                     if (targetPost != null) {
-                        val navigationPosts = if (target.destination == Destination.History) {
-                            remember(posts, historyDetailOrder) {
+                        val navigationPosts = when (target.destination) {
+                            Destination.History -> remember(posts, historyDetailOrder) {
                                 val byId = posts.associateBy { it.id }
                                 historyDetailOrder?.mapNotNull(byId::get) ?: posts
                             }
-                        } else posts
+                            Destination.Bookmarks -> {
+                                val filter = bookmarkPostsState.effectiveFilter(bookmarkFolders)
+                                remember(posts, bookmarkAssignments, filter) {
+                                    posts.filterByBookmarkFolder(bookmarkAssignments, filter)
+                                }
+                            }
+                            else -> posts
+                        }
                         val (previousPost, nextPost) = adjacentPosts(navigationPosts, targetPost.id)
                         PostDetailScreen(
                             post = targetPost,

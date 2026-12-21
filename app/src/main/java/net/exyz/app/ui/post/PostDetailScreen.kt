@@ -402,6 +402,7 @@ internal fun PostDetailScreen(
                 onCheckedChange = { bookmark() },
                 activeColor = SavedStarColor,
                 onLongClick = chooseBookmarkFolder,
+                onLongClickLabel = stringResource(R.string.bookmark_choose_folder),
                 visualSize = 34.dp,
                 iconSize = 20.dp,
             ) { checked, tint, modifier -> BookmarkIcon(checked, modifier, tint) }

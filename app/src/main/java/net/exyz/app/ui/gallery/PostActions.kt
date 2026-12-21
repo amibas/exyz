@@ -55,6 +55,7 @@ internal fun IconActionToggle(
     touchSize: Dp = 48.dp,
     enabled: Boolean = true,
     onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
     icon: @Composable (checked: Boolean, tint: Color, modifier: Modifier) -> Unit,
 ) {
     val scale = animateFloatAsState(
@@ -106,7 +107,7 @@ internal fun IconActionToggle(
                     role = Role.Checkbox,
                     onClick = onCheckedChange,
                     onLongClick = onLongClick,
-                    onLongClickLabel = stringResource(R.string.bookmark_choose_folder),
+                    onLongClickLabel = onLongClickLabel,
                 )
                 .semantics { toggleableState = ToggleableState(checked) },
             contentAlignment = Alignment.Center,

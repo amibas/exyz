@@ -33,6 +33,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
+import java.io.IOException
 
 class BookmarkFoldersTest {
     @get:Rule
@@ -130,7 +131,7 @@ class BookmarkFoldersTest {
                     favoritePending = false, showStats = false, enabled = true, open = {}, favorite = {},
                     bookmark = {
                         saved = !saved
-                        repository.setBookmarked(first, saved)
+                        repository.toggleBookmark(first)
                     },
                     chooseBookmarkFolder = { picker = true },
                 )
@@ -154,6 +155,30 @@ class BookmarkFoldersTest {
         compose.waitUntil(5_000) { repository.folderByPostId.value[first.id] != null }
         val snapshot = runBlocking { repository.readSnapshot() }
         assertEquals(snapshot.folders.single { it.name == "New studies" }.folderId, snapshot.bookmarks.single().folderId)
+    }
+
+    @Test
+    fun aFailedFolderChoiceOrCreationLeavesTheDialogDismissable() {
+        compose.setContent {
+            MaterialTheme {
+                var open by remember { mutableStateOf(true) }
+                if (open) BookmarkFolderPicker(
+                    listOf(studies), stringResource(R.string.bookmark_choose_folder), { open = false },
+                    createFolder = { throw IOException("folder storage unavailable") },
+                    choose = { throw IOException("bookmark storage unavailable") },
+                )
+            }
+        }
+        compose.onNodeWithText(studies.name).performClick()
+        awaitText(label(R.string.generic_error))
+        compose.onNodeWithText(label(R.string.cancel)).assertIsEnabled()
+        compose.onNodeWithText(label(R.string.bookmark_new_folder)).performClick()
+        compose.onNodeWithTag("bookmark_folder_name").performTextInput("New folder")
+        compose.onNodeWithTag("bookmark_folder_submit").performClick()
+        awaitText(label(R.string.generic_error))
+        compose.onNodeWithText(label(R.string.cancel)).assertIsEnabled().performClick()
+        compose.onNodeWithText(label(R.string.cancel)).assertIsEnabled().performClick()
+        compose.onNode(isDialog()).assertDoesNotExist()
     }
 
     private fun setBookmarks(firstFolder: String?) {

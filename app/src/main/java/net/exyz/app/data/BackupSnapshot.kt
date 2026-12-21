@@ -40,7 +40,7 @@ internal data class BackupAccount(
     val key: String,
     val accountId: String? = null,
 ) {
-    fun toCredentials() = Credentials(username, key, accountId)
+    fun toCredentials() = Credentials(username, key, accountId?.takeIf { it.isNotBlank() })
 
     override fun toString(): String = "BackupAccount(site=$site)"
 

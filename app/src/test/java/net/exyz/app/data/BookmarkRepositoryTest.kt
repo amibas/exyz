@@ -279,9 +279,9 @@ class BookmarkRepositoryTest {
         assertTrue(repo.bookmarkInFolder(testPost(1), alpha.folderId))
         assertTrue(repo.bookmarkInFolder(testPost(2), alpha.folderId))
 
-        repo.setBookmarked(testPost(1), false)
-        repo.setBookmarked(testPost(1), true)
-        repo.setBookmarked(testPost(3), true)
+        repo.toggleBookmark(testPost(1))
+        repo.toggleBookmark(testPost(1))
+        repo.toggleBookmark(testPost(3))
         val snapshot = repo.readSnapshot()
 
         assertEquals(listOf(3L, 1L, 2L), snapshot.bookmarks.map { it.post.id })
@@ -292,7 +292,7 @@ class BookmarkRepositoryTest {
     }
 
     @Test
-    fun snapshotsRoundTripReplaceAndMergeWithSameNameFolderRules() = runBlocking {
+    fun snapshotsRoundTripAndPublishReplacementBeforeAnotherLoad() = runBlocking {
         val store = FakeBookmarkStore()
         var nextId = 0
         var tick = 100L
@@ -314,46 +314,16 @@ class BookmarkRepositoryTest {
             local.bookmarks.associate { it.post.id to it.folderId },
         )
 
-        val remoteWork = BookmarkFolder(Site.E621, "remote-work", "work", 400)
-        val remoteExtra = BookmarkFolder(Site.E621, "remote-extra", "RemoteOnly", 401)
-        val incoming = BookmarkLibrarySnapshot(
-            Site.E621,
-            folders = listOf(remoteWork, remoteExtra),
-            bookmarks = listOf(
-                PostBookmark(testPost(5), remoteExtra.folderId),
-                PostBookmark(testPost(6), remoteExtra.folderId),
-                PostBookmark(testPost(7), remoteWork.folderId),
-                PostBookmark(testPost(8), remoteExtra.folderId),
-                PostBookmark(testPost(9), null),
-            ),
-        )
-        repo.mergeSnapshot(incoming)
-
-        val merged = repo.readSnapshot()
-        assertEquals(listOf("Work", "LocalOnly", "RemoteOnly"), merged.folders.map { it.name })
-        assertEquals(work.folderId, merged.folders.first { it.name == "Work" }.folderId)
-        assertEquals("remote-extra", merged.folders.first { it.name == "RemoteOnly" }.folderId)
-        assertEquals(
-            mapOf(
-                5L to work.folderId,
-                6L to remoteExtra.folderId,
-                10L to localOnly.folderId,
-                7L to work.folderId,
-                8L to remoteExtra.folderId,
-                9L to null,
-            ),
-            merged.bookmarks.associate { it.post.id to it.folderId },
-        )
-        assertEquals(listOf(10L, 6L, 5L, 7L, 8L, 9L), merged.bookmarks.map { it.post.id })
-        assertEquals(listOf(blepFolder), blep.readSnapshot().folders)
-        assertEquals(listOf(50L), blep.readSnapshot().bookmarks.map { it.post.id })
-
         val replacement = BookmarkLibrarySnapshot(
             Site.E621,
             folders = listOf(BookmarkFolder(Site.E621, "fresh", "Fresh", 900)),
             bookmarks = listOf(PostBookmark(testPost(21), "fresh"), PostBookmark(testPost(22), null)),
         )
         repo.replaceSnapshot(replacement)
+        assertEquals(listOf(21L, 22L), repo.bookmarks.value.map { it.id })
+        assertEquals(mapOf(21L to "fresh", 22L to null), repo.folderByPostId.value)
+        assertEquals(listOf(50L), blep.bookmarks.value.map { it.id })
+        assertEquals(listOf(blepFolder), blep.folders.value)
         val replaced = repo.readSnapshot()
         assertEquals(listOf("Fresh"), replaced.folders.map { it.name })
         assertEquals(

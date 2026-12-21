@@ -12,6 +12,7 @@ import net.exyz.app.model.PostBookmark
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
+import net.exyz.app.ui.account.readBackupDocument
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,8 +20,21 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.nio.charset.CharacterCodingException
 
 class BackupRestoreCoordinatorTest {
+    @Test
+    fun documentReadEnforcesTheByteLimitAndStrictUtf8() {
+        val utf8 = "\"书签\"".encodeToByteArray()
+        assertEquals("\"书签\"", readBackupDocument(utf8.inputStream(), maxBytes = 8))
+        assertThrows(BackupException.MalformedBackup::class.java) {
+            readBackupDocument(utf8.inputStream(), maxBytes = 7)
+        }
+        assertThrows(CharacterCodingException::class.java) {
+            readBackupDocument(byteArrayOf(0xC2.toByte()).inputStream(), maxBytes = 1)
+        }
+    }
+
     @Test
     fun exportReadsBothSitesAndOnlyReadsOptedInHistoryAndAccounts() = runBlocking {
         val store = FakeBackupStore()
@@ -125,7 +139,6 @@ class BackupRestoreCoordinatorTest {
             assertEquals(setOf("artist_10", "artist_20"), data.artistSubscriptions.map { it.artistTag }.toSet())
             val historyIds = if (site == Site.BLEP) setOf(10L) else setOf(10L, 20L)
             assertEquals(historyIds, data.browsingHistory?.map { it.postId }?.toSet())
-            assertEquals(setOf(10L, 20L), result?.sites?.get(site)?.bookmarks?.map { it.id }?.toSet())
         }
         assertEquals(listOf("local-e621", "search-20"), store.savedSearches[Site.E621 to "e621"])
         assertEquals(listOf("local-blep", "earlier-blep", "search-20"), store.savedSearches[Site.BLEP to "id:42"])
@@ -174,20 +187,32 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
-    fun retryRefreshesCredentialsAndBookmarksAlreadyWrittenByAnInterruptedRestore() = runBlocking {
-        val store = FakeBackupStore().apply { failPreferences = true }
+    fun interruptedRestoreRefreshesTheCommittedAccountAndItsActualSavedSearchesBeforeRetry() = runBlocking {
+        val store = FakeBackupStore().apply {
+            failPreferences = true
+            savedSearches[Site.E621 to "id:42"] = listOf("previous account searches")
+        }
         val coordinator = BackupRestoreCoordinator(store)
         val backup = prepare(coordinator, importedAccounts = setOf(Site.E621))
         val options = RestoreOptions(RestoreMode.REPLACE)
+        var failedRestore: BackupRestoreResult? = null
         assertThrows(IOException::class.java) {
-            runBlocking { coordinator.restore(backup, options) { error("Restore did not finish") } }
+            runBlocking { coordinator.restore(backup, options) { failedRestore = it } }
         }
+        val partial = checkNotNull(failedRestore)
+        val active = partial.sites.getValue(Site.E621)
+        assertEquals("import-e621", active.credentials?.username)
+        assertEquals(listOf("previous account searches"), active.savedSearches)
+        assertEquals(Site.E621, partial.settings?.activeSite)
+        val library = store.libraries.getValue(Site.E621).bookmarks
+        assertEquals(listOf(20L to "folder-20"), library.bookmarks.map { it.post.id to it.folderId })
 
         store.failPreferences = false
         coordinator.restore(backup, options) { result ->
             val active = result.sites.getValue(Site.E621)
             assertEquals("import-e621", active.credentials?.username)
-            assertEquals(listOf(20L), active.bookmarks.map { it.id })
+            assertEquals(listOf("search-20"), active.savedSearches)
+            assertEquals(Site.BLEP, result.settings?.activeSite)
         }
     }
 

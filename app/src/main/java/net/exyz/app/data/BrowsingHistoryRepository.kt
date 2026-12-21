@@ -117,18 +117,6 @@ internal class BrowsingHistoryRepository(
         }
     }
 
-    suspend fun mergeSnapshot(items: List<BrowsingHistoryEntry>) = withContext(Dispatchers.IO) {
-        require(items.all { it.site == site })
-        if (items.isEmpty()) return@withContext
-        mutex.withLock {
-            val current = store.loadAll(site.id)
-            val next = boundedBrowsingHistory(current.asSequence() + items.asSequence())
-            if (next != current) store.replaceAll(site.id, next)
-            _history.value = next
-            loaded = true
-        }
-    }
-
     private suspend fun ensureLoadedLocked() {
         if (!loaded) reloadLocked()
     }

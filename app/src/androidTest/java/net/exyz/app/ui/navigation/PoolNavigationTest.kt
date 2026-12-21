@@ -51,9 +51,9 @@ class PoolNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Pools").assertIsDisplayed()
-        composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
-        composeRule.onNodeWithText("History").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Pools)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Subscriptions)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.History)).performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -74,7 +74,7 @@ class PoolNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithText("History").performScrollTo().performClick()
+        composeRule.onNodeWithText(label(Destination.History)).performScrollTo().performClick()
         composeRule.runOnIdle { assertEquals(Destination.History, navigated) }
     }
 
@@ -96,7 +96,7 @@ class PoolNavigationTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Subscriptions").performClick()
+        composeRule.onNodeWithText(label(Destination.Subscriptions)).performClick()
         composeRule.runOnIdle { assertEquals(Destination.Subscriptions, navigated) }
     }
 
@@ -123,9 +123,9 @@ class PoolNavigationTest {
             }
         }
         for (destination in mainDestinations) composeRule.onNodeWithText(label(destination)).assertIsDisplayed()
-        composeRule.onNodeWithText("Pools").assertIsDisplayed()
-        composeRule.onNodeWithText("Subscriptions").assertIsDisplayed()
-        composeRule.onNodeWithText("History").assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Pools)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.Subscriptions)).assertIsDisplayed()
+        composeRule.onNodeWithText(label(Destination.History)).assertIsDisplayed()
     }
 
     @Test
@@ -162,8 +162,8 @@ class PoolNavigationTest {
             MaterialTheme { AppNavigationBar(Destination.Browse, {}) }
         }
         for (destination in mainDestinations) composeRule.onAllNodesWithText(label(destination)).assertCountEquals(1)
-        composeRule.onAllNodesWithText("Pools").assertCountEquals(0)
-        composeRule.onAllNodesWithText("Subscriptions").assertCountEquals(0)
-        composeRule.onAllNodesWithText("History").assertCountEquals(0)
+        composeRule.onAllNodesWithText(label(Destination.Pools)).assertCountEquals(0)
+        composeRule.onAllNodesWithText(label(Destination.Subscriptions)).assertCountEquals(0)
+        composeRule.onAllNodesWithText(label(Destination.History)).assertCountEquals(0)
     }
 }

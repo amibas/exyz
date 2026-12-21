@@ -75,6 +75,11 @@ internal data class GalleryDisplayState(
     val global: GalleryDisplaySettings = GalleryDisplaySettings(),
     val pages: Map<GalleryPage, GalleryPageDisplay> = emptyMap(),
 ) {
+    fun normalized() = copy(
+        global = global.normalized(),
+        pages = pages.mapValues { (_, entry) -> entry.copy(custom = entry.custom?.normalized()) },
+    )
+
     fun entry(page: GalleryPage): GalleryPageDisplay = pages[page] ?: GalleryPageDisplay()
 
     fun usesGlobal(page: GalleryPage): Boolean = entry(page).useGlobal

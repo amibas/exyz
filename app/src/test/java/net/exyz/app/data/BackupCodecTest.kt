@@ -29,12 +29,64 @@ import net.exyz.app.model.VideoSource
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Base64
 
 class BackupCodecTest {
+    @Test
+    fun decodedAndAppliedSettingsUseTheSameBoundsForGlobalAndPageDisplays() {
+        val original = AppSettings(recentSearches = listOf("keep local search"))
+        val settings = BackupSettings.fromAppSettings(original.copy(
+            cornerRadiusScale = 9f,
+            downloadPreferences = DownloadPreferences(maxConcurrent = 4, location = DownloadLocation.MOVIES, wifiOnly = true),
+            galleryDisplay = GalleryDisplaySettings(columns = -4, imageHeightPercent = 0, pageSize = 1),
+            galleryPageDisplays = mapOf(
+                GalleryPage.HISTORY to GalleryPageDisplay(false, GalleryDisplaySettings(columns = 100, imageHeightPercent = -5, pageSize = 999)),
+            ),
+            playbackVolume = -1f,
+            playbackLastVolume = 5f,
+        ))
+        val encoded = encodeBackup(BackupPayload(123, BackupSnapshot(settings = settings)))
+        val decoded = checkNotNull(decodeBackup(encoded).snapshot.settings)
+        assertEquals(1.5f, decoded.cornerRadiusScale, 0f)
+        assertEquals(DownloadPreferences(3, DownloadLocation.MOVIES, wifiOnly = true), decoded.download)
+        assertEquals(GalleryDisplaySettings(columns = 0, imageHeightPercent = 70, pageSize = 20), decoded.galleryDisplays.global)
+        assertEquals(GalleryDisplaySettings(columns = 8, imageHeightPercent = 70, pageSize = 100), decoded.galleryDisplays.forPage(GalleryPage.HISTORY))
+        assertEquals(0f, decoded.playbackVolume, 0f)
+        assertEquals(1f, decoded.playbackLastVolume, 0f)
+
+        val applied = settings.applyTo(original)
+        assertEquals(decoded.galleryDisplays.global, applied.galleryDisplay)
+        assertEquals(decoded.galleryDisplays.pages, applied.galleryPageDisplays)
+        assertEquals(decoded.download, applied.downloadPreferences)
+        assertEquals(1.5f, applied.cornerRadiusScale, 0f)
+        assertEquals(0f, applied.playbackVolume, 0f)
+        assertEquals(1f, applied.playbackLastVolume, 0f)
+        assertEquals(listOf("keep local search"), applied.recentSearches)
+        val oppositeBounds = settings.copy(cornerRadiusScale = -1f, playbackVolume = 10f, playbackLastVolume = -1f).applyTo(original)
+        assertEquals(0f, oppositeBounds.cornerRadiusScale, 0f)
+        assertEquals(1f, oppositeBounds.playbackVolume, 0f)
+        assertEquals(0.01f, oppositeBounds.playbackLastVolume, 0f)
+    }
+
+    @Test
+    fun blankAccountIdFallsBackToTheUsernameScope() {
+        val blank = BackupAccount(Site.E621, "SomeUser", "test-key", " \t ")
+        val passphrase = "test phrase".toCharArray()
+        try {
+            val encoded = encodeBackup(BackupPayload(123, BackupSnapshot(accounts = mapOf(Site.E621 to blank))), passphrase)
+            val account = checkNotNull(decodeBackup(encoded, passphrase).snapshot.accounts?.get(Site.E621))
+            assertNull(account.accountId)
+            assertEquals("someuser", account.toCredentials().accountScope())
+            assertEquals("someuser", blank.toCredentials().accountScope())
+        } finally {
+            passphrase.fill('\u0000')
+        }
+    }
+
     @Test
     fun plaintextRoundTripPreservesBothSitesAndExportMetadata() {
         val snapshot = BackupSnapshot(sites = mapOf(

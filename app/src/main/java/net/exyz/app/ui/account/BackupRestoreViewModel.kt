@@ -19,7 +19,9 @@ import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreResult
 import net.exyz.app.data.PreparedBackup
 import net.exyz.app.data.RestoreOptions
+import java.io.FilterInputStream
 import java.io.IOException
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.CharacterCodingException
 
@@ -31,13 +33,36 @@ internal interface BackupDocuments {
 internal class SafBackupDocuments(private val resolver: ContentResolver) : BackupDocuments {
     override suspend fun read(uri: Uri): String = withContext(Dispatchers.IO) {
         val input = resolver.openInputStream(uri) ?: throw IOException("Unable to open backup document")
-        InputStreamReader(input, Charsets.UTF_8.newDecoder()).buffered().use { it.readText() }
+        readBackupDocument(input)
     }
 
     override suspend fun write(uri: Uri, backup: String) = withContext(Dispatchers.IO) {
         val output = resolver.openOutputStream(uri, "wt") ?: throw IOException("Unable to open backup document")
         output.bufferedWriter(Charsets.UTF_8).use { it.write(backup) }
     }
+}
+
+private const val MAX_BACKUP_DOCUMENT_BYTES = 16 * 1024 * 1024
+
+internal fun readBackupDocument(input: InputStream, maxBytes: Int = MAX_BACKUP_DOCUMENT_BYTES): String {
+    val bounded = object : FilterInputStream(input) {
+        private var remaining = maxBytes
+
+        override fun read(): Int {
+            val byte = super.read()
+            if (byte != -1 && remaining-- == 0) throw BackupException.MalformedBackup()
+            return byte
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            val count = super.read(buffer, offset, if (length <= remaining) length else remaining + 1)
+            if (count > remaining) throw BackupException.MalformedBackup()
+            if (count > 0) remaining -= count
+            return count
+        }
+    }
+    return InputStreamReader(bounded, Charsets.UTF_8.newDecoder()).buffered().use { it.readText() }
 }
 
 internal sealed interface BackupScreen {

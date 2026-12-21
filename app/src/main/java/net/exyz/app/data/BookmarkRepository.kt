@@ -23,7 +23,6 @@ import net.exyz.app.model.PostBookmark
 import net.exyz.app.model.Site
 import net.exyz.app.model.bookmarkFolderNameKey
 import net.exyz.app.model.bookmarkFolderOrder
-import net.exyz.app.model.mergeBookmarkLibraries
 import net.exyz.app.model.validateBookmarkFolderName
 import org.json.JSONObject
 import java.util.UUID
@@ -105,6 +104,8 @@ internal class BookmarkRepository(
 ) {
     private val mutex = locks.getValue(site)
     private var loaded = false
+    private val _bookmarks = MutableStateFlow<List<Post>>(emptyList())
+    val bookmarks: StateFlow<List<Post>> = _bookmarks.asStateFlow()
     private val _folders = MutableStateFlow<List<BookmarkFolder>>(emptyList())
     val folders: StateFlow<List<BookmarkFolder>> = _folders.asStateFlow()
     private val _folderByPostId = MutableStateFlow<Map<Long, String?>>(emptyMap())
@@ -112,24 +113,28 @@ internal class BookmarkRepository(
 
     /** Loads Post Bookmarks for this Site in display order (newest first). */
     suspend fun load(): List<Post> = withContext(Dispatchers.IO) {
-        mutex.withLock { reloadLocked().map { it.post } }
+        mutex.withLock {
+            reloadLocked()
+            _bookmarks.value
+        }
     }
 
-    fun setBookmarked(post: Post, saved: Boolean) {
+    fun toggleBookmark(post: Post) {
         require(post.site == site)
         // Keep the write queued even if the originating screen closes.
         writes.launch(start = CoroutineStart.UNDISPATCHED) {
             mutex.withLock {
                 withContext(Dispatchers.IO) {
                     ensureLoadedLocked()
-                    if (saved) {
-                        store.prepend(post.toEntity())
-                        if (post.id !in _folderByPostId.value) {
-                            _folderByPostId.value = _folderByPostId.value + (post.id to null)
-                        }
-                    } else {
+                    val assignments = _folderByPostId.value
+                    if (post.id in assignments) {
                         store.deleteBookmark(site.id, post.id)
-                        _folderByPostId.value = _folderByPostId.value - post.id
+                        _bookmarks.value = _bookmarks.value.filterNot { it.id == post.id }
+                        _folderByPostId.value = assignments - post.id
+                    } else {
+                        store.prepend(post.toEntity())
+                        _bookmarks.value = listOf(post.withoutFavorite()) + _bookmarks.value
+                        _folderByPostId.value = assignments + (post.id to null)
                     }
                 }
             }
@@ -139,7 +144,13 @@ internal class BookmarkRepository(
     suspend fun refreshBookmark(post: Post) {
         require(post.site == site)
         mutex.withLock {
-            withContext(Dispatchers.IO) { store.updatePayload(site.id, post.id, codec.encode(post)) }
+            withContext(Dispatchers.IO) {
+                ensureLoadedLocked()
+                if (post.id !in _folderByPostId.value) return@withContext
+                val updated = post.withoutFavorite()
+                store.updatePayload(site.id, updated.id, codec.encode(updated))
+                _bookmarks.value = _bookmarks.value.map { if (it.id == updated.id) updated else it }
+            }
         }
     }
 
@@ -225,6 +236,7 @@ internal class BookmarkRepository(
             if (folderId != null && folders.none { it.folderId == folderId }) return@withLock false
             if (store.moveBookmarks(site.id, setOf(post.id), folderId) == 0) {
                 store.prepend(post.toEntity(folderId))
+                _bookmarks.value = listOf(post.withoutFavorite()) + _bookmarks.value
             }
             _folderByPostId.value = _folderByPostId.value + (post.id to folderId)
             true
@@ -253,49 +265,13 @@ internal class BookmarkRepository(
             val folders = snapshot.folders.map { folder ->
                 val name = folder.name.trim()
                 if (name == folder.name) folder else folder.copy(name = name)
-            }.sortedWith(bookmarkFolderOrder)
+            }
             val bookmarks = snapshot.bookmarks.mapIndexed { index, bookmark ->
-                BookmarkEntity(
-                    site = site.id,
-                    postId = bookmark.post.id,
-                    position = index,
-                    payload = codec.encode(bookmark.post.copy(favorited = false)),
-                    folderId = bookmark.folderId,
-                )
+                bookmark.post.toEntity(bookmark.folderId).copy(position = index)
             }
             store.replaceLibrary(site.id, folders.map { it.toEntity() }, bookmarks)
             publishFolders(folders)
-            _folderByPostId.value = LinkedHashMap<Long, String?>().apply {
-                snapshot.bookmarks.forEach { put(it.post.id, it.folderId) }
-            }
-            loaded = true
-        }
-    }
-
-    suspend fun mergeSnapshot(snapshot: BookmarkLibrarySnapshot) = withContext(Dispatchers.IO) {
-        require(snapshot.site == site) { "snapshot belongs to another Site" }
-        require(snapshot.folders.all { it.site == site })
-        require(snapshot.bookmarks.all { it.post.site == site })
-        require(snapshot.folders.map { it.folderId }.toSet().size == snapshot.folders.size)
-        require(snapshot.bookmarks.map { it.post.id }.toSet().size == snapshot.bookmarks.size)
-        mutex.withLock {
-            val localBookmarks = reloadLocked()
-            val merged = mergeBookmarkLibraries(BookmarkLibrarySnapshot(site, _folders.value, localBookmarks), snapshot)
-            val folders = merged.folders
-            val bookmarks = merged.bookmarks.mapIndexed { index, bookmark ->
-                BookmarkEntity(
-                    site = site.id,
-                    postId = bookmark.post.id,
-                    position = index,
-                    payload = codec.encode(bookmark.post.copy(favorited = false)),
-                    folderId = bookmark.folderId,
-                )
-            }
-            store.replaceLibrary(site.id, folders.map { it.toEntity() }, bookmarks)
-            publishFolders(folders)
-            _folderByPostId.value = LinkedHashMap<Long, String?>().apply {
-                merged.bookmarks.forEach { put(it.post.id, it.folderId) }
-            }
+            publishBookmarks(snapshot.bookmarks)
             loaded = true
         }
     }
@@ -331,15 +307,13 @@ internal class BookmarkRepository(
             .filter { it.site == site.id }
             .sortedBy { it.position }
         val bookmarks = ArrayList<PostBookmark>(bookmarkRows.size)
-        val assignments = LinkedHashMap<Long, String?>()
         for (row in bookmarkRows) {
             val post = codec.decode(row.payload, site) ?: continue
             if (post.site != site || post.id != row.postId) continue
             val folderId = row.folderId?.takeIf { it in folderIds }
             bookmarks += PostBookmark(post, folderId)
-            assignments[post.id] = folderId
         }
-        _folderByPostId.value = assignments
+        publishBookmarks(bookmarks)
         loaded = true
         return bookmarks
     }
@@ -358,8 +332,15 @@ internal class BookmarkRepository(
         _folders.value = folders.sortedWith(bookmarkFolderOrder)
     }
 
+    private fun publishBookmarks(bookmarks: List<PostBookmark>) {
+        _bookmarks.value = bookmarks.map { it.post.withoutFavorite() }
+        _folderByPostId.value = bookmarks.associate { it.post.id to it.folderId }
+    }
+
+    private fun Post.withoutFavorite(): Post = if (favorited) copy(favorited = false) else this
+
     private fun Post.toEntity(folderId: String? = null) =
-        BookmarkEntity(site.id, id, 0, codec.encode(this), folderId)
+        BookmarkEntity(site.id, id, 0, codec.encode(withoutFavorite()), folderId)
 
     private fun BookmarkFolder.toEntity() = BookmarkFolderEntity(site.id, folderId, name, createdAt)
 

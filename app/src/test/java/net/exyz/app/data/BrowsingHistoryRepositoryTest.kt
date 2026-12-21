@@ -149,7 +149,7 @@ class BrowsingHistoryRepositoryTest {
     }
 
     @Test
-    fun snapshotReadMergeAndReplaceAreSiteScopedAndBounded() = runBlocking {
+    fun snapshotReplacementIsSiteScopedAndBounded() = runBlocking {
         val store = FakeBrowsingHistoryStore()
         val repository = BrowsingHistoryRepository(store, Site.E621)
         val blep = BrowsingHistoryRepository(store, Site.BLEP)
@@ -165,16 +165,6 @@ class BrowsingHistoryRepositoryTest {
         assertEquals(30L, repository.readSnapshot().first().viewedAt)
         assertEquals(2, repository.readSnapshot().first().post.score)
 
-        repository.mergeSnapshot(
-            listOf(
-                BrowsingHistoryEntry(Site.E621, post(1, score = 99), 20L),
-                BrowsingHistoryEntry(Site.E621, post(3), 40L),
-            ),
-        )
-        val merged = repository.readSnapshot()
-        assertEquals(listOf(3L, 1L, 2L), merged.map { it.postId })
-        assertEquals(30L, merged[1].viewedAt)
-        assertEquals(2, merged[1].post.score)
         assertTrue(blep.readSnapshot().isEmpty())
 
         val many = (1L..505L).map { BrowsingHistoryEntry(Site.E621, post(it), it) }
@@ -183,10 +173,6 @@ class BrowsingHistoryRepositoryTest {
         assertEquals(500, bounded.size)
         assertEquals(505L, bounded.first().postId)
         assertEquals(6L, bounded.last().postId)
-
-        repository.mergeSnapshot((1L..600L).map { BrowsingHistoryEntry(Site.E621, post(it), it + 1000) })
-        assertEquals(500, repository.readSnapshot().size)
-        assertEquals(600L, repository.readSnapshot().first().postId)
     }
 
     @Test
@@ -194,7 +180,6 @@ class BrowsingHistoryRepositoryTest {
         val repository = BrowsingHistoryRepository(FakeBrowsingHistoryStore(), Site.E621)
         for (action in listOf<suspend () -> Unit>(
             { repository.replaceSnapshot(listOf(BrowsingHistoryEntry(Site.BLEP, post(1, site = Site.BLEP), 1L))) },
-            { repository.mergeSnapshot(listOf(BrowsingHistoryEntry(Site.BLEP, post(1, site = Site.BLEP), 1L))) },
             { repository.record(post(1, site = Site.BLEP)) },
         )) {
             val failed = runCatching { action() }.isFailure

@@ -7,6 +7,9 @@ import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
+import net.exyz.app.model.normalizeCornerRadiusScale
+import net.exyz.app.model.normalizePlaybackLastVolume
+import net.exyz.app.model.normalizePlaybackVolume
 
 /** Portable settings, including guest preferences from each Site's guest scope. */
 internal data class BackupSettings(
@@ -30,8 +33,18 @@ internal data class BackupSettings(
     val siteContent: Map<Site, SiteContentSettings>,
     val guestPreferences: Map<Site, SitePreferences>,
 ) {
+    fun normalized(): BackupSettings = copy(
+        cornerRadiusScale = normalizeCornerRadiusScale(cornerRadiusScale),
+        galleryDisplays = galleryDisplays.normalized(),
+        download = download.normalized(),
+        playbackVolume = normalizePlaybackVolume(playbackVolume),
+        playbackLastVolume = normalizePlaybackLastVolume(playbackLastVolume),
+    )
+
     /** Applies portable app settings while preserving local-only fields and legacy scopes. */
-    fun applyTo(local: AppSettings): AppSettings = local.copy(
+    fun applyTo(local: AppSettings): AppSettings = normalized().applyNormalizedTo(local)
+
+    private fun applyNormalizedTo(local: AppSettings): AppSettings = local.copy(
         activeSite = activeSite,
         themeMode = themeMode,
         demoTheme = demoTheme,

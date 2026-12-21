@@ -2,6 +2,10 @@ package net.exyz.app.model
 
 import androidx.appcompat.app.AppCompatDelegate
 
+internal fun normalizePlaybackVolume(value: Float): Float = if (value.isNaN()) 1f else value.coerceIn(0f, 1f)
+
+internal fun normalizePlaybackLastVolume(value: Float): Float = if (value.isNaN()) 1f else value.coerceIn(0.01f, 1f)
+
 internal data class SiteContentSettings(
     val safeOnly: Boolean = true,
     val tagDisplay: TagDisplay = TagDisplay(grouped = true, expanded = true, counts = true, actions = true, colors = true),

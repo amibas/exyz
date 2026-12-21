@@ -1,16 +1,16 @@
 <resources>
     <string name="bookmark_all">全部</string>
     <string name="bookmark_uncategorized">未分类</string>
-    <string name="bookmark_choose_folder">选择收藏夹</string>
-    <string name="bookmark_move_to_folder">移至收藏夹</string>
-    <string name="bookmark_new_folder">+ 新建收藏夹</string>
-    <string name="bookmark_create_folder">创建收藏夹</string>
-    <string name="bookmark_rename_folder">重命名收藏夹</string>
-    <string name="bookmark_delete_folder">删除收藏夹</string>
-    <string name="bookmark_folder_name">收藏夹名称</string>
-    <string name="bookmark_folder_blank">请输入收藏夹名称。</string>
-    <string name="bookmark_folder_duplicate">已存在同名收藏夹。</string>
-    <string name="bookmark_folder_deleted">此收藏夹已不存在。</string>
+    <string name="bookmark_choose_folder">选择书签夹</string>
+    <string name="bookmark_move_to_folder">移至书签夹</string>
+    <string name="bookmark_new_folder">+ 新建书签夹</string>
+    <string name="bookmark_create_folder">创建书签夹</string>
+    <string name="bookmark_rename_folder">重命名书签夹</string>
+    <string name="bookmark_delete_folder">删除书签夹</string>
+    <string name="bookmark_folder_name">书签夹名称</string>
+    <string name="bookmark_folder_blank">请输入书签夹名称。</string>
+    <string name="bookmark_folder_duplicate">已存在同名书签夹。</string>
+    <string name="bookmark_folder_deleted">此书签夹已不存在。</string>
     <string name="bookmark_folder_delete_hint">“%1$s”中的作品书签将移至未分类。</string>
     <string name="bookmark_folder_empty">这里暂无作品书签。</string>
     <string name="bookmark_create">创建</string>

@@ -73,7 +73,8 @@ private fun decodeAccounts(accounts: BackupJsonObject): Map<Site, BackupAccount>
         val username = account.string("username")
         val key = account.string("key")
         if (username.isEmpty() || key.isEmpty()) malformedBackup()
-        put(site, BackupAccount(site, username, key, account.nullableString("accountId")))
+        val accountId = account.nullableString("accountId")?.takeIf { it.isNotBlank() }
+        put(site, BackupAccount(site, username, key, accountId))
     }
 }
 

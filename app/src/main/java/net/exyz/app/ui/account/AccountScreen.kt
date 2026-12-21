@@ -249,7 +249,7 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit,
 private fun ThemeSetting() {
     val context = LocalContext.current
     val store = remember(context) { SettingsRepository.get(context) }
-    var mode by remember { mutableIntStateOf(store.settings.value.themeMode) }
+    val settings by store.settings.collectAsState()
     val options = listOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to stringResource(R.string.system),
         AppCompatDelegate.MODE_NIGHT_NO to stringResource(R.string.theme_light),
@@ -263,11 +263,8 @@ private fun ThemeSetting() {
         )
         ToggleButtonGroup(
             options = options,
-            selected = mode,
-            onSelect = {
-                mode = it
-                store.setThemeMode(it)
-            },
+            selected = settings.themeMode,
+            onSelect = store::setThemeMode,
         )
     }
 }

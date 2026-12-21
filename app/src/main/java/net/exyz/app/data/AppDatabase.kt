@@ -13,6 +13,7 @@ import androidx.room3.Transaction
 import androidx.room3.migration.Migration
 import kotlinx.coroutines.flow.Flow
 import androidx.sqlite.SQLiteConnection
+import net.exyz.app.model.BROWSING_HISTORY_LIMIT
 
 @Entity(tableName = "bookmarks", primaryKeys = ["site", "postId"])
 internal data class BookmarkEntity(
@@ -137,12 +138,6 @@ internal abstract class ArtistSubscriptionDao {
 
     @Query("DELETE FROM artist_subscriptions WHERE site = :site")
     abstract suspend fun clear(site: String)
-
-    @Transaction
-    open suspend fun mergeAll(site: String, items: List<ArtistSubscriptionEntity>) {
-        require(items.all { it.site == site })
-        insertAll(items)
-    }
 
     @Transaction
     open suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
@@ -343,7 +338,7 @@ internal abstract class BrowsingHistoryDao {
     }
 
     @Transaction
-    open suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntity>, limit: Int = 500) {
+    open suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntity>, limit: Int = BROWSING_HISTORY_LIMIT) {
         require(items.all { it.site == site })
         clear(site)
         insertAll(items)

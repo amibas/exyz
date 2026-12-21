@@ -33,6 +33,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.BookmarkFilter
@@ -48,6 +49,13 @@ import net.exyz.app.ui.theme.appFullShape
 internal class BookmarkPostsState {
     var filter by mutableStateOf<BookmarkFilter>(BookmarkFilter.All)
     var selection by mutableStateOf<Set<Long>?>(null)
+
+    fun effectiveFilter(folders: List<BookmarkFolder>): BookmarkFilter {
+        val requested = filter
+        return if (requested is BookmarkFilter.Folder && folders.none { it.folderId == requested.folderId }) {
+            BookmarkFilter.All
+        } else requested
+    }
 }
 
 @Composable
@@ -77,10 +85,10 @@ internal fun BookmarkPostsContent(
     interactive: Boolean = true,
 ) {
     val requested = state.filter
-    val selectedFolder = (requested as? BookmarkFilter.Folder)?.let { selected ->
+    val filter = state.effectiveFilter(folders)
+    val selectedFolder = (filter as? BookmarkFilter.Folder)?.let { selected ->
         folders.firstOrNull { it.folderId == selected.folderId }
     }
-    val filter = if (requested is BookmarkFilter.Folder && selectedFolder == null) BookmarkFilter.All else requested
     val visible = remember(posts, assignments, filter) { posts.filterByBookmarkFolder(assignments, filter) }
     val visibleIds = remember(visible) { visible.mapTo(hashSetOf()) { it.id } }
     val selection = state.selection?.intersect(visibleIds)
@@ -223,17 +231,27 @@ internal fun BookmarkFolderPicker(
 ) {
     var create by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var unavailable by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
     suspend fun apply(folderId: String?) {
-        if (choose(folderId)) dismiss() else unavailable = true
+        try {
+            error = null
+            if (choose(folderId)) dismiss() else error = R.string.bookmark_folder_deleted
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = R.string.generic_error
+        }
     }
     fun pick(folderId: String?) {
         if (busy) return
         busy = true
         scope.launch {
-            apply(folderId)
-            busy = false
+            try {
+                apply(folderId)
+            } finally {
+                busy = false
+            }
         }
     }
     if (create && createFolder != null) {
@@ -249,7 +267,7 @@ internal fun BookmarkFolderPicker(
         title = { Text(title) },
         text = {
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
-                if (unavailable) item { Text(stringResource(R.string.bookmark_folder_deleted)) }
+                error?.let { message -> item { Text(stringResource(message)) } }
                 item {
                     TextButton({ pick(null) }, Modifier.fillMaxWidth(), enabled = !busy) {
                         Text(stringResource(R.string.bookmark_uncategorized))
@@ -297,16 +315,24 @@ private fun FolderNameDialog(
             TextButton({
                 busy = true
                 scope.launch {
-                    when (val result = save(name)) {
-                        is BookmarkFolderResult.Created -> saved(result.folder)
-                        is BookmarkFolderResult.Renamed -> saved(result.folder)
-                        is BookmarkFolderResult.InvalidName -> error = when (result.error) {
-                            BookmarkFolderNameError.BLANK -> R.string.bookmark_folder_blank
-                            BookmarkFolderNameError.DUPLICATE -> R.string.bookmark_folder_duplicate
+                    try {
+                        error = null
+                        when (val result = save(name)) {
+                            is BookmarkFolderResult.Created -> saved(result.folder)
+                            is BookmarkFolderResult.Renamed -> saved(result.folder)
+                            is BookmarkFolderResult.InvalidName -> error = when (result.error) {
+                                BookmarkFolderNameError.BLANK -> R.string.bookmark_folder_blank
+                                BookmarkFolderNameError.DUPLICATE -> R.string.bookmark_folder_duplicate
+                            }
+                            BookmarkFolderResult.NotFound -> error = R.string.bookmark_folder_deleted
                         }
-                        BookmarkFolderResult.NotFound -> error = R.string.bookmark_folder_deleted
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        error = R.string.generic_error
+                    } finally {
+                        busy = false
                     }
-                    busy = false
                 }
             }, Modifier.testTag("bookmark_folder_submit"), enabled = !busy) { Text(confirm) }
         },

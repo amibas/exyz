@@ -20,7 +20,6 @@ internal interface ArtistSubscriptionStore {
     suspend fun insert(item: ArtistSubscriptionEntity)
     suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
     suspend fun delete(site: String, artistTag: String)
-    suspend fun mergeAll(site: String, items: List<ArtistSubscriptionEntity>)
     suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>)
 }
 
@@ -35,8 +34,6 @@ internal class RoomArtistSubscriptionStore(
         dao.updateLastSeen(site, artistTag, postId)
 
     override suspend fun delete(site: String, artistTag: String) = dao.delete(site, artistTag)
-
-    override suspend fun mergeAll(site: String, items: List<ArtistSubscriptionEntity>) = dao.mergeAll(site, items)
 
     override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) = dao.replaceAll(site, items)
 }
@@ -127,22 +124,6 @@ internal class ArtistSubscriptionRepository(
         mutex.withLock {
             val next = mergeArtistSubscriptionSnapshots(items.asSequence())
             store.replaceAll(site.id, next.map { it.toEntity() })
-            publish(next)
-            loaded = true
-        }
-    }
-
-    suspend fun mergeSnapshot(items: List<ArtistSubscription>) = withContext(Dispatchers.IO) {
-        validateSnapshot(items)
-        if (items.isEmpty()) return@withContext
-        mutex.withLock {
-            val current = readStored()
-            val next = mergeArtistSubscriptionSnapshots(current.asSequence() + items.asSequence())
-            val byTag = current.associateBy { it.artistTag }
-            val changed = next.mapNotNull { item ->
-                if (item == byTag[item.artistTag]) null else item.toEntity()
-            }
-            if (changed.isNotEmpty()) store.mergeAll(site.id, changed)
             publish(next)
             loaded = true
         }

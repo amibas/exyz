@@ -256,6 +256,11 @@ private fun TextFieldState.takePassphrase(): CharArray {
 @Composable
 private fun RestoreBackupDialog(summary: BackupPreviewSummary, dismiss: () -> Unit, restore: (RestoreOptions) -> Unit) {
     var options by remember(summary) { mutableStateOf(RestoreOptions()) }
+    fun selectMode(mode: RestoreMode) {
+        if (mode != options.mode) {
+            options = RestoreOptions(mode, applySettings = summary.includesSettings && mode == RestoreMode.REPLACE)
+        }
+    }
     val locale = LocalConfiguration.current.locales[0]
     val exportedAt = remember(summary.exportedAt, locale) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(summary.exportedAt))
@@ -273,10 +278,10 @@ private fun RestoreBackupDialog(summary: BackupPreviewSummary, dismiss: () -> Un
                 }
                 Column(Modifier.selectableGroup()) {
                     RestoreModeChoice(R.string.backup_merge, R.string.backup_merge_description, options.mode == RestoreMode.MERGE) {
-                        if (options.mode != RestoreMode.MERGE) options = RestoreOptions(RestoreMode.MERGE)
+                        selectMode(RestoreMode.MERGE)
                     }
                     RestoreModeChoice(R.string.backup_replace, R.string.backup_replace_description, options.mode == RestoreMode.REPLACE) {
-                        if (options.mode != RestoreMode.REPLACE) options = RestoreOptions(RestoreMode.REPLACE)
+                        selectMode(RestoreMode.REPLACE)
                     }
                 }
                 Row(

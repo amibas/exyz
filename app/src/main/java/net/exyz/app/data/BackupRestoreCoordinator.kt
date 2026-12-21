@@ -5,7 +5,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 
 internal data class BackupExportOptions(val includeHistory: Boolean = true, val includeAccounts: Boolean = false)
@@ -13,7 +12,6 @@ internal data class BackupExportOptions(val includeHistory: Boolean = true, val 
 internal data class BackupSavedSearches(val scope: String?, val queries: List<String>)
 
 internal data class RestoredBackupSite(
-    val bookmarks: List<Post>,
     val savedSearches: List<String>,
     val credentials: Credentials?,
 )
@@ -82,12 +80,13 @@ internal class BackupRestoreCoordinator(
     ) = restoreLock.withLock {
         // Complete persistence and publish the result even if the initiating screen closes.
         withContext(NonCancellable) {
-            val result = withContext(Dispatchers.IO) { persist(backup.payload, options) }
+            val (result, failure) = withContext(Dispatchers.IO) { persist(backup.payload, options) }
             refresh(result)
+            if (failure != null) throw failure
         }
     }
 
-    private suspend fun persist(payload: BackupPayload, options: RestoreOptions): BackupRestoreResult {
+    private suspend fun persist(payload: BackupPayload, options: RestoreOptions): Pair<BackupRestoreResult, Exception?> {
         val localAccounts = readAccounts()
         val localScopes = Site.entries.associateWith { localAccounts[it]?.toCredentials()?.accountScope() }
         val localSites = Site.entries.associateWith { site ->
@@ -113,20 +112,40 @@ internal class BackupRestoreCoordinator(
             val after = restored.sites.getValue(site)
             store.replaceLibrary(before, after)
         }
-        for ((site, account) in accounts) {
-            if (account != localAccounts[site]) store.saveCredentials(site, credentials.getValue(site))
+        var applyingSettings = false
+        try {
+            for ((site, account) in accounts) {
+                if (account != localAccounts[site]) store.saveCredentials(site, credentials.getValue(site))
+            }
+            applyingSettings = restored.settings != null
+            store.restorePreferences(restored.settings, searches)
+        } catch (failure: Exception) {
+            // Repositories publish each committed library write. Reconcile the active session
+            // against the credentials and preference scopes that actually reached storage.
+            val actualSites = Site.entries.associateWith { site ->
+                val actual = recover(failure, localAccounts[site]?.toCredentials()) { store.readCredentials(site) }
+                val scope = actual?.accountScope()
+                val fallback = if (scope == localScopes[site]) localSites.getValue(site).savedSearches else emptyList()
+                RestoredBackupSite(recover(failure, fallback) { store.readSavedSearches(site, scope) }, actual)
+            }
+            val actualSettings = if (applyingSettings) recover(failure, null) { store.readSettings() } else null
+            return BackupRestoreResult(actualSites, actualSettings) to failure
         }
-        store.restorePreferences(restored.settings, searches)
         return BackupRestoreResult(
             sites = Site.entries.associateWith { site ->
-                RestoredBackupSite(
-                    bookmarks = restored.sites.getValue(site).bookmarks.bookmarks.map { it.post },
-                    savedSearches = searches.getValue(site).queries,
-                    credentials = credentials[site],
-                )
+                RestoredBackupSite(searches.getValue(site).queries, credentials[site])
             },
             settings = restored.settings,
-        )
+        ) to null
+    }
+
+    private suspend fun <T> recover(failure: Exception, fallback: T, read: suspend () -> T): T {
+        return try {
+            read()
+        } catch (readFailure: Exception) {
+            if (readFailure !== failure) failure.addSuppressed(readFailure)
+            fallback
+        }
     }
 
     private suspend fun readAccounts(): Map<Site, BackupAccount> = buildMap {

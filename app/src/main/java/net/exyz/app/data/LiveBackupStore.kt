@@ -36,8 +36,11 @@ internal class LiveBackupStore(context: Context) : BackupRestoreStore {
         if (history != null && history != before.browsingHistory) repositories.browsingHistory.replaceSnapshot(history)
     }
 
-    override suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) =
-        this.settings.restoreBackupPreferences(settings, savedSearches)
+    override suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+        val repository = this.settings
+        repository.restoreBackupPreferences(settings, savedSearches)
+        if (settings != null) Downloads.updateSettings(application, repository.settings.value.downloadPreferences)
+    }
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials) =
         CredentialStore(application, site).save(credentials)
