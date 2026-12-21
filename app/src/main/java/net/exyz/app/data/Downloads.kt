@@ -9,6 +9,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
+import androidx.core.content.edit
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -255,7 +257,7 @@ internal object Downloads {
         if (record.state != DownloadState.DONE) return null
         val raw = record.localUri?.takeIf { it.isNotBlank() } ?: return null
         val parsed = try {
-            Uri.parse(raw)
+            raw.toUri()
         } catch (_: Exception) {
             return null
         }
@@ -370,9 +372,9 @@ private class AndroidDownloadStore(
             )
             migrated[record.key] = record
         }
-        prefs.edit().apply {
+        prefs.edit {
             entries.keys.forEach { remove(it) }
-        }.apply()
+        }
         return migrated
     }
 

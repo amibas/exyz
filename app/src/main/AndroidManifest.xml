@@ -1,9 +1,11 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <application android:name=".ExyzApp" android:label="@string/exyz_name" android:allowBackup="false"
         android:icon="@drawable/mark" android:usesCleartextTraffic="false" android:enableOnBackInvokedCallback="true"
-        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" android:localeConfig="@xml/locales_config">
+        android:theme="@style/Theme.AppCompat.DayNight.NoActionBar" android:localeConfig="@xml/locales_config"
+        android:fullBackupContent="false" android:dataExtractionRules="@xml/data_extraction_rules" tools:targetApi="33">
         <service android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
             android:enabled="false" android:exported="false">
             <meta-data android:name="autoStoreLocales" android:value="true" />

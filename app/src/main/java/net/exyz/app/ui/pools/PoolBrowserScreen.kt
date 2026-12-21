@@ -50,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -320,7 +321,7 @@ internal fun PoolCard(
                         )
                     }
                 }
-                Text(stringResource(R.string.pools_post_count, pool.postCount), style = MaterialTheme.typography.bodyMedium)
+                Text(poolPostCountLabel(pool.postCount), style = MaterialTheme.typography.bodyMedium)
             }
             if (pool.description.isNotBlank()) {
                 Text(pool.description.replace('\n', ' '), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
@@ -328,6 +329,12 @@ internal fun PoolCard(
             footer?.invoke()
         }
     }
+}
+
+@Composable
+internal fun poolPostCountLabel(count: Long): String {
+    val quantity = count.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
+    return pluralStringResource(R.plurals.pools_post_count, quantity, count)
 }
 
 @Composable

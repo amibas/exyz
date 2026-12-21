@@ -34,12 +34,14 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
@@ -483,7 +485,10 @@ internal fun DownloadsScreenContent(
 private fun DownloadExportResult.Copies.message(context: Context): String = when {
     exported == 0 && failed > 0 -> context.getString(R.string.download_export_failed)
     exported == 0 -> context.getString(R.string.download_export_empty)
-    failed > 0 || unavailable > 0 -> context.getString(R.string.download_export_partial, exported, exported + failed + unavailable)
+    failed > 0 || unavailable > 0 -> {
+        val total = exported + failed + unavailable
+        context.resources.getQuantityString(R.plurals.download_export_partial, total, exported, total)
+    }
     else -> context.resources.getQuantityString(R.plurals.download_export_success, exported, exported)
 }
 
@@ -501,19 +506,11 @@ internal fun DownloadPoolRow(
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
     val failed = group.records.count { it.state == DownloadState.FAILED }
+    val total = group.records.size
     val summary = when {
-        failed > 0 -> stringResource(
-            R.string.download_pool_summary_failed,
-            done,
-            group.records.size,
-            failed,
-        )
-        group.matchCount < group.records.size -> stringResource(
-            R.string.download_pool_matches,
-            group.matchCount,
-            group.records.size,
-        )
-        else -> stringResource(R.string.download_pool_summary, done, group.records.size)
+        failed > 0 -> pluralStringResource(R.plurals.download_pool_summary_failed, failed, done, total, failed)
+        group.matchCount < total -> pluralStringResource(R.plurals.download_pool_matches, total, group.matchCount, total)
+        else -> pluralStringResource(R.plurals.download_pool_summary, done, done, total)
     }
     val speedLabel = downloadSpeedLabel(speed)
     val pausedReason = remember(group.records) {
@@ -944,7 +941,7 @@ private fun VideoThumbnail(localUri: String, modifier: Modifier) {
         value = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
-                val uri = Uri.parse(localUri)
+                val uri = localUri.toUri()
                 if (uri.scheme.equals("file", ignoreCase = true)) {
                     retriever.setDataSource(uri.path)
                 } else {

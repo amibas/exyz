@@ -79,7 +79,7 @@ class PoolDownloadActionTest {
         assertEquals(1, startCalls)
         assertEquals(Triple(7L, "Trail", listOf(2L)), started)
         assertEquals(
-            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.string.download_pool_queued, listOf(1))),
+            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(1), quantity = 1)),
             feedbacks,
         )
     }
@@ -126,7 +126,7 @@ class PoolDownloadActionTest {
 
         assertFalse(subject.loading)
         assertEquals(
-            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.string.download_pool_queued, listOf(1))),
+            listOf<PoolDownloadFeedback>(PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(1), quantity = 1)),
             feedbacks,
         )
     }

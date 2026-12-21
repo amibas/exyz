@@ -33,7 +33,10 @@
     <string name="gallery_columns">Columns per row</string>
     <string name="gallery_columns_hint">Auto fits the screen. A fixed count stays the same at every width.</string>
     <string name="gallery_auto_columns">Auto</string>
-    <string name="gallery_columns_value">%1$d columns</string>
+    <plurals name="gallery_columns_value">
+        <item quantity="one">%1$d column</item>
+        <item quantity="other">%1$d columns</item>
+    </plurals>
     <string name="gallery_uniform_height">Uniform preview height</string>
     <string name="gallery_uniform_height_hint">Use one image height in masonry view. Grid view always uses a uniform height.</string>
     <string name="gallery_image_height">Artwork height</string>
@@ -41,7 +44,10 @@
     <string name="gallery_percent_value">%1$d%%</string>
     <string name="gallery_page_size">Posts per request</string>
     <string name="gallery_page_size_hint">Changing this reloads galleries that use this setting.</string>
-    <string name="gallery_page_size_value">%1$d posts</string>
+    <plurals name="gallery_page_size_value">
+        <item quantity="one">%1$d post</item>
+        <item quantity="other">%1$d posts</item>
+    </plurals>
     <string name="gallery_title_mode">Thumbnail title</string>
     <string name="gallery_title_artist">Artist</string>
     <string name="gallery_title_id">Post ID</string>
@@ -168,7 +174,6 @@
     <string name="advanced_rating_explicit">Explicit</string>
     <string name="advanced_safe_rating">Safe mode is on</string>
     <string name="advanced_any">Any</string>
-    <string name="advanced_highest_score">Highest score</string>
     <string name="advanced_min_score">Minimum score</string>
     <string name="advanced_min_favorites">Minimum favorites</string>
     <string name="advanced_uploader">Uploader username</string>
@@ -228,7 +233,6 @@
     <string name="favorite">Add to online favorites</string>
     <string name="unfavorite">Remove from online favorites</string>
     <string name="post">Post #%1$d</string>
-    <string name="unavailable">Media unavailable</string>
     <string name="image_network_error">Network error: couldn\'t load image.</string>
     <string name="retry_image">Retry loading image</string>
     <string name="unknown">Unknown artist</string>
@@ -270,7 +274,6 @@
     <string name="previous_note">Previous</string>
     <string name="next_note">Next</string>
     <string name="open_image">Zoom image</string>
-    <string name="playback_failed">Cannot play this video.</string>
     <string name="video_loop">Loop video</string>
     <string name="back_to_top">Back to top</string>
     <string name="description_title">Description</string>

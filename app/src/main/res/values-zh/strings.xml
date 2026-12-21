@@ -32,7 +32,9 @@
     <string name="gallery_columns">每行作品数</string>
     <string name="gallery_columns_hint">自动按屏幕宽度排列；固定列数在各种屏幕宽度下保持不变。</string>
     <string name="gallery_auto_columns">自动</string>
-    <string name="gallery_columns_value">%1$d 列</string>
+    <plurals name="gallery_columns_value">
+        <item quantity="other">%1$d 列</item>
+    </plurals>
     <string name="gallery_uniform_height">统一预览高度</string>
     <string name="gallery_uniform_height_hint">瀑布流使用统一图片高度；规则网格始终统一预览高度。</string>
     <string name="gallery_image_height">作品预览高度</string>
@@ -40,7 +42,9 @@
     <string name="gallery_percent_value">%1$d%%</string>
     <string name="gallery_page_size">每次加载作品数</string>
     <string name="gallery_page_size_hint">修改后会重新加载使用该设置的画廊。</string>
-    <string name="gallery_page_size_value">%1$d 件</string>
+    <plurals name="gallery_page_size_value">
+        <item quantity="other">%1$d 件</item>
+    </plurals>
     <string name="gallery_title_mode">缩略图标题</string>
     <string name="gallery_title_artist">作者</string>
     <string name="gallery_title_id">作品 ID</string>
@@ -167,7 +171,6 @@
     <string name="advanced_rating_explicit">露骨</string>
     <string name="advanced_safe_rating">安全模式已开启</string>
     <string name="advanced_any">不限</string>
-    <string name="advanced_highest_score">评分最高</string>
     <string name="advanced_min_score">最低评分</string>
     <string name="advanced_min_favorites">最低收藏数</string>
     <string name="advanced_uploader">上传者用户名</string>
@@ -227,7 +230,6 @@
     <string name="favorite">添加到在线收藏</string>
     <string name="unfavorite">取消在线收藏</string>
     <string name="post">作品 #%1$d</string>
-    <string name="unavailable">媒体暂不可用</string>
     <string name="image_network_error">网络问题，图片加载失败。</string>
     <string name="retry_image">重新加载图片</string>
     <string name="unknown">未知作者</string>
@@ -268,7 +270,6 @@
     <string name="previous_note">上一个</string>
     <string name="next_note">下一个</string>
     <string name="open_image">放大图片</string>
-    <string name="playback_failed">无法播放该视频。</string>
     <string name="video_loop">循环播放</string>
     <string name="back_to_top">返回顶部</string>
     <string name="description_title">作品介绍</string>

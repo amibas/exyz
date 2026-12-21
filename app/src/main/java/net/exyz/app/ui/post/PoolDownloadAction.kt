@@ -31,9 +31,11 @@ import net.exyz.app.data.PoolDownloads
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 
-internal fun PoolDownloadFeedback.text(resources: Resources): String =
-    if (args.isEmpty()) resources.getString(messageRes)
-    else resources.getString(messageRes, *args.toTypedArray())
+internal fun PoolDownloadFeedback.text(resources: Resources): String = when {
+    quantity != null -> resources.getQuantityString(messageRes, quantity, *args.toTypedArray())
+    args.isEmpty() -> resources.getString(messageRes)
+    else -> resources.getString(messageRes, *args.toTypedArray())
+}
 
 @Stable
 internal class PoolDownloadAction(

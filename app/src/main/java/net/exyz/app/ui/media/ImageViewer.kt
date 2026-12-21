@@ -135,11 +135,11 @@ internal fun ImageViewer(
                     selectedId = selectedNoteId,
                     onSelect = { selectedNoteId = it.id },
                     onOutside = { if (selectedNoteId != null) selectedNoteId = null },
+                    modifier = Modifier.matchParentSize(),
                     onDoubleTap = {
                         scale = if (scale > 1f) 1f else 2.5f
                         pan = Offset.Zero
                     },
-                    modifier = Modifier.matchParentSize(),
                 )
             }
         }

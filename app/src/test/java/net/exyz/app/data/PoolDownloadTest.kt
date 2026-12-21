@@ -98,7 +98,7 @@ class PoolDownloadTest {
             rules = Blacklist(""),
         )
         assertEquals(
-            PoolDownloadFeedback(R.string.download_pool_metadata_failed, listOf(2)),
+            PoolDownloadFeedback(R.plurals.download_pool_metadata_failed, listOf(2), quantity = 2),
             (failed as PoolDownloadPreparation.Failed).feedback,
         )
     }
@@ -107,7 +107,7 @@ class PoolDownloadTest {
     fun queuedFeedbackCoversPartialMetadataAndDeniedPermission() {
         val partial = PoolDownloadReady(1, ArtworkPool("P", listOf(1)), listOf(post(1)), failedCount = 2)
         assertEquals(
-            PoolDownloadFeedback(R.string.download_pool_metadata_warning, listOf(2, 1)),
+            PoolDownloadFeedback(R.plurals.download_pool_metadata_warning, listOf(2, 1), quantity = 2),
             PoolDownloads.queuedFeedback(partial, permissionGranted = true, queued = 1),
         )
 
@@ -117,7 +117,7 @@ class PoolDownloadTest {
             PoolDownloads.queuedFeedback(complete, permissionGranted = false, queued = 0),
         )
         assertEquals(
-            PoolDownloadFeedback(R.string.download_pool_queued, listOf(1)),
+            PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(1), quantity = 1),
             PoolDownloads.queuedFeedback(complete, permissionGranted = true, queued = 1),
         )
     }

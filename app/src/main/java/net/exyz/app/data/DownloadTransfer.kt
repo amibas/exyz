@@ -2,8 +2,8 @@ package net.exyz.app.data
 
 import android.app.DownloadManager
 import android.content.Context
-import android.net.Uri
 import android.os.Environment
+import androidx.core.net.toUri
 import net.exyz.app.EXYZ_USER_AGENT
 import net.exyz.app.model.DownloadLocation
 
@@ -67,7 +67,7 @@ internal class AndroidDownloadTransfer(
     override fun enqueue(request: DownloadTransferRequest): Long? {
         val manager = app.getSystemService(DownloadManager::class.java) ?: return null
         val relativePath = "${Downloads.FOLDER}/${request.relativePath}"
-        val download = DownloadManager.Request(Uri.parse(request.sourceUrl))
+        val download = DownloadManager.Request(request.sourceUrl.toUri())
             .setTitle(request.filename)
             .setDescription("Exyz")
             .setMimeType(request.mime)

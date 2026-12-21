@@ -65,7 +65,7 @@ class DownloadsPoolTest {
             }
         }
 
-        compose.onNodeWithText(context.getString(R.string.download_pool_summary_failed, 2, 3, 1))
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.download_pool_summary_failed, 1, 2, 3, 1))
             .assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed, 1)).performClick()
         compose.runOnIdle { assertEquals(1, retried) }
@@ -115,7 +115,7 @@ class DownloadsPoolTest {
             }
         }
 
-        compose.onNodeWithText(context.getString(R.string.download_pool_summary, 2, 2))
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.download_pool_summary, 2, 2, 2))
             .assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action))
             .assertDoesNotExist()
@@ -356,7 +356,7 @@ class DownloadsPoolTest {
             }
         }
         val retryLabel = context.getString(R.string.download_paused_retry)
-        val summary = context.getString(R.string.download_pool_summary, 0, 1)
+        val summary = context.resources.getQuantityString(R.plurals.download_pool_summary, 0, 0, 1)
         compose.onNodeWithText("$summary · $retryLabel").assertIsDisplayed()
         compose.onNodeWithText("$retryLabel · 81%").assertIsDisplayed()
     }

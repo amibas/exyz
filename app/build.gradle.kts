@@ -20,7 +20,7 @@ android {
         targetSdk = 35
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
         versionName = appVersion.get()
-        ndk { abiFilters += targets.keys }
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
     buildFeatures {
         compose = true

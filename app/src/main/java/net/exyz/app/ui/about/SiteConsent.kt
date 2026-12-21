@@ -3,7 +3,6 @@ package net.exyz.app.ui.about
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
@@ -22,6 +21,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import net.exyz.app.R
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.Site
@@ -32,7 +32,7 @@ internal fun Site.accepted(context: Context): Boolean =
 
 internal fun Context.openWeb(url: String) {
     try {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
     } catch (_: ActivityNotFoundException) {
         Toast.makeText(this, R.string.no_browser, Toast.LENGTH_LONG).show()
     }

@@ -478,9 +478,9 @@ class PoolDetailScreenTest {
             assertEquals(1, startCalls)
             assertEquals(Triple(31L, "download_pool", listOf(2L)), queued)
             val feedback = feedbacks.single()
-            assertEquals(R.string.download_pool_queued, feedback.messageRes)
+            assertEquals(R.plurals.download_pool_queued, feedback.messageRes)
             assertEquals(listOf(1), feedback.args)
-            assertEquals(context.getString(R.string.download_pool_queued, 1), feedback.text(context.resources))
+            assertEquals(context.resources.getQuantityString(R.plurals.download_pool_queued, 1, 1), feedback.text(context.resources))
         }
     }
 

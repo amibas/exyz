@@ -323,7 +323,7 @@ private fun PoolHeaderCard(
                     shape = MaterialTheme.shapes.small,
                 ) {
                     Text(
-                        stringResource(R.string.pools_post_count, pool.postCount),
+                        poolPostCountLabel(pool.postCount),
                         Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         style = MaterialTheme.typography.labelMedium,
                     )

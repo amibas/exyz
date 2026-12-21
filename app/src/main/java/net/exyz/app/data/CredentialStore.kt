@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.core.content.edit
 import net.exyz.app.model.Site
 import org.json.JSONObject
 import java.security.KeyStore
@@ -87,7 +88,8 @@ class CredentialStore(context: Context, private val site: Site) {
     }
 
     fun clear() {
-        prefs.edit().clear().commit()
+        // Flush logout before returning so process death cannot restore the previous session.
+        prefs.edit(commit = true) { clear() }
     }
 
     private fun existingKey(): SecretKey? {

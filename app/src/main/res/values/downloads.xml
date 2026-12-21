@@ -11,7 +11,10 @@
     <string name="library_default_order">Default order</string>
     <string name="download_no_matches">No matching downloads</string>
     <string name="download_change_filters">Try another search or reset the filters.</string>
-    <string name="download_pool_matches">%1$d of %2$d posts match</string>
+    <plurals name="download_pool_matches">
+        <item quantity="one">%1$d of %2$d post matched</item>
+        <item quantity="other">%1$d of %2$d posts match</item>
+    </plurals>
     <string name="download">Download</string>
     <string name="downloading">Downloading…</string>
     <string name="downloading_percent">Downloading %1$d%%</string>
@@ -49,7 +52,10 @@
         <item quantity="one">Exported %d file to Public Storage.</item>
         <item quantity="other">Exported %d files to Public Storage.</item>
     </plurals>
-    <string name="download_export_partial">Exported %1$d of %2$d files to Public Storage.</string>
+    <plurals name="download_export_partial">
+        <item quantity="one">Exported %1$d of %2$d file to Public Storage.</item>
+        <item quantity="other">Exported %1$d of %2$d files to Public Storage.</item>
+    </plurals>
     <string name="download_export_empty">No completed Private Storage files are available to export.</string>
     <string name="download_export_failed">Could not export to Public Storage. Try again.</string>
     <string name="download_export_permission_denied">Storage access was denied. Allow access to export files.</string>
@@ -57,21 +63,36 @@
     <string name="download_export_permission_continue">Continue</string>
     <string name="download_view_details">View details</string>
     <string name="download_pools">Pools</string>
-    <string name="download_pool_summary">%1$d of %2$d downloaded</string>
-    <string name="download_pool_summary_failed">%1$d/%2$d · %3$d failed</string>
+    <plurals name="download_pool_summary">
+        <item quantity="one">%1$d of %2$d downloaded</item>
+        <item quantity="other">%1$d of %2$d downloaded</item>
+    </plurals>
+    <plurals name="download_pool_summary_failed">
+        <item quantity="one">%1$d/%2$d · %3$d failed</item>
+        <item quantity="other">%1$d/%2$d · %3$d failed</item>
+    </plurals>
     <string name="download_pool_retry_failed">Retry failed (%1$d)</string>
     <string name="download_pool_retry_failed_action">Retry failed</string>
     <string name="download_pool_retry_all_failed">Retry all failed</string>
     <string name="download_pool_details_title">Pool Download Details</string>
     <string name="download_pool_read">Read Pool</string>
-    <string name="download_pool_metadata_warning">Could not load %1$d posts. Queued %2$d downloads.</string>
-    <string name="download_pool_metadata_failed">Could not load %1$d posts.</string>
+    <plurals name="download_pool_metadata_warning">
+        <item quantity="one">Could not load %1$d post. Downloads queued: %2$d.</item>
+        <item quantity="other">Could not load %1$d posts. Downloads queued: %2$d.</item>
+    </plurals>
+    <plurals name="download_pool_metadata_failed">
+        <item quantity="one">Could not load %1$d post.</item>
+        <item quantity="other">Could not load %1$d posts.</item>
+    </plurals>
     <string name="download_pool_prompt_title">Download pool?</string>
     <string name="download_pool_prompt_message">This artwork belongs to pool #%1$d. Download only this artwork or the whole pool?</string>
     <string name="download_single">This artwork</string>
     <string name="download_whole_pool">Whole pool</string>
     <string name="download_pool_loading">Loading pool…</string>
-    <string name="download_pool_queued">Queued %1$d downloads</string>
+    <plurals name="download_pool_queued">
+        <item quantity="one">Queued %1$d download</item>
+        <item quantity="other">Queued %1$d downloads</item>
+    </plurals>
     <string name="download_pool_empty">No downloadable artworks in this pool.</string>
     <string name="download_pool_load_failed">Cannot load the pool.</string>
     <string name="download_remove">Remove</string>

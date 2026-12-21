@@ -195,7 +195,7 @@ internal fun GalleryApp(model: GalleryViewModel, updates: AppUpdateViewModel, se
     var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
     val searchHistory = remember(account.username) { mutableStateListOf<SearchHistoryEntry>() }
     var pendingSearchRestore by remember(account.username) { mutableStateOf<SearchHistoryEntry?>(null) }
-    var searchRestoreToken by remember { mutableStateOf(0) }
+    var searchRestoreToken by remember { mutableIntStateOf(0) }
     var transitionForward by remember { mutableStateOf(true) }
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()

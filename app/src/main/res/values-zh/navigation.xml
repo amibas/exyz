@@ -24,7 +24,9 @@
     <string name="pools">作品集</string>
     <string name="pools_series">系列</string>
     <string name="pools_collection">合集</string>
-    <string name="pools_post_count">%1$d 个作品</string>
+    <plurals name="pools_post_count">
+        <item quantity="other">%1$d 个作品</item>
+    </plurals>
     <string name="pools_cover_placeholder">作品集封面</string>
     <string name="pools_empty">没有找到作品集。</string>
     <string name="pools_end">已到作品集列表末尾</string>

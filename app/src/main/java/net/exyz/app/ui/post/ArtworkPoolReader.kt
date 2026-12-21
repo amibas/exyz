@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -357,7 +358,7 @@ private fun PoolPageMedia(
     val isVideo = localVideo || remoteVideo
     var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
     var noteLoadError by remember(post.site, post.id) { mutableStateOf(false) }
-    var retryNotes by remember(post.site, post.id) { mutableStateOf(0) }
+    var retryNotes by remember(post.site, post.id) { mutableIntStateOf(0) }
     val notes = remember(post.width, post.height, loadedNotes) {
         normalizeNotes(post.width, post.height, loadedNotes.orEmpty())
     }

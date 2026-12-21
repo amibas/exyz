@@ -95,7 +95,7 @@ class PoolBookmarksScreenTest {
         compose.onNodeWithText("chapter one").assertIsDisplayed()
         compose.onNodeWithText("A saved description").assertIsDisplayed()
         compose.onNodeWithText(label(R.string.pools_series)).assertIsDisplayed()
-        compose.onNodeWithText(context.getString(R.string.pools_post_count, 3)).assertIsDisplayed()
+        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.pools_post_count, 3, 3)).assertIsDisplayed()
         compose.onNodeWithText(label(R.string.pools_cover_placeholder)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.pool_bookmarks_progress, 2, 3)).assertIsDisplayed()
         compose.onNodeWithText(label(R.string.pool_bookmarks_continue)).assertIsDisplayed()

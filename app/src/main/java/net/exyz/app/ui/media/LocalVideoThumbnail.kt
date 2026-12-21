@@ -1,13 +1,13 @@
 package net.exyz.app.ui.media
 
 import android.media.MediaMetadataRetriever
-import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.net.toUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -18,7 +18,7 @@ internal fun rememberLocalVideoThumbnail(localUri: String): ImageBitmap? {
         value = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
-                val uri = Uri.parse(localUri)
+                val uri = localUri.toUri()
                 if (uri.scheme.equals("file", ignoreCase = true)) {
                     retriever.setDataSource(uri.path)
                 } else {
