@@ -11,8 +11,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -29,7 +30,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -224,20 +224,24 @@ internal fun AccountScreen(
 @Composable
 private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit, site: Site) {
     var name by rememberSaveable { mutableStateOf("") }
-    var secret by remember { mutableStateOf("") }
+    val secret = remember { TextFieldState() }
     val uri = LocalUriHandler.current
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.account_help), color = MaterialTheme.colorScheme.onSurfaceVariant)
         OutlinedTextField(name, { name = it }, Modifier.fillMaxWidth(), enabled = !account.busy,
             label = { Text(stringResource(R.string.username)) }, singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next, autoCorrectEnabled = false))
-        OutlinedTextField(secret, { secret = it }, Modifier.fillMaxWidth(), enabled = !account.busy,
-            label = { Text(stringResource(R.string.api_key)) }, singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
+        OutlinedSecureTextField(
+            state = secret,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !account.busy,
+            label = { Text(stringResource(R.string.api_key)) },
+            textObfuscationMode = TextObfuscationMode.Hidden,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { if (!account.busy) login(name, secret) }))
+            onKeyboardAction = { if (!account.busy) login(name, secret.text.toString()) },
+        )
         account.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-        Button({ login(name, secret) }, Modifier.fillMaxWidth(), enabled = !account.busy, shape = appFullShape()) {
+        Button({ login(name, secret.text.toString()) }, Modifier.fillMaxWidth(), enabled = !account.busy, shape = appFullShape()) {
             if (account.busy) ExpressiveLoadingIndicator(Modifier.size(20.dp), color = LocalContentColor.current)
             else Text(stringResource(R.string.sign_in))
         }

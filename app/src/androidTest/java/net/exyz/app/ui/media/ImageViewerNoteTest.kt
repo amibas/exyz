@@ -6,7 +6,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -37,7 +37,9 @@ class ImageViewerNoteTest {
 
         compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).performClick()
         compose.onNodeWithText("Translation").assertIsDisplayed()
-        compose.onRoot().performTouchInput { click(Offset(2f, 2f)) }
+        compose.onRoot().performTouchInput { click(Offset(right - 16f, centerY)) }
+        compose.mainClock.advanceTimeBy(500L)
+        compose.waitForIdle()
         compose.onNodeWithText("Translation").assertDoesNotExist()
     }
 

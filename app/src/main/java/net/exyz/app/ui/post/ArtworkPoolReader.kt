@@ -248,7 +248,8 @@ internal fun ArtworkPoolReader(
                             }
                         }
                         Column(Modifier.fillMaxSize()) {
-                            HorizontalPager(pager, Modifier.weight(1f).fillMaxWidth()) { page ->
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                            HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
                                 val batchSize = PoolMetadataLoader.BATCH_SIZE
                                 val start = page / batchSize * batchSize
                                 val batchIds = ids.subList(start, minOf(start + batchSize, ids.size))
@@ -305,6 +306,23 @@ internal fun ArtworkPoolReader(
                                     ) { posts -> render(posts, posts === localBatch) }
                                 }
                             }
+                            val selected = selectedNote?.second
+                            val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
+                            if (showNotes && selected != null) {
+                                val index = settledState.notes.indexOfFirst { it.id == selected.id }
+                                if (index >= 0) {
+                                    NoteReadingCard(
+                                        note = selected,
+                                        index = index,
+                                        count = settledState.notes.size,
+                                        onPrevious = { if (index > 0) selectedNote = selectedNote?.first?.let { it to settledState.notes[index - 1] } },
+                                        onNext = { if (index < settledState.notes.lastIndex) selectedNote = selectedNote?.first?.let { it to settledState.notes[index + 1] } },
+                                        onClose = { selectedNote = null },
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                    )
+                                }
+                            }
+                            }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                 TextButton(
@@ -338,22 +356,6 @@ internal fun ArtworkPoolReader(
                             }
                         }
                     }
-                }
-            }
-            val selected = selectedNote?.second
-            val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
-            if (showNotes && selected != null) {
-                val index = settledState.notes.indexOfFirst { it.id == selected.id }
-                if (index >= 0) {
-                    NoteReadingCard(
-                        note = selected,
-                        index = index,
-                        count = settledState.notes.size,
-                        onPrevious = { if (index > 0) selectedNote = selectedNote?.first?.let { it to settledState.notes[index - 1] } },
-                        onNext = { if (index < settledState.notes.lastIndex) selectedNote = selectedNote?.first?.let { it to settledState.notes[index + 1] } },
-                        onClose = { selectedNote = null },
-                        modifier = Modifier.align(Alignment.BottomCenter),
-                    )
                 }
             }
             zoomTarget?.let { target ->

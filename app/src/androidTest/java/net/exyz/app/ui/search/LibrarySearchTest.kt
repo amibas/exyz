@@ -1,12 +1,14 @@
 package net.exyz.app.ui.search
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
 import net.exyz.app.model.Site
@@ -26,7 +28,7 @@ class LibrarySearchTest {
     @Test fun safeFavoritesCanCombineSearchWithFormatAndReset() {
         var filter by mutableStateOf(FavoriteFilter())
         compose.setContent {
-            MaterialTheme { Column { FavoriteSearch(Site.BLEP, true, filter) { filter = it } } }
+            MaterialTheme { Column(Modifier.fillMaxSize()) { FavoriteSearch(Site.BLEP, true, filter) { filter = it } } }
         }
         label(R.string.advanced_rating).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextInput("fox")
@@ -40,9 +42,11 @@ class LibrarySearchTest {
 
     @Test fun clearingDownloadTextPreservesSelectedStateUntilReset() {
         var filter by mutableStateOf(DownloadFilter())
-        compose.setContent { MaterialTheme { Column { DownloadSearch(filter) { filter = it } } } }
+        compose.setContent { MaterialTheme { Column(Modifier.fillMaxSize()) { DownloadSearch(filter) { filter = it } } } }
         label(R.string.download_status).performClick()
+        compose.waitForIdle()
         label(R.string.download_section_failed).performClick()
+        compose.runOnIdle { assertEquals(net.exyz.app.data.DownloadState.FAILED, filter.state) }
         compose.onNode(hasSetTextAction()).performTextInput("#412")
         compose.onNodeWithContentDescription(InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.clear_search)).performClick()
         label(R.string.download_section_failed).assertIsDisplayed()

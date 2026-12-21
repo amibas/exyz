@@ -5,7 +5,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
@@ -60,10 +62,10 @@ class PoolDetailScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("chapter one").assertIsDisplayed()
-        composeRule.onNodeWithText("Series").assertIsDisplayed()
-        composeRule.onNodeWithText("3 posts").assertIsDisplayed()
-        composeRule.onNodeWithText("Updated", substring = true).assertIsDisplayed()
+        composeRule.onAllNodesWithText("chapter one").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pools_series)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.resources.getQuantityString(R.plurals.pools_post_count, 3, 3)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_updated, "").trim(), substring = true).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.description_title)).assertIsDisplayed()
         composeRule.onNodeWithText("Intro paragraph").assertIsDisplayed()
         composeRule.onNodeWithText("Quoted line").assertIsDisplayed()
@@ -112,7 +114,7 @@ class PoolDetailScreenTest {
             }
         }
 
-        composeRule.onNodeWithText("Collection").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pools_collection)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.description_title)).assertDoesNotExist()
         composeRule.onNodeWithText("Artist 3").assertIsDisplayed()
         composeRule.onNodeWithText("Artist 1").assertIsDisplayed()
