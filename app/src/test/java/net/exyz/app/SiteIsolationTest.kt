@@ -47,22 +47,6 @@ class SiteIsolationTest {
         assertEquals("https://example.org/gallery/42/view", routes.postUrl(origin, 42))
     }
 
-    @Test
-    fun cancellingWaitingSiteWorkDoesNotDispatchIt() = runBlocking {
-        val lane = BlepRequestLane()
-        val release = CompletableDeferred<Unit>()
-        val sent = mutableListOf<String>()
-        val running = launch(start = CoroutineStart.UNDISPATCHED) {
-            lane.dispatch { sent += "first"; release.await() }
-        }
-        val queued = launch(start = CoroutineStart.UNDISPATCHED) {
-            lane.dispatch { sent += "obsolete favorite" }
-        }
-        queued.cancelAndJoin()
-        release.complete(Unit)
-        running.join()
-        assertEquals(listOf("first"), sent)
-    }
 
     @Test
     fun delayedPreviousAccountPageCannotReplaceCurrentPage() = runBlocking {

@@ -5,12 +5,16 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import net.exyz.app.NativeClient
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteCapabilities
 import net.exyz.app.model.SitePreferences
 import org.json.JSONObject
-import java.io.IOException
 
 internal class PreferencesGateway(
     private val site: Site,
@@ -36,7 +40,7 @@ internal class PreferencesGateway(
     suspend fun fetch(auth: Credentials): SitePreferences = withContext(Dispatchers.IO) {
         if (!usesRemotePreferences(auth)) return@withContext readLocal(site).withSupportedAvatar()
         val settings = fetchRemote(site, auth)
-        if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) throw IOException("auth")
+        if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) throw BridgeException.Auth()
         settings.withSupportedAvatar()
     }
 
@@ -59,7 +63,8 @@ internal class PreferencesGateway(
 }
 
 private suspend fun fetchRemotePreferences(site: Site, auth: Credentials): SitePreferences =
-    decodeRemote(JSONObject(NativeClient.request(site, "settings", "", 0, auth.username, auth.key)))
+    BridgeJson.decodeFromString<WireSettingsDto>(NativeClient.request(site, "settings", "", 0, auth.username, auth.key))
+        .toPreferences()
 
 private suspend fun saveRemotePreferences(
     site: Site,
@@ -69,31 +74,52 @@ private suspend fun saveRemotePreferences(
 ): SitePreferences {
     val old = encodeSitePreferences(before)
     val values = encodeSitePreferences(updated)
-    val changes = JSONObject()
-    for (field in values.keys()) {
-        if (values.get(field) != old.get(field)) changes.put(field, values.get(field))
+    val changes = buildJsonObject {
+        for (field in values.keys()) {
+            if (values.get(field) != old.get(field)) {
+                val value = values.get(field)
+                put(field, when (value) {
+                    null, JSONObject.NULL -> JsonNull
+                    is Boolean -> JsonPrimitive(value)
+                    is Number -> JsonPrimitive(value)
+                    else -> JsonPrimitive(value.toString())
+                })
+            }
+        }
     }
     currentCoroutineContext().ensureActive()
-    val body = JSONObject().put("id", before.id).put("changes", changes)
-    val saved = decodeRemote(
-        JSONObject(NativeClient.request(site, "save_settings", body.toString(), 0, auth.username, auth.key)),
-    )
+    val body = buildJsonObject {
+        put("id", kotlinx.serialization.json.JsonPrimitive(before.id))
+        put("changes", changes)
+    }
+    val saved = BridgeJson.decodeFromString<WireSettingsDto>(
+        NativeClient.request(site, "save_settings", body.toString(), 0, auth.username, auth.key),
+    ).toPreferences()
     val confirmed = encodeSitePreferences(saved)
-    if (changes.keys().asSequence().any { confirmed.get(it) != changes.get(it) }) {
-        throw IOException("bad_request")
+    if (changes.keys.any { key ->
+            val expected = changes.getValue(key)
+            val actual = confirmed.opt(key)?.takeUnless { it === JSONObject.NULL }
+            val expectedValue = if (expected == JsonNull) null else expected.jsonPrimitive.content
+            expectedValue != actual?.toString()
+        }) {
+        throw BridgeException.BadRequest("Site did not accept preference changes")
     }
     return saved
 }
 
-private fun decodeRemote(json: JSONObject) = SitePreferences(
-    id = json.optLong("id"), name = json.optString("name"),
-    avatar = json.optLong("avatar_id").takeIf { it > 0 },
-    about = json.getString("profile_about"), artInfo = json.getString("profile_artinfo"),
-    blocked = json.getString("blacklisted_tags"), blockAuthors = json.getBoolean("blacklist_users"),
-    safe = json.getBoolean("enable_safe_mode"), threshold = json.getInt("comment_threshold"),
-    hideComments = json.getBoolean("hide_comments"),
-    collapseDescription = json.getBoolean("description_collapsed_initially"),
-    showStats = json.getBoolean("show_post_statistics"),
+private fun WireSettingsDto.toPreferences() = SitePreferences(
+    id = id,
+    name = name,
+    avatar = avatarId?.takeIf { it > 0 },
+    about = profileAbout,
+    artInfo = profileArtinfo,
+    blocked = blacklistedTags,
+    blockAuthors = blacklistUsers,
+    safe = enableSafeMode,
+    threshold = commentThreshold,
+    hideComments = hideComments,
+    collapseDescription = descriptionCollapsedInitially,
+    showStats = showPostStatistics,
 )
 
 internal fun encodeSitePreferences(p: SitePreferences) = JSONObject()

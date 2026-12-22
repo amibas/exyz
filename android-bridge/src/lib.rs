@@ -2,7 +2,6 @@ mod adapter;
 mod blep;
 mod dispatch;
 mod e621;
-mod legacy;
 mod limiter;
 mod runtime;
 mod wire;
@@ -14,11 +13,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr::null_mut;
 
 use jni::objects::{JObject, JString};
-use jni::sys::{jint, jlong, jstring};
+use jni::sys::{jlong, jstring};
 use jni::JNIEnv;
 
 use crate::runtime::{BRIDGE, RUNTIME};
-use crate::wire::{ErrorCode, WireEnvelope};
+use crate::wire::WireEnvelope;
 
 #[cfg(target_os = "android")]
 const USER_AGENT: &str = env!("EXYZ_ANDROID_USER_AGENT");
@@ -84,50 +83,6 @@ pub extern "system" fn Java_net_exyz_app_Native_cancel(
             "native cancellation failed",
         );
     }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_net_exyz_app_Native_request(
-    mut env: JNIEnv,
-    _this: JObject,
-    site: JString,
-    action: JString,
-    arg: JString,
-    page: jint,
-    username: JString,
-    key: JString,
-    limit: jint,
-) -> jstring {
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        let mut read = |value: &JString| {
-            env.get_string(value)
-                .map(String::from)
-                .map_err(|_| ErrorCode::BadRequest)
-        };
-        let site = read(&site)?;
-        let action = read(&action)?;
-        let arg = read(&arg)?;
-        let user = read(&username)?;
-        let key = read(&key)?;
-        let bridge = BRIDGE.as_ref().map_err(|error| error.code)?;
-        let json = RUNTIME.block_on(legacy::request(
-            bridge,
-            &site,
-            &action,
-            &arg,
-            page,
-            (&user, &key),
-            limit,
-        ))?;
-        env.new_string(json)
-            .map(JString::into_raw)
-            .map_err(|_| ErrorCode::Decode)
-    }))
-    .unwrap_or(Err(ErrorCode::Decode));
-    result.unwrap_or_else(|code| {
-        throw(&mut env, "java/io/IOException", code.as_str());
-        null_mut()
-    })
 }
 
 fn throw(env: &mut JNIEnv, class: &str, message: &str) {

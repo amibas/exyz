@@ -10,10 +10,8 @@ use tokio::sync::{oneshot, Notify};
 use tokio::time::{sleep, timeout, Instant};
 use tokio_util::sync::CancellationToken;
 
-use crate::legacy;
 use crate::limiter::{Buckets, SiteLimiter, REQUEST_CANCEL};
 use crate::runtime::Bridge;
-use crate::wire::ErrorCode;
 
 #[derive(Clone, Debug)]
 struct RecordedRequest {
@@ -1237,83 +1235,4 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
         error("cancelled", None, None)
     );
     assert!(start.elapsed() < Duration::from_millis(500));
-}
-
-#[tokio::test]
-async fn legacy_shim_delegates_to_async_core() {
-    let e621 = StubServer::start(|req| {
-        if req.target.starts_with("/users/me.json") {
-            Reply::ok(sample_settings(17, "Artist", None))
-        } else if req.target.starts_with("/favorites.json") && req.method == "POST" {
-            Reply::ok(json!({}))
-        } else {
-            Reply::status(404, Vec::new(), "not found")
-        }
-    })
-    .await;
-    let blep = StubServer::start(|_| {
-        Reply::ok(json!({"posts": [sample_blep_post(1, "s"), sample_blep_post(2, "e")]}))
-    })
-    .await;
-    let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &e621.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
-        Duration::ZERO,
-        [Some("e621"), None],
-    );
-
-    assert_eq!(
-        legacy::request(&bridge, "e621", "account_avatar", "", 1, ("Artist", "k"), 0)
-            .await
-            .unwrap(),
-        ""
-    );
-    assert_eq!(
-        legacy::request(&bridge, "e621", "favorite", "12", 1, ("Artist", "k"), 0)
-            .await
-            .unwrap(),
-        "{}"
-    );
-    let safe_popular: Value = serde_json::from_str(
-        &legacy::request(
-            &bridge,
-            "blep",
-            "popular_safe",
-            "day:2026-12-22",
-            1,
-            ("", ""),
-            0,
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(safe_popular.as_array().unwrap().len(), 1);
-    assert_eq!(safe_popular[0]["id"], 1);
-    assert_eq!(
-        legacy::request(
-            &bridge,
-            "e621",
-            "artist_suggestions",
-            " ** ",
-            1,
-            ("", ""),
-            0
-        )
-        .await
-        .unwrap(),
-        "[]"
-    );
-    assert!(matches!(
-        legacy::request(&bridge, "blep", "avatars", "not-json", 1, ("", ""), 0).await,
-        Err(ErrorCode::Unsupported)
-    ));
-    assert!(matches!(
-        legacy::request(&bridge, "e621", "pools", r#"{"page":2}"#, 1, ("", ""), 10).await,
-        Err(ErrorCode::BadRequest)
-    ));
-    assert!(matches!(
-        legacy::request(&bridge, "e621", "save_settings", "{}", 1, ("", ""), 0).await,
-        Err(ErrorCode::Auth)
-    ));
 }

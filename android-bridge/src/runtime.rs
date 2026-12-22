@@ -72,15 +72,6 @@ impl Bridge {
         self.execute(token, site, Operation::Json(op), auth).await
     }
 
-    pub async fn legacy_request(
-        &self,
-        site: &str,
-        op: Operation<'_>,
-        auth: Auth<'_>,
-    ) -> WireEnvelope {
-        self.execute(CancellationToken::new(), site, op, auth).await
-    }
-
     async fn execute(
         &self,
         token: CancellationToken,

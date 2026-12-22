@@ -190,23 +190,6 @@ pub(crate) enum ErrorCode {
     Unsupported,
 }
 
-impl ErrorCode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Auth => "auth",
-            Self::Denied => "denied",
-            Self::NotFound => "not_found",
-            Self::PageLimit => "page_limit",
-            Self::BadRequest => "bad_request",
-            Self::Limited => "limited",
-            Self::Network => "network",
-            Self::Decode => "decode",
-            Self::Cancelled => "cancelled",
-            Self::Unsupported => "unsupported",
-        }
-    }
-}
-
 #[derive(Serialize)]
 pub(crate) struct WirePost {
     pub id: u64,

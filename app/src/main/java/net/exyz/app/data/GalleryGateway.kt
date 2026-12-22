@@ -11,8 +11,12 @@ import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 
 internal data class ArtworkPool(
     val name: String,
@@ -42,7 +46,7 @@ internal class GalleryGateway(private val site: Site) {
             limit,
             isCurrent = isCurrent,
         )
-        PostJson.parseList(raw, site)
+        BridgeJson.decodeFromString<List<WirePostDto>>(raw).map { it.toDomain(site) }
     }
 
     suspend fun favorites(
@@ -54,30 +58,28 @@ internal class GalleryGateway(private val site: Site) {
         val raw = NativeClient.request(
             site,
             ACTION_FAVORITES,
-            if (safeOnly) ARG_SAFE else "",
+            if (safeOnly) "safe" else "",
             page,
             credentials.username,
             credentials.key,
             limit,
         )
-        PostJson.parseList(raw, site)
+        BridgeJson.decodeFromString<List<WirePostDto>>(raw).map { it.toDomain(site) }
     }
 
     suspend fun popular(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
             val action = if (safeOnly) "popular_safe" else "popular"
             val arg = "${period.scale.name.lowercase()}:${period.date}"
-            PostJson.parseList(
+            BridgeJson.decodeFromString<List<WirePostDto>>(
                 NativeClient.request(site, action, arg, 0, credentials.username, credentials.key),
-                site,
-            )
+            ).map { it.toDomain(site) }
         }
 
     suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
-        PostJson.fromJson(
-            JSONObject(NativeClient.request(site, "post", id.toString(), 0, auth.username, auth.key)),
-            site,
-        )
+        BridgeJson.decodeFromString<WirePostDto>(
+            NativeClient.request(site, "post", id.toString(), 0, auth.username, auth.key),
+        ).toDomain(site)
     }
 
     suspend fun notes(
@@ -87,7 +89,10 @@ internal class GalleryGateway(private val site: Site) {
     ): List<Note> = withContext(Dispatchers.IO) {
         val raw = NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key,
             isCurrent = isCurrent)
-        parseNotes(raw, postId)
+        BridgeJson.decodeFromString<List<WireNoteDto>>(raw).map { note ->
+            Note(note.id, note.postId.takeIf { it > 0 } ?: postId, note.x, note.y, note.width, note.height,
+                note.isActive, note.body, note.creatorName)
+        }
     }
 
     suspend fun poolSummary(
@@ -96,7 +101,7 @@ internal class GalleryGateway(private val site: Site) {
         isCurrent: () -> Boolean = { true },
     ): PoolSummary = withContext(Dispatchers.IO) {
         val raw = NativeClient.request(site, "pool", id.toString(), 0, auth.username, auth.key, isCurrent = isCurrent)
-        parsePoolSummary(JSONObject(raw))
+        BridgeJson.decodeFromString<WirePoolDto>(raw).toDomain()
     }
 
     suspend fun pools(
@@ -109,36 +114,35 @@ internal class GalleryGateway(private val site: Site) {
         require(page >= 1) { "page must be positive" }
         require(limit >= 1) { "limit must be positive" }
         val text = query.searchText.trim().takeIf { it.isNotEmpty() }
-        val payload = JSONObject().apply {
+        val payload = kotlinx.serialization.json.buildJsonObject {
             if (text != null) {
                 when (query.searchTarget) {
-                    PoolSearchTarget.NAME -> put("name_matches", text)
-                    PoolSearchTarget.DESCRIPTION -> put("description_matches", text)
+                    PoolSearchTarget.NAME -> put("name_matches", kotlinx.serialization.json.JsonPrimitive(text))
+                    PoolSearchTarget.DESCRIPTION -> put("description_matches", kotlinx.serialization.json.JsonPrimitive(text))
                 }
             }
             query.category.takeUnless { it == PoolCategoryFilter.ALL }?.let {
-                put("category", it.name.lowercase())
+                put("category", kotlinx.serialization.json.JsonPrimitive(it.name.lowercase()))
             }
-            put("order", query.sortOrder.name.lowercase())
-            put("page", page)
-            put("limit", limit)
+            put("order", kotlinx.serialization.json.JsonPrimitive(query.sortOrder.name.lowercase()))
+            put("page", kotlinx.serialization.json.JsonPrimitive(page))
+            put("limit", kotlinx.serialization.json.JsonPrimitive(limit))
         }
-        parsePoolSummaries(
+        BridgeJson.decodeFromString<List<WirePoolDto>>(
             NativeClient.request(site, "pools", payload.toString(), page, credentials.username, credentials.key,
                 limit, isCurrent = isCurrent),
-        )
+        ).map { it.toDomain() }
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> = withContext(Dispatchers.IO) {
-        val raw = NativeClient.request(site, "tag_counts", JSONArray(tags).toString(), 0, "", "")
-        val result = JSONObject(raw)
-        result.keys().asSequence().associateWith { result.getLong(it) }
+        val raw = NativeClient.request(site, "tag_counts", kotlinx.serialization.json.Json.encodeToString(tags), 0, "", "")
+        BridgeJson.parseToJsonElement(raw).jsonObject.mapValues { (_, value) -> value.jsonPrimitive.long }
     }
 
     suspend fun suggestions(prefix: String): List<String> =
         withContext(Dispatchers.IO) {
             val raw = NativeClient.request(site, ACTION_SUGGESTIONS, prefix, 0, "", "")
-            parseSuggestions(raw)
+            BridgeJson.decodeFromString<List<String>>(raw)
         }
 
     suspend fun artistSuggestions(
@@ -157,7 +161,7 @@ internal class GalleryGateway(private val site: Site) {
                 credentials.key,
                 isCurrent = isCurrent,
             )
-            parseSuggestions(raw)
+            BridgeJson.decodeFromString<List<String>>(raw)
         }
     }
 
@@ -165,14 +169,18 @@ internal class GalleryGateway(private val site: Site) {
         if (!site.capabilities.avatars) return null
         return withContext(Dispatchers.IO) {
             val action = if (safeOnly) "account_avatar_safe" else "account_avatar"
-            NativeClient.request(site, action, "", 0, credentials.username, credentials.key).ifBlank { null }
+            NativeClient.request(site, action, "", 0, credentials.username, credentials.key)
+                .takeUnless { it == "null" || it.isBlank() }
+                ?.let { BridgeJson.decodeFromString<String>(it) }
         }
     }
 
     suspend fun verify(username: String, key: String): AccountIdentity =
         withContext(Dispatchers.IO) {
-            val json = JSONObject(NativeClient.request(site, ACTION_VERIFY, "", 0, username, key))
-            AccountIdentity(id = json.optLong("id", 0L), name = json.optString("name", "").trim())
+            val identity = BridgeJson.decodeFromString<WireIdentityDto>(
+                NativeClient.request(site, ACTION_VERIFY, "", 0, username, key),
+            )
+            AccountIdentity(id = identity.id, name = identity.name.trim())
         }
 
     suspend fun setFavorite(
@@ -187,42 +195,21 @@ internal class GalleryGateway(private val site: Site) {
         true
     }
 
-    private fun parseSuggestions(raw: String): List<String> {
-        val array = JSONArray(raw)
-        val result = ArrayList<String>(array.length())
-        for (index in 0 until array.length()) {
-            val item = array.opt(index)
-            val value = when (item) {
-                is JSONObject -> item.optString("name", "")
-                null, JSONObject.NULL -> ""
-                else -> item.toString()
-            }
-            if (value.isNotBlank()) result += value
-        }
-        return result
-    }
 
 }
 
-internal fun parseNotes(raw: String, defaultPostId: Long = 0L): List<Note> {
-    val array = JSONArray(raw)
-    return (0 until array.length()).mapNotNull { index ->
-        array.optJSONObject(index)?.let { json ->
-            Note(
-                id = json.optLong("id", 0L),
-                postId = json.optLong("post_id", defaultPostId),
-                x = json.optInt("x", 0),
-                y = json.optInt("y", 0),
-                width = json.optInt("width", 0),
-                height = json.optInt("height", 0),
-                isActive = json.optBoolean("is_active", false),
-                body = json.optString("body", ""),
-                creatorName = json.opt("creator_name")?.takeUnless { it === JSONObject.NULL }
-                    ?.toString()?.takeIf { it.isNotBlank() },
-            )
-        }
-    }
-}
+internal fun WirePoolDto.toDomain() = PoolSummary(
+    id = id,
+    name = name,
+    description = description,
+    category = category,
+    isActive = isActive,
+    postCount = postCount,
+    postIds = postIds,
+    createdAt = createdAt,
+    updatedAt = updatedAt,
+    creatorName = creatorName,
+)
 
 private const val ACTION_SEARCH = "search"
 private const val ACTION_FAVORITES = "favorites"
@@ -232,27 +219,5 @@ private const val ACTION_VERIFY = "verify"
 private const val ACTION_FAVORITE = "favorite"
 private const val ACTION_UNFAVORITE = "unfavorite"
 
-internal fun parsePoolSummaries(raw: String): List<PoolSummary> {
-    val array = JSONArray(raw)
-    return (0 until array.length()).mapNotNull { index ->
-        array.optJSONObject(index)?.let(::parsePoolSummary)
-    }
-}
-
-private fun parsePoolSummary(json: JSONObject): PoolSummary = PoolSummary(
-    id = json.optLong("id", 0L),
-    name = json.optString("name", ""),
-    description = json.opt("description").takeUnless { it == null || it === JSONObject.NULL }?.toString() ?: "",
-    category = json.optString("category", ""),
-    isActive = json.optBoolean("is_active", false),
-    postCount = json.optLong("post_count", 0L),
-    postIds = json.idList("post_ids"),
-    createdAt = json.optNullableString("created_at"),
-    updatedAt = json.optNullableString("updated_at"),
-    creatorName = json.optNullableString("creator_name"),
-)
-
-private fun JSONObject.optNullableString(key: String): String? =
-    opt(key)?.takeUnless { it === JSONObject.NULL }?.toString()?.takeIf { it.isNotBlank() }
 
 private const val ARG_SAFE = "safe"

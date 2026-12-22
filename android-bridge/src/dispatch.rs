@@ -5,7 +5,6 @@ use crate::wire::{ErrorCode, WireEnvelope, WireOp, WireValue};
 
 pub(crate) enum Operation<'a> {
     Json(&'a str),
-    Legacy(SiteResult<WireOp>),
 }
 
 pub(crate) async fn dispatch<A: SiteAdapter>(
@@ -50,10 +49,8 @@ async fn run<A: SiteAdapter>(
 ) -> SiteResult<WireValue> {
     let auth = parse_auth(credentials)?;
     let required_auth = || auth.ok_or(ErrorCode::Auth);
-    let op: WireOp = match op {
-        Operation::Json(json) => serde_json::from_str(json).map_err(|_| ErrorCode::BadRequest)?,
-        Operation::Legacy(op) => op?,
-    };
+    let Operation::Json(json) = op;
+    let op: WireOp = serde_json::from_str(json).map_err(|_| ErrorCode::BadRequest)?;
     Ok(match op {
         WireOp::Search { tags, page, limit } => {
             positive(page)?;
