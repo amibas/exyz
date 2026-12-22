@@ -24,6 +24,6 @@ data class Post(
     val parentId: Long? = null,
     val childIds: List<Long> = emptyList(),
     val relationshipsKnown: Boolean = false,
-    val site: Site = Site.E621,
+    val site: Site = Site.DEFAULT,
     val hasNotes: Boolean = false,
 )

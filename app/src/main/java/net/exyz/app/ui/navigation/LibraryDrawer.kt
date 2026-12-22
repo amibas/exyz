@@ -56,7 +56,11 @@ internal fun LibraryDrawer(
                     Box(contentAlignment = Alignment.Center) {
                         if (account.signedIn) {
                             Text(account.username.take(1).uppercase(), style = MaterialTheme.typography.headlineSmall)
-                            account.avatarUrl?.let { AsyncImage(rememberMediaRequest(it), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            if (site.capabilities.avatars) {
+                                account.avatarUrl?.let {
+                                    AsyncImage(rememberMediaRequest(it), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                                }
+                            }
                         } else Icon(Icons.Default.Person, null, Modifier.size(32.dp))
                     }
                 }

@@ -80,9 +80,9 @@ class MainActivity : AppCompatActivity() {
             ExyzTheme(cornerScale = settings.cornerRadiusScale, demoTheme = settings.demoTheme) {
                 Box(Modifier.fillMaxSize()) {
                     if (settings.siteRevisions[site.origin] != site.revision) {
-                        val exit = site == Site.E621
+                        val exit = site == Site.DEFAULT
                         SiteConsent(site, exitOnDecline = exit, decline = {
-                            if (exit) finish() else store.setActiveSite(Site.E621)
+                            if (exit) finish() else store.setActiveSite(Site.DEFAULT)
                         })
                     } else {
                         SiteTransition(site) { displayedSite ->

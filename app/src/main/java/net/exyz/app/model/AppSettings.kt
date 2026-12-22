@@ -12,7 +12,7 @@ internal data class SiteContentSettings(
 )
 
 internal data class AppSettings(
-    val activeSite: Site = Site.E621,
+    val activeSite: Site = Site.DEFAULT,
     val themeMode: Int = AppCompatDelegate.MODE_NIGHT_YES,
     val demoTheme: String = "E621",
     val cornerRadiusScale: Float = DEFAULT_CORNER_RADIUS_SCALE,

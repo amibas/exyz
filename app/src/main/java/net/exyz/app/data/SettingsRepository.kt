@@ -324,7 +324,7 @@ internal fun Preferences.toAppSettings(): AppSettings {
         legacyVisible = this[GALLERY_SHOW_FAVORITE],
     )
     return AppSettings(
-        activeSite = this[ACTIVE_SITE]?.let { Site.fromId(it) } ?: Site.E621,
+        activeSite = this[ACTIVE_SITE]?.let { Site.fromId(it) } ?: Site.DEFAULT,
         themeMode = this[THEME_MODE] ?: AppCompatDelegate.MODE_NIGHT_YES,
         demoTheme = this[DEMO_THEME] ?: "E621",
         cornerRadiusScale = normalizeCornerRadiusScale(this[CORNER_RADIUS_SCALE] ?: DEFAULT_CORNER_RADIUS_SCALE),

@@ -1,7 +1,10 @@
 package net.exyz.app.state
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import net.exyz.app.data.AccountIdentity
 import net.exyz.app.data.Credentials
+import net.exyz.app.model.IdentityMode
+import net.exyz.app.model.Site
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -19,3 +22,13 @@ internal class GalleryAccountSession {
         preferences.switchAccount()
     }
 }
+
+internal fun Site.verifiedCredentials(username: String, key: String, identity: AccountIdentity): Credentials =
+    when (identityPolicy.identityMode) {
+        IdentityMode.CLIENT_USERNAME -> Credentials(username, key)
+        IdentityMode.SERVER_CANONICAL_WITH_ID -> Credentials(
+            identity.name.ifBlank { username },
+            key,
+            identity.id.takeIf { it > 0L }?.toString(),
+        )
+    }

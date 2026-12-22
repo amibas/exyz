@@ -35,8 +35,9 @@ class LibraryFiltersTest {
 
     @Test fun filteredFavoritesAreAlwaysScopedToTheAccountAndSafeModeWins() {
         val filter = FavoriteFilter("  fox   -forest  ", type = "png", rating = "q", order = "score")
-        assertEquals("fav:amy fox -forest type:png rating:q order:score", filter.searchTags(Site.E621, "amy", null, false))
-        assertEquals("fav:!824 fox -forest type:png rating:s order:score", filter.searchTags(Site.BLEP, "amy", "824", true))
+        assertEquals("fav:amy fox -forest type:png rating:q order:score", filter.searchTags(Site.E621, "amy", "824", false))
+        assertEquals("fav:!824 fox -forest type:png rating:s order:score", filter.searchTags(Site.BLEP, "am y", "824", true))
+        assertNull(filter.searchTags(Site.BLEP, "am y", null, true))
         for (id in listOf("123", "#123", "id:123")) {
             assertEquals("fav:amy id:123", FavoriteFilter(id).searchTags(Site.BLEP, "amy", null, false))
         }

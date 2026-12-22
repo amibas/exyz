@@ -243,8 +243,10 @@ internal fun GalleryApp(
         }
         onPauseOrDispose { job.cancel() }
     }
-    LaunchedEffect(drawer.isOpen, account.username, safe, waiting) {
-        if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
+    if (site.capabilities.avatars) {
+        LaunchedEffect(site, drawer.isOpen, account.username, safe, waiting) {
+            if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
+        }
     }
     var manageSubscriptions by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
     LaunchedEffect(site.id, account.username) {
