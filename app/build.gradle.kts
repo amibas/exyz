@@ -24,24 +24,6 @@ if (rustProfile != "debug" && rustProfile != "release") {
     throw GradleException("Invalid -PrustProfile='$rustProfile'. Use debug or release.")
 }
 
-if (selectedTargets.size != targets.size || rustProfile != "release") {
-    val appPath = project.path
-    val error = "Release tasks require -PrustAbis=$supportedAbis and -PrustProfile=release. " +
-        "Remove the local Rust overrides or use those values."
-    if (gradle.startParameter.taskNames.any { task ->
-            val projectPath = task.substringBeforeLast(':', "")
-            (projectPath.isEmpty() || ":${projectPath.removePrefix(":")}" == appPath) &&
-                task.substringAfterLast(':').contains("Release")
-        }) {
-        throw GradleException(error)
-    }
-    // Resolve abbreviations and tasks that bring in Release through dependencies.
-    gradle.taskGraph.whenReady {
-        if (allTasks.any { it.project.path == appPath && it.name.contains("Release") }) {
-            throw GradleException(error)
-        }
-    }
-}
 
 android {
     namespace = "net.exyz.app"
@@ -134,6 +116,44 @@ val buildRust = tasks.register("buildRust") {
     }
 }
 tasks.named("preBuild").configure { dependsOn(buildRust) }
+
+if (selectedTargets.size != targets.size || rustProfile != "release") {
+    val appPath = project.path
+    val error = "Release tasks require -PrustAbis=$supportedAbis and -PrustProfile=release. " +
+        "Remove the local Rust overrides or use those values."
+    gradle.projectsEvaluated {
+        val allTasks = mutableListOf<Task>()
+        gradle.rootProject.allprojects.forEach { currentProject ->
+            allTasks.addAll(currentProject.tasks.withType(Task::class.java).toList())
+        }
+        fun taskNameMatches(candidate: String, selector: String): Boolean {
+            if (candidate.startsWith(selector)) return true
+            var previous = -1
+            for (char in selector) {
+                val index = candidate.indexOf(char, previous + 1)
+                if (index < 0 || (previous >= 0 && index != previous + 1 && !candidate[index].isUpperCase())) {
+                    return false
+                }
+                previous = index
+            }
+            return previous >= 0
+        }
+
+        val requestedRelease = gradle.startParameter.taskNames.any { request ->
+            val separator = request.lastIndexOf(':')
+            val requestedProject = if (separator >= 0) request.substring(0, separator).ifEmpty { ":" } else null
+            val requestedName = request.substring(separator + 1)
+            val aggregateReleaseTasks = setOf("assemble", "build", "bundle", "check", "test", "connectedCheck", "install")
+            allTasks.any { candidate ->
+                (requestedProject == null || candidate.project.path == requestedProject) &&
+                    taskNameMatches(candidate.name, requestedName) &&
+                    candidate.project.path == appPath &&
+                    (candidate.name.contains("Release") || candidate.name in aggregateReleaseTasks)
+            }
+        }
+        if (requestedRelease) throw GradleException(error)
+    }
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
