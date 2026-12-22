@@ -1,0 +1,1319 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use httpdate::fmt_http_date;
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, Notify};
+use tokio::time::{sleep, timeout, Instant};
+use tokio_util::sync::CancellationToken;
+
+use crate::legacy;
+use crate::limiter::{Buckets, SiteLimiter, REQUEST_CANCEL};
+use crate::runtime::Bridge;
+use crate::wire::ErrorCode;
+
+#[derive(Clone, Debug)]
+struct RecordedRequest {
+    method: String,
+    target: String,
+    authorization: Option<String>,
+    body: String,
+    at: Instant,
+}
+
+enum Reply {
+    Json {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: String,
+    },
+    Raw {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+        body: String,
+    },
+    StallHeaders {
+        seen: Arc<Notify>,
+    },
+    StallBody {
+        seen: Arc<Notify>,
+        prefix: String,
+    },
+}
+
+impl Reply {
+    fn ok(body: Value) -> Self {
+        Self::Json {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_string(),
+        }
+    }
+
+    fn status(status: u16, headers: Vec<(&'static str, String)>, body: impl Into<String>) -> Self {
+        Self::Raw {
+            status,
+            headers,
+            body: body.into(),
+        }
+    }
+}
+
+struct StubServer {
+    base_url: String,
+    requests: Arc<Mutex<Vec<RecordedRequest>>>,
+    shutdown: Option<oneshot::Sender<()>>,
+}
+
+impl StubServer {
+    async fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&RecordedRequest) -> Reply + Send + Sync + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        let handler = Arc::new(handler);
+        let (tx, mut rx) = oneshot::channel();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut rx => break,
+                    accepted = listener.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let recorded = Arc::clone(&recorded);
+                        let handler = Arc::clone(&handler);
+                        tokio::spawn(async move {
+                            handle_connection(stream, recorded, handler).await;
+                        });
+                    }
+                }
+            }
+        });
+        Self {
+            base_url: format!("http://127.0.0.1:{}", addr.port()),
+            requests,
+            shutdown: Some(tx),
+        }
+    }
+
+    async fn queued(replies: Vec<Reply>) -> Self {
+        let queue = Arc::new(Mutex::new(VecDeque::from(replies)));
+        Self::start(move |_| {
+            queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Reply::status(500, Vec::new(), "unexpected request"))
+        })
+        .await
+    }
+
+    fn requests(&self) -> Vec<RecordedRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for StubServer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.shutdown.take() {
+            let _ = tx.send(());
+        }
+    }
+}
+
+async fn handle_connection<F>(
+    mut stream: TcpStream,
+    recorded: Arc<Mutex<Vec<RecordedRequest>>>,
+    handler: Arc<F>,
+) where
+    F: Fn(&RecordedRequest) -> Reply,
+{
+    let Some(req) = read_http_request(&mut stream).await else {
+        return;
+    };
+    let reply = handler(&req);
+    recorded.lock().unwrap().push(req);
+    match reply {
+        Reply::Json {
+            status,
+            headers,
+            body,
+        } => {
+            write_response(
+                &mut stream,
+                status,
+                "application/json",
+                &headers,
+                body.as_bytes(),
+            )
+            .await;
+        }
+        Reply::Raw {
+            status,
+            headers,
+            body,
+        } => {
+            write_response(&mut stream, status, "text/plain", &headers, body.as_bytes()).await;
+        }
+        Reply::StallHeaders { seen } => {
+            seen.notify_waiters();
+            let mut sink = [0u8; 64];
+            while let Ok(n) = stream.read(&mut sink).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        }
+        Reply::StallBody { seen, prefix } => {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nConnection: close\r\n\r\n{prefix}"
+            );
+            let _ = stream.write_all(head.as_bytes()).await;
+            let _ = stream.flush().await;
+            seen.notify_waiters();
+            let mut sink = [0u8; 64];
+            while let Ok(n) = stream.read(&mut sink).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Option<RecordedRequest> {
+    let mut buf = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    let header_end = loop {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            return None;
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos + 4;
+        }
+    };
+    let head = String::from_utf8_lossy(&buf[..header_end - 4]);
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next()?;
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?.to_owned();
+    let target = parts.next()?.to_owned();
+    let mut authorization = None;
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((name, value)) = line.split_once(':') {
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.to_owned());
+            } else if name.eq_ignore_ascii_case("content-length") {
+                content_length = value.parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut chunk).await.ok()?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
+    Some(RecordedRequest {
+        method,
+        target,
+        authorization,
+        body: String::from_utf8_lossy(&body).into_owned(),
+        at: Instant::now(),
+    })
+}
+
+async fn write_response(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    headers: &[(&'static str, String)],
+    body: &[u8],
+) {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        410 => "Gone",
+        412 => "Precondition Failed",
+        422 => "Unprocessable Entity",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        503 => "Service Unavailable",
+        _ => "Status",
+    };
+    let mut resp = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        body.len()
+    );
+    for (name, value) in headers {
+        resp.push_str(&format!("{name}: {value}\r\n"));
+    }
+    resp.push_str("\r\n");
+    let _ = stream.write_all(resp.as_bytes()).await;
+    let _ = stream.write_all(body).await;
+    let _ = stream.flush().await;
+}
+
+fn dead_bridge() -> Bridge {
+    Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        Duration::ZERO,
+        [None, None],
+    )
+}
+
+fn e621_client_with_safe(base_url: &str, safe_origin: &str) -> e621_api::AsyncClient {
+    let mut config = e621_api::ClientConfig::new(base_url);
+    config.safe_origin = Some(safe_origin.to_owned());
+    config.static_media_base = Some(format!("{base_url}/data"));
+    e621_api::AsyncClient::with_config(crate::USER_AGENT, config).unwrap()
+}
+
+fn sample_e621_post(id: u64, rating: &str) -> Value {
+    json!({
+        "id": id,
+        "uploader_id": 5,
+        "uploader_name": "uploader",
+        "files": {
+            "meta": { "ext": "png", "md5": "abc", "has_sample": true },
+            "original": { "width": 800, "height": 600, "size": 1234, "url": format!("https://cdn.example/{id}.png") },
+            "preview": { "jpg": format!("https://cdn.example/{id}_prev.jpg") },
+            "sample": { "jpg": format!("https://cdn.example/{id}_sample.jpg") }
+        },
+        "stats": { "score": { "total": 12 }, "fav_count": 7, "is_favorited": true },
+        "rating": rating,
+        "tags": { "artist": ["fox_artist"], "general": ["smile", "fox"] },
+        "description": "hello",
+        "pools": [9],
+        "relationships": { "parent_id": 3, "children": [10, 11] },
+        "has": { "notes": true }
+    })
+}
+
+fn sample_blep_post(id: u64, rating: &str) -> Value {
+    json!({
+        "id": id,
+        "uploader_id": 8,
+        "uploader_name": "blep_user",
+        "file": { "width": 1280, "height": 720, "ext": "webm", "size": 9001, "url": format!("https://blep.example/{id}.webm") },
+        "preview": { "url": null, "alt": format!("https://blep.example/{id}_prev.jpg") },
+        "sample": {
+            "has": true,
+            "url": format!("https://blep.example/{id}_sample.jpg"),
+            "alternates": {
+                "original": { "url": format!("https://blep.example/{id}.webm"), "width": 1280, "height": 720, "codec": "vp9", "size": 9001 },
+                "variants": { "mp4": { "url": format!("https://blep.example/{id}.mp4"), "width": 1280, "height": 720, "codec": "h264", "size": 4500 } },
+                "samples": {
+                    "480p": { "url": format!("https://blep.example/{id}_480p.mp4"), "width": 854, "height": 480, "codec": "h264", "size": 2000 },
+                    "720p": { "url": format!("https://blep.example/{id}_720p.mp4"), "width": 1280, "height": 720, "codec": "h264", "size": 3000 }
+                }
+            }
+        },
+        "score": { "total": 42 },
+        "fav_count": 19,
+        "rating": rating,
+        "tags": { "copyright": ["demo"], "artist": ["painter"], "general": ["sky"] },
+        "description": "blep desc",
+        "is_favorited": false,
+        "pools": [4],
+        "relationships": { "parent_id": null, "children": [] },
+        "has_notes": false
+    })
+}
+
+fn sample_settings(id: u64, name: &str, avatar_id: Option<u64>) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "avatar_id": avatar_id,
+        "profile_about": "about",
+        "profile_artinfo": "artinfo",
+        "blacklisted_tags": "bad",
+        "blacklist_users": false,
+        "enable_safe_mode": true,
+        "comment_threshold": -5,
+        "hide_comments": true,
+        "description_collapsed_initially": false,
+        "show_post_statistics": true
+    })
+}
+
+async fn request(bridge: &Bridge, id: i64, site: &str, op: &str, auth: (&str, &str)) -> Value {
+    serde_json::to_value(bridge.request(id, site, op, auth).await).unwrap()
+}
+
+fn error(code: &str, status: Option<u16>, retry_after_ms: Option<u64>) -> Value {
+    json!({"err": {"code": code, "http_status": status, "retry_after_ms": retry_after_ms}})
+}
+
+#[tokio::test]
+async fn validates_structured_requests_and_short_circuits_blank_artists() {
+    let bridge = dead_bridge();
+    for (id, (site, op, auth, expected)) in [
+        (
+            "e621",
+            r#"{"op":"artist_suggestions","prefix":" ** "}"#,
+            ("", ""),
+            json!({"ok": []}),
+        ),
+        (
+            "blep",
+            r#"{"op":"artist_suggestions","prefix":" \t "}"#,
+            ("", ""),
+            json!({"ok": []}),
+        ),
+        (
+            "blep",
+            r#"{"op":"artist_suggestions","prefix":""}"#,
+            ("person", ""),
+            error("auth", None, None),
+        ),
+        (
+            "unknown",
+            r#"{"op":"verify"}"#,
+            ("person", "key"),
+            error("bad_request", None, None),
+        ),
+        ("blep", "{", ("", ""), error("bad_request", None, None)),
+        (
+            "e621",
+            r#"{"op":"notes","post_id":0}"#,
+            ("", ""),
+            error("bad_request", None, None),
+        ),
+        (
+            "blep",
+            r#"{"op":"search","tags":"","page":1,"limit":0}"#,
+            ("", ""),
+            error("bad_request", None, None),
+        ),
+        (
+            "e621",
+            r#"{"op":"comments","post_id":1,"page":0}"#,
+            ("", ""),
+            error("bad_request", None, None),
+        ),
+        (
+            "e621",
+            r#"{"op":"pools","page":1,"limit":10,"order":"score"}"#,
+            ("", ""),
+            error("bad_request", None, None),
+        ),
+        (
+            "blep",
+            r#"{"op":"save_settings","id":1,"changes":[]}"#,
+            ("person", "key"),
+            error("bad_request", None, None),
+        ),
+        (
+            "e621",
+            r#"{"op":"favorites","page":1,"limit":10,"safe_only":false}"#,
+            ("", ""),
+            error("auth", None, None),
+        ),
+        (
+            "e621",
+            r#"{"op":"account_avatar","safe_only":false}"#,
+            ("", ""),
+            error("auth", None, None),
+        ),
+        (
+            "blep",
+            r#"{"op":"account_avatar","safe_only":false}"#,
+            ("", ""),
+            error("unsupported", None, None),
+        ),
+        (
+            "blep",
+            r#"{"op":"avatar_previews","ids":[],"safe_only":false}"#,
+            ("", ""),
+            error("unsupported", None, None),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(
+            request(&bridge, id as i64, site, op, auth).await,
+            expected,
+            "{site} {op}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
+    let main = StubServer::start(|req| {
+        if req.target.starts_with("/posts.json") {
+            Reply::ok(json!({"posts": [sample_e621_post(12, "s")]}))
+        } else if req.target.starts_with("/posts/12.json") {
+            Reply::ok(sample_e621_post(12, "s"))
+        } else if req.target.starts_with("/users.json") {
+            Reply::ok(json!([{"id": 17, "avatar_id": 12}, {"id": 23, "avatar_id": null}]))
+        } else if req.target.starts_with("/users/17.json") && req.method == "PATCH" {
+            Reply::ok(json!({}))
+        } else if req.target.starts_with("/users/17.json") {
+            Reply::ok(sample_settings(17, "Artist", Some(12)))
+        } else if req.target.starts_with("/users/me.json") {
+            Reply::ok(sample_settings(17, "Artist", Some(12)))
+        } else if req.target.starts_with("/tags.json") && req.target.contains("search%5Bname%5D=") {
+            Reply::ok(json!([{"name": "fox", "post_count": 42}]))
+        } else if req.target.starts_with("/tags.json") && req.target.contains("search%5Bcategory%5D=1") {
+            Reply::ok(json!([{"id": 18, "name": "fox_artist", "category": 1, "post_count": 9}]))
+        } else if req.target.starts_with("/tags.json") {
+            Reply::ok(json!([{"name": "fox", "post_count": 42}]))
+        } else if req.target.starts_with("/notes.json") {
+            Reply::ok(json!([{"id": 1, "post_id": 12, "x": 10, "y": 20, "width": 30, "height": 40, "is_active": true, "body": "hi", "creator_name": "tr", "creator_id": 2, "created_at": "2026-01-01", "updated_at": null, "version": 1}]))
+        } else if req.target.starts_with("/pools.json") {
+            Reply::ok(json!([{"id": 9, "name": "Series", "description": "d", "category": "series", "is_active": true, "post_count": 1, "post_ids": [12], "created_at": null, "updated_at": null, "creator_name": "me"}]))
+        } else if req.target.starts_with("/pools/9.json") {
+            Reply::ok(json!({"id": 9, "name": "Series", "description": "d", "category": "series", "is_active": true, "post_count": 1, "post_ids": [12], "created_at": null, "updated_at": null, "creator_name": "me"}))
+        } else if req.target.starts_with("/comments.json") && req.method == "POST" {
+            Reply::ok(json!({"id": 50, "post_id": 12, "creator_id": 17, "creator_name": "Artist", "created_at": "2026-01-01", "score": 0, "is_hidden": false, "body": "Thanks!"}))
+        } else if req.target.starts_with("/comments.json") {
+            Reply::ok(json!([{"id": 50, "post_id": 12, "creator_id": 17, "creator_name": "Artist", "created_at": "2026-01-01", "score": 3, "is_hidden": false, "body": "Thanks!"}]))
+        } else if req.target.starts_with("/favorites.json") && req.method == "POST" {
+            Reply::ok(json!({}))
+        } else {
+            Reply::status(404, Vec::new(), "not found")
+        }
+    }).await;
+    let safe = StubServer::start(|req| {
+        if req.target.starts_with("/popular.json") {
+            Reply::ok(json!({"posts": [sample_e621_post(1, "s"), sample_e621_post(2, "e")]}))
+        } else {
+            Reply::status(404, Vec::new(), "not found")
+        }
+    })
+    .await;
+    let blep = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
+    let bridge = Bridge::with_clients(
+        e621_client_with_safe(&main.base_url, &safe.base_url),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    );
+    let auth = ("Artist", "secret");
+
+    assert_eq!(
+        request(
+            &bridge,
+            1,
+            "e621",
+            r#"{"op":"search","tags":"fox","page":1,"limit":10}"#,
+            auth
+        )
+        .await["ok"][0]["id"],
+        12
+    );
+    let popular = request(
+        &bridge,
+        2,
+        "e621",
+        r#"{"op":"popular","scale":"day","date":"2026-12-22","safe_only":true}"#,
+        auth,
+    )
+    .await;
+    assert_eq!(popular["ok"].as_array().unwrap().len(), 1);
+    assert_eq!(popular["ok"][0]["id"], 1);
+    assert!(
+        safe.requests()[0].authorization.is_none(),
+        "credentials must not leak to safe_origin"
+    );
+
+    assert_eq!(
+        request(
+            &bridge,
+            3,
+            "e621",
+            r#"{"op":"account_avatar","safe_only":true}"#,
+            auth
+        )
+        .await,
+        json!({"ok": "https://cdn.example/12_prev.jpg"})
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            4,
+            "e621",
+            r#"{"op":"avatar_previews","ids":[17,23],"safe_only":true}"#,
+            ("", "")
+        )
+        .await,
+        json!({"ok": {"17": "https://cdn.example/12_prev.jpg"}})
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            5,
+            "e621",
+            r#"{"op":"tag_counts","tags":["fox"]}"#,
+            ("", "")
+        )
+        .await,
+        json!({"ok": {"fox": 42}})
+    );
+    assert_eq!(
+        request(&bridge, 6, "e621", r#"{"op":"post","id":12}"#, auth).await["ok"]["uploader_name"],
+        "uploader"
+    );
+    assert_eq!(
+        request(&bridge, 7, "e621", r#"{"op":"notes","post_id":12}"#, auth).await["ok"][0]["body"],
+        "hi"
+    );
+    assert_eq!(request(&bridge, 8, "e621", r#"{"op":"pools","name_matches":"  ","description_matches":null,"category":"series","order":"updated_at","page":1,"limit":20}"#, auth).await["ok"][0]["id"], 9);
+    assert_eq!(
+        request(&bridge, 9, "e621", r#"{"op":"pool","id":9}"#, auth).await["ok"]["name"],
+        "Series"
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            10,
+            "e621",
+            r#"{"op":"comments","post_id":12,"page":1}"#,
+            auth
+        )
+        .await["ok"][0]["score"],
+        3
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            11,
+            "e621",
+            r#"{"op":"create_comment","post_id":12,"body":"Thanks!"}"#,
+            auth
+        )
+        .await["ok"]["body"],
+        "Thanks!"
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            12,
+            "e621",
+            r#"{"op":"suggestions","prefix":"fox"}"#,
+            ("", "")
+        )
+        .await,
+        json!({"ok": ["fox"]})
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            13,
+            "e621",
+            r#"{"op":"artist_suggestions","prefix":"Fox Artist"}"#,
+            auth
+        )
+        .await,
+        json!({"ok": ["fox_artist"]})
+    );
+    assert_eq!(
+        request(&bridge, 14, "e621", r#"{"op":"settings"}"#, auth).await["ok"]["avatar_id"],
+        12
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            15,
+            "e621",
+            r#"{"op":"save_settings","id":17,"changes":{"hide_comments":true}}"#,
+            auth
+        )
+        .await["ok"]["id"],
+        17
+    );
+    assert_eq!(
+        request(&bridge, 16, "e621", r#"{"op":"verify"}"#, auth).await,
+        json!({"ok": {"id": 17, "name": "Artist"}})
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            17,
+            "e621",
+            r#"{"op":"favorites","page":1,"limit":10,"safe_only":true}"#,
+            auth
+        )
+        .await["ok"][0]["id"],
+        12
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            18,
+            "e621",
+            r#"{"op":"set_favorite","id":12,"enabled":true}"#,
+            auth
+        )
+        .await,
+        json!({"ok": {}})
+    );
+
+    let reqs = main.requests();
+    let pool_req = reqs
+        .iter()
+        .find(|r| r.target.starts_with("/pools.json"))
+        .unwrap();
+    assert!(
+        !pool_req.target.contains("name_matches"),
+        "blank pool filters must be omitted: {}",
+        pool_req.target
+    );
+    let fav_req = reqs
+        .iter()
+        .find(|r| {
+            r.method == "GET"
+                && r.target.starts_with("/posts.json")
+                && r.target.contains("fav%3AArtist")
+        })
+        .unwrap();
+    assert!(
+        fav_req.target.contains("rating%3As"),
+        "safe e621 favorites query must retain the rating filter: {}",
+        fav_req.target
+    );
+    let patch_req = reqs
+        .iter()
+        .find(|r| r.method == "PATCH" && r.target.starts_with("/users/17.json"))
+        .unwrap();
+    assert!(
+        patch_req.body.contains("hide_comments") && patch_req.body.contains("true"),
+        "expected hide_comments in PATCH body: {}",
+        patch_req.body
+    );
+
+    // Null account avatar must serialize as {"ok": null}, not an error.
+    let null_avatar_server =
+        StubServer::start(|_| Reply::ok(sample_settings(17, "Artist", None))).await;
+    let null_bridge = Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &null_avatar_server.base_url)
+            .unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    );
+    assert_eq!(
+        request(
+            &null_bridge,
+            19,
+            "e621",
+            r#"{"op":"account_avatar","safe_only":false}"#,
+            auth
+        )
+        .await,
+        json!({"ok": null})
+    );
+
+    // Anonymous identity returned from settings must be rejected as auth.
+    let anon_server = StubServer::start(|_| Reply::ok(sample_settings(0, "Anonymous", None))).await;
+    let anon_bridge = Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &anon_server.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    );
+    assert_eq!(
+        request(&anon_bridge, 20, "e621", r#"{"op":"verify"}"#, auth).await,
+        error("auth", Some(401), None)
+    );
+}
+
+#[tokio::test]
+async fn blep_adapter_filters_safe_popular_and_flattens_posts() {
+    let blep = StubServer::start(|req| {
+        if req.target.starts_with("/posts.json") {
+            Reply::ok(json!({"posts": [sample_blep_post(55, "q")]}))
+        } else if req.target.starts_with("/popular.json") {
+            Reply::ok(json!({"posts": [sample_blep_post(1, "s"), sample_blep_post(2, "q"), sample_blep_post(3, "e")]}))
+        } else if req.target.starts_with("/favorites.json") && req.method == "GET" {
+            Reply::ok(json!({"posts": [sample_blep_post(7, "e")]}))
+        } else if req.target.starts_with("/favorites.json") && req.method == "POST" {
+            Reply::ok(json!({}))
+        } else if req.target.starts_with("/users/me.json") {
+            Reply::ok(sample_settings(9, "BlepUser", None))
+        } else if req.target.starts_with("/tags.json") {
+            Reply::ok(json!([{"id": 1, "name": "fox", "category": 0, "post_count": 42}]))
+        } else {
+            Reply::status(404, Vec::new(), "not found")
+        }
+    }).await;
+    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
+    let bridge = Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    );
+    let auth = ("BlepUser", "key");
+
+    let searched = request(
+        &bridge,
+        1,
+        "blep",
+        r#"{"op":"search","tags":"sky","page":1,"limit":10}"#,
+        auth,
+    )
+    .await;
+    let post = &searched["ok"][0];
+    assert_eq!(post["preview"], "https://blep.example/55_prev.jpg");
+    assert_eq!(post["video"], "https://blep.example/55.mp4");
+    assert_eq!(
+        post["tag_groups"],
+        json!([["general", 1], ["artist", 1], ["copyright", 1]])
+    );
+    assert_eq!(post["tags"], json!(["sky", "painter", "demo"]));
+    let sources = post["video_sources"].as_array().unwrap();
+    assert_eq!(sources[0]["kind"], "original");
+    assert_eq!(sources[1]["kind"], "mp4");
+    assert_eq!(sources[2]["kind"], "720p");
+    assert_eq!(sources[3]["kind"], "480p");
+
+    let popular_safe = request(
+        &bridge,
+        2,
+        "blep",
+        r#"{"op":"popular","scale":"week","date":"2026-12-22","safe_only":true}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(popular_safe["ok"].as_array().unwrap().len(), 1);
+    assert_eq!(popular_safe["ok"][0]["id"], 1);
+
+    // Blep favorites return the site's page as-is even when safe_only is true.
+    let favs = request(
+        &bridge,
+        3,
+        "blep",
+        r#"{"op":"favorites","page":1,"limit":10,"safe_only":true}"#,
+        auth,
+    )
+    .await;
+    assert_eq!(favs["ok"][0]["rating"], "e");
+    assert_eq!(
+        request(&bridge, 4, "blep", r#"{"op":"verify"}"#, auth).await,
+        json!({"ok": {"id": 9, "name": "BlepUser"}})
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            5,
+            "blep",
+            r#"{"op":"set_favorite","id":7,"enabled":true}"#,
+            auth
+        )
+        .await,
+        json!({"ok": {}})
+    );
+    assert_eq!(
+        request(
+            &bridge,
+            6,
+            "blep",
+            r#"{"op":"suggestions","prefix":"fo"}"#,
+            ("", "")
+        )
+        .await,
+        json!({"ok": ["fox"]})
+    );
+}
+
+#[tokio::test]
+async fn maps_http_statuses_and_invalid_json_to_canonical_codes() {
+    let cases = [
+        (400, "bad_request"),
+        (401, "auth"),
+        (403, "denied"),
+        (404, "not_found"),
+        (410, "page_limit"),
+        (412, "bad_request"),
+        (422, "bad_request"),
+        (429, "limited"),
+        (500, "network"),
+        (503, "limited"),
+    ];
+    let mut replies: Vec<Reply> = cases
+        .iter()
+        .map(|(status, _)| Reply::status(*status, Vec::new(), "err"))
+        .collect();
+    replies.push(Reply::status(200, Vec::new(), "{not-json"));
+    let server = StubServer::queued(replies).await;
+    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
+    let bridge = Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    );
+    for (idx, (status, code)) in cases.iter().enumerate() {
+        assert_eq!(
+            request(
+                &bridge,
+                idx as i64 + 1,
+                "e621",
+                r#"{"op":"post","id":1}"#,
+                ("", "")
+            )
+            .await,
+            error(code, Some(*status), None),
+            "status {status}"
+        );
+    }
+    assert_eq!(
+        request(&bridge, 100, "e621", r#"{"op":"post","id":1}"#, ("", "")).await,
+        error("decode", None, None)
+    );
+}
+
+#[tokio::test]
+async fn paces_each_http_hop_and_groups_alias_while_isolating_blep() {
+    let spacing = Duration::from_millis(120);
+    let main = StubServer::start(|req| {
+        if req.target.starts_with("/users.json") {
+            Reply::ok(json!([{"id": 1, "avatar_id": 10}]))
+        } else {
+            Reply::ok(json!({"posts": [sample_e621_post(10, "s")]}))
+        }
+    })
+    .await;
+    let safe =
+        StubServer::start(|_| Reply::ok(json!({"posts": [sample_e621_post(20, "s")]}))).await;
+    let blep =
+        StubServer::start(|_| Reply::ok(json!({"posts": [sample_blep_post(30, "s")]}))).await;
+    let bridge = Arc::new(Bridge::with_clients(
+        e621_client_with_safe(&main.base_url, &safe.base_url),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        spacing,
+        [Some("e621"), None],
+    ));
+
+    // Multi-hop pacing: avatar_previews performs 2 HTTP hops (/users.json then /posts.json).
+    let res = request(
+        &bridge,
+        1,
+        "e621",
+        r#"{"op":"avatar_previews","ids":[1],"safe_only":true}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(res, json!({"ok": {"1": "https://cdn.example/10_prev.jpg"}}));
+    let hops = main.requests();
+    assert_eq!(hops.len(), 2);
+    assert!(
+        hops[1].at.duration_since(hops[0].at) >= spacing - Duration::from_millis(20),
+        "expected per-hop pacing >= {spacing:?}, got {:?}",
+        hops[1].at.duration_since(hops[0].at)
+    );
+
+    // Clear spacing window before testing alias grouping vs independent Blep origin.
+    sleep(spacing + Duration::from_millis(20)).await;
+    let b1 = Arc::clone(&bridge);
+    let b2 = Arc::clone(&bridge);
+    let b3 = Arc::clone(&bridge);
+    let (r_main, r_safe, r_blep) = tokio::join!(
+        async move {
+            request(
+                &b1,
+                2,
+                "e621",
+                r#"{"op":"search","tags":"a","page":1,"limit":1}"#,
+                ("", ""),
+            )
+            .await
+        },
+        async move {
+            request(
+                &b2,
+                3,
+                "e621",
+                r#"{"op":"popular","scale":"day","date":"2026-12-22","safe_only":true}"#,
+                ("", ""),
+            )
+            .await
+        },
+        async move {
+            request(
+                &b3,
+                4,
+                "blep",
+                r#"{"op":"search","tags":"b","page":1,"limit":1}"#,
+                ("", ""),
+            )
+            .await
+        },
+    );
+    assert!(r_main.get("ok").is_some());
+    assert!(r_safe.get("ok").is_some());
+    assert!(r_blep.get("ok").is_some());
+
+    let main_hit = main.requests().last().unwrap().at;
+    let safe_hit = safe.requests()[0].at;
+    let blep_hit = blep.requests()[0].at;
+    let alias_gap = if safe_hit >= main_hit {
+        safe_hit.duration_since(main_hit)
+    } else {
+        main_hit.duration_since(safe_hit)
+    };
+    let blep_gap = blep_hit.duration_since(main_hit.min(safe_hit));
+    assert!(
+        alias_gap >= spacing - Duration::from_millis(20),
+        "e621 and safe_origin must share alias bucket, gap={alias_gap:?}"
+    );
+    assert!(
+        blep_gap < spacing - Duration::from_millis(20),
+        "blep must use independent origin bucket, gap={blep_gap:?}"
+    );
+}
+
+#[tokio::test]
+async fn retry_after_preserves_raw_ms_applies_cooldown_and_never_retries() {
+    let http_date = fmt_http_date(SystemTime::now() + Duration::from_secs(2));
+    let server = StubServer::queued(vec![Reply::status(
+        429,
+        vec![("Retry-After", "120".into())],
+        "slow down",
+    )])
+    .await;
+    let blep_server = StubServer::queued(vec![
+        Reply::status(503, vec![("Retry-After", http_date)], "busy"),
+        Reply::ok(json!({"posts": []})),
+    ])
+    .await;
+    let bridge = Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep_server.base_url).unwrap(),
+        Duration::from_millis(50),
+        [Some("e621"), None],
+    );
+
+    // 429 on non-idempotent create_comment: zero auto-retry, raw retry_after_ms=120000 preserved.
+    let err = request(
+        &bridge,
+        1,
+        "e621",
+        r#"{"op":"create_comment","post_id":12,"body":"once"}"#,
+        ("u", "k"),
+    )
+    .await;
+    assert_eq!(err, error("limited", Some(429), Some(120_000)));
+    assert_eq!(server.requests().len(), 1);
+
+    // 503 with HTTP-date on Blep: zero auto-retry, retry_after_ms populated, next request waits for cooldown.
+    let err = request(
+        &bridge,
+        2,
+        "blep",
+        r#"{"op":"search","tags":"x","page":1,"limit":1}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(err["err"]["code"], "limited");
+    assert_eq!(err["err"]["http_status"], 503);
+    let delay_ms = err["err"]["retry_after_ms"].as_u64().unwrap();
+    assert!(
+        delay_ms > 0 && delay_ms <= 3_000,
+        "unexpected HTTP-date retry_after_ms={delay_ms}"
+    );
+    assert_eq!(blep_server.requests().len(), 1);
+
+    let ok = request(
+        &bridge,
+        3,
+        "blep",
+        r#"{"op":"search","tags":"x","page":1,"limit":1}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(ok, json!({"ok": []}));
+    let reqs = blep_server.requests();
+    assert_eq!(reqs.len(), 2);
+    let waited = reqs[1].at.duration_since(reqs[0].at);
+    assert!(
+        waited >= Duration::from_millis(delay_ms.saturating_sub(200)),
+        "expected cooldown wait ~{delay_ms}ms, got {waited:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_after_cooldown_is_clamped_to_60_seconds() {
+    let buckets = Arc::new(Buckets::new(Duration::from_secs(1)));
+    let limiter = SiteLimiter::new(buckets, Some("e621"));
+    let origin = "https://e621.net";
+    let token = CancellationToken::new();
+
+    REQUEST_CANCEL
+        .scope(token.clone(), async {
+            e621_api::AsyncRateLimiter::acquire(&limiter, origin).await;
+            e621_api::AsyncRateLimiter::on_retry_after(&limiter, origin, Duration::from_secs(120));
+            let before = Instant::now();
+            e621_api::AsyncRateLimiter::acquire(&limiter, origin).await;
+            assert_eq!(before.elapsed(), Duration::from_secs(60));
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_consumes_zero_quota() {
+    let spacing = Duration::from_millis(250);
+    let server = StubServer::start(|req| {
+        Reply::ok(json!({"posts": [sample_e621_post(if req.target.contains("tags=r1") { 1 } else if req.target.contains("tags=r2") { 2 } else { 3 }, "s")]}))
+    }).await;
+    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
+    let bridge = Arc::new(Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        spacing,
+        [Some("e621"), None],
+    ));
+
+    let r1 = request(
+        &bridge,
+        1,
+        "e621",
+        r#"{"op":"search","tags":"r1","page":1,"limit":1}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(r1["ok"][0]["id"], 1);
+
+    let b2 = Arc::clone(&bridge);
+    let task2 = tokio::spawn(async move {
+        request(
+            &b2,
+            2,
+            "e621",
+            r#"{"op":"search","tags":"r2","page":1,"limit":1}"#,
+            ("", ""),
+        )
+        .await
+    });
+    sleep(Duration::from_millis(40)).await;
+    bridge.cancel(2);
+    bridge.cancel(2);
+    let r2 = task2.await.unwrap();
+    assert_eq!(r2, error("cancelled", None, None));
+
+    let r3 = request(
+        &bridge,
+        3,
+        "e621",
+        r#"{"op":"search","tags":"r3","page":1,"limit":1}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(r3["ok"][0]["id"], 3);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 2, "cancelled waiter must never hit the server");
+    let gap = reqs[1].at.duration_since(reqs[0].at);
+    assert!(
+        gap < spacing + Duration::from_millis(180),
+        "cancelled waiter consumed quota: gap={gap:?}"
+    );
+}
+
+#[tokio::test]
+async fn early_duplicate_and_active_id_races_are_safe() {
+    let seen = Arc::new(Notify::new());
+    let seen_clone = Arc::clone(&seen);
+    let server = StubServer::start(move |_| Reply::StallHeaders {
+        seen: Arc::clone(&seen_clone),
+    })
+    .await;
+    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
+    let bridge = Arc::new(Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    ));
+
+    // Early cancel (and duplicate) before execute starts.
+    bridge.cancel(900);
+    bridge.cancel(900);
+    assert_eq!(
+        request(&bridge, 900, "e621", r#"{"op":"post","id":1}"#, ("", "")).await,
+        error("cancelled", None, None)
+    );
+    assert_eq!(server.requests().len(), 0);
+
+    // Duplicate ID while active returns bad_request without disrupting active call.
+    let b1 = Arc::clone(&bridge);
+    let active = tokio::spawn(async move {
+        request(&b1, 901, "e621", r#"{"op":"post","id":1}"#, ("", "")).await
+    });
+    seen.notified().await;
+    assert_eq!(
+        request(&bridge, 901, "e621", r#"{"op":"post","id":1}"#, ("", "")).await,
+        error("bad_request", None, None)
+    );
+    bridge.cancel(901);
+    assert_eq!(active.await.unwrap(), error("cancelled", None, None));
+}
+
+#[tokio::test]
+async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
+    let header_seen = Arc::new(Notify::new());
+    let header_seen_clone = Arc::clone(&header_seen);
+    let body_seen = Arc::new(Notify::new());
+    let body_seen_clone = Arc::clone(&body_seen);
+
+    let header_server = StubServer::start(move |_| Reply::StallHeaders {
+        seen: Arc::clone(&header_seen_clone),
+    })
+    .await;
+    let body_server = StubServer::start(move |_| Reply::StallBody {
+        seen: Arc::clone(&body_seen_clone),
+        prefix: "{\"posts\":[".into(),
+    })
+    .await;
+    let bridge = Arc::new(Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &header_server.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &body_server.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    ));
+
+    let b1 = Arc::clone(&bridge);
+    let t1 =
+        tokio::spawn(
+            async move { request(&b1, 10, "e621", r#"{"op":"post","id":1}"#, ("", "")).await },
+        );
+    timeout(Duration::from_secs(2), header_seen.notified())
+        .await
+        .unwrap();
+    let start = Instant::now();
+    bridge.cancel(10);
+    assert_eq!(
+        timeout(Duration::from_millis(500), t1)
+            .await
+            .unwrap()
+            .unwrap(),
+        error("cancelled", None, None)
+    );
+    assert!(start.elapsed() < Duration::from_millis(500));
+
+    let b2 = Arc::clone(&bridge);
+    let t2 = tokio::spawn(async move {
+        request(
+            &b2,
+            11,
+            "blep",
+            r#"{"op":"search","tags":"slow","page":1,"limit":1}"#,
+            ("", ""),
+        )
+        .await
+    });
+    timeout(Duration::from_secs(2), body_seen.notified())
+        .await
+        .unwrap();
+    let start = Instant::now();
+    bridge.cancel(11);
+    assert_eq!(
+        timeout(Duration::from_millis(500), t2)
+            .await
+            .unwrap()
+            .unwrap(),
+        error("cancelled", None, None)
+    );
+    assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+#[tokio::test]
+async fn legacy_shim_delegates_to_async_core() {
+    let e621 = StubServer::start(|req| {
+        if req.target.starts_with("/users/me.json") {
+            Reply::ok(sample_settings(17, "Artist", None))
+        } else if req.target.starts_with("/favorites.json") && req.method == "POST" {
+            Reply::ok(json!({}))
+        } else {
+            Reply::status(404, Vec::new(), "not found")
+        }
+    })
+    .await;
+    let blep = StubServer::start(|_| {
+        Reply::ok(json!({"posts": [sample_blep_post(1, "s"), sample_blep_post(2, "e")]}))
+    })
+    .await;
+    let bridge = Bridge::with_clients(
+        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &e621.base_url).unwrap(),
+        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        Duration::ZERO,
+        [Some("e621"), None],
+    );
+
+    assert_eq!(
+        legacy::request(&bridge, "e621", "account_avatar", "", 1, ("Artist", "k"), 0)
+            .await
+            .unwrap(),
+        ""
+    );
+    assert_eq!(
+        legacy::request(&bridge, "e621", "favorite", "12", 1, ("Artist", "k"), 0)
+            .await
+            .unwrap(),
+        "{}"
+    );
+    let safe_popular: Value = serde_json::from_str(
+        &legacy::request(
+            &bridge,
+            "blep",
+            "popular_safe",
+            "day:2026-12-22",
+            1,
+            ("", ""),
+            0,
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(safe_popular.as_array().unwrap().len(), 1);
+    assert_eq!(safe_popular[0]["id"], 1);
+    assert_eq!(
+        legacy::request(
+            &bridge,
+            "e621",
+            "artist_suggestions",
+            " ** ",
+            1,
+            ("", ""),
+            0
+        )
+        .await
+        .unwrap(),
+        "[]"
+    );
+    assert!(matches!(
+        legacy::request(&bridge, "blep", "avatars", "not-json", 1, ("", ""), 0).await,
+        Err(ErrorCode::Unsupported)
+    ));
+    assert!(matches!(
+        legacy::request(&bridge, "e621", "pools", r#"{"page":2}"#, 1, ("", ""), 10).await,
+        Err(ErrorCode::BadRequest)
+    ));
+    assert!(matches!(
+        legacy::request(&bridge, "e621", "save_settings", "{}", 1, ("", ""), 0).await,
+        Err(ErrorCode::Auth)
+    ));
+}

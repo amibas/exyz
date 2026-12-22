@@ -137,9 +137,12 @@ version = "0.1.0"
 dependencies = [
  "blep-api",
  "e621-api",
+ "httpdate",
  "jni",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -1066,6 +1069,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
