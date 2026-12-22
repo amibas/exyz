@@ -1,4 +1,4 @@
-use crate::client::Error;
+use crate::Error;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

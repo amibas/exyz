@@ -1,3 +1,5 @@
+#![cfg(feature = "blocking")]
+
 use blep_api::{
     Auth, Client, Error, NoteEdit, NoteQuery, PoolDraft, PoolQuery, PoolUpdate, PopularScale,
     PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, TagOrder, TagQuery, TagRelationQuery,
