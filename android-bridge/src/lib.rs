@@ -134,6 +134,7 @@ fn translate_e621(error: E621Error) -> &'static str {
 fn translate_blep(error: BlepError) -> &'static str {
     match error {
         BlepError::AuthenticationFailed => "auth",
+        BlepError::RateLimited { .. } => "limited",
         BlepError::Status(status) => match status {
             401 => "auth",
             403 => "denied",
