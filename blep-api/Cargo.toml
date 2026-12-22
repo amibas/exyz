@@ -2,11 +2,23 @@
 name = "blep-api"
 version = "0.1.0"
 edition = "2021"
-description = "Typed blocking client for the blep.art API"
+description = "Typed async and blocking client for the blep.art API"
 license = "Apache-2.0"
 
+[features]
+default = ["blocking"]
+async = ["dep:tokio"]
+blocking = ["async", "tokio/rt"]
+# Allows HTTP to 127.0.0.1 for dependent crates' tests.
+test-loopback = []
+
 [dependencies]
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "multipart", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["multipart", "rustls-tls", "stream"] }
+tokio = { version = "1", optional = true, features = ["sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "1"
+httpdate = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt"] }
