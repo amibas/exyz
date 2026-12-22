@@ -22,12 +22,13 @@ internal data class BackupPreviewSummary(
     val includesAccounts: Boolean,
     val perSite: Map<Site, BackupItemCounts>,
     val totals: BackupItemCounts,
+    val omittedSites: Set<Site>,
+    val skippedSiteIds: Set<String>,
 )
 
 internal fun summarizeBackup(payload: BackupPayload): BackupPreviewSummary {
     val snapshot = payload.snapshot
-    val counts = Site.entries.associateWith { site ->
-        val data = snapshot.sites.getValue(site)
+    val counts = snapshot.sites.mapValues { (site, data) ->
         BackupItemCounts(
             postBookmarks = data.bookmarks.bookmarks.size,
             bookmarkFolders = data.bookmarks.folders.size,
@@ -58,5 +59,7 @@ internal fun summarizeBackup(payload: BackupPayload): BackupPreviewSummary {
             savedSearches = all.sumOf { it.savedSearches },
             accounts = all.sumOf { it.accounts },
         ),
+        omittedSites = Site.entries.toSet() - snapshot.sites.keys,
+        skippedSiteIds = payload.skippedSiteIds,
     )
 }

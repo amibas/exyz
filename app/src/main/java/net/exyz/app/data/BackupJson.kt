@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import net.exyz.app.model.Site
 import kotlin.enums.enumEntries
 
 /** JSON syntax for Backup files. File content is never included in error messages. */
@@ -17,6 +18,20 @@ internal class BackupJsonObject(val entries: Map<String, Any?>) {
     fun boolean(key: String) = field(key) as? Boolean ?: malformedBackup()
     fun float(key: String): Float = (field(key) as? BackupJsonNumber)?.value?.toFloatOrNull()
         ?.takeIf(Float::isFinite) ?: malformedBackup()
+}
+
+internal fun String.resolveBackupSite(skippedSiteIds: MutableSet<String>): Site? =
+    Site.fromId(this).also { if (it == null) skippedSiteIds.add(this) }
+
+internal inline fun <T> BackupJsonObject.readSiteValues(
+    skippedSiteIds: MutableSet<String>,
+    decode: (Site, BackupJsonObject) -> T,
+): Map<Site, T> = buildMap {
+    for ((id, raw) in this@readSiteValues.entries) {
+        val value = raw.asBackupObject()
+        val site = id.resolveBackupSite(skippedSiteIds) ?: continue
+        put(site, decode(site, value))
+    }
 }
 
 internal fun Any?.asBackupObject() = this as? BackupJsonObject ?: malformedBackup()

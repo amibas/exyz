@@ -11,6 +11,7 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.PostBookmark
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.ui.account.readBackupDocument
 import org.junit.Assert.assertEquals
@@ -216,6 +217,60 @@ class BackupRestoreCoordinatorTest {
         }
     }
 
+    @Test
+    fun partialEncryptedBackupLeavesOmittedSiteUntouchedEvenWhenApplyingSettings() = runBlocking {
+        val archived = Site.E621
+        val omitted = Site.BLEP
+        val keptContent = SiteContentSettings(safeOnly = false)
+        val keptGuest = SitePreferences(blocked = "keep filters")
+        val restoredGuest = SitePreferences(blocked = "restore filters")
+        val restoredContent = SiteContentSettings(safeOnly = false)
+        val archivedSettings = BackupSettings.fromAppSettings(
+            AppSettings(showNotes = false, siteContent = mapOf(archived to restoredContent, omitted to SiteContentSettings())),
+            mapOf(archived to restoredGuest),
+        )
+        val body = backupObject(
+            "sites" to backupObject(archived.id to encodeSiteSnapshot(archived, library(archived, 20L))),
+            "accounts" to backupObject(omitted.id to backupObject("username" to "other", "key" to "other-key", "accountId" to null)),
+            "settings" to archivedSettings.toBackupJson(),
+        )
+        val passphrase = "restore phrase".toCharArray()
+        try {
+            val raw = writeBackupJson(encryptBackup(BackupFileInfo(1, 123, true), body, passphrase))
+            for (mode in RestoreMode.entries) {
+                val keptLibrary = library(omitted, 10L)
+                val store = FakeBackupStore().apply {
+                    libraries[omitted] = keptLibrary
+                    savedSearches[omitted to "blep"] = listOf("keep searches")
+                    settings = BackupSettings.fromAppSettings(
+                        AppSettings(siteContent = mapOf(omitted to keptContent)), mapOf(omitted to keptGuest),
+                    )
+                }
+                val coordinator = BackupRestoreCoordinator(store)
+                val prepared = coordinator.preview(coordinator.inspect(raw), passphrase)
+                assertEquals(setOf(omitted), prepared.summary.omittedSites)
+                assertEquals(setOf(archived), prepared.summary.perSite.keys)
+                assertEquals(0, prepared.summary.totals.accounts)
+
+                coordinator.restore(prepared, RestoreOptions(mode, applySettings = true)) { result ->
+                    assertEquals(listOf("search-20"), result.sites.getValue(archived).savedSearches)
+                }
+
+                assertEquals(keptLibrary, store.libraries[omitted])
+                assertEquals(listOf("keep searches"), store.savedSearches[omitted to "blep"])
+                assertEquals("test-blep-key", store.accounts[omitted]?.key)
+                assertEquals(keptContent, store.settings.siteContent[omitted])
+                assertEquals(keptGuest, store.settings.guestPreferences[omitted])
+                assertEquals(restoredContent, store.settings.siteContent[archived])
+                assertEquals(restoredGuest, store.settings.guestPreferences[archived])
+                assertFalse(store.settings.showNotes)
+                assertEquals(listOf("library:e621", "preferences"), store.writes)
+            }
+        } finally {
+            passphrase.fill('\u0000')
+        }
+    }
+
     private suspend fun prepare(coordinator: BackupRestoreCoordinator, importedAccounts: Set<Site>): PreparedBackup {
         val passphrase = "restore phrase".toCharArray()
         try {
@@ -297,10 +352,18 @@ private class FakeBackupStore : BackupRestoreStore {
         libraries[after.site] = after.copy(browsingHistory = after.browsingHistory ?: current.browsingHistory)
     }
 
-    override suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+    override suspend fun restorePreferences(
+        settings: BackupSettings?,
+        savedSearches: Map<Site, BackupSavedSearches>,
+        includedSites: Set<Site>,
+    ) {
         writes += "preferences"
         if (failPreferences) throw IOException("storage")
-        if (settings != null) this.settings = settings
+        if (settings != null) {
+            val current = this.settings
+            val guests = current.guestPreferences.filterKeys { it !in includedSites } + settings.guestPreferences.filterKeys { it in includedSites }
+            this.settings = BackupSettings.fromAppSettings(settings.applyTo(current.applyTo(AppSettings()), includedSites), guests)
+        }
         for ((site, searches) in savedSearches) this.savedSearches[site to searches.scope] = searches.queries
     }
 
