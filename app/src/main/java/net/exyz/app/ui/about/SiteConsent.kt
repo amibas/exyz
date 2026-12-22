@@ -82,10 +82,10 @@ internal fun SiteConsent(site: Site, exitOnDecline: Boolean = false, decline: ()
 internal fun PolicyLinks(site: Site) {
     val context = LocalContext.current
     Column {
-        TextButton({ context.openWeb(site.origin + "/terms_of_use") }) {
+        TextButton({ context.openWeb(site.termsUrl) }) {
             Text(stringResource(R.string.terms_link, site.title))
         }
-        TextButton({ context.openWeb(site.origin + "/static/privacy") }) {
+        TextButton({ context.openWeb(site.privacyUrl) }) {
             Text(stringResource(R.string.privacy_link, site.title))
         }
     }

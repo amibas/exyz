@@ -59,7 +59,7 @@ internal fun CommentItem(comment: Comment, site: Site) {
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CommentAvatar(avatarUrl = comment.avatarUrl, author = author)
+            CommentAvatar(avatarUrl = comment.avatarUrl.takeIf { site.capabilities.avatars }, author = author)
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),

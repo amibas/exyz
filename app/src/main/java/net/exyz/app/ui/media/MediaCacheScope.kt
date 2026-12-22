@@ -12,7 +12,7 @@ internal data class MediaCacheScope(val site: Site, val account: String) {
     fun key(url: String): String = "${site.id}:${account.length}:$account:$url"
 }
 
-internal val LocalMediaCacheScope = staticCompositionLocalOf { MediaCacheScope(Site.E621, "") }
+internal val LocalMediaCacheScope = staticCompositionLocalOf { MediaCacheScope(Site.DEFAULT, "") }
 
 internal fun ImageRequest.Builder.scopedMedia(url: String, scope: MediaCacheScope, staticFrame: Boolean = false) =
     data(url).apply {

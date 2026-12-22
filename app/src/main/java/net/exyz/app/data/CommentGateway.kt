@@ -9,7 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal class CommentGateway(private val site: Site) {
-    val supportsAvatars: Boolean get() = site.supportsAvatars
+    val supportsAvatars: Boolean get() = site.capabilities.avatars
 
     suspend fun list(postId: Long, page: Int, auth: Credentials): List<Comment> =
         withContext(Dispatchers.IO) {
@@ -24,13 +24,14 @@ internal class CommentGateway(private val site: Site) {
             parse(raw.optJSONObject("comment") ?: raw)
         }
 
-    suspend fun avatars(ids: Set<Long>, safeOnly: Boolean): Map<Long, String?> =
-        withContext(Dispatchers.IO) {
-            if (!site.supportsAvatars || ids.isEmpty()) return@withContext emptyMap()
+    suspend fun avatars(ids: Set<Long>, safeOnly: Boolean): Map<Long, String?> {
+        if (!supportsAvatars || ids.isEmpty()) return emptyMap()
+        return withContext(Dispatchers.IO) {
             val action = if (safeOnly) "avatars_safe" else "avatars"
             val result = JSONObject(NativeClient.request(site, action, JSONArray(ids).toString(), 0, "", ""))
             ids.associateWith { result.optString(it.toString()).ifBlank { null } }
         }
+    }
 
     private fun parse(json: JSONObject) = Comment(
         id = json.getLong("id"),
