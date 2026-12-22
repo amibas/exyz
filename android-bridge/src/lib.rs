@@ -122,7 +122,10 @@ fn translate_e621(error: E621Error) -> &'static str {
             429 | 503 => "limited",
             _ => "network",
         },
-        E621Error::InvalidUserAgent | E621Error::RequestRejected => "bad_request",
+        E621Error::RateLimited { .. } => "limited",
+        E621Error::InvalidBaseUrl | E621Error::InvalidUserAgent | E621Error::RequestRejected => {
+            "bad_request"
+        }
         E621Error::Json { .. } => "decode",
         E621Error::Http { .. } | E621Error::Io(_) | E621Error::UploadRejected { .. } => "network",
     }
