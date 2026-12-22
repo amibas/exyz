@@ -161,12 +161,13 @@ internal class GalleryGateway(private val site: Site) {
         }
     }
 
-    suspend fun accountAvatar(credentials: Credentials, safeOnly: Boolean): String? =
-        withContext(Dispatchers.IO) {
-            if (!site.supportsAvatars) return@withContext null
+    suspend fun accountAvatar(credentials: Credentials, safeOnly: Boolean): String? {
+        if (!site.capabilities.avatars) return null
+        return withContext(Dispatchers.IO) {
             val action = if (safeOnly) "account_avatar_safe" else "account_avatar"
             NativeClient.request(site, action, "", 0, credentials.username, credentials.key).ifBlank { null }
         }
+    }
 
     suspend fun verify(username: String, key: String): AccountIdentity =
         withContext(Dispatchers.IO) {

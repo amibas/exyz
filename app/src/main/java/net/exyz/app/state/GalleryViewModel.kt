@@ -558,7 +558,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal suspend fun loadDrawerAvatar() {
-        if (!site.supportsAvatars) return
+        if (!site.capabilities.avatars) return
         val auth = credentials.get()
         if (!auth.isSignedIn || _account.value.avatarUrl != null) return
         val safe = effectiveSafe()
@@ -922,13 +922,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 if (attempt != loginEpoch.get()) return@launch
                 val identity = gateway.verify(username, key)
                 if (attempt != loginEpoch.get()) return@launch
-                val canonicalName = if (site == Site.E621) username else identity.name.ifBlank { username }
-                val accountId = if (site == Site.E621) {
-                    null
-                } else {
-                    identity.id.takeIf { it > 0L }?.toString()
-                }
-                val newCredentials = Credentials(canonicalName, key, accountId)
+                val newCredentials = site.verifiedCredentials(username, key, identity)
                 credentialStore.save(newCredentials)
                 if (attempt != loginEpoch.get()) return@launch
                 activateAccount(newCredentials)

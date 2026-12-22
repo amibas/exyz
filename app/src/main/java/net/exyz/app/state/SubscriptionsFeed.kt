@@ -285,7 +285,7 @@ internal class SubscriptionsFeed(
         val safe = safeOnly()
         val modifiers = buildList {
             if (safe) add("rating:s")
-            if (site == Site.BLEP) add("order:id_desc")
+            site.searchDialect.explicitNewestOrder?.let(::add)
         }
         fun queryFor(tags: List<String>): String {
             val artistTerms = if (tags.size == 1) tags[0] else tags.joinToString(" ") { "~$it" }

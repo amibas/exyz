@@ -49,7 +49,7 @@ internal data class FavoriteFilter(
 
     /** Only tags and post numbers are accepted here. Do not let a metatag replace the account or rating. */
     fun searchTags(site: Site, username: String, accountId: String?, safeOnly: Boolean): String? {
-        val owner = if (site == Site.BLEP && accountId != null) "!$accountId" else username
+        val owner = site.identityPolicy.favoriteOwnerToken(username, accountId)
         if (owner.isBlank() || owner.any { it.isWhitespace() }) return null
         return buildString {
             append("fav:").append(owner)
