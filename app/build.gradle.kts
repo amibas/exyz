@@ -11,11 +11,12 @@ val nativeLibs = layout.buildDirectory.dir("generated/rust")
 val targets = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
 val supportedAbis = targets.keys.joinToString(",")
 val rustAbis = providers.gradleProperty("rustAbis").orElse(supportedAbis).get()
-val requestedAbis = rustAbis.split(',').map(String::trim).toSet()
-if (!targets.keys.containsAll(requestedAbis)) {
-    throw GradleException("Invalid -PrustAbis='$rustAbis'. Use a comma-separated subset of $supportedAbis.")
+val requestedAbis = rustAbis.split(',').map(String::trim)
+val uniqueAbis = requestedAbis.toSet()
+if (requestedAbis.isEmpty() || uniqueAbis.size != requestedAbis.size || !targets.keys.containsAll(uniqueAbis)) {
+    throw GradleException("Invalid -PrustAbis='$rustAbis'. Use a unique comma-separated subset of $supportedAbis.")
 }
-val selectedTargets = targets.filterKeys { it in requestedAbis }
+val selectedTargets = targets.filterKeys { it in uniqueAbis }
 
 val rustProfile = providers.gradleProperty("rustProfile").orElse("release").get()
 if (rustProfile != "debug" && rustProfile != "release") {
