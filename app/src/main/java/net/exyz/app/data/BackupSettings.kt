@@ -13,7 +13,7 @@ import net.exyz.app.model.normalizePlaybackVolume
 
 /** Portable settings, including guest preferences from each Site's guest scope. */
 internal data class BackupSettings(
-    val activeSite: Site,
+    val activeSite: Site?,
     val themeMode: Int,
     val demoTheme: String,
     val cornerRadiusScale: Float,
@@ -42,10 +42,11 @@ internal data class BackupSettings(
     )
 
     /** Applies portable app settings while preserving local-only fields and legacy scopes. */
-    fun applyTo(local: AppSettings): AppSettings = normalized().applyNormalizedTo(local)
+    fun applyTo(local: AppSettings, includedSites: Set<Site> = siteContent.keys): AppSettings =
+        normalized().applyNormalizedTo(local, includedSites)
 
-    private fun applyNormalizedTo(local: AppSettings): AppSettings = local.copy(
-        activeSite = activeSite,
+    private fun applyNormalizedTo(local: AppSettings, includedSites: Set<Site>): AppSettings = local.copy(
+        activeSite = activeSite ?: local.activeSite,
         themeMode = themeMode,
         demoTheme = demoTheme,
         cornerRadiusScale = cornerRadiusScale,
@@ -62,7 +63,7 @@ internal data class BackupSettings(
         playbackLoop = playbackLoop,
         playbackVolume = playbackVolume,
         playbackLastVolume = playbackLastVolume,
-        siteContent = siteContent,
+        siteContent = local.siteContent + siteContent.filterKeys { it in includedSites },
     )
 
     companion object {

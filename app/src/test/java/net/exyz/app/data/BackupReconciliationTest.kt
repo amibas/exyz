@@ -159,6 +159,40 @@ class BackupReconciliationTest {
         }
     }
 
+    @Test
+    fun omittedSiteKeepsItsLibrarySearchesAndCredentialsInBothModes() {
+        val site = Site.BLEP
+        val kept = BackupSiteSnapshot(
+            site,
+            savedSearches = listOf("existing search"),
+            bookmarks = BookmarkLibrarySnapshot(
+                site, listOf(BookmarkFolder(site, "kept", "Kept", 1L)),
+                listOf(PostBookmark(backupTestPost(site, 1L), "kept")),
+            ),
+            poolBookmarks = listOf(pool(site, 1L, "Kept", 1L, 2L)),
+            readingProgress = listOf(progress(site, 1L, 9, 3L)),
+            artistSubscriptions = listOf(ArtistSubscription(site, "artist", 4L)),
+            browsingHistory = listOf(history(site, 1L, 5L)),
+        )
+        val localAccount = BackupAccount(site, "local", "local-key")
+        val local = LocalBackupState(BackupSnapshot(
+            sites = mapOf(Site.E621 to BackupSiteSnapshot(Site.E621), site to kept),
+            accounts = mapOf(site to localAccount),
+        ))
+        val included = BackupSiteSnapshot(Site.E621, savedSearches = listOf("incoming"))
+        val imported = BackupPayload(123, BackupSnapshot(
+            sites = mapOf(Site.E621 to included),
+            accounts = mapOf(site to BackupAccount(site, "incoming", "incoming-key")),
+        ))
+
+        for (mode in RestoreMode.entries) {
+            val result = reconcileBackup(local, imported, RestoreOptions(mode)).snapshot
+            assertEquals(kept, result.sites[site])
+            assertEquals(localAccount, result.accounts?.get(site))
+            assertEquals(included.savedSearches, result.sites[Site.E621]?.savedSearches)
+        }
+    }
+
     private fun pool(site: Site, id: Long, name: String, created: Long, updated: Long) =
         PoolBookmark(site, id, name, "", "series", 5, null, created, updated)
 

@@ -41,8 +41,12 @@ import net.exyz.app.data.BackupSnapshot
 import net.exyz.app.data.Downloads
 import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.accountScope
+import net.exyz.app.data.backupObject
 import net.exyz.app.data.encodeBackup
+import net.exyz.app.data.encodeSiteSnapshot
 import net.exyz.app.data.inspectBackup
+import net.exyz.app.data.toBackupJson
+import net.exyz.app.data.writeBackupJson
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.BookmarkFolder
@@ -56,6 +60,8 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.PostBookmark
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.model.SiteContentSettings
+import net.exyz.app.model.SitePreferences
 import net.exyz.app.state.GalleryViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -130,7 +136,7 @@ class BackupRestoreSettingsTest {
             store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(720L))
             store.restorePreferences(BackupSettings.fromAppSettings(AppSettings(
                 downloadPreferences = DownloadPreferences(location = DownloadLocation.PICTURES),
-            )), emptyMap())
+            )), emptyMap(), Site.entries.toSet())
             Downloads.initialize(context)
         }
         val passphrase = "backup password".toCharArray()
@@ -189,6 +195,43 @@ class BackupRestoreSettingsTest {
     }
 
     @Test
+    fun previewNamesOmittedAndUnknownSitesAndReplaceKeepsOmittedSettings() = withLiveStore { store ->
+        val keptContent = SiteContentSettings(safeOnly = false)
+        val keptGuest = SitePreferences(blocked = "keep these filters")
+        runBlocking {
+            val settings = BackupSettings.fromAppSettings(
+                AppSettings(siteContent = mapOf(Site.E621 to keptContent)), mapOf(Site.E621 to keptGuest),
+            )
+            store.restorePreferences(settings, emptyMap(), Site.entries.toSet())
+        }
+        val backup = writeBackupJson(backupObject(
+            "schemaVersion" to 1, "exportedAt" to 123, "encrypted" to false,
+            "payload" to backupObject(
+                "sites" to backupObject(
+                    Site.BLEP.id to encodeSiteSnapshot(Site.BLEP, BackupSiteSnapshot(Site.BLEP)),
+                    "future-site" to backupObject(),
+                ),
+                "settings" to BackupSettings.fromAppSettings(
+                    AppSettings(showNotes = false, siteContent = mapOf(Site.E621 to SiteContentSettings())),
+                ).toBackupJson(),
+            ),
+        ))
+        openGeneral(TestDocuments(backup), store)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        compose.onNodeWithText(context.getString(R.string.backup_sites_omitted, Site.E621.title)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.backup_sites_skipped, "future-site")).assertIsDisplayed()
+        node(R.string.backup_replace).performScrollTo().performClick()
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_restore_complete)
+
+        val applied = runBlocking { store.readSettings() }
+        assertEquals(keptContent, applied.siteContent[Site.E621])
+        assertEquals(keptGuest, applied.guestPreferences[Site.E621])
+        assertFalse(applied.showNotes)
+    }
+
+    @Test
     fun replaceKeepsTheDisabledSettingsCheckboxUncheckedWhenSettingsWereOmitted() {
         openGeneral(TestDocuments(encodeBackup(BackupPayload(123, BackupSnapshot()))))
         node(R.string.backup_import).performScrollTo().performClick()
@@ -202,7 +245,11 @@ class BackupRestoreSettingsTest {
     @Test
     fun aFailedPreferencesWriteStillUpdatesTheOpenRoomLibrary() = withLiveStore { store ->
         val failingStore = object : BackupRestoreStore by store {
-            override suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+            override suspend fun restorePreferences(
+                settings: BackupSettings?,
+                savedSearches: Map<Site, BackupSavedSearches>,
+                includedSites: Set<Site>,
+            ) {
                 throw IOException("preference write failed")
             }
         }
@@ -310,13 +357,13 @@ class BackupRestoreSettingsTest {
                 })
         }
         try {
-            runBlocking { store.restorePreferences(null, searches.mapValues { (_, value) -> value.copy(queries = emptyList()) }) }
+            runBlocking { store.restorePreferences(null, searches.mapValues { (_, value) -> value.copy(queries = emptyList()) }, searches.keys) }
             test(store)
         } finally {
             clearSession()
             runBlocking {
                 libraries.forEach { (site, original) -> store.replaceLibrary(store.readLibrary(site, includeHistory = true), original) }
-                store.restorePreferences(settings, searches)
+                store.restorePreferences(settings, searches, searches.keys)
             }
         }
     }

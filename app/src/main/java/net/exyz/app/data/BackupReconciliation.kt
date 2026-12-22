@@ -1,6 +1,5 @@
 package net.exyz.app.data
 
-import net.exyz.app.model.Site
 import net.exyz.app.model.boundedBrowsingHistory
 import net.exyz.app.model.mergeArtistSubscriptionSnapshots
 import net.exyz.app.model.mergeBookmarkLibraries
@@ -24,13 +23,17 @@ internal fun reconcileBackup(
     val current = local.snapshot
     val backup = incoming.snapshot
     val replace = options.mode == RestoreMode.REPLACE
-    val sites = Site.entries.associateWith { site ->
-        reconcileSite(current.sites.getValue(site), backup.sites.getValue(site), replace)
+    val sites = buildMap {
+        putAll(current.sites)
+        for ((site, incomingSite) in backup.sites) {
+            put(site, reconcileSite(current.sites.getValue(site), incomingSite, replace))
+        }
     }
+    val incomingAccounts = backup.accounts?.filterKeys { it in backup.sites }
     val accounts = when {
-        backup.accounts.isNullOrEmpty() -> current.accounts
-        replace -> current.accounts.orEmpty() + backup.accounts
-        else -> backup.accounts + current.accounts.orEmpty()
+        incomingAccounts.isNullOrEmpty() -> current.accounts
+        replace -> current.accounts.orEmpty() + incomingAccounts
+        else -> incomingAccounts + current.accounts.orEmpty()
     }
     return ReconciledBackupState(BackupSnapshot(
         sites = sites,

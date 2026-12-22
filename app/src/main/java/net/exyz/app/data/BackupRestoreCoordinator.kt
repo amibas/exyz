@@ -41,7 +41,7 @@ internal interface BackupRestoreStore {
     suspend fun readSettings(): BackupSettings
     suspend fun readCredentials(site: Site): Credentials?
     suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot)
-    suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>)
+    suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>, includedSites: Set<Site>)
     suspend fun saveCredentials(site: Site, credentials: Credentials)
 }
 
@@ -87,10 +87,11 @@ internal class BackupRestoreCoordinator(
     }
 
     private suspend fun persist(payload: BackupPayload, options: RestoreOptions): Pair<BackupRestoreResult, Exception?> {
-        val localAccounts = readAccounts()
-        val localScopes = Site.entries.associateWith { localAccounts[it]?.toCredentials()?.accountScope() }
-        val localSites = Site.entries.associateWith { site ->
-            val includesHistory = payload.snapshot.sites.getValue(site).browsingHistory != null
+        val includedSites = payload.snapshot.sites.keys
+        val localAccounts = readAccounts(includedSites)
+        val localScopes = includedSites.associateWith { localAccounts[it]?.toCredentials()?.accountScope() }
+        val localSites = payload.snapshot.sites.mapValues { (site, incoming) ->
+            val includesHistory = incoming.browsingHistory != null
             store.readLibrary(site, includesHistory).copy(
                 savedSearches = store.readSavedSearches(site, localScopes[site]),
             )
@@ -98,7 +99,7 @@ internal class BackupRestoreCoordinator(
         val restored = reconcileBackup(LocalBackupState(BackupSnapshot(localSites, localAccounts)), payload, options).snapshot
         val accounts = restored.accounts.orEmpty()
         val credentials = accounts.mapValues { (_, account) -> account.toCredentials() }
-        val searches = Site.entries.associateWith { site ->
+        val searches = includedSites.associateWith { site ->
             val localScope = localScopes[site]
             val targetScope = credentials[site]?.accountScope()
             val restoredSearches = restored.sites.getValue(site).savedSearches
@@ -107,10 +108,8 @@ internal class BackupRestoreCoordinator(
             } else restoredSearches
             BackupSavedSearches(targetScope, queries)
         }
-        for (site in Site.entries) {
-            val before = localSites.getValue(site)
-            val after = restored.sites.getValue(site)
-            store.replaceLibrary(before, after)
+        for ((site, before) in localSites) {
+            store.replaceLibrary(before, restored.sites.getValue(site))
         }
         var applyingSettings = false
         try {
@@ -118,11 +117,11 @@ internal class BackupRestoreCoordinator(
                 if (account != localAccounts[site]) store.saveCredentials(site, credentials.getValue(site))
             }
             applyingSettings = restored.settings != null
-            store.restorePreferences(restored.settings, searches)
+            store.restorePreferences(restored.settings, searches, includedSites)
         } catch (failure: Exception) {
             // Repositories publish each committed library write. Reconcile the active session
             // against the credentials and preference scopes that actually reached storage.
-            val actualSites = Site.entries.associateWith { site ->
+            val actualSites = includedSites.associateWith { site ->
                 val actual = recover(failure, localAccounts[site]?.toCredentials()) { store.readCredentials(site) }
                 val scope = actual?.accountScope()
                 val fallback = if (scope == localScopes[site]) localSites.getValue(site).savedSearches else emptyList()
@@ -132,8 +131,8 @@ internal class BackupRestoreCoordinator(
             return BackupRestoreResult(actualSites, actualSettings) to failure
         }
         return BackupRestoreResult(
-            sites = Site.entries.associateWith { site ->
-                RestoredBackupSite(searches.getValue(site).queries, credentials[site])
+            sites = searches.mapValues { (site, saved) ->
+                RestoredBackupSite(saved.queries, credentials[site])
             },
             settings = restored.settings,
         ) to null
@@ -148,8 +147,8 @@ internal class BackupRestoreCoordinator(
         }
     }
 
-    private suspend fun readAccounts(): Map<Site, BackupAccount> = buildMap {
-        for (site in Site.entries) {
+    private suspend fun readAccounts(sites: Iterable<Site> = Site.entries): Map<Site, BackupAccount> = buildMap {
+        for (site in sites) {
             val credentials = store.readCredentials(site)
             if (credentials?.isSignedIn == true) put(site, BackupAccount.fromCredentials(site, credentials))
         }

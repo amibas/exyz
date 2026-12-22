@@ -7,9 +7,11 @@ import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
+import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.TagDisplay
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -54,6 +56,32 @@ class SiteContentSettingsTest {
         assertEquals(SiteContentSettings(false, e621Tags), restored.contentFor(Site.E621))
         assertEquals(SiteContentSettings(true, blepTags), restored.contentFor(Site.BLEP))
         assertEquals("BLEP", restored.demoTheme)
+    }
+
+    @Test fun restoringPortableSettingsWritesContentAndGuestPreferencesOnlyForIncludedSites() {
+        val e621Guest = stringPreferencesKey("local_preferences:e621:")
+        val blepGuest = stringPreferencesKey("local_preferences:blep:")
+        val blepSignedIn = stringPreferencesKey("local_preferences:blep:id:27")
+        val storage = mutablePreferencesOf(e621Guest to "clear guest", blepGuest to "keep guest", blepSignedIn to "keep signed in")
+        val keptContent = SiteContentSettings(safeOnly = false, tagDisplay = TagDisplay(true, false, true, true, true))
+        storage.writeSiteContent(mapOf(Site.BLEP to keptContent))
+        val local = AppSettings(activeSite = Site.BLEP, siteContent = storage.readSiteContent())
+        val e621Content = SiteContentSettings(safeOnly = false)
+        val backup = BackupSettings.fromAppSettings(
+            AppSettings(showNotes = false, siteContent = mapOf(Site.E621 to e621Content, Site.BLEP to SiteContentSettings())),
+            mapOf(Site.BLEP to SitePreferences(blocked = "skip this")),
+        ).copy(activeSite = null)
+        val included = setOf(Site.E621)
+        val restored = backup.applyTo(local, included)
+        storage.writeRestoredBackupSettings(backup, restored, included)
+
+        assertEquals(Site.BLEP, restored.activeSite)
+        assertFalse(restored.showNotes)
+        assertEquals(mapOf(Site.E621 to e621Content, Site.BLEP to keptContent), restored.siteContent)
+        assertEquals(restored.siteContent, storage.readSiteContent())
+        assertNull(storage[e621Guest])
+        assertEquals("keep guest", storage[blepGuest])
+        assertEquals("keep signed in", storage[blepSignedIn])
     }
 
     @Test fun alreadyScopedSafeModeWinsOverAnOlderGlobalValue() = runBlocking {

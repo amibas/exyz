@@ -101,6 +101,67 @@ class BackupCodecTest {
     }
 
     @Test
+    fun olderVersionOneBackupDecodesOnlyTheSitesItContains() {
+        val raw = """{
+            "schemaVersion":1,"exportedAt":100,"encrypted":false,
+            "payload":{"sites":{"e621":{
+                "bookmarkFolders":[],"postBookmarks":[],"poolBookmarks":[],"readingProgress":[],
+                "artistSubscriptions":[],"savedSearches":["cat"]
+            }}}
+        }"""
+
+        val decoded = decodeBackup(raw)
+        assertEquals(mapOf(Site.E621 to BackupSiteSnapshot(Site.E621, savedSearches = listOf("cat"))), decoded.snapshot.sites)
+    }
+
+    @Test
+    fun newerEncryptedBackupSkipsUnknownSitesInEverySiteKeyedField() {
+        val known = Site.E621
+        val portable = BackupSettings.fromAppSettings(
+            AppSettings(showNotes = false, siteContent = mapOf(known to SiteContentSettings(safeOnly = false))),
+            mapOf(known to SitePreferences(blocked = "cat")),
+        ).toBackupJson()
+        val settings = BackupJsonObject(portable.entries + mapOf(
+            "activeSite" to "future-active",
+            "siteContent" to BackupJsonObject(portable.objectField("siteContent").entries + ("future-content" to backupObject())),
+            "guestPreferences" to BackupJsonObject(portable.objectField("guestPreferences").entries + ("future-guest" to backupObject())),
+        ))
+        val account = BackupAccount(known, "imported", "test-key")
+        val knownSite = BackupSiteSnapshot(known, savedSearches = listOf("restore me"))
+        val body = backupObject(
+            "sites" to backupObject(known.id to encodeSiteSnapshot(known, knownSite), "future-site" to backupObject("novelField" to 1)),
+            "accounts" to backupObject(
+                known.id to backupObject("username" to account.username, "key" to account.key, "accountId" to null),
+                "future-site" to backupObject(), "future-account" to backupObject(),
+            ),
+            "settings" to settings,
+        )
+        val passphrase = "test phrase".toCharArray()
+        val decoded = try {
+            val raw = writeBackupJson(encryptBackup(BackupFileInfo(1, 100, true), body, passphrase))
+            decodeBackup(raw, passphrase)
+        } finally {
+            passphrase.fill('\u0000')
+        }
+
+        assertEquals(mapOf(known to knownSite), decoded.snapshot.sites)
+        assertEquals(mapOf(known to account), decoded.snapshot.accounts)
+        val decodedSettings = checkNotNull(decoded.snapshot.settings)
+        assertEquals(mapOf(known to SiteContentSettings(safeOnly = false)), decodedSettings.siteContent)
+        assertEquals(mapOf(known to SitePreferences(blocked = "cat")), decodedSettings.guestPreferences)
+        assertNull(decodedSettings.activeSite)
+        val applied = decodedSettings.applyTo(AppSettings(activeSite = Site.BLEP))
+        assertEquals(Site.BLEP, applied.activeSite)
+        assertFalse(applied.showNotes)
+        val skipped = setOf("future-site", "future-account", "future-content", "future-guest", "future-active")
+        assertEquals(skipped, decoded.skippedSiteIds)
+        val summary = summarizeBackup(decoded)
+        assertEquals(skipped, summary.skippedSiteIds)
+        assertEquals(setOf(Site.BLEP), summary.omittedSites)
+        assertEquals(mapOf(known to BackupItemCounts(savedSearches = 1, accounts = 1)), summary.perSite)
+    }
+
+    @Test
     fun signedInAccountsRequirePassphraseAndTravelInsideAuthenticatedPayload() {
         val accounts = mapOf(
             Site.E621 to BackupAccount(Site.E621, "one", "secret-one"),
@@ -224,7 +285,6 @@ class BackupCodecTest {
             raw.replace("\"exportedAt\":100", "\"exportedAt\":\"100\""),
             raw.replace("\"exportedAt\":100", "\"exportedAt\":0100"),
             raw.replace("\"exportedAt\":100", "\"exportedAt\":1.0"),
-            raw.replace("\"blep\":", "\"unknown-site\":"),
             raw.replace("\"savedSearches\":[]", "\"savedSearches\":[\"\\u+123\"]"),
             raw.replace("\"savedSearches\":[]", "\"savedSearches\":[\"line\nbreak\"]"),
             raw.replace("\"savedSearches\":[]", "\"savedSearches\":[" + "[".repeat(64) + "]".repeat(64) + "]"),
@@ -234,6 +294,54 @@ class BackupCodecTest {
         val plaintextAccount = raw.replace("\"payload\":{", "\"payload\":{\"accounts\":{\"e621\":{\"username\":\"u\",\"key\":\"k\",\"accountId\":null}},")
         assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { decodeBackup(plaintextAccount, "passphrase".toCharArray()) }
     }
+
+    @Test
+    fun plaintextAccountsAreRejectedBeforeAnUnknownSiteOrItsValueIsParsed() {
+        val sites = backupObject("future" to backupObject())
+        val account = backupObject("username" to "imported", "key" to "test-key", "accountId" to null)
+        for (entry in listOf(account, emptyList<String>())) {
+            val raw = plaintextBackup(backupObject("sites" to sites, "accounts" to backupObject("future" to entry)))
+            assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { decodeBackup(raw) }
+        }
+    }
+
+    @Test
+    fun unknownSiteEntriesMustStillHaveTheVersionOneJsonShapes() {
+        val data = encodeSiteSnapshot(Site.E621, BackupSiteSnapshot(Site.E621))
+        val portable = BackupSettings.fromAppSettings(AppSettings()).toBackupJson()
+        val knownSites = backupObject(Site.E621.id to data)
+        val cases = listOf(
+            backupObject("sites" to backupObject(Site.E621.id to data, "future" to emptyList<String>())),
+            backupObject("sites" to knownSites, "settings" to BackupJsonObject(portable.entries + ("activeSite" to 2))),
+            backupObject("sites" to knownSites, "settings" to BackupJsonObject(portable.entries + ("siteContent" to backupObject("future" to null)))),
+            backupObject("sites" to knownSites, "settings" to BackupJsonObject(portable.entries + ("guestPreferences" to backupObject("future" to false)))),
+        )
+        for (body in cases) assertThrows(BackupException.MalformedBackup::class.java) { decodeBackup(plaintextBackup(body)) }
+        val passphrase = "test phrase".toCharArray()
+        try {
+            val body = backupObject("sites" to knownSites, "accounts" to backupObject("future" to "invalid"))
+            val encrypted = writeBackupJson(encryptBackup(BackupFileInfo(1, 100, true), body, passphrase))
+            assertThrows(BackupException.MalformedBackup::class.java) { decodeBackup(encrypted, passphrase) }
+        } finally {
+            passphrase.fill('\u0000')
+        }
+    }
+
+    @Test
+    fun archiveWithoutKnownSitesIsUsefulOnlyWhenItContainsValidPortableSettings() {
+        val sites = backupObject("future" to backupObject())
+        for (body in listOf(backupObject("sites" to sites), backupObject("sites" to sites, "settings" to backupObject()))) {
+            assertThrows(BackupException.MalformedBackup::class.java) { decodeBackup(plaintextBackup(body)) }
+        }
+        val portable = BackupSettings.fromAppSettings(AppSettings(showNotes = false)).toBackupJson()
+        val decoded = decodeBackup(plaintextBackup(backupObject("sites" to sites, "settings" to portable)))
+        assertTrue(decoded.snapshot.sites.isEmpty())
+        assertFalse(checkNotNull(decoded.snapshot.settings).showNotes)
+    }
+
+    private fun plaintextBackup(body: BackupJsonObject) = writeBackupJson(backupObject(
+        "schemaVersion" to 1, "exportedAt" to 100, "encrypted" to false, "payload" to body,
+    ))
 
     private fun envelopeString(raw: String, key: String): String =
         requireNotNull(Regex("\"$key\":\"([^\"]+)\"").find(raw)).groupValues[1]
@@ -276,6 +384,7 @@ class BackupCodecTest {
                     readingProgress = 1, savedSearches = 2, accounts = 1),
             ),
             totals = BackupItemCounts(2, 1, 1, 1, 1, 1, 3, 1),
+            omittedSites = emptySet(), skippedSiteIds = emptySet(),
         ), summary)
 
         val omitted = summarizeBackup(decodeBackup(encodeBackup(BackupPayload(321, BackupSnapshot()))))
