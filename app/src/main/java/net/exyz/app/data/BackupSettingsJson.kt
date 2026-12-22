@@ -6,13 +6,12 @@ import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
-import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.TagDisplay
 
 internal fun BackupSettings.toBackupJson() = backupObject(
-    "activeSite" to activeSite.id,
+    "activeSite" to (activeSite?.id ?: malformedBackup()),
     "themeMode" to themeMode,
     "demoTheme" to demoTheme,
     "cornerRadiusScale" to cornerRadiusScale,
@@ -37,8 +36,8 @@ internal fun BackupSettings.toBackupJson() = backupObject(
     "guestPreferences" to BackupJsonObject(guestPreferences.entries.associate { (site, guest) -> site.id to guest.toBackupJson() }),
 )
 
-internal fun BackupJsonObject.toBackupSettings() = BackupSettings(
-    activeSite = Site.fromId(string("activeSite")) ?: malformedBackup(),
+internal fun BackupJsonObject.toBackupSettings(skippedSiteIds: MutableSet<String>) = BackupSettings(
+    activeSite = string("activeSite").resolveBackupSite(skippedSiteIds),
     themeMode = int("themeMode"),
     demoTheme = string("demoTheme"),
     cornerRadiusScale = float("cornerRadiusScale"),
@@ -54,8 +53,8 @@ internal fun BackupJsonObject.toBackupSettings() = BackupSettings(
     playbackLoop = boolean("playbackLoop"),
     playbackVolume = float("playbackVolume"),
     playbackLastVolume = float("playbackLastVolume"),
-    siteContent = objectField("siteContent").readSiteValues { it.toSiteContentSettings() },
-    guestPreferences = objectField("guestPreferences").readSiteValues { it.toSitePreferences() },
+    siteContent = objectField("siteContent").readSiteValues(skippedSiteIds) { _, content -> content.toSiteContentSettings() },
+    guestPreferences = objectField("guestPreferences").readSiteValues(skippedSiteIds) { _, guest -> guest.toSitePreferences() },
 ).normalized()
 
 private fun BackupJsonObject.toGalleryDisplayState() = GalleryDisplayState(
@@ -69,12 +68,6 @@ private fun BackupJsonObject.toGalleryDisplayState() = GalleryDisplayState(
         )
     },
 )
-
-private inline fun <T> BackupJsonObject.readSiteValues(decode: (BackupJsonObject) -> T): Map<Site, T> =
-    entries.entries.associate { (id, value) ->
-        val site = Site.fromId(id) ?: malformedBackup()
-        site to decode(value.asBackupObject())
-    }
 
 private fun GalleryDisplaySettings.toBackupJson() = BackupJsonObject(toJsonFields())
 

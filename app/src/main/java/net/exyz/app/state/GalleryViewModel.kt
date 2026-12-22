@@ -949,11 +949,6 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal fun refreshAfterBackup(result: BackupRestoreResult) {
-        val restored = result.sites.getValue(site)
-        val currentCredentials = credentials.get()
-        val restoredCredentials = restored.credentials ?: Credentials.ANONYMOUS
-        val accountChanged = currentCredentials.username != restoredCredentials.username ||
-            currentCredentials.key != restoredCredentials.key || currentCredentials.accountId != restoredCredentials.accountId
         val settings = result.settings
         if (settings != null) {
             val applied = settingsStore.settings.value
@@ -964,6 +959,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             _mediaPreferences.value = applied.mediaPreferences
             _cornerRadiusScale.value = applied.cornerRadiusScale
         }
+        val restored = result.sites[site] ?: return
+        val currentCredentials = credentials.get()
+        val restoredCredentials = restored.credentials ?: Credentials.ANONYMOUS
+        val accountChanged = currentCredentials.username != restoredCredentials.username ||
+            currentCredentials.key != restoredCredentials.key || currentCredentials.accountId != restoredCredentials.accountId
         if (accountChanged) {
             loginEpoch.incrementAndGet()
             activateAccount(restoredCredentials, restored.savedSearches)

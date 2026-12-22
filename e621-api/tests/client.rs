@@ -1,5 +1,30 @@
+#[cfg(feature = "blocking")]
 use e621_api::{Client, NoteQuery, Page, PoolQuery, PostFlagQuery, TagQuery, TagRelationQuery};
 
+#[cfg(all(feature = "async", not(feature = "test-loopback")))]
+#[test]
+fn production_client_requires_https_even_on_loopback() {
+    assert!(matches!(
+        e621_api::AsyncClient::with_base_url(
+            "e621-api/1.0 (transport test)",
+            "http://127.0.0.1:8080"
+        ),
+        Err(e621_api::Error::InvalidBaseUrl),
+    ));
+}
+
+#[cfg(all(feature = "async", feature = "test-loopback"))]
+#[test]
+fn downstream_test_feature_only_allows_ipv4_loopback_http() {
+    let user_agent = "e621-api/1.0 (transport test)";
+    assert!(e621_api::AsyncClient::with_base_url(user_agent, "http://127.0.0.1:8080").is_ok());
+    assert!(matches!(
+        e621_api::AsyncClient::with_base_url(user_agent, "http://example.com:8080"),
+        Err(e621_api::Error::InvalidBaseUrl),
+    ));
+}
+
+#[cfg(feature = "blocking")]
 #[test]
 #[ignore = "requires live access to e621.net"]
 fn public_endpoints() -> Result<(), e621_api::Error> {

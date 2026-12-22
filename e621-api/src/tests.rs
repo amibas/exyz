@@ -1,24 +1,32 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::client::{
     check_identity, ensure_not_rejected, parse_json, parse_list, parse_suggestions,
     pool_query_params,
 };
+use crate::config::STATIC_MEDIA_BASE;
 use crate::limiter::plan_slot;
 use crate::post::{Post, RawPost};
+#[cfg(feature = "blocking")]
 use crate::{
-    Client, Error, NoteEdit, NoteQuery, Page, PoolCategory, PoolDraft, PoolOrder, PoolQuery,
-    PoolUpdate, PostFlagDraft, PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
+    Client, NoteEdit, NoteQuery, PoolDraft, PoolUpdate, PostFlagDraft, PostFlagQuery, PostUpdate,
+    TagQuery, TagRelationQuery, UploadDraft,
 };
+use crate::{Error, Page, PoolCategory, PoolOrder, PoolQuery};
 
 fn parse_post(json: &str) -> Result<Post, Error> {
     let raw: RawPost = parse_json(json.as_bytes())?;
-    Ok(Post::from_raw(raw))
+    Ok(Post::from_raw(raw, Some(STATIC_MEDIA_BASE)))
 }
 
 fn parse_posts(json: &str) -> Result<Vec<Post>, Error> {
     let raw: Vec<RawPost> = parse_json(json.as_bytes())?;
-    Ok(raw.into_iter().map(Post::from_raw).collect())
+    Ok(raw
+        .into_iter()
+        .map(|post| Post::from_raw(post, Some(STATIC_MEDIA_BASE)))
+        .collect())
 }
 
 #[test]
@@ -594,6 +602,7 @@ fn pool_query_params_serialize_filters_pagination_and_limit() {
     }
 }
 
+#[cfg(feature = "blocking")]
 #[test]
 fn validates_new_request_parameters_before_sending() {
     let client = Client::new("exyz-e621-tests/1.0 (offline unit test)").unwrap();
@@ -825,6 +834,7 @@ fn validates_new_request_parameters_before_sending() {
     ));
 }
 
+#[cfg(feature = "blocking")]
 #[test]
 fn client_rejects_bad_user_agent() {
     assert!(matches!(Client::new(""), Err(Error::InvalidUserAgent)));

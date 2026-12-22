@@ -48,16 +48,14 @@ internal fun decodeBackup(rawJson: String, passphrase: CharArray? = null): Backu
     if (!info.encrypted && accounts != null && accounts.entries.isNotEmpty()) {
         throw BackupException.PassphraseRequiredForAccounts()
     }
-    val sites = body.objectField("sites")
-    if (sites.entries.keys != Site.entries.mapTo(HashSet()) { it.id }) malformedBackup()
+    val skippedSiteIds = mutableSetOf<String>()
     val snapshot = BackupSnapshot(
-        sites = Site.entries.associateWith { site ->
-            decodeSiteSnapshot(site, sites.objectField(site.id))
-        },
-        accounts = accounts?.let(::decodeAccounts),
-        settings = body.optionalObject("settings")?.toBackupSettings(),
+        sites = body.objectField("sites").readSiteValues(skippedSiteIds, ::decodeSiteSnapshot),
+        accounts = accounts?.readSiteValues(skippedSiteIds, ::decodeAccount),
+        settings = body.optionalObject("settings")?.toBackupSettings(skippedSiteIds),
     )
-    return BackupPayload(info.exportedAt, snapshot, info.schemaVersion, info.encrypted)
+    if (snapshot.sites.isEmpty() && snapshot.settings == null) malformedBackup()
+    return BackupPayload(info.exportedAt, snapshot, info.schemaVersion, info.encrypted, skippedSiteIds)
 }
 
 private fun encodeAccounts(accounts: Map<Site, BackupAccount>) = BackupJsonObject(accounts.mapKeys { it.key.id }
@@ -66,16 +64,12 @@ private fun encodeAccounts(accounts: Map<Site, BackupAccount>) = BackupJsonObjec
         backupObject("username" to account.username, "key" to account.key, "accountId" to account.accountId)
     })
 
-private fun decodeAccounts(accounts: BackupJsonObject): Map<Site, BackupAccount> = buildMap {
-    for ((id, value) in accounts.entries) {
-        val site = Site.fromId(id) ?: malformedBackup()
-        val account = value.asBackupObject()
-        val username = account.string("username")
-        val key = account.string("key")
-        if (username.isEmpty() || key.isEmpty()) malformedBackup()
-        val accountId = account.nullableString("accountId")?.takeIf { it.isNotBlank() }
-        put(site, BackupAccount(site, username, key, accountId))
-    }
+private fun decodeAccount(site: Site, account: BackupJsonObject): BackupAccount {
+    val username = account.string("username")
+    val key = account.string("key")
+    if (username.isEmpty() || key.isEmpty()) malformedBackup()
+    val accountId = account.nullableString("accountId")?.takeIf { it.isNotBlank() }
+    return BackupAccount(site, username, key, accountId)
 }
 
 private fun BackupJsonObject.fileInfo(): BackupFileInfo {
