@@ -125,4 +125,12 @@
     </plurals>
     <string name="download_notes_refresh_none">No downloadable notes available.</string>
     <string name="download_notes_refresh_failed">Could not download notes. Try again.</string>
+    <string name="download_notification_channel">Downloads</string>
+    <string name="download_notification_channel_desc">Active media downloads</string>
+    <plurals name="download_notification_title">
+        <item quantity="one">Downloading %1$d item</item>
+        <item quantity="other">Downloading %1$d items</item>
+    </plurals>
+    <string name="download_notification_progress">%1$d%% · %2$d remaining</string>
+    <string name="download_notification_cancel">Cancel</string>
 </resources>

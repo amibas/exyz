@@ -86,7 +86,14 @@ internal class DefaultAppContainer(
     }
 
     override val downloadCoordinator: DownloadCoordinator by lazy {
-        DownloadCoordinator(application, database, settingsRepository)
+        DownloadCoordinator(
+            app = application,
+            database = database,
+            settingsRepository = settingsRepository,
+            httpClient = httpClient,
+            nativeClient = nativeClient,
+            applicationScope = applicationScope,
+        )
     }
 
     override val backupCoordinator: BackupRestoreCoordinator by lazy {

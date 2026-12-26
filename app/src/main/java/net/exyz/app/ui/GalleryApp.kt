@@ -57,11 +57,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.DownloadRecord
@@ -228,20 +225,6 @@ internal fun GalleryApp(
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { model.downloads.initialize() }
     }
-    val hasActiveDownloads = downloadRecords.values.any { it.state == DownloadState.DOWNLOADING }
-    LifecycleResumeEffect(hasActiveDownloads) {
-        val job = scope.launch(Dispatchers.IO) {
-            model.downloads.sync()
-            if (hasActiveDownloads) {
-                while (isActive) {
-                    delay(450)
-                    model.downloads.sync(activeOnly = true)
-                    if (model.downloads.records.value.values.none { it.state == DownloadState.DOWNLOADING }) break
-                }
-            }
-        }
-        onPauseOrDispose { job.cancel() }
-    }
     if (site.capabilities.avatars) {
         LaunchedEffect(site, drawer.isOpen, account.username, safe, waiting) {
             if (drawer.isOpen && account.signedIn && !waiting) model.loadDrawerAvatar()
@@ -278,7 +261,6 @@ internal fun GalleryApp(
         loadRelated = model::poolPosts,
         safe = safe,
         rules = rules,
-        onPoolStarted = model::scheduleOfflineNotes,
     )
     var relatedStack by remember(account.username, safe) { mutableStateOf(emptyList<Post>()) }
     val feedGrid = rememberPostGridScrollStates()
@@ -1190,7 +1172,6 @@ internal fun GalleryApp(
                             onToggleArtistSubscription = model::toggleArtistSubscription,
                             bookmarkedPoolIds = bookmarkedPoolIds,
                             onTogglePoolBookmark = { model.togglePoolBookmark(it) },
-                            onDownloadStarted = model::scheduleOfflineNotes,
                         )
                     }
                 }

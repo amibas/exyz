@@ -9,6 +9,7 @@ import androidx.work.ListenableWorker
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import coil.ImageLoader
+import net.exyz.app.data.DownloadWorker
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
@@ -24,7 +25,10 @@ internal class ExyzWorkerFactory(
         appContext: Context,
         workerClassName: String,
         workerParameters: WorkerParameters,
-    ): ListenableWorker? = null
+    ): ListenableWorker? = when (workerClassName) {
+        DownloadWorker::class.java.name -> DownloadWorker(appContext, workerParameters, appContainer)
+        else -> null
+    }
 }
 
 class ExyzApp : Application(), ImageLoaderFactory, Configuration.Provider {

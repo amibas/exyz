@@ -11,15 +11,18 @@ import android.os.Build
 import androidx.core.content.FileProvider
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import net.exyz.app.NativeClient
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -140,6 +143,9 @@ internal class DownloadCoordinator(
     private val app: Context,
     private val database: AppDatabase,
     private val settingsRepository: SettingsRepository,
+    private val httpClient: OkHttpClient,
+    private val nativeClient: NativeClient,
+    private val applicationScope: CoroutineScope,
 ) {
     private val recordFlow = MutableStateFlow<Map<DownloadKey, DownloadRecord>>(emptyMap())
     val records: StateFlow<Map<DownloadKey, DownloadRecord>> = recordFlow.asStateFlow()
@@ -147,17 +153,53 @@ internal class DownloadCoordinator(
     val speeds: StateFlow<Map<DownloadKey, Long>> = speedFlow.asStateFlow()
 
     private val storage by lazy { AndroidDownloadStorage(app) }
-    private val transfer by lazy { AndroidDownloadTransfer(app) }
+    private val transfer by lazy { OkHttpDownloadTransfer(httpClient) }
+    private val scheduler by lazy { WorkManagerDownloadScheduler(app) }
+    private val legacyCleanup by lazy { AndroidLegacyDownloadCleanup(app) }
+    private val offlineNoteCoordinators = mutableMapOf<Site, OfflineNotesCoordinator>()
     private val engine by lazy {
-        val store = AndroidDownloadStore(app, database, settingsRepository, transfer)
+        val store = AndroidDownloadStore(app, database, settingsRepository)
         DownloadEngine(
             store = store,
             storage = storage,
             transfer = transfer,
+            scheduler = scheduler,
+            legacyCleanup = legacyCleanup,
+            onDownloadCompleted = { completed ->
+                offlineNotesCoordinatorFor(completed.siteValue).syncCompleted(completed)
+            },
             _records = recordFlow,
             _speeds = speedFlow,
             permissionRequired = { location -> needsStoragePermission(location) },
         )
+    }
+
+    private fun offlineNotesCoordinatorFor(site: Site): OfflineNotesCoordinator = synchronized(offlineNoteCoordinators) {
+        offlineNoteCoordinators.getOrPut(site) {
+            val gateway = GalleryGateway(site, nativeClient)
+            val credentials = CredentialStore(app, site)
+            val repository = OfflineNotesRepository(RoomOfflineNotesStore(database.offlineNoteDao()), site)
+            OfflineNotesCoordinator(
+                site = site,
+                repository = repository,
+                scope = applicationScope,
+                loadNotes = { post ->
+                    gateway.notes(post.id, credentials.load() ?: Credentials.ANONYMOUS)
+                },
+                loadPostMetadata = { postId ->
+                    try {
+                        gateway.post(postId, credentials.load() ?: Credentials.ANONYMOUS).takeIf { it.site == site }
+                    } catch (_: Exception) {
+                        null
+                    }
+                },
+                records = { recordFlow.value.values.filter { it.site == site.id } },
+                updateRecordMetadata = { postId, metadata ->
+                    updatePostMetadata(DownloadKey(site.id, postId), metadata)
+                },
+                saveNotesEnabled = { settingsRepository.settings.value.downloadPreferences.saveNotes },
+            )
+        }
     }
 
     fun record(postId: Long, site: Site): DownloadRecord? =
@@ -181,6 +223,13 @@ internal class DownloadCoordinator(
     suspend fun initialize() = engine.initialize()
 
     suspend fun sync(activeOnly: Boolean = false) = engine.sync(activeOnly)
+
+    suspend fun hasPendingWork(): Boolean = engine.hasPendingWork()
+
+    suspend fun drainQueue(
+        onProgress: (DownloadDrainSnapshot) -> Unit = {},
+        networkAllowed: () -> Boolean = { true },
+    ): DownloadDrainResult = engine.drainQueue(onProgress, networkAllowed)
 
     suspend fun updateSettings(preferences: DownloadPreferences) = engine.updateSettings(preferences)
 
@@ -277,15 +326,7 @@ internal class DownloadCoordinator(
         if (!parsed.scheme.equals("file", ignoreCase = true)) {
             return raw.takeIf { storage.isReadable(it) }
         }
-        if (storage.isReadable(raw)) return raw
-        val downloadUri = record.downloadId?.let { id ->
-            try {
-                transfer.downloadedUri(id)
-            } catch (_: Exception) {
-                null
-            }
-        }
-        return downloadUri?.takeIf { storage.isReadable(it) }
+        return raw.takeIf { storage.isReadable(it) }
     }
 }
 
@@ -299,7 +340,6 @@ private class AndroidDownloadStore(
     private val app: Context,
     private val database: AppDatabase,
     private val settingsRepository: SettingsRepository,
-    private val transfer: DownloadTransfer,
 ) : DownloadStore {
     override suspend fun load(): List<DownloadRecord> {
         val downloadDao = database.downloadDao()
@@ -357,36 +397,21 @@ private class AndroidDownloadStore(
         val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val entries = prefs.all.filterKeys { it.startsWith(LEGACY_KEY_PREFIX) }
         if (entries.isEmpty()) return emptyMap()
-        val ids = entries.values.mapNotNull { (it as? Long)?.takeIf { id -> id > 0 } }.distinct()
-        val snapshots = transfer.query(ids.toLongArray())
         val now = System.currentTimeMillis()
         val migrated = LinkedHashMap<DownloadKey, DownloadRecord>()
         for ((prefKey, value) in entries) {
             val postId = prefKey.removePrefix(LEGACY_KEY_PREFIX).toLongOrNull() ?: continue
             val downloadId = (value as? Long)?.takeIf { it > 0 } ?: continue
-            val snapshot = snapshots[downloadId] ?: continue
-            val title = snapshot.title?.takeIf { it.isNotBlank() } ?: "exyz_$postId"
-            val mime = snapshot.mime?.takeIf { it.isNotBlank() }
-                ?: MIME_TYPES[title.substringAfterLast('.', "").lowercase(Locale.ROOT)]
-                ?: "application/octet-stream"
-            val state = when (snapshot.status) {
-                DownloadTransferStatus.SUCCESSFUL -> DownloadState.DONE
-                DownloadTransferStatus.FAILED -> DownloadState.FAILED
-                DownloadTransferStatus.ACTIVE -> DownloadState.DOWNLOADING
-            }
             val record = DownloadRecord(
                 site = Site.E621.id,
                 postId = postId,
-                filename = title,
-                mime = mime,
-                sourceUrl = snapshot.uri.orEmpty(),
-                ext = title.substringAfterLast('.', "").lowercase(Locale.ROOT),
-                state = state,
-                progress = snapshot.progress,
-                bytesDownloaded = snapshot.bytesDownloaded,
-                totalBytes = snapshot.totalBytes,
+                filename = "exyz_$postId",
+                mime = "application/octet-stream",
+                sourceUrl = "",
+                ext = "",
+                state = DownloadState.FAILED,
                 downloadId = downloadId,
-                localUri = snapshot.localUri,
+                localUri = null,
                 permissionDenied = false,
                 createdAt = now,
                 updatedAt = now,

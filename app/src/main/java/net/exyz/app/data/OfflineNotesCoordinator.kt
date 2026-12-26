@@ -71,6 +71,29 @@ internal class OfflineNotesCoordinator(
         }
     }
 
+    /**
+     * Triggers best-effort Room-only offline Note sync when a media download completes.
+     * Never throws or alters the media record's DONE state on failure.
+     */
+    fun syncCompleted(record: DownloadRecord): Job? {
+        if (!saveNotesEnabled()) return null
+        if (record.site != site.id || !record.isCompletedImage) return null
+        if (record.hasNoteProjectionMetadata && record.hasNotes == false) return null
+        return scope.launch(io) {
+            if (record.hasNoteProjectionMetadata && record.hasNotes == true) {
+                fetchAutomatic(record.toLocalPost())
+            } else {
+                try {
+                    refreshOne(record.postId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Best-effort offline sync never fails the committed media download.
+                }
+            }
+        }
+    }
+
     /** Fetches or refreshes offline Notes for one completed static image download. */
     suspend fun refreshSingle(postId: Long): OfflineNotesRefreshResult = withContext(io) {
         val record = findRecord(postId)

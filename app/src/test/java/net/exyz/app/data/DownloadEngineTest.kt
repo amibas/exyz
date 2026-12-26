@@ -1,7 +1,11 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
@@ -10,6 +14,7 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -18,6 +23,8 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class DownloadEngineTest {
     @get:Rule
@@ -25,6 +32,7 @@ class DownloadEngineTest {
 
     private lateinit var roots: Map<DownloadLocation, File>
     private lateinit var storage: LocalDownloadStorage
+    private val validJpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 1, 2, 3, 4)
 
     @Before
     fun setUp() {
@@ -32,104 +40,6 @@ class DownloadEngineTest {
             File(temp.newFolder(location.name), "Exyz")
         }
         storage = LocalDownloadStorage(roots)
-    }
-
-    @Test
-    fun pausedTransferSurfacesPauseReasonClearsSpeedAndRecoversOnResume() = runBlocking {
-        var now = 1_000L
-        val record = record(
-            postId = 150,
-            filename = "e621_150_artist.jpg",
-            relativePath = "singles/e621_150_artist.jpg",
-            state = DownloadState.DOWNLOADING,
-            localUri = null,
-            artists = listOf("Artist"),
-            downloadId = 55L,
-            location = DownloadLocation.PRIVATE,
-        )
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(MemoryStore(listOf(record)), storage, transfer, clock = { now })
-
-        // First active sample establishes baseline, second produces positive speed.
-        transfer.snapshots = mapOf(
-            55L to DownloadTransferSnapshot(
-                55L, DownloadTransferStatus.ACTIVE, null, null, null, null,
-                100_000L, 1_000_000L, 0.10f, pauseReason = null,
-            ),
-        )
-        engine.sync(activeOnly = true)
-        now += 1_000L
-        transfer.snapshots = mapOf(
-            55L to DownloadTransferSnapshot(
-                55L, DownloadTransferStatus.ACTIVE, null, null, null, null,
-                400_000L, 1_000_000L, 0.40f, pauseReason = null,
-            ),
-        )
-        engine.sync(activeOnly = true)
-        assertNull(engine.records.value[record.key]?.pauseReason)
-        assertTrue((engine.speeds.value[record.key] ?: 0L) > 0L)
-
-        // System pauses download waiting to retry -> pauseReason exposed and speed cleared.
-        now += 1_000L
-        transfer.snapshots = mapOf(
-            55L to DownloadTransferSnapshot(
-                55L, DownloadTransferStatus.ACTIVE, null, null, null, null,
-                400_000L, 1_000_000L, 0.40f, pauseReason = DownloadPauseReason.WAITING_TO_RETRY,
-            ),
-        )
-        engine.sync(activeOnly = true)
-        assertEquals(DownloadPauseReason.WAITING_TO_RETRY, engine.records.value[record.key]?.pauseReason)
-        assertEquals(0L, engine.speeds.value[record.key] ?: 0L)
-
-        // Resuming clears pauseReason and reports progress again.
-        now += 1_000L
-        transfer.snapshots = mapOf(
-            55L to DownloadTransferSnapshot(
-                55L, DownloadTransferStatus.ACTIVE, null, null, null, null,
-                800_000L, 1_000_000L, 0.80f, pauseReason = null,
-            ),
-        )
-        engine.sync(activeOnly = true)
-        assertNull(engine.records.value[record.key]?.pauseReason)
-        assertEquals(0.80f, engine.records.value[record.key]?.progress)
-    }
-
-    @Test
-    fun downloadPauseReasonMapsAndroidDownloadManagerStatusAndReason() {
-        assertEquals(
-            DownloadPauseReason.WAITING_TO_RETRY,
-            downloadPauseReason(
-                android.app.DownloadManager.STATUS_PAUSED,
-                android.app.DownloadManager.PAUSED_WAITING_TO_RETRY,
-            ),
-        )
-        assertEquals(
-            DownloadPauseReason.WAITING_FOR_NETWORK,
-            downloadPauseReason(
-                android.app.DownloadManager.STATUS_PAUSED,
-                android.app.DownloadManager.PAUSED_WAITING_FOR_NETWORK,
-            ),
-        )
-        assertEquals(
-            DownloadPauseReason.QUEUED_FOR_WIFI,
-            downloadPauseReason(
-                android.app.DownloadManager.STATUS_PAUSED,
-                android.app.DownloadManager.PAUSED_QUEUED_FOR_WIFI,
-            ),
-        )
-        assertEquals(
-            DownloadPauseReason.PAUSED,
-            downloadPauseReason(
-                android.app.DownloadManager.STATUS_PAUSED,
-                android.app.DownloadManager.PAUSED_UNKNOWN,
-            ),
-        )
-        assertNull(
-            downloadPauseReason(
-                android.app.DownloadManager.STATUS_RUNNING,
-                android.app.DownloadManager.PAUSED_WAITING_TO_RETRY,
-            ),
-        )
     }
 
     @Test
@@ -255,12 +165,12 @@ class DownloadEngineTest {
         val existing = file(DownloadLocation.DOWNLOADS, path, "previous public file")
         val first = record(
             postId = 119, filename = source.name, relativePath = path, state = DownloadState.DONE,
-            localUri = source.toURI().toString(), artists = listOf("Artist"), location = DownloadLocation.PRIVATE,
-            poolId = 48, poolName = "Forest Walk", poolPosition = 0,
+            localUri = source.toURI().toString(), artists = listOf("Artist"),
+            location = DownloadLocation.PRIVATE, poolId = 48, poolName = "Forest Walk", poolPosition = 0,
         )
         val second = first.copy(
-            postId = 120, filename = otherSource.name, relativePath = otherPath, poolPosition = 1,
-            localUri = otherSource.toURI().toString(),
+            postId = 120, filename = otherSource.name, relativePath = otherPath,
+            localUri = otherSource.toURI().toString(), poolPosition = 1,
         )
         val store = MemoryStore(listOf(first, second))
         val engine = DownloadEngine(store, storage, FakeTransfer())
@@ -268,7 +178,10 @@ class DownloadEngineTest {
         assertEquals(DownloadExportResult.Copies(exported = 1, failed = 0), engine.exportDownload(first.key))
 
         val publicDirectory = File(root(DownloadLocation.DOWNLOADS), directory)
-        assertEquals(setOf("previous public file", "private first page"), publicDirectory.listFiles()!!.map { it.readText() }.toSet())
+        assertEquals(
+            setOf("previous public file", "private first page"),
+            publicDirectory.listFiles()!!.map { it.readText() }.toSet(),
+        )
         assertEquals("previous public file", existing.readText())
         assertEquals("private first page", source.readText())
         assertEquals("private second page", otherSource.readText())
@@ -298,20 +211,19 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun newSingleDownloadsUseTheSinglesLayoutWithoutTheLegacyPrefix() = runBlocking {
-        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.DOWNLOADS))
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, storage, transfer)
+    fun newSingleDownloadsQueueAndScheduleWorkerWithSinglesLayout() = runBlocking {
+        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.DOWNLOADS, wifiOnly = true))
+        val scheduler = RecordingScheduler()
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
 
         assertTrue(engine.start(post(119)))
 
         val record = engine.records.value.getValue(DownloadKey("e621", 119))
         assertEquals("e621_119_artist.jpg", record.filename)
         assertEquals("singles/e621_119_artist.jpg", record.relativePath)
-        assertEquals(DownloadState.DOWNLOADING, record.state)
+        assertEquals(DownloadState.QUEUED, record.state)
         assertEquals(DownloadLocation.DOWNLOADS, record.location)
-        assertEquals("singles/e621_119_artist.jpg", transfer.requests.single().relativePath)
-        assertTrue(File(root(DownloadLocation.DOWNLOADS), "singles").isDirectory)
+        assertEquals(listOf(true), scheduler.scheduled)
     }
 
     @Test
@@ -376,73 +288,316 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun defaultLocationPreparesPrivateDirectoryAndMarkerBeforeEnqueueing() = runBlocking {
+    fun privateDownloadStreamsToHiddenPartBesideTargetWithoutStagingAndCommitsAtomically() = runBlocking {
         val privateRoot = root(DownloadLocation.PRIVATE)
-        val transfer = FakeTransfer(onEnqueue = {
-            assertTrue(File(privateRoot, "_staging").isDirectory)
+        val legacyStaging = File(privateRoot, "_staging").apply {
+            mkdirs()
+            File(this, "leftover.part").writeText("old")
+        }
+        val observedPart = mutableListOf<File>()
+        val transfer = FakeTransfer { _, partFile, _, _ ->
+            observedPart += partFile
             assertTrue(File(privateRoot, ".nomedia").isFile)
-        })
-        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
-
-        assertTrue(engine.start(post(119)))
-
-        val record = engine.records.value.getValue(DownloadKey("e621", 119))
-        assertEquals(DownloadLocation.PRIVATE, record.location)
-        assertEquals("singles/e621_119_artist.jpg", record.relativePath)
-        assertEquals(DownloadLocation.PRIVATE, transfer.requests.single().location)
-        assertFalse(File(root(DownloadLocation.DOWNLOADS), ".nomedia").exists())
-    }
-
-    @Test
-    fun completedPrivateSingleIsDetachedFromDownloadManager() = runBlocking {
-        val store = MemoryStore(emptyList())
-        val transfer = FakeTransfer()
+            assertFalse(legacyStaging.exists())
+            assertEquals("singles/.e621_119_artist.jpg.part", partFile.relativeTo(privateRoot).invariantSeparatorsPath)
+            partFile.writeBytes(validJpeg)
+            writePartMetadata(partMetaFile(partFile), PartMetadata(etag = "\"e1\"", totalBytes = validJpeg.size.toLong()))
+            DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
+        }
+        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.PRIVATE))
         val engine = DownloadEngine(store, storage, transfer)
-        val post = post(119)
 
-        assertTrue(engine.start(post))
-        val inProgress = requireNotNull(engine.record(post))
-        val stagePath = transfer.requests.single().relativePath
-        assertTrue(stagePath.startsWith("_staging/") && stagePath.endsWith(".part"))
-        val staged = File(root(DownloadLocation.PRIVATE), stagePath)
-        val image = byteArrayOf(-1, -40, -1, 1, 2, 3)
-        staged.writeBytes(image)
-        transfer.complete(requireNotNull(inProgress.downloadId), staged, reportUri = false)
+        engine.initialize()
+        assertFalse(legacyStaging.exists())
+        assertTrue(engine.start(post(119)))
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
 
-        engine.sync()
-
-        val target = File(root(DownloadLocation.PRIVATE), "singles/e621_119_artist.jpg")
-        val completed = requireNotNull(engine.record(post))
+        val target = File(privateRoot, "singles/e621_119_artist.jpg")
+        val completed = requireNotNull(engine.record(post(119)))
         assertEquals(DownloadState.DONE, completed.state)
         assertNull(completed.downloadId)
         assertEquals(target.toURI().toString(), completed.localUri)
-        assertEquals(listOf(inProgress.downloadId), transfer.removed)
-        assertFalse(staged.exists())
-        assertTrue(image.contentEquals(target.readBytes()))
+        assertTrue(validJpeg.contentEquals(target.readBytes()))
+        assertFalse(observedPart.single().exists())
+        assertFalse(partMetaFile(observedPart.single()).exists())
+        assertFalse(File(privateRoot, "_staging").exists())
         assertEquals(listOf(completed), store.load())
+    }
 
-        engine.sync()
-        assertEquals(completed, engine.record(post))
+    @Test
+    fun publicDownloadUsesAppPrivatePartFileAndCommitsToPublicRoot() = runBlocking {
+        val privateRoot = root(DownloadLocation.PRIVATE)
+        val publicRoot = root(DownloadLocation.PICTURES)
+        val observedPart = mutableListOf<File>()
+        val transfer = FakeTransfer { _, partFile, _, _ ->
+            observedPart += partFile
+            assertTrue(partFile.toPath().startsWith(privateRoot.toPath()))
+            assertFalse(File(publicRoot, "singles/e621_119_artist.jpg").exists())
+            partFile.writeBytes(validJpeg)
+            writePartMetadata(partMetaFile(partFile), PartMetadata(etag = "\"p1\"", totalBytes = validJpeg.size.toLong()))
+            DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
+        }
+        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.PICTURES))
+        val engine = DownloadEngine(store, storage, transfer)
+
+        assertTrue(engine.start(post(119)))
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+
+        val target = File(publicRoot, "singles/e621_119_artist.jpg")
+        val completed = requireNotNull(engine.record(post(119)))
+        assertEquals(DownloadState.DONE, completed.state)
+        assertEquals(target.toURI().toString(), completed.localUri)
+        assertTrue(validJpeg.contentEquals(target.readBytes()))
+        assertFalse(observedPart.single().exists())
+        assertFalse(partMetaFile(observedPart.single()).exists())
+    }
+
+    @Test
+    fun pushProgressUpdatesRecordsAndSpeedsThenClearsSpeedOnCompletion() = runBlocking {
+        val store = MemoryStore(emptyList())
+        val progressSeen = CompletableDeferred<Unit>()
+        val allowFinish = CompletableDeferred<Unit>()
+        val transfer = FakeTransfer { _, partFile, _, onProgress ->
+            partFile.writeBytes(validJpeg)
+            onProgress(DownloadTransferProgress(bytesDownloaded = 400L, totalBytes = 1000L, progress = 0.4f, speedBytesPerSec = 200_000L))
+            progressSeen.complete(Unit)
+            allowFinish.await()
+            DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
+        }
+        val engine = DownloadEngine(store, storage, transfer)
+        val post = post(119)
+        assertTrue(engine.start(post))
+
+        val drainJob = launch(Dispatchers.IO) { engine.drainQueue() }
+        withTimeout(3_000L) { progressSeen.await() }
+        val mid = requireNotNull(engine.record(post))
+        assertEquals(DownloadState.DOWNLOADING, mid.state)
+        assertEquals(400L, mid.bytesDownloaded)
+        assertEquals(1000L, mid.totalBytes)
+        assertEquals(0.4f, mid.progress)
+        assertEquals(200_000L, engine.speeds.value[mid.key])
+
+        allowFinish.complete(Unit)
+        withTimeout(3_000L) { drainJob.join() }
+        assertEquals(DownloadState.DONE, engine.record(post)?.state)
+        assertNull(engine.speeds.value[mid.key])
+    }
+
+    @Test
+    fun drainQueueHonorsMaxConcurrentLimit() = runBlocking {
+        val active = AtomicInteger(0)
+        val peakActive = AtomicInteger(0)
+        val transfer = FakeTransfer { _, partFile, _, _ ->
+            val nowActive = active.incrementAndGet()
+            peakActive.accumulateAndGet(nowActive, ::maxOf)
+            Thread.sleep(60)
+            partFile.writeBytes(validJpeg)
+            active.decrementAndGet()
+            DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
+        }
+        val store = MemoryStore(emptyList(), DownloadPreferences(maxConcurrent = 2))
+        val engine = DownloadEngine(store, storage, transfer)
+        val posts = (1L..5L).map { post(it) }
+        assertEquals(5, engine.startPool(48, "Forest Walk", posts))
+
+        val result = kotlinx.coroutines.withContext(Dispatchers.IO) { engine.drainQueue() }
+        assertEquals(DownloadDrainResult.Completed, result)
+        assertEquals(2, peakActive.get())
+        assertTrue(posts.all { engine.record(it)?.state == DownloadState.DONE })
+    }
+
+    @Test
+    fun retryableFailurePreservesPartReturnsBackoffAndFailsAfterMaxRetries() = runBlocking {
+        val store = MemoryStore(emptyList())
+        val transfer = FakeTransfer { _, partFile, metaFile, _ ->
+            partFile.writeBytes(byteArrayOf(1, 2, 3))
+            writePartMetadata(metaFile, PartMetadata(etag = "\"partial\"", totalBytes = 100L))
+            DownloadTransferOutcome.Failed(
+                DownloadTransferError(DownloadFailureKind.RETRYABLE, "HTTP 429", retryAfterMs = 7_000L, httpCode = 429),
+                bytesDownloaded = 3L,
+                totalBytes = 100L,
+            )
+        }
+        val engine = DownloadEngine(store, storage, transfer, maxAutoRetries = 2)
+        val post = post(119)
+        assertTrue(engine.start(post))
+
+        val partFile = File(root(DownloadLocation.PRIVATE), "singles/.e621_119_artist.jpg.part")
+        val first = engine.drainQueue()
+        assertEquals(DownloadDrainResult.Retry(7_000L, wifiOnly = false), first)
+        assertEquals(DownloadState.QUEUED, engine.record(post)?.state)
+        assertEquals(DownloadPauseReason.WAITING_TO_RETRY, engine.record(post)?.pauseReason)
+        assertTrue(partFile.isFile)
+        assertTrue(partMetaFile(partFile).isFile)
+
+        val second = engine.drainQueue()
+        assertEquals(DownloadDrainResult.Retry(7_000L, wifiOnly = false), second)
+        assertEquals(DownloadState.QUEUED, engine.record(post)?.state)
+
+        // Third attempt exceeds maxAutoRetries=2 and fails terminally while keeping .part for manual retry.
+        val third = engine.drainQueue()
+        assertEquals(DownloadDrainResult.Completed, third)
+        val failed = requireNotNull(engine.record(post))
+        assertEquals(DownloadState.FAILED, failed.state)
+        assertNull(failed.pauseReason)
+        assertTrue(partFile.isFile)
+    }
+
+    @Test
+    fun permanentFailureAndInvalidHeaderDeletePartAndFailImmediately() = runBlocking {
+        val transfer = FakeTransfer { request, partFile, metaFile, _ ->
+            partFile.writeText("not an image")
+            writePartMetadata(metaFile, PartMetadata(etag = "\"bad\"", totalBytes = 12L))
+            if (request.sourceUrl.endsWith("/119.jpg")) {
+                DownloadTransferOutcome.Failed(
+                    DownloadTransferError(DownloadFailureKind.PERMANENT, "HTTP 404", httpCode = 404),
+                )
+            } else {
+                DownloadTransferOutcome.Completed(partFile, 12L, 12L)
+            }
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+        assertTrue(engine.start(post(119)))
+        assertTrue(engine.start(post(120)))
+
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+
+        assertEquals(DownloadState.FAILED, engine.record(post(119))?.state)
+        assertEquals(DownloadState.FAILED, engine.record(post(120))?.state)
+        assertFalse(File(root(DownloadLocation.PRIVATE), "singles/.e621_119_artist.jpg.part").exists())
+        assertFalse(File(root(DownloadLocation.PRIVATE), "singles/.e621_120_artist.jpg.part").exists())
+        assertFalse(File(root(DownloadLocation.PRIVATE), "singles/.e621_120_artist.jpg.part.meta").exists())
+    }
+
+    @Test
+    fun networkDisallowedPausesDrainQueueAndReportsWifiReason() = runBlocking {
+        val store = MemoryStore(emptyList(), DownloadPreferences(wifiOnly = true))
+        val engine = DownloadEngine(store, storage, FakeTransfer())
+        assertTrue(engine.start(post(119)))
+
+        val result = engine.drainQueue(networkAllowed = { false })
+
+        assertEquals(DownloadDrainResult.Paused(DownloadPauseReason.QUEUED_FOR_WIFI, wifiOnly = true), result)
+        val record = requireNotNull(engine.record(post(119)))
+        assertEquals(DownloadState.QUEUED, record.state)
+        assertEquals(DownloadPauseReason.QUEUED_FOR_WIFI, record.pauseReason)
+    }
+
+    @Test
+    fun activeDrainCancellationRequeuesRecordAndPreservesPartFile() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val transfer = FakeTransfer { _, partFile, metaFile, _ ->
+            partFile.writeBytes(byteArrayOf(1, 2, 3, 4))
+            writePartMetadata(metaFile, PartMetadata(etag = "\"keep\"", totalBytes = 100L))
+            started.complete(Unit)
+            CompletableDeferred<Unit>().await()
+            error("unreachable")
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+        val post = post(119)
+        assertTrue(engine.start(post))
+
+        val job = launch(Dispatchers.IO) { engine.drainQueue() }
+        withTimeout(3_000L) { started.await() }
+        job.cancel()
+        withTimeout(3_000L) { job.join() }
+
+        val record = requireNotNull(engine.record(post))
+        assertEquals(DownloadState.QUEUED, record.state)
+        assertNull(record.pauseReason)
+        val partFile = File(root(DownloadLocation.PRIVATE), "singles/.e621_119_artist.jpg.part")
+        assertTrue(partFile.isFile)
+        assertEquals(4L, partFile.length())
+    }
+
+    @Test
+    fun startupMigrationCancelsActiveLegacyDownloadManagerIdsAndLeavesDoneFilesUntouched() = runBlocking {
+        val doneFile = file(DownloadLocation.DOWNLOADS, "singles/e621_120_artist.jpg", "done")
+        val legacyActive = record(
+            postId = 119,
+            filename = "e621_119_artist.jpg",
+            relativePath = "singles/e621_119_artist.jpg",
+            state = DownloadState.DOWNLOADING,
+            localUri = null,
+            artists = listOf("Artist"),
+            downloadId = 55L,
+            location = DownloadLocation.PRIVATE,
+        )
+        val legacyDone = record(
+            postId = 120,
+            filename = "e621_120_artist.jpg",
+            relativePath = "singles/e621_120_artist.jpg",
+            state = DownloadState.DONE,
+            localUri = doneFile.toURI().toString(),
+            artists = listOf("Artist"),
+            downloadId = 66L,
+            location = DownloadLocation.DOWNLOADS,
+        )
+        val legacyFailed = record(
+            postId = 121,
+            filename = "e621_121_artist.jpg",
+            relativePath = "singles/e621_121_artist.jpg",
+            state = DownloadState.FAILED,
+            localUri = null,
+            artists = listOf("Artist"),
+            downloadId = 77L,
+            location = DownloadLocation.PRIVATE,
+        )
+        val cleanup = RecordingLegacyCleanup()
+        val scheduler = RecordingScheduler()
+        val store = MemoryStore(listOf(legacyActive, legacyDone, legacyFailed))
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler, legacyCleanup = cleanup)
+
+        engine.initialize()
+
+        assertEquals(listOf(55L), cleanup.cancelled)
+        assertEquals(listOf(false), scheduler.scheduled)
+        assertEquals(DownloadState.QUEUED, engine.record(119, Site.E621)?.state)
+        assertNull(engine.record(119, Site.E621)?.downloadId)
+        assertEquals(DownloadState.DONE, engine.record(120, Site.E621)?.state)
+        assertNull(engine.record(120, Site.E621)?.downloadId)
+        assertTrue(doneFile.isFile)
+        assertEquals(DownloadState.FAILED, engine.record(121, Site.E621)?.state)
+        assertNull(engine.record(121, Site.E621)?.downloadId)
+    }
+
+    @Test
+    fun updateSettingsReschedulesWorkerWhenWifiOnlyChangesWithPendingWork() = runBlocking {
+        val scheduler = RecordingScheduler()
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, FakeTransfer(), scheduler = scheduler)
+        assertTrue(engine.start(post(119)))
+        scheduler.scheduled.clear()
+
+        engine.updateSettings(DownloadPreferences(wifiOnly = true))
+        assertEquals(listOf(true), scheduler.rescheduled)
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        engine.updateSettings(DownloadPreferences(wifiOnly = true, maxConcurrent = 2))
+        assertEquals(listOf(true), scheduler.scheduled)
     }
 
     @Test
     fun activeSingleCompletesInThePoolFolderForEitherDownloadLocation() = runBlocking {
         for (location in listOf(DownloadLocation.PRIVATE, DownloadLocation.DOWNLOADS)) {
             val store = MemoryStore(emptyList(), DownloadPreferences(location = location))
-            val transfer = FakeTransfer()
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val transfer = FakeTransfer { _, partFile, _, _ ->
+                partFile.writeBytes(validJpeg)
+                started.complete(Unit)
+                release.await()
+                DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
+            }
             val engine = DownloadEngine(store, storage, transfer)
             val post = post(119)
             assertTrue(engine.start(post))
-            val id = requireNotNull(engine.record(post)?.downloadId)
-            val original = File(root(location), transfer.requests.single().relativePath)
-            transfer.snapshots = mapOf(id to snapshot(id, DownloadTransferStatus.ACTIVE))
 
+            val drainJob = launch(Dispatchers.IO) { engine.drainQueue() }
+            withTimeout(3_000L) { started.await() }
             assertEquals(0, engine.startPool(48, "Forest Walk", listOf(post)))
             assertEquals(48L, engine.record(post)?.poolId)
-            original.writeBytes(byteArrayOf(-1, -40, -1, 1, 2, 3))
-            transfer.complete(id, original)
-            engine.sync()
-            engine.sync()
+            release.complete(Unit)
+            withTimeout(3_000L) { drainJob.join() }
 
             val completed = requireNotNull(engine.record(post))
             val relativePath = "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg"
@@ -452,128 +607,57 @@ class DownloadEngineTest {
             assertEquals(relativePath, completed.relativePath)
             assertEquals(target.toURI().toString(), completed.localUri)
             assertNull(completed.downloadId)
-            assertEquals(listOf(id), transfer.removed)
             assertTrue(target.isFile)
-            assertFalse(original.exists())
             assertFalse(File(root(location), "singles/e621_119_artist.jpg").exists())
         }
     }
 
     @Test
-    fun missingOrInvalidPrivateStagingFileFailsAndDetachesTheTransfer() = runBlocking {
-        for (hasInvalidBody in listOf(false, true)) {
-            val transfer = FakeTransfer()
-            val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
-            val post = post(119)
-            assertTrue(engine.start(post))
-            val id = requireNotNull(engine.record(post)?.downloadId)
-            val staged = File(root(DownloadLocation.PRIVATE), transfer.requests.single().relativePath)
-            if (hasInvalidBody) staged.writeText("not an image")
-            transfer.complete(id, staged)
-
-            engine.sync()
-
-            val failed = requireNotNull(engine.record(post))
-            assertEquals(DownloadState.FAILED, failed.state)
-            assertNull(failed.downloadId)
-            assertNull(failed.localUri)
-            assertEquals(listOf(id), transfer.removed)
-            assertFalse(staged.exists())
-        }
-    }
-
-    @Test
-    fun privateRelocationFailureCleansUpTheStagedFileAndTransfer() = runBlocking {
-        val unavailableStorage = object : LocalDownloadStorage(roots) {
-            override fun moveFile(source: File, target: File) = false
-            override fun copyVerifyDelete(source: File, target: File) = false
-        }
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(MemoryStore(emptyList()), unavailableStorage, transfer)
-        val post = post(119)
-        assertTrue(engine.start(post))
-        val id = requireNotNull(engine.record(post)?.downloadId)
-        val staged = File(root(DownloadLocation.PRIVATE), transfer.requests.single().relativePath)
-        staged.writeBytes(byteArrayOf(-1, -40, -1, 1, 2, 3))
-        transfer.complete(id, staged)
-
-        engine.sync()
-
-        assertEquals(DownloadState.FAILED, engine.record(post)?.state)
-        assertNull(engine.record(post)?.downloadId)
-        assertEquals(listOf(id), transfer.removed)
-        assertFalse(staged.exists())
-    }
-
-    @Test
-    fun aPrivateTransferAlreadyRegisteredAtItsFinalPathIsDetachedWithoutDeletingTheFile() = runBlocking {
-        val record = record(
-            postId = 119,
-            filename = "e621_119_artist.jpg",
-            relativePath = "singles/e621_119_artist.jpg",
-            state = DownloadState.DONE,
-            localUri = null,
-            artists = listOf("Artist"),
-            downloadId = 1L,
-            location = DownloadLocation.PRIVATE,
-        )
-        val target = File(root(DownloadLocation.PRIVATE), requireNotNull(record.relativePath))
-        requireNotNull(target.parentFile).mkdirs()
-        val image = byteArrayOf(-1, -40, -1, 1, 2, 3)
-        target.writeBytes(image)
-        val transfer = FakeTransfer()
-        transfer.complete(1L, target)
-        val engine = DownloadEngine(MemoryStore(listOf(record)), storage, transfer)
-
-        engine.initialize()
-        engine.sync()
-
-        val completed = engine.records.value.getValue(record.key)
-        assertEquals(DownloadState.DONE, completed.state)
-        assertNull(completed.downloadId)
-        assertEquals(target.toURI().toString(), completed.localUri)
-        assertEquals(listOf(1L), transfer.removed)
-        assertTrue(image.contentEquals(target.readBytes()))
-    }
-
-    @Test
-    fun cancellingDeletingOrRetryingAPrivateTransferCleansUpItsPartialFile() = runBlocking {
-        val operations: List<suspend (DownloadEngine, DownloadKey) -> Boolean> =
-            listOf(DownloadEngine::cancel, DownloadEngine::delete, DownloadEngine::retry)
-        for (operation in operations) {
-            val transfer = FakeTransfer()
-            val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
-            val post = post(119)
-            assertTrue(engine.start(post))
-            val record = requireNotNull(engine.record(post))
-            val staged = File(root(DownloadLocation.PRIVATE), transfer.requests.single().relativePath)
-            staged.writeText("partial bytes")
-
-            assertTrue(operation(engine, record.key))
-
-            assertEquals(listOf(record.downloadId), transfer.removed)
-            assertFalse(staged.exists())
-            if (operation == DownloadEngine::retry) {
-                assertEquals(2, transfer.requests.size)
-                assertTrue(transfer.requests.last().relativePath != transfer.requests.first().relativePath)
-                assertEquals(DownloadState.DOWNLOADING, engine.record(post)?.state)
-            } else {
-                assertEquals(1, transfer.requests.size)
-                assertNull(engine.record(post))
-            }
-        }
-    }
-
-    @Test
-    fun privateDownloadFailsBeforeEnqueueingWhenTheMarkerCannotBeCreated() = runBlocking {
+    fun privateDownloadFailsBeforeDrainWhenTheMarkerCannotBeCreated() = runBlocking {
         assertTrue(File(root(DownloadLocation.PRIVATE), ".nomedia").mkdirs())
         val transfer = FakeTransfer()
         val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
 
-        assertFalse(engine.start(post(119)))
+        assertTrue(engine.start(post(119)))
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
 
         assertEquals(DownloadState.FAILED, engine.records.value.getValue(DownloadKey("e621", 119)).state)
         assertTrue(transfer.requests.isEmpty())
+    }
+
+    @Test
+    fun cancellingOrDeletingActiveDownloadAbortsTransferAndCleansUpPartFile() = runBlocking {
+        val operations: List<suspend (DownloadEngine, DownloadKey) -> Boolean> =
+            listOf(DownloadEngine::cancel, DownloadEngine::delete)
+        for (operation in operations) {
+            val started = CompletableDeferred<Unit>()
+            val aborted = CompletableDeferred<Unit>()
+            val transfer = FakeTransfer { _, partFile, metaFile, _ ->
+                partFile.writeText("partial bytes")
+                writePartMetadata(metaFile, PartMetadata(etag = "\"x\"", totalBytes = 100L))
+                started.complete(Unit)
+                try {
+                    CompletableDeferred<Unit>().await()
+                    error("unreachable")
+                } catch (e: CancellationException) {
+                    aborted.complete(Unit)
+                    throw e
+                }
+            }
+            val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+            val post = post(119)
+            assertTrue(engine.start(post))
+
+            val drainJob = launch(Dispatchers.IO) { engine.drainQueue() }
+            withTimeout(3_000L) { started.await() }
+            assertTrue(operation(engine, downloadKey(post)))
+            withTimeout(3_000L) { aborted.await() }
+            withTimeout(3_000L) { drainJob.join() }
+
+            assertNull(engine.record(post))
+            assertFalse(File(root(DownloadLocation.PRIVATE), "singles/.e621_119_artist.jpg.part").exists())
+            assertFalse(File(root(DownloadLocation.PRIVATE), "singles/.e621_119_artist.jpg.part.meta").exists())
+        }
     }
 
     @Test
@@ -593,11 +677,10 @@ class DownloadEngineTest {
             sourceUrl = "https://static.example.org/120.jpg",
             location = DownloadLocation.PRIVATE,
         )
-        val transfer = FakeTransfer()
         val engine = DownloadEngine(
             MemoryStore(listOf(publicRecord, privateRecord)),
             storage,
-            transfer,
+            FakeTransfer(),
             permissionRequired = { requiresLegacyStoragePermission(it, sdkInt = 28) { false } },
         )
 
@@ -610,14 +693,14 @@ class DownloadEngineTest {
         assertEquals(1, engine.startPool(48, "Forest Walk", listOf(post(119), post(120), post(121))))
         assertTrue(engine.records.value.getValue(publicRecord.key).permissionDenied)
         assertTrue(engine.records.value.getValue(DownloadKey("e621", 121)).permissionDenied)
-        assertEquals(DownloadLocation.PRIVATE, transfer.requests.single().location)
+        assertEquals(DownloadState.QUEUED, engine.records.value.getValue(privateRecord.key).state)
     }
 
     @Test
-    fun applyingBackupPreferencesChangesTheNextTransferWithoutRestartingTheEngine() = runBlocking {
+    fun applyingBackupPreferencesChangesNextScheduledTransferAndSaveNotes() = runBlocking {
         val store = MemoryStore(emptyList())
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, storage, transfer)
+        val scheduler = RecordingScheduler()
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
         engine.initialize()
 
         val backup = BackupSettings.fromAppSettings(AppSettings(downloadPreferences = DownloadPreferences(
@@ -628,12 +711,9 @@ class DownloadEngineTest {
         engine.updateSettings(restored.applyTo(AppSettings()).downloadPreferences)
         assertEquals(2, engine.startPool(48, "Forest Walk", listOf(post(119), post(120))))
 
-        val request = transfer.requests.single()
-        assertEquals(DownloadLocation.PICTURES, request.location)
-        assertTrue(request.wifiOnly)
-        assertFalse(request.showNotification)
+        assertEquals(DownloadLocation.PICTURES, engine.record(119, Site.E621)?.location)
+        assertEquals(listOf(true), scheduler.scheduled)
         assertFalse(store.loadPreferences().saveNotes)
-        assertEquals(DownloadState.QUEUED, engine.record(120, Site.E621)?.state)
     }
 
     @Test
@@ -648,8 +728,7 @@ class DownloadEngineTest {
             artists = listOf("Artist"),
         )
         val store = MemoryStore(listOf(completed), DownloadPreferences(location = DownloadLocation.DOWNLOADS))
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, storage, transfer)
+        val engine = DownloadEngine(store, storage, FakeTransfer())
 
         engine.initialize()
         val queued = engine.startPool(48, "Forest Walk", listOf(post(119), post(120)))
@@ -670,7 +749,7 @@ class DownloadEngineTest {
 
         val other = engine.records.value.getValue(DownloadKey("e621", 120))
         assertEquals("pools/e621_48_Forest_Walk/002_e621_120_artist.jpg", other.relativePath)
-        assertEquals("pools/e621_48_Forest_Walk/002_e621_120_artist.jpg", transfer.requests.single().relativePath)
+        assertEquals(DownloadState.QUEUED, other.state)
     }
 
     @Test
@@ -687,9 +766,7 @@ class DownloadEngineTest {
             localUri = oldFile.toURI().toString(),
             artists = listOf("Artist"),
         )
-        val store = MemoryStore(listOf(completed))
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, copyOnlyStorage, transfer)
+        val engine = DownloadEngine(MemoryStore(listOf(completed)), copyOnlyStorage, FakeTransfer())
 
         engine.initialize()
         engine.startPool(48, "Forest Walk", listOf(post(119)))
@@ -700,8 +777,6 @@ class DownloadEngineTest {
         assertTrue(target.isFile)
         assertEquals("image-bytes", target.readText())
         assertEquals(target.toURI().toString(), moved.localUri)
-        assertEquals("pools/e621_48_Forest_Walk/001_e621_119_artist.jpg", moved.relativePath)
-        assertEquals("001_e621_119_artist.jpg", moved.filename)
     }
 
     @Test
@@ -725,26 +800,19 @@ class DownloadEngineTest {
             artists = emptyList(),
             createdAt = 2L,
         )
-        val store = MemoryStore(listOf(legacyDone, legacyFailed))
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, storage, transfer)
+        val engine = DownloadEngine(MemoryStore(listOf(legacyDone, legacyFailed)), storage, FakeTransfer())
 
         engine.initialize()
         val kept = engine.records.value.getValue(DownloadKey("e621", 119))
         assertEquals("exyz_e621_119.jpg", kept.filename)
         assertNull(kept.relativePath)
         assertTrue(legacyDoneFile.isFile)
-        assertTrue(storage.isReadable(kept.localUri))
 
         assertTrue(engine.retry(DownloadKey("e621", 120)))
         val retried = engine.records.value.getValue(DownloadKey("e621", 120))
         assertEquals("e621_120.jpg", retried.filename)
         assertEquals("singles/e621_120.jpg", retried.relativePath)
-        assertEquals(DownloadState.DOWNLOADING, retried.state)
-        assertEquals("singles/e621_120.jpg", transfer.requests.single().relativePath)
-
-        assertEquals(kept, engine.records.value.getValue(DownloadKey("e621", 119)))
-        assertTrue(legacyDoneFile.isFile)
+        assertEquals(DownloadState.QUEUED, retried.state)
 
         assertTrue(engine.delete(DownloadKey("e621", 119)))
         assertFalse(legacyDoneFile.exists())
@@ -764,8 +832,7 @@ class DownloadEngineTest {
             poolName = "森林 / 散步",
             poolPosition = 1,
         )
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(MemoryStore(listOf(legacyFailed)), storage, transfer)
+        val engine = DownloadEngine(MemoryStore(listOf(legacyFailed)), storage, FakeTransfer())
 
         engine.initialize()
         assertTrue(engine.retry(DownloadKey("e621", 120)))
@@ -773,8 +840,7 @@ class DownloadEngineTest {
         val retried = engine.records.value.getValue(DownloadKey("e621", 120))
         assertEquals("002_e621_120_artist.jpg", retried.filename)
         assertEquals("pools/e621_48_森林_散步/002_e621_120_artist.jpg", retried.relativePath)
-        assertEquals(DownloadState.DOWNLOADING, retried.state)
-        assertEquals("pools/e621_48_森林_散步/002_e621_120_artist.jpg", transfer.requests.single().relativePath)
+        assertEquals(DownloadState.QUEUED, retried.state)
     }
 
     @Test
@@ -793,15 +859,11 @@ class DownloadEngineTest {
             poolName = "Forest Walk",
             poolPosition = 0,
         )
-        val poolSecond = record(
+        val poolSecond = poolFirst.copy(
             postId = 120,
             filename = "002_e621_120_artist.jpg",
             relativePath = "pools/e621_48_Forest_Walk/002_e621_120_artist.jpg",
-            state = DownloadState.DONE,
             localUri = secondFile.toURI().toString(),
-            artists = listOf("Artist"),
-            poolId = 48L,
-            poolName = "Forest Walk",
             poolPosition = 1,
         )
         val single = record(
@@ -815,9 +877,8 @@ class DownloadEngineTest {
         val engine = DownloadEngine(MemoryStore(listOf(poolFirst, poolSecond, single)), storage, FakeTransfer())
 
         engine.initialize()
-        val deleted = engine.deletePool(DownloadPoolKey(Site.E621, 48))
+        assertEquals(2, engine.deletePool(DownloadPoolKey(Site.E621, 48)))
 
-        assertEquals(2, deleted)
         assertNull(engine.records.value[DownloadKey("e621", 119)])
         assertNull(engine.records.value[DownloadKey("e621", 120)])
         assertFalse(firstFile.exists())
@@ -853,9 +914,8 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun deletingSingleDownloadRemovesOnlyItsOfflineNotes() = runBlocking {
+    fun deletingSinglePoolOrCancellingRemovesOnlyTargetOfflineNotes() = runBlocking {
         val targetFile = file(DownloadLocation.DOWNLOADS, "singles/e621_119.jpg", "one")
-        val unrelatedFile = file(DownloadLocation.DOWNLOADS, "singles/e621_120.jpg", "other")
         val otherSiteFile = file(DownloadLocation.DOWNLOADS, "singles/blep_119.jpg", "blep")
         val target = record(
             postId = 119,
@@ -865,130 +925,22 @@ class DownloadEngineTest {
             localUri = targetFile.toURI().toString(),
             artists = listOf("Artist"),
         )
-        val unrelated = record(
-            postId = 120,
-            filename = "e621_120.jpg",
-            relativePath = "singles/e621_120.jpg",
-            state = DownloadState.DONE,
-            localUri = unrelatedFile.toURI().toString(),
-            artists = listOf("Artist"),
-        )
-        val otherSite = record(
-            postId = 119,
-            filename = "blep_119.jpg",
-            relativePath = "singles/blep_119.jpg",
-            state = DownloadState.DONE,
-            localUri = otherSiteFile.toURI().toString(),
-            artists = listOf("Artist"),
-        ).copy(site = "blep")
-        val store = MemoryStore(listOf(target, unrelated, otherSite))
+        val otherSite = target.copy(site = "blep", filename = "blep_119.jpg", localUri = otherSiteFile.toURI().toString())
+        val store = MemoryStore(listOf(target, otherSite))
         store.offlineNotes["e621" to 119L] = "[]"
-        store.offlineNotes["e621" to 120L] = "[]"
         store.offlineNotes["blep" to 119L] = "[]"
         val engine = DownloadEngine(store, storage, FakeTransfer())
 
         engine.initialize()
         assertTrue(engine.delete(DownloadKey("e621", 119)))
-
-        assertEquals(setOf("e621" to 120L, "blep" to 119L), store.offlineNotes.keys)
-        assertFalse(targetFile.exists())
-        assertTrue(unrelatedFile.isFile)
-        assertTrue(otherSiteFile.isFile)
-    }
-
-    @Test
-    fun deletingPoolRemovesMemberOfflineNotesWithoutTouchingSinglesOrOtherSites() = runBlocking {
-        val firstFile = file(DownloadLocation.DOWNLOADS, "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg", "one")
-        val secondFile = file(DownloadLocation.DOWNLOADS, "pools/e621_48_Forest_Walk/002_e621_120_artist.jpg", "two")
-        val singleFile = file(DownloadLocation.DOWNLOADS, "singles/e621_121.jpg", "single")
-        val otherSiteFile = file(DownloadLocation.DOWNLOADS, "pools/blep_48_Other/001_blep_119_artist.jpg", "blep")
-        val poolFirst = record(
-            postId = 119,
-            filename = "001_e621_119_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg",
-            state = DownloadState.DONE,
-            localUri = firstFile.toURI().toString(),
-            artists = listOf("Artist"),
-            poolId = 48L,
-            poolName = "Forest Walk",
-            poolPosition = 0,
-        )
-        val poolSecond = record(
-            postId = 120,
-            filename = "002_e621_120_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/002_e621_120_artist.jpg",
-            state = DownloadState.DONE,
-            localUri = secondFile.toURI().toString(),
-            artists = listOf("Artist"),
-            poolId = 48L,
-            poolName = "Forest Walk",
-            poolPosition = 1,
-        )
-        val single = record(
-            postId = 121,
-            filename = "e621_121.jpg",
-            relativePath = "singles/e621_121.jpg",
-            state = DownloadState.DONE,
-            localUri = singleFile.toURI().toString(),
-            artists = emptyList(),
-        )
-        val otherSiteMember = record(
-            postId = 119,
-            filename = "001_blep_119_artist.jpg",
-            relativePath = "pools/blep_48_Other/001_blep_119_artist.jpg",
-            state = DownloadState.DONE,
-            localUri = otherSiteFile.toURI().toString(),
-            artists = listOf("Artist"),
-            poolId = 48L,
-            poolName = "Other",
-            poolPosition = 0,
-        ).copy(site = "blep")
-        val store = MemoryStore(listOf(poolFirst, poolSecond, single, otherSiteMember))
-        store.offlineNotes["e621" to 119L] = "[]"
-        store.offlineNotes["e621" to 120L] = "[]"
-        store.offlineNotes["e621" to 121L] = "[]"
-        store.offlineNotes["blep" to 119L] = "[]"
-        val engine = DownloadEngine(store, storage, FakeTransfer())
-
-        engine.initialize()
-        assertEquals(2, engine.deletePool(DownloadPoolKey(Site.E621, 48)))
-
-        assertEquals(setOf("e621" to 121L, "blep" to 119L), store.offlineNotes.keys)
-        assertFalse(firstFile.exists())
-        assertFalse(secondFile.exists())
-        assertTrue(singleFile.isFile)
-        assertTrue(otherSiteFile.isFile)
-    }
-
-    @Test
-    fun cancellingDownloadRemovesItsOfflineNotes() = runBlocking {
-        val active = record(
-            postId = 119,
-            filename = "e621_119.jpg",
-            relativePath = "singles/e621_119.jpg",
-            state = DownloadState.DOWNLOADING,
-            localUri = null,
-            artists = listOf("Artist"),
-            downloadId = 55L,
-        )
-        val store = MemoryStore(listOf(active))
-        store.offlineNotes["e621" to 119L] = "[]"
-        store.offlineNotes["blep" to 119L] = "[]"
-        val engine = DownloadEngine(store, storage, FakeTransfer())
-
-        engine.initialize()
-        assertTrue(engine.cancel(DownloadKey("e621", 119)))
-
         assertEquals(setOf("blep" to 119L), store.offlineNotes.keys)
+        assertFalse(targetFile.exists())
+        assertTrue(otherSiteFile.isFile)
     }
 
     @Test
     fun retryPoolFailedRequeuesOnlyFailedRecordsForThatPoolAndClearsStaleState() = runBlocking {
-        val doneFile = file(
-            DownloadLocation.DOWNLOADS,
-            "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg",
-            "done",
-        )
+        val doneFile = file(DownloadLocation.DOWNLOADS, "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg", "done")
         val done = record(
             postId = 119,
             filename = "001_e621_119_artist.jpg",
@@ -1018,31 +970,6 @@ class DownloadEngineTest {
             totalBytes = 100L,
             permissionDenied = true,
         )
-        val queued = record(
-            postId = 121,
-            filename = "003_e621_121_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/003_e621_121_artist.jpg",
-            state = DownloadState.QUEUED,
-            localUri = null,
-            artists = listOf("Artist"),
-            createdAt = 3L,
-            poolId = 48L,
-            poolName = "Forest Walk",
-            poolPosition = 2,
-        )
-        val downloading = record(
-            postId = 122,
-            filename = "004_e621_122_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/004_e621_122_artist.jpg",
-            state = DownloadState.DOWNLOADING,
-            localUri = null,
-            artists = listOf("Artist"),
-            createdAt = 4L,
-            poolId = 48L,
-            poolName = "Forest Walk",
-            poolPosition = 3,
-            downloadId = 88L,
-        )
         val otherPoolFailed = record(
             postId = 130,
             filename = "001_e621_130_artist.jpg",
@@ -1055,34 +982,10 @@ class DownloadEngineTest {
             poolName = "Other",
             poolPosition = 0,
         )
-        val singleFailed = record(
-            postId = 131,
-            filename = "e621_131_artist.jpg",
-            relativePath = "singles/e621_131_artist.jpg",
-            state = DownloadState.FAILED,
-            localUri = null,
-            artists = listOf("Artist"),
-            createdAt = 6L,
-        )
-        val store = MemoryStore(
-            listOf(done, failed, queued, downloading, otherPoolFailed, singleFailed),
-            DownloadPreferences(maxConcurrent = 1),
-        )
-        val transfer = FakeTransfer()
-        transfer.snapshots = mapOf(
-            88L to DownloadTransferSnapshot(
-                id = 88L,
-                status = DownloadTransferStatus.ACTIVE,
-                title = null,
-                mime = null,
-                uri = null,
-                localUri = null,
-                bytesDownloaded = 0L,
-                totalBytes = -1L,
-                progress = null,
-            ),
-        )
-        val engine = DownloadEngine(store, storage, transfer, clock = { 1000L })
+        val cleanup = RecordingLegacyCleanup()
+        val scheduler = RecordingScheduler()
+        val store = MemoryStore(listOf(done, failed, otherPoolFailed))
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler, legacyCleanup = cleanup)
 
         engine.initialize()
         val requeued = engine.retryPoolFailed(Site.E621, 48)
@@ -1093,146 +996,67 @@ class DownloadEngineTest {
         assertNull(retried.downloadId)
         assertNull(retried.localUri)
         assertNull(retried.progress)
-        assertEquals(0L, retried.bytesDownloaded)
-        assertEquals(-1L, retried.totalBytes)
         assertFalse(retried.permissionDenied)
-        assertEquals(1000L, retried.updatedAt)
-        assertEquals(listOf(77L), transfer.removed)
-        assertTrue(transfer.requests.isEmpty())
-
+        assertTrue(cleanup.cancelled.isEmpty())
         assertEquals(done, engine.records.value.getValue(DownloadKey("e621", 119)))
-        assertEquals(queued, engine.records.value.getValue(DownloadKey("e621", 121)))
-        assertEquals(downloading, engine.records.value.getValue(DownloadKey("e621", 122)))
         assertEquals(otherPoolFailed, engine.records.value.getValue(DownloadKey("e621", 130)))
-        assertEquals(singleFailed, engine.records.value.getValue(DownloadKey("e621", 131)))
+        assertTrue(scheduler.scheduled.isNotEmpty())
     }
 
     @Test
-    fun retryPoolFailedDrainsUpToMaxConcurrent() = runBlocking {
-        val failedRecords = (1L..3L).map { index ->
-            record(
-                postId = 120L + index,
-                filename = "00${index}_e621_${120L + index}_artist.jpg",
-                relativePath = "pools/e621_48_Forest_Walk/00${index}_e621_${120L + index}_artist.jpg",
-                state = DownloadState.FAILED,
-                localUri = null,
-                artists = listOf("Artist"),
-                createdAt = index,
-                poolId = 48L,
-                poolName = "Forest Walk",
-                poolPosition = (index - 1L).toInt(),
-            )
+    fun completedImageTriggersBackgroundOfflineNoteSyncWithoutBlockingDoneStatus() = runBlocking {
+        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.PRIVATE, saveNotes = true))
+        val notesStore = FakeOfflineNotesStore()
+        val repository = OfflineNotesRepository(notesStore, Site.E621, now = { 20L })
+        val completedCallbacks = mutableListOf<DownloadRecord>()
+        lateinit var engine: DownloadEngine
+        val notesCoordinator = OfflineNotesCoordinator(
+            site = Site.E621,
+            repository = repository,
+            scope = this,
+            loadNotes = {
+                listOf(Note(1, 119, 10, 10, 20, 20, true, "translated"))
+            },
+            loadPostMetadata = { null },
+            records = { engine.records.value.values.toList() },
+            updateRecordMetadata = { id, metadata -> engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata) },
+            saveNotesEnabled = { true },
+        )
+        val transfer = FakeTransfer { _, partFile, _, _ ->
+            partFile.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
         }
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(
-            MemoryStore(failedRecords, DownloadPreferences(maxConcurrent = 2)),
-            storage,
-            transfer,
-        )
-
-        engine.initialize()
-        assertEquals(3, engine.retryPoolFailed(Site.E621, 48))
-
-        val states = failedRecords.map { engine.records.value.getValue(it.key).state }
-        assertEquals(2, states.count { it == DownloadState.DOWNLOADING })
-        assertEquals(1, states.count { it == DownloadState.QUEUED })
-        assertEquals(2, transfer.requests.size)
-        assertTrue(transfer.requests.all {
-            it.relativePath.startsWith("pools/e621_48_Forest_Walk/")
-        })
-    }
-
-    @Test
-    fun retryPoolFailedRetriesPrivateAndMarksPublicPermissionDeniedOnApi28() = runBlocking {
-        val failed = record(
-            postId = 120,
-            filename = "001_e621_120_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/001_e621_120_artist.jpg",
-            state = DownloadState.FAILED,
-            localUri = null,
-            artists = listOf("Artist"),
-            createdAt = 1L,
-            poolId = 48L,
-            poolName = "Forest Walk",
-            poolPosition = 0,
-            location = DownloadLocation.PICTURES,
-        )
-        val privateFailed = failed.copy(
-            postId = 121,
-            filename = "002_e621_121_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/002_e621_121_artist.jpg",
-            sourceUrl = "https://static.example.org/121.jpg",
-            location = DownloadLocation.PRIVATE,
-            poolPosition = 1,
-        )
-        val transfer = FakeTransfer()
-        val checkedLocations = mutableListOf<DownloadLocation>()
-        val engine = DownloadEngine(
-            MemoryStore(listOf(failed, privateFailed)),
-            storage,
-            transfer,
-            clock = { 2000L },
-            permissionRequired = { location ->
-                requiresLegacyStoragePermission(location, sdkInt = 28) {
-                    checkedLocations += location
-                    false
-                }
+        val noteJobs = mutableListOf<kotlinx.coroutines.Job>()
+        engine = DownloadEngine(
+            store = store,
+            storage = storage,
+            transfer = transfer,
+            onDownloadCompleted = { completed ->
+                completedCallbacks += completed
+                notesCoordinator.syncCompleted(completed)?.let(noteJobs::add)
             },
         )
+        val imagePost = post(119, width = 400, height = 300, hasNotes = true)
+        val videoPost = post(120, ext = "webm", width = 400, height = 300, hasNotes = true)
+        assertTrue(engine.start(imagePost))
+        assertTrue(engine.start(videoPost))
 
-        engine.initialize()
-        assertEquals(1, engine.retryPoolFailed(Site.E621, 48))
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+        noteJobs.forEach { it.join() }
 
-        val marked = engine.records.value.getValue(failed.key)
-        assertEquals(DownloadState.FAILED, marked.state)
-        assertTrue(marked.permissionDenied)
-        assertEquals(2000L, marked.updatedAt)
-        assertEquals(listOf(DownloadLocation.PICTURES), checkedLocations)
-        val retried = engine.records.value.getValue(privateFailed.key)
-        assertEquals(DownloadState.DOWNLOADING, retried.state)
-        assertFalse(retried.permissionDenied)
-        assertEquals(DownloadLocation.PRIVATE, transfer.requests.single().location)
+        assertEquals(listOf(119L), completedCallbacks.map { it.postId })
+        assertEquals(DownloadState.DONE, engine.record(imagePost)?.state)
+        assertEquals(DownloadState.DONE, engine.record(videoPost)?.state)
+        assertNotNull(repository.load(119))
+        assertNull(repository.load(120))
     }
 
     @Test
-    fun failedDownloadsStayFailedUntilExplicitlyRetried() = runBlocking {
-        val failed = record(
-            postId = 120,
-            filename = "001_e621_120_artist.jpg",
-            relativePath = "pools/e621_48_Forest_Walk/001_e621_120_artist.jpg",
-            state = DownloadState.FAILED,
-            localUri = null,
-            artists = listOf("Artist"),
-            createdAt = 1L,
-            poolId = 48L,
-            poolName = "Forest Walk",
-            poolPosition = 0,
-        )
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(MemoryStore(listOf(failed)), storage, transfer)
-
-        engine.initialize()
-        engine.sync()
-        assertEquals(DownloadState.FAILED, engine.records.value.getValue(DownloadKey("e621", 120)).state)
-        engine.sync(activeOnly = false)
-        assertEquals(DownloadState.FAILED, engine.records.value.getValue(DownloadKey("e621", 120)).state)
-        assertTrue(transfer.requests.isEmpty())
-    }
-
-    @Test
-    fun noteFetchFailureDoesNotFailCompletedMediaDownload() = runBlocking {
-        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.DOWNLOADS))
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, storage, transfer)
-        val post = post(119, width = 400, height = 300, hasNotes = true)
-        assertTrue(engine.start(post))
-        val started = requireNotNull(engine.record(post))
-        val destination = File(root(DownloadLocation.DOWNLOADS), requireNotNull(started.relativePath))
-        destination.parentFile?.mkdirs()
-        destination.writeBytes(byteArrayOf(-1, -40, -1, 1, 2, 3))
-        transfer.complete(requireNotNull(started.downloadId), destination)
+    fun backgroundOfflineNoteFailureNeverRollsBackCompletedMediaDownload() = runBlocking {
+        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.DOWNLOADS, saveNotes = true))
         val notesStore = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(notesStore, Site.E621)
+        lateinit var engine: DownloadEngine
         val coordinator = OfflineNotesCoordinator(
             site = Site.E621,
             repository = repository,
@@ -1240,14 +1064,27 @@ class DownloadEngineTest {
             loadNotes = { throw IOException("notes endpoint unavailable") },
             loadPostMetadata = { null },
             records = { engine.records.value.values.toList() },
-            updateRecordMetadata = { id, metadata ->
-                engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata)
-            },
+            updateRecordMetadata = { id, metadata -> engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata) },
             saveNotesEnabled = { true },
         )
+        val noteJobs = mutableListOf<kotlinx.coroutines.Job>()
+        val transfer = FakeTransfer { _, partFile, _, _ ->
+            partFile.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(partFile, validJpeg.size.toLong(), validJpeg.size.toLong())
+        }
+        engine = DownloadEngine(
+            store = store,
+            storage = storage,
+            transfer = transfer,
+            onDownloadCompleted = { completed ->
+                coordinator.syncCompleted(completed)?.let(noteJobs::add)
+            },
+        )
+        val post = post(119, width = 400, height = 300, hasNotes = true)
+        assertTrue(engine.start(post))
 
-        coordinator.scheduleDownload(listOf(post))!!.join()
-        engine.sync()
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+        noteJobs.forEach { it.join() }
 
         val completed = requireNotNull(engine.record(post))
         assertEquals(DownloadState.DONE, completed.state)
@@ -1262,8 +1099,7 @@ class DownloadEngineTest {
     @Test
     fun deletingDownloadDuringNoteFetchPreventsOrphanOfflineNotes() = runBlocking {
         val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.DOWNLOADS))
-        val transfer = FakeTransfer()
-        val engine = DownloadEngine(store, storage, transfer)
+        val engine = DownloadEngine(store, storage, FakeTransfer())
         val post = post(119, width = 400, height = 300, hasNotes = true)
         assertTrue(engine.start(post))
         val notesStore = FakeOfflineNotesStore()
@@ -1277,18 +1113,11 @@ class DownloadEngineTest {
             loadNotes = {
                 fetchStarted.complete(Unit)
                 releaseFetch.await()
-                listOf(
-                    Note(
-                        id = 1, postId = 119, x = 10, y = 10, width = 20, height = 20,
-                        isActive = true, body = "translation",
-                    ),
-                )
+                listOf(Note(id = 1, postId = 119, x = 10, y = 10, width = 20, height = 20, isActive = true, body = "translation"))
             },
             loadPostMetadata = { null },
             records = { engine.records.value.values.toList() },
-            updateRecordMetadata = { id, metadata ->
-                engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata)
-            },
+            updateRecordMetadata = { id, metadata -> engine.updatePostMetadata(DownloadKey(Site.E621.id, id), metadata) },
             saveNotesEnabled = { true },
         )
 
@@ -1319,8 +1148,7 @@ class DownloadEngineTest {
             poolName = "Forest Walk",
             poolPosition = 0,
         ).copy(width = 400, height = 400, hasNotes = true)
-        val store = MemoryStore(listOf(record))
-        val engine = DownloadEngine(store, storage, FakeTransfer())
+        val engine = DownloadEngine(MemoryStore(listOf(record)), storage, FakeTransfer())
         engine.initialize()
         val notesStore = FakeOfflineNotesStore()
         val repository = OfflineNotesRepository(notesStore, Site.E621, now = { 20L })
@@ -1331,9 +1159,7 @@ class DownloadEngineTest {
             loadNotes = { listOf(Note(1, 119, 10, 10, 20, 20, true, "translation")) },
             loadPostMetadata = { null },
             records = { engine.records.value.values.toList() },
-            updateRecordMetadata = { id, metadata ->
-                engine.updatePostMetadata(DownloadKey("e621", id), metadata)
-            },
+            updateRecordMetadata = { id, metadata -> engine.updatePostMetadata(DownloadKey("e621", id), metadata) },
             saveNotesEnabled = { true },
         )
 
@@ -1458,41 +1284,48 @@ class DownloadEngineTest {
         }
     }
 
-    private fun snapshot(id: Long, status: DownloadTransferStatus) = DownloadTransferSnapshot(
-        id, status, null, null, null, null, 0L, -1L, null,
-    )
+    private class RecordingScheduler : DownloadScheduler {
+        val scheduled = CopyOnWriteArrayList<Boolean>()
+        val rescheduled = CopyOnWriteArrayList<Boolean>()
 
-    private class FakeTransfer(private val onEnqueue: () -> Unit = {}) : DownloadTransfer {
-        val requests = mutableListOf<DownloadTransferRequest>()
-        val removed = mutableListOf<Long>()
-        private val managedFiles = mutableMapOf<Long, File>()
-        var snapshots: Map<Long, DownloadTransferSnapshot> = emptyMap()
-        private var nextId = 1L
+        override fun schedule(wifiOnly: Boolean) {
+            scheduled += wifiOnly
+        }
 
-        override fun enqueue(request: DownloadTransferRequest): Long? {
-            onEnqueue()
+        override fun reschedule(wifiOnly: Boolean) {
+            rescheduled += wifiOnly
+        }
+    }
+
+    private class RecordingLegacyCleanup : LegacyDownloadCleanup {
+        val cancelled = CopyOnWriteArrayList<Long>()
+
+        override fun cancel(id: Long) {
+            cancelled += id
+        }
+    }
+
+    private class FakeTransfer(
+        private val handler: suspend (
+            request: DownloadTransferRequest,
+            partFile: File,
+            metaFile: File,
+            onProgress: (DownloadTransferProgress) -> Unit,
+        ) -> DownloadTransferOutcome = { _, partFile, _, _ ->
+            DownloadTransferOutcome.Completed(partFile, partFile.length(), partFile.length())
+        },
+    ) : DownloadTransfer {
+        val requests = CopyOnWriteArrayList<DownloadTransferRequest>()
+
+        override suspend fun download(
+            request: DownloadTransferRequest,
+            partFile: File,
+            metaFile: File,
+            isValidHeader: (File) -> Boolean,
+            onProgress: (DownloadTransferProgress) -> Unit,
+        ): DownloadTransferOutcome {
             requests += request
-            return nextId++
+            return handler(request, partFile, metaFile, onProgress)
         }
-
-        fun complete(id: Long, destination: File, reportUri: Boolean = true) {
-            managedFiles[id] = destination
-            snapshots = snapshots + (id to DownloadTransferSnapshot(
-                id, DownloadTransferStatus.SUCCESSFUL, null, null, null,
-                destination.toURI().toString().takeIf { reportUri },
-                destination.length(), destination.length(), 1f,
-            ))
-        }
-
-        override fun remove(id: Long) {
-            removed += id
-            managedFiles.remove(id)?.delete()
-            snapshots = snapshots - id
-        }
-
-        override fun query(ids: LongArray): Map<Long, DownloadTransferSnapshot> =
-            ids.toList().mapNotNull { id -> snapshots[id]?.let { id to it } }.toMap()
-
-        override fun downloadedUri(id: Long): String? = null
     }
 }

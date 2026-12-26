@@ -642,10 +642,6 @@ class GalleryViewModel internal constructor(
     internal suspend fun storedOfflineNotes(postId: Long): List<Note>? =
         offlineNotesRepository.load(postId)?.notes
 
-    internal fun scheduleOfflineNotes(posts: List<Post>) {
-        offlineNotesCoordinator.scheduleDownload(posts)
-    }
-
     internal suspend fun refreshOfflineNotes(record: DownloadRecord): OfflineNotesRefreshResult {
         if (record.site != site.id) return OfflineNotesRefreshResult(skipped = 1)
         return offlineNotesCoordinator.refreshSingle(record.postId)
