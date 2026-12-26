@@ -20,6 +20,8 @@ import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.ReleaseGateway
 import net.exyz.app.data.RoomOfflineNotesStore
+import net.exyz.app.data.SessionPoolCache
+import net.exyz.app.data.SessionPostCache
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
 import net.exyz.app.model.Site
@@ -133,11 +135,15 @@ internal class SiteSessionContainer(
     val preferencesGateway: PreferencesGateway,
     val offlineNotesRepository: OfflineNotesRepository,
     val notesCache: NotesCache,
+    val postCache: SessionPostCache = SessionPostCache(),
+    val poolCache: SessionPoolCache = SessionPoolCache(),
     val accountSession: GalleryAccountSession,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
 ) {
     fun release() {
         scope.cancel()
+        postCache.clear()
+        poolCache.clear()
     }
 }
 

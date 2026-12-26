@@ -26,8 +26,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import net.exyz.app.ui.navigation.PageTitle
-import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.DownloadState
@@ -112,6 +114,7 @@ internal fun PostDetailScreen(
     onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
     onDownloadStarted: (List<Post>) -> Unit = {},
     chooseBookmarkFolder: (() -> Unit)? = null,
+    onOpenPoolReader: ((poolId: Long, startPostId: Long) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val container = remember(context) { (context.applicationContext as ExyzApp).appContainer }
@@ -168,29 +171,32 @@ internal fun PostDetailScreen(
     val list = rememberLazyListState()
     var readingPool by rememberSaveable(post.site, post.id, safe, accountName) { mutableStateOf<Long?>(null) }
     readingPool?.let { poolId ->
-        PredictivePage(enabled = true, back = { readingPool = null }) {
-            ArtworkPoolReader(
-                site = post.site,
-                poolId = poolId,
-                currentPost = post.id,
-                safe = safe,
-                rules = rules,
-                media = mediaPreferences,
-                cache = artworkConnectionsCache,
-                noteCache = noteCache,
-                loadPool = loadPool,
-                loadRelated = loadRelated,
-                loadNotes = loadNotes,
-                loadOfflineNotes = loadOfflineNotes,
-                onRefreshNotes = onRefreshNotes,
-                showNotes = showNotes,
-                onToggleShowNotes = setShowNotes,
-                onPageSettled = { onPoolPageSettled(poolId, it) },
-                close = { readingPool = null },
-                poolBookmarked = poolId in bookmarkedPoolIds,
-                onTogglePoolBookmark = onTogglePoolBookmark,
-            )
-        }
+        NavigationBackHandler(
+            state = rememberNavigationEventState(NavigationEventInfo.None),
+            isBackEnabled = true,
+            onBackCompleted = { readingPool = null },
+        )
+        ArtworkPoolReader(
+            site = post.site,
+            poolId = poolId,
+            currentPost = post.id,
+            safe = safe,
+            rules = rules,
+            media = mediaPreferences,
+            cache = artworkConnectionsCache,
+            noteCache = noteCache,
+            loadPool = loadPool,
+            loadRelated = loadRelated,
+            loadNotes = loadNotes,
+            loadOfflineNotes = loadOfflineNotes,
+            onRefreshNotes = onRefreshNotes,
+            showNotes = showNotes,
+            onToggleShowNotes = setShowNotes,
+            onPageSettled = { onPoolPageSettled(poolId, it) },
+            close = { readingPool = null },
+            poolBookmarked = poolId in bookmarkedPoolIds,
+            onTogglePoolBookmark = onTogglePoolBookmark,
+        )
         return
     }
     var zoom by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
@@ -217,26 +223,29 @@ internal fun PostDetailScreen(
         )
     }
     if (zoom) {
-        PredictivePage(enabled = true, back = { zoom = false }) {
-            ImageViewer(
-                post,
-                quality = if (zoomOriginal) ImageQuality.ORIGINAL else mediaPreferences.image,
-                localUri = localImageUri,
-                notes = notes,
-                showNotes = showNotes,
-                onToggleShowNotes = setShowNotes,
-                noteLoadError = noteError,
-                onRetryNotes = { retryNotes++ },
-                onRefreshNotes = {
-                    scope.launch {
-                        val result = runOfflineNotesRefresh { onRefreshNotes(post.id) }
-                        noteCache.remove(post.site, post.id)
-                        retryNotes++
-                        snacks.showSnackbar(result.message(context))
-                    }
-                },
-            ) { zoom = false }
-        }
+        NavigationBackHandler(
+            state = rememberNavigationEventState(NavigationEventInfo.None),
+            isBackEnabled = true,
+            onBackCompleted = { zoom = false },
+        )
+        ImageViewer(
+            post,
+            quality = if (zoomOriginal) ImageQuality.ORIGINAL else mediaPreferences.image,
+            localUri = localImageUri,
+            notes = notes,
+            showNotes = showNotes,
+            onToggleShowNotes = setShowNotes,
+            noteLoadError = noteError,
+            onRetryNotes = { retryNotes++ },
+            onRefreshNotes = {
+                scope.launch {
+                    val result = runOfflineNotesRefresh { onRefreshNotes(post.id) }
+                    noteCache.remove(post.site, post.id)
+                    retryNotes++
+                    snacks.showSnackbar(result.message(context))
+                }
+            },
+        ) { zoom = false }
         return
     }
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
@@ -263,15 +272,18 @@ internal fun PostDetailScreen(
         )
     } else null
     if (fullscreen && player != null) {
-        PredictivePage(enabled = true, back = { fullscreen = false }) {
-            FullscreenVideo(
-                player,
-                mediaPreferences.fullscreenOrientation,
-                preview = post.preview,
-                previewBitmap = localVideoPreview,
-                exit = { fullscreen = false },
-            )
-        }
+        NavigationBackHandler(
+            state = rememberNavigationEventState(NavigationEventInfo.None),
+            isBackEnabled = true,
+            onBackCompleted = { fullscreen = false },
+        )
+        FullscreenVideo(
+            player,
+            mediaPreferences.fullscreenOrientation,
+            preview = post.preview,
+            previewBitmap = localVideoPreview,
+            exit = { fullscreen = false },
+        )
         return
     }
     val media: @Composable (Modifier) -> Unit = { modifier ->
@@ -476,7 +488,9 @@ internal fun PostDetailScreen(
                     item(key = "related") {
                         key(post.site, post.id, safe, accountName) {
                             ArtworkConnections(
-                                post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
+                                post, safe, rules, preferences.showStats, loadRelated,
+                                { poolId -> onOpenPoolReader?.invoke(poolId, post.id) ?: run { readingPool = poolId } },
+                                openRelated, search,
                                 artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
                             )
                         }
@@ -496,7 +510,9 @@ internal fun PostDetailScreen(
                 item(key = "related") {
                     key(post.site, post.id, safe, accountName) {
                         ArtworkConnections(
-                            post, safe, rules, preferences.showStats, loadRelated, { readingPool = it }, openRelated, search,
+                            post, safe, rules, preferences.showStats, loadRelated,
+                            { poolId -> onOpenPoolReader?.invoke(poolId, post.id) ?: run { readingPool = poolId } },
+                            openRelated, search,
                             artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
                         )
                     }

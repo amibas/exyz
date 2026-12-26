@@ -1,5 +1,7 @@
 package net.exyz.app.model
 
+import kotlinx.serialization.Serializable
+
 internal enum class GalleryLayoutMode {
     MASONRY,
     GRID,
@@ -47,6 +49,7 @@ internal data class GalleryDisplaySettings(
     }
 }
 
+@Serializable
 internal enum class GalleryPage {
     BROWSE,
     SEARCH,
