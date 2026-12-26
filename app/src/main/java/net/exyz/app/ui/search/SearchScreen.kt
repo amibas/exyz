@@ -83,6 +83,8 @@ internal fun SearchScreen(
     results: @Composable () -> Unit,
     onSavedDrawerOpen: (Boolean) -> Unit,
     onBeforeSearch: () -> Unit = {},
+    onSearchSubmit: ((String) -> Unit)? = null,
+    onFiltersSubmit: ((String, Map<String, String>) -> Unit)? = null,
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val site = model.site
@@ -136,7 +138,7 @@ internal fun SearchScreen(
         val submitted = normalizeSearchQuery(text)
         onBeforeSearch()
         finishEditing(submitted)
-        model.submitSearch(submitted)
+        if (onSearchSubmit != null) onSearchSubmit(submitted) else model.submitSearch(submitted)
         onSidePaneVisibleChange(submitted.isEmpty())
     }
 
@@ -166,7 +168,8 @@ internal fun SearchScreen(
         showAdvanced = false
         finishEditing(currentQuery)
         onBeforeSearch()
-        model.applySearchFilters(currentQuery, filters)
+        if (onFiltersSubmit != null) onFiltersSubmit(currentQuery, filters)
+        else model.applySearchFilters(currentQuery, filters)
         onSidePaneVisibleChange(currentQuery.isEmpty() && filters.isEmpty())
     }
     if (quickSettings) GalleryQuickSettingsDialog(

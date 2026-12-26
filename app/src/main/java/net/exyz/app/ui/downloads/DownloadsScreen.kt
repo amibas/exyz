@@ -68,8 +68,10 @@ import net.exyz.app.model.Site
 import net.exyz.app.ui.pools.inPoolOrder
 import net.exyz.app.ui.pools.resolveDownloadedPoolPost
 import net.exyz.app.state.DownloadFilter
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import net.exyz.app.ui.media.ImageViewer
-import net.exyz.app.ui.navigation.PredictivePage
 
 internal data class DownloadPoolGroup(
     val site: Site,
@@ -344,31 +346,34 @@ internal fun DownloadsScreenContent(
             safeOnly,
             rules,
         )
-        PredictivePage(enabled = true, back = { detailsPoolId = null }) {
-            PoolDownloadDetailsView(
-                title = detailsTitle,
-                records = detailsRecords,
-                speeds = speeds,
-                mediaAllowed = ::mediaAllowed,
-                onBack = { detailsPoolId = null },
-                onReadPool = startPostId?.let { postId -> { onOpenPool(detailsId, postId) } },
-                onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
-                onExportPool = { exportPool(site, detailsId) },
-                onExport = ::exportFile,
-                exportEnabled = exportEnabled,
-                onShare = ::share,
-                onRetry = ::retry,
-                onCancel = { record ->
-                    scope.launch(Dispatchers.IO) { downloadCoordinator.cancel(record.key) }
-                },
-                onOpen = ::open,
-                onOpenExternal = ::openExternal,
-                onDetails = { onOpenDetails(it) },
-                onDelete = { deleteTarget = it },
-                onRefreshNotes = { record -> refreshNotes { onRefreshNotes(record) } },
-                onRefreshPoolNotes = { refreshNotes { onRefreshPoolNotes(DownloadPoolKey(site, detailsId)) } },
-            )
-        }
+        NavigationBackHandler(
+            state = rememberNavigationEventState(NavigationEventInfo.None),
+            isBackEnabled = true,
+            onBackCompleted = { detailsPoolId = null },
+        )
+        PoolDownloadDetailsView(
+            title = detailsTitle,
+            records = detailsRecords,
+            speeds = speeds,
+            mediaAllowed = ::mediaAllowed,
+            onBack = { detailsPoolId = null },
+            onReadPool = startPostId?.let { postId -> { onOpenPool(detailsId, postId) } },
+            onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
+            onExportPool = { exportPool(site, detailsId) },
+            onExport = ::exportFile,
+            exportEnabled = exportEnabled,
+            onShare = ::share,
+            onRetry = ::retry,
+            onCancel = { record ->
+                scope.launch(Dispatchers.IO) { downloadCoordinator.cancel(record.key) }
+            },
+            onOpen = ::open,
+            onOpenExternal = ::openExternal,
+            onDetails = { onOpenDetails(it) },
+            onDelete = { deleteTarget = it },
+            onRefreshNotes = { record -> refreshNotes { onRefreshNotes(record) } },
+            onRefreshPoolNotes = { refreshNotes { onRefreshPoolNotes(DownloadPoolKey(site, detailsId)) } },
+        )
     } else if (singles.isEmpty() && poolGroups.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {

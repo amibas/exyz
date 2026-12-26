@@ -64,8 +64,10 @@ import net.exyz.app.ui.media.artworkRemoteCandidates
 import net.exyz.app.ui.media.VideoPlayer
 import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
+import androidx.navigationevent.NavigationEventInfo
+import androidx.navigationevent.compose.NavigationBackHandler
+import androidx.navigationevent.compose.rememberNavigationEventState
 import net.exyz.app.ui.navigation.ImmersiveUi
-import net.exyz.app.ui.navigation.PredictivePage
 import net.exyz.app.ui.pools.PoolBookmarkToggle
 import net.exyz.app.ui.pools.downloadedPoolRecords
 import net.exyz.app.ui.pools.hasDownloadedPoolPage
@@ -378,25 +380,28 @@ internal fun ArtworkPoolReader(
                         target.post
                     }
                 }
-                PredictivePage(enabled = true, back = { zoomTarget = null }) {
-                    ImageViewer(
-                        post = zoomPost,
-                        quality = media.image,
-                        localUri = target.localUri,
-                        notes = state.notes,
-                        showNotes = showNotes,
-                        onToggleShowNotes = onToggleShowNotes,
-                        noteLoadError = state.loadError,
-                        onRetryNotes = {
-                            if (targetLocal != null) {
-                                refreshNotes(target.post.id)
-                            } else {
-                                pageNotes[target.post.id] = state.copy(retryVersion = state.retryVersion + 1)
-                            }
-                        },
-                        onRefreshNotes = targetLocal?.let { { refreshNotes(target.post.id) } },
-                    ) { zoomTarget = null }
-                }
+                NavigationBackHandler(
+                    state = rememberNavigationEventState(NavigationEventInfo.None),
+                    isBackEnabled = true,
+                    onBackCompleted = { zoomTarget = null },
+                )
+                ImageViewer(
+                    post = zoomPost,
+                    quality = media.image,
+                    localUri = target.localUri,
+                    notes = state.notes,
+                    showNotes = showNotes,
+                    onToggleShowNotes = onToggleShowNotes,
+                    noteLoadError = state.loadError,
+                    onRetryNotes = {
+                        if (targetLocal != null) {
+                            refreshNotes(target.post.id)
+                        } else {
+                            pageNotes[target.post.id] = state.copy(retryVersion = state.retryVersion + 1)
+                        }
+                    },
+                    onRefreshNotes = targetLocal?.let { { refreshNotes(target.post.id) } },
+                ) { zoomTarget = null }
             }
             SnackbarHost(
                 hostState = snackbarHostState,

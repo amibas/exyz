@@ -55,6 +55,7 @@ import net.exyz.app.ui.theme.DemoTheme
 import net.exyz.app.ui.theme.paletteFor
 import net.exyz.app.ui.theme.appFullShape
 
+@kotlinx.serialization.Serializable
 internal enum class SettingsSection(val title: Int) {
     Account(R.string.profile),
     Appearance(R.string.appearance),

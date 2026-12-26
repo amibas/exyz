@@ -106,6 +106,8 @@ class GalleryViewModel internal constructor(
     internal val sessionSeenSubscriptionPosts: StateFlow<Set<Long>> = _sessionSeenSubscriptionPosts.asStateFlow()
     private val gateway = session.galleryGateway
     internal val notesCache = session.notesCache
+    internal val postCache = session.postCache
+    internal val poolCache = session.poolCache
     private val offlineNotesRepository = session.offlineNotesRepository
     private val offlineNotesResolver = OfflineNotesResolver(
         repository = offlineNotesRepository,
@@ -584,6 +586,7 @@ class GalleryViewModel internal constructor(
 
     private suspend fun poolSummary(id: Long) =
         sessionScoped { auth, current -> gateway.poolSummary(id, auth, current) }
+            .also(poolCache::put)
 
     internal suspend fun loadBookmarkedPool(id: Long): PoolSummary? = try {
         poolSummary(id)
@@ -706,6 +709,7 @@ class GalleryViewModel internal constructor(
             if (requestSession == sessionEpoch.get() && credentials.get() === auth &&
                 safe == effectiveSafe() && post.site == site && (!safe || post.rating == "s")
             ) {
+                postCache.put(post)
                 post
             } else {
                 null
@@ -979,6 +983,8 @@ class GalleryViewModel internal constructor(
             clearBookmarkedFavoriteFlags()
             counts.evictAll()
             notesCache.clearAll()
+            postCache.clear()
+            poolCache.clear()
             discovery.clearContent()
             searchResults.clearContent()
             resetSearchesForAccount(restoredSearches)

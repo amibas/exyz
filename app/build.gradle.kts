@@ -170,6 +170,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-navigation3:2.11.1")
+    val nav3Version = "1.2.2"
+    implementation("androidx.navigation3:navigation3-runtime:$nav3Version")
+    implementation("androidx.navigation3:navigation3-ui:$nav3Version")
     implementation("io.coil-kt:coil-compose:2.7.0")
     implementation("io.coil-kt:coil-gif:2.7.0")
     val media3Version = "1.11.2"
