@@ -234,4 +234,61 @@ class SiteSessionTest {
         assertTrue(session.favoriteOverrides.value.isEmpty())
         assertFalse(session.activeFavoriteMutationCount() > 0)
     }
+
+    @Test
+    fun cancelledFavoriteMutationDoesNotRemoveNewerInFlightJob() = runBlocking {
+        val firstStarted = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val session = createSession(
+            transport = object : NativeBridgeTransport {
+                override fun request(
+                    requestId: Long,
+                    siteId: String,
+                    opJson: String,
+                    username: String,
+                    apiKey: String,
+                ): String {
+                    if (opJson.contains("set_favorite")) {
+                        val n = calls.incrementAndGet()
+                        if (n == 1) {
+                            firstStarted.complete(Unit)
+                            Thread.sleep(150)
+                        } else {
+                            secondStarted.complete(Unit)
+                            runBlocking { releaseSecond.await() }
+                        }
+                        return """{"ok":{}}"""
+                    }
+                    return """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                }
+
+                override fun cancel(requestId: Long) {}
+            },
+            customScope = workerScope,
+        )
+        try {
+            session.switchAccount(Credentials("alice", "key"))
+            val post = testPost(77L, favorited = false)
+            session.toggleFavorite(post)
+            withTimeout(2_000) { firstStarted.await() }
+
+            // Second toggle cancels the first and replaces the map entry.
+            session.toggleFavorite(post)
+            withTimeout(2_000) { secondStarted.await() }
+
+            // Wait longer than first job's sleep so its finally block has executed.
+            kotlinx.coroutines.delay(250)
+            assertEquals(1, session.activeFavoriteMutationCount())
+
+            releaseSecond.complete(Unit)
+            withTimeout(2_000) {
+                while (session.activeFavoriteMutationCount() > 0) kotlinx.coroutines.delay(10)
+            }
+        } finally {
+            workerScope.cancel()
+        }
+    }
 }

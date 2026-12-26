@@ -93,6 +93,13 @@ internal class FeedViewModel(
                 }
         }
         vmScope.launch {
+            siteSession.savedSearchesEpoch
+                .drop(1)
+                .collect {
+                    loadScopedSearches()
+                }
+        }
+        vmScope.launch {
             combine(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),

@@ -17,6 +17,7 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.accountScope
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
@@ -367,6 +368,169 @@ class DestinationViewModelsTest {
                 settings.settings.first { it.galleryDisplay.pageSize == 60 }
             }
             assertTrue(callsBefore >= 1)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun feedViewModelReloadsSavedSearchesWhenBackupRefreshesSameAccount() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val dataStore = InMemoryPreferencesDataStore(emptyPreferences())
+            val native = NativeClient(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":[]}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+            )
+            val settings = SettingsRepository(dataStore, workerScope)
+            val session = SiteSession(
+                site = Site.E621,
+                scope = workerScope,
+                galleryGateway = GalleryGateway(Site.E621, native),
+                preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+            )
+            session.preferences.restoreGuest(SitePreferences(id = 1, name = "guest", safe = false, blocked = ""))
+            session.switchAccount(Credentials("alice", "key"))
+            val vm = FeedViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                page = GalleryPage.SEARCH,
+                coroutineScope = workerScope,
+            )
+            assertTrue(vm.savedSearches.value.isEmpty())
+
+            settings.setSavedSearches(Site.E621, session.credentials.get().accountScope(), listOf("restored_tag"))
+            session.refreshAfterBackup(
+                restoredCredentials = Credentials("alice", "key"),
+                restoredSavedSearches = listOf("restored_tag"),
+            )
+
+            val updated = withTimeout(2_000) { vm.savedSearches.first { it.isNotEmpty() } }
+            assertEquals(listOf("restored_tag"), updated)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun favoritesViewModelReloadsFilteredFavoritesOnlyAfterSetFavoriteSettles() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val events = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val allowSetFavorite = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"set_favorite\"") -> {
+                            runBlocking { allowSetFavorite.await() }
+                            events += "set_favorite_done"
+                            """{"ok":{}}"""
+                        }
+                        opJson.contains("\"op\":\"search\"") -> {
+                            events += "search"
+                            """{"ok":[${postJson(50L, favorited = true)}]}"""
+                        }
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":[]}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            session.switchAccount(Credentials("alice", "key"))
+            session.preferences.restoreGuest(SitePreferences(id = 1, name = "alice", safe = false, blocked = ""))
+            val vm = FavoritesViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                coroutineScope = workerScope,
+            )
+            vm.setFilter(FavoriteFilter(query = "cat"))
+            withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            events.clear()
+
+            vm.toggleFavorite(testPost(51L, favorited = false))
+            kotlinx.coroutines.delay(100)
+            assertTrue("Expected no reload before set_favorite settles, saw $events", events.none { it == "search" })
+
+            allowSetFavorite.complete(Unit)
+            withTimeout(2_000) {
+                while (events.none { it == "search" }) kotlinx.coroutines.delay(10)
+            }
+            assertEquals(listOf("set_favorite_done", "search"), events)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun postDetailViewModelDiscardsStaleTagCountsAndResetsNotesOnEpochChange() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val tagCountStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val releaseTagCounts = kotlinx.coroutines.CompletableDeferred<Unit>()
+            val (session, _) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"post\"") ->
+                            """{"ok":{"id":90,"preview":"https://example.com/p90.jpg","sample":"https://example.com/s90.jpg","original":"https://example.com/o90.jpg","video":"","ext":"jpg","width":800,"height":600,"rating":"s","score":1,"favorites":0,"artists":["artist_a"],"tags":["tag_90"],"description":"","favorited":false,"has_notes":true}}"""
+                        opJson.contains("\"op\":\"notes\"") ->
+                            """{"ok":[{"id":1,"post_id":90,"x":10,"y":10,"width":20,"height":20,"is_active":true,"body":"hi"}]}"""
+                        opJson.contains("\"op\":\"tag_counts\"") -> {
+                            tagCountStarted.complete(Unit)
+                            runBlocking { releaseTagCounts.await() }
+                            """{"ok":{"tag_90":999}}"""
+                        }
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":2,"name":"bob","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            val vm = PostDetailViewModel(
+                siteSession = session,
+                postId = 90L,
+                coroutineScope = workerScope,
+            )
+            withTimeout(2_000) { tagCountStarted.await() }
+            withTimeout(2_000) { vm.state.first { it.notes.isNotEmpty() } }
+
+            // Switch account while tag_counts is still in flight.
+            session.switchAccount(Credentials("bob", "secret"))
+            withTimeout(2_000) { vm.state.first { it.notes.isEmpty() } }
+
+            releaseTagCounts.complete(Unit)
+            kotlinx.coroutines.delay(100)
+            assertTrue(vm.state.value.tagCounts.isEmpty())
         } finally {
             workerScope.cancel()
         }

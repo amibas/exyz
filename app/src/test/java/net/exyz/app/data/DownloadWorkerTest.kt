@@ -23,6 +23,16 @@ class DownloadWorkerTest {
         val anyRequest = buildDownloadWorkRequest(wifiOnly = false)
         assertEquals(NetworkType.CONNECTED, anyRequest.workSpec.constraints.requiredNetworkType)
         assertTrue(DownloadWorker.UNIQUE_WORK_NAME in anyRequest.tags)
+        assertEquals(0L, anyRequest.workSpec.initialDelay)
+        assertEquals(0, anyRequest.workSpec.input.getInt(DownloadWorker.KEY_RETRY_ATTEMPT, -1))
+
+        val delayedRequest = buildDownloadWorkRequest(
+            wifiOnly = true,
+            initialDelayMs = 15_000L,
+            retryAttempt = 2,
+        )
+        assertEquals(15_000L, delayedRequest.workSpec.initialDelay)
+        assertEquals(2, delayedRequest.workSpec.input.getInt(DownloadWorker.KEY_RETRY_ATTEMPT, -1))
     }
 
     @Test
@@ -85,26 +95,31 @@ class DownloadWorkerTest {
         var released = 0
         val retryRunner = DownloadDrainRunner(
             hasPendingWork = { true },
-            drain = { DownloadDrainResult.Retry(backoffMs = 5_000L, wifiOnly = false) },
+            drain = { DownloadDrainResult.Retry(backoffMs = 5_000L, wifiOnly = true) },
             attachForeground = {},
             updateNotification = {},
             releaseForeground = { released++ },
             reschedule = { error("must not reschedule") },
         )
-        assertEquals(DrainWorkerOutcome.Retry(5_000L), retryRunner.run())
+        assertEquals(DrainWorkerOutcome.Retry(5_000L, wifiOnly = true), retryRunner.run())
         assertEquals(1, released)
 
-        val rescheduled = mutableListOf<Boolean>()
+        val pauseEvents = mutableListOf<String>()
         val pauseRunner = DownloadDrainRunner(
             hasPendingWork = { true },
             drain = { DownloadDrainResult.Paused(DownloadPauseReason.QUEUED_FOR_WIFI, wifiOnly = true) },
             attachForeground = {},
             updateNotification = {},
-            releaseForeground = { released++ },
-            reschedule = { rescheduled += it },
+            releaseForeground = {
+                released++
+                pauseEvents += "release"
+            },
+            reschedule = { wifiOnly ->
+                pauseEvents += "reschedule:$wifiOnly"
+            },
         )
         assertEquals(DrainWorkerOutcome.Reschedule(wifiOnly = true), pauseRunner.run())
-        assertEquals(listOf(true), rescheduled)
+        assertEquals(listOf("release", "reschedule:true"), pauseEvents)
         assertEquals(2, released)
     }
 

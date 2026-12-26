@@ -208,10 +208,18 @@ internal class OkHttpDownloadTransfer(
                 )
             }
         }
-        executeWithRestart(request, url, partFile, metaFile, isValidHeader, onProgress, allowRestart = true)
+        val first = executeAttempt(request, url, partFile, metaFile, isValidHeader, onProgress, allowRestart = true)
+        if (first != null) return@withContext first
+        // First response is fully closed before issuing the restart request.
+        executeAttempt(request, url, partFile, metaFile, isValidHeader, onProgress, allowRestart = false)
+            ?: DownloadTransferOutcome.Failed(
+                DownloadTransferError(DownloadFailureKind.RETRYABLE, "Unexpected restart"),
+                bytesDownloaded = if (partFile.isFile) partFile.length() else 0L,
+            )
     }
 
-    private suspend fun executeWithRestart(
+    /** Executes one HTTP attempt; returns `null` to signal a clean restart after the response closes. */
+    private suspend fun executeAttempt(
         request: DownloadTransferRequest,
         url: String,
         partFile: File,
@@ -219,7 +227,7 @@ internal class OkHttpDownloadTransfer(
         isValidHeader: (File) -> Boolean,
         onProgress: (DownloadTransferProgress) -> Unit,
         allowRestart: Boolean,
-    ): DownloadTransferOutcome {
+    ): DownloadTransferOutcome? {
         val existingBytes = if (partFile.isFile) partFile.length() else 0L
         val existingMeta = if (existingBytes > 0L) readPartMetadata(metaFile) else PartMetadata()
         val httpRequest = Request.Builder()
@@ -245,9 +253,7 @@ internal class OkHttpDownloadTransfer(
                 val code = response.code
                 if (code == 416 && existingBytes > 0L && allowRestart) {
                     deletePartWithMeta(partFile)
-                    return executeWithRestart(
-                        request, url, partFile, metaFile, isValidHeader, onProgress, allowRestart = false,
-                    )
+                    return null
                 }
                 if (!response.isSuccessful) {
                     val error = classifyHttpFailure(code, response.header("Retry-After"), clock())
@@ -269,9 +275,7 @@ internal class OkHttpDownloadTransfer(
                     if (contentRange == null || contentRange.start != existingBytes) {
                         if (allowRestart) {
                             deletePartWithMeta(partFile)
-                            return executeWithRestart(
-                                request, url, partFile, metaFile, isValidHeader, onProgress, allowRestart = false,
-                            )
+                            return null
                         }
                         return DownloadTransferOutcome.Failed(
                             DownloadTransferError(DownloadFailureKind.RETRYABLE, "Invalid Content-Range"),

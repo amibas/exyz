@@ -1,4 +1,4 @@
-package net.exyz.app.ui
+﻿package net.exyz.app.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -129,7 +129,8 @@ import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostDetailViewModel
 import net.exyz.app.state.SubscriptionsViewModel
-import net.exyz.app.state.PoolDetailController
+import net.exyz.app.data.OfflineNotesResolver
+import net.exyz.app.data.toLocalPost
 import net.exyz.app.state.SortMode
 import net.exyz.app.state.adjacentPosts
 import net.exyz.app.state.verifiedCredentials
@@ -160,12 +161,15 @@ import net.exyz.app.ui.navigation.AppNavigationRail
 import net.exyz.app.ui.navigation.AppNavigator
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.BackdropBlurBox
+import net.exyz.app.ui.navigation.CompactGalleryTopBar
 import net.exyz.app.ui.navigation.Destination
+import net.exyz.app.ui.navigation.FloatingBottomBarVisibility
+import net.exyz.app.ui.navigation.GalleryTopBar
 import net.exyz.app.ui.navigation.ImmersiveUiState
 import net.exyz.app.ui.navigation.LibraryDrawer
 import net.exyz.app.ui.navigation.LocalImmersiveUiState
-import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.navigation.PostDetailSource
+import net.exyz.app.ui.navigation.RouteFallbackScreen
 import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.hint
@@ -194,7 +198,6 @@ import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
 private const val DestinationMetadataKey = "exyz.destination"
-private const val MaxCachedSearchStates = 16
 
 private fun destinationMetadata(destination: Destination): Map<String, Any> =
     mapOf(DestinationMetadataKey to destination)
@@ -235,19 +238,23 @@ internal fun GalleryApp(
     val siteViewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current) {
         "GalleryApp requires a per-Site ViewModelStoreOwner"
     }
-    val entryDecorators = listOf(
-        rememberSaveableStateHolderNavEntryDecorator<AppRoute>(),
-        rememberViewModelStoreNavEntryDecorator<AppRoute>(siteViewModelStoreOwner),
-    )
+    val saveableDecorator = rememberSaveableStateHolderNavEntryDecorator<AppRoute>()
+    val viewModelDecorator = rememberViewModelStoreNavEntryDecorator<AppRoute>(siteViewModelStoreOwner)
+    val entryDecorators = remember(saveableDecorator, viewModelDecorator) {
+        listOf(saveableDecorator, viewModelDecorator)
+    }
 
     val siteSession = session.session
+    val offlineNotesResolver = remember(session, site) {
+        OfflineNotesResolver(
+            repository = session.offlineNotesRepository,
+            site = site,
+            shouldPersist = { post -> downloads.localRecord(post) != null },
+        )
+    }
     val browseVm: FeedViewModel = viewModel(
         key = "browse:${site.id}",
         factory = viewModelFactory { initializer { FeedViewModel(siteSession, settingsStore, page = GalleryPage.BROWSE) } },
-    )
-    val searchVm: FeedViewModel = viewModel(
-        key = "search:${site.id}",
-        factory = viewModelFactory { initializer { FeedViewModel(siteSession, settingsStore, page = GalleryPage.SEARCH) } },
     )
     val popularVm: PopularViewModel = viewModel(
         key = "popular:${site.id}",
@@ -275,7 +282,6 @@ internal fun GalleryApp(
     val startupNotice by updates.startupNotice.collectAsStateWithLifecycle()
     val appSettings by settingsStore.settings.collectAsStateWithLifecycle()
     val feed by browseVm.state.collectAsStateWithLifecycle()
-    val matches by searchVm.state.collectAsStateWithLifecycle()
     val safeOnly = appSettings.contentFor(site).safeOnly
     val tagDisplay = appSettings.contentFor(site).tagDisplay
     val mediaPreferences = appSettings.mediaPreferences
@@ -298,8 +304,8 @@ internal fun GalleryApp(
     val subscribedArtists by subscriptionsVm.subscribedArtistTags.collectAsStateWithLifecycle()
     val subscriptions by subscriptionsVm.subscriptions.collectAsStateWithLifecycle()
     val subscriptionFeed by subscriptionsVm.state.collectAsStateWithLifecycle()
-    val observedSubscriptionPosts by remember { mutableStateOf(emptyMap<Long, Post>()) }
-    val sessionSeenSubscriptionPosts by remember { mutableStateOf(emptySet<Long>()) }
+    val observedSubscriptionPosts by subscriptionsVm.observedPosts.collectAsStateWithLifecycle()
+    val sessionSeenSubscriptionPosts by subscriptionsVm.sessionSeenPosts.collectAsStateWithLifecycle()
     val artistSuggestions by subscriptionsVm.artistSuggestions.collectAsStateWithLifecycle()
     val artistSuggestionsLoading by subscriptionsVm.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by siteSession.account.collectAsStateWithLifecycle()
@@ -336,16 +342,6 @@ internal fun GalleryApp(
     val activePage = activeDestination.galleryPage
     val activeDisplay = activePage?.let(displays::forPage) ?: displays.global
     var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
-    val searchStateCache = remember(site.id, account.username, safe) {
-        object : LinkedHashMap<String, GalleryUiState>(MaxCachedSearchStates, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, GalleryUiState>?) =
-                size > MaxCachedSearchStates
-        }
-    }
-    fun cacheSearchState(state: GalleryUiState) {
-        val key = normalizeSearchQuery(state.query)
-        searchStateCache[key] = state
-    }
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -381,19 +377,13 @@ internal fun GalleryApp(
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
     var loadingDetails by remember { mutableStateOf(false) }
-    val poolDetailController = remember(scope, site, account.username) {
-        PoolDetailController(scope, loadBatch = { query -> poolPosts(query) })
-    }
-    DisposableEffect(poolDetailController) { onDispose { poolDetailController.close() } }
-    LaunchedEffect(currentRoute, site) {
-        if (currentRoute !is AppRoute.PoolDetail) poolDetailController.close()
-    }
     val poolConnectionsCache = remember(scope, site, safe, account.username) { ArtworkConnectionsCache(scope) }
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
         loadRelated = ::poolPosts,
         safe = safe,
         rules = rules,
+        downloads = downloads,
     )
 
     val feedGrid = rememberPostGridScrollStates()
@@ -406,9 +396,6 @@ internal fun GalleryApp(
 
     var previousDestination by remember(site.id) { mutableStateOf(activeDestination) }
     LaunchedEffect(activeDestination) {
-        if (previousDestination == Destination.Search && activeDestination != Destination.Search) {
-            searchVm.dismissSuggestions()
-        }
         if (previousDestination == Destination.Subscriptions && activeDestination != Destination.Subscriptions) {
             subscriptionsVm.onLeave()
         }
@@ -425,20 +412,6 @@ internal fun GalleryApp(
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
 
-    val activeSearchRoute = currentRoute as? AppRoute.Search
-    LaunchedEffect(activeSearchRoute, site.id, account.username, safe) {
-        val route = activeSearchRoute ?: return@LaunchedEffect
-        val routeQuery = normalizeSearchQuery(route.query)
-        val currentQuery = normalizeSearchQuery(matches.query)
-        if (routeQuery != currentQuery) {
-            if (routeQuery.isEmpty() && matches.filters.isNotEmpty()) return@LaunchedEffect
-            val cached = searchStateCache[routeQuery]
-            if (routeQuery.isNotEmpty()) {
-                searchVm.submit(routeQuery)
-            }
-        }
-    }
-
     var lastAccountUsername by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
     var lastAccountSignedIn by rememberSaveable(site.id) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(site.id, account.username, account.signedIn) {
@@ -449,7 +422,6 @@ internal fun GalleryApp(
         if (prevSignedIn == null) return@LaunchedEffect
         val switched = prevSignedIn != account.signedIn || prevUser != account.username
         if (switched) {
-            searchStateCache.clear()
             quickReadBookmark = null
             manageSubscriptions = false
             navigator.onAccountChanged(signedIn = account.signedIn, switched = true)
@@ -460,7 +432,7 @@ internal fun GalleryApp(
 
     fun sourceFor(target: Destination) = when (target) {
         Destination.Browse -> feed.posts
-        Destination.Search -> matches.posts
+        Destination.Search -> emptyList()
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
         Destination.History -> historyPosts
@@ -492,10 +464,8 @@ internal fun GalleryApp(
 
     fun submitSearch(rawQuery: String) {
         val query = normalizeSearchQuery(rawQuery)
-        if (matches.hasSearch) cacheSearchState(matches)
-        navigator.openSearch(query)
         searchSidePaneVisible = query.isEmpty()
-        searchVm.submit(query)
+        navigator.openSearch(query)
     }
 
     fun openDetail(pool: PoolSummary, fromBookmark: Boolean = false) {
@@ -583,12 +553,6 @@ internal fun GalleryApp(
             feedGrid.animateScrollToTop(browseDisplay.layoutMode)
         }
     }
-    LaunchedEffect(matches.loading, matches.query, matches.filters, matches.page) {
-        if (matches.loading) searchGrid.reset()
-        else if (searchDisplay.paginated && matches.page > 0) {
-            searchGrid.animateScrollToTop(searchDisplay.layoutMode)
-        }
-    }
     LaunchedEffect(account.favoritesLoading, account.favoritesPage) {
         if (account.favoritesLoading) favoritesGrid.reset()
         else if (favoritesDisplay.paginated && account.favoritesPage > 0) {
@@ -640,7 +604,7 @@ internal fun GalleryApp(
     }
     val showBottomBar = barVisible && !bottomBarHidden
 
-    val shell: @Composable (Destination, SettingsSection?, GalleryPage?) -> Unit = { target, section, settingsPage ->
+    val shell: @Composable (Destination, SettingsSection?, GalleryPage?, FeedViewModel?) -> Unit = { target, section, settingsPage, entrySearchVm ->
         val targetDisplay = target.galleryPage?.let(displays::forPage) ?: displays.global
         val targetUseGlobal = target.galleryPage?.let(displays::usesGlobal) ?: true
         val targetUpdateDisplay: (GalleryDisplaySettings) -> Unit = { updated ->
@@ -674,8 +638,9 @@ internal fun GalleryApp(
         val remotePage = target == Destination.Favorites
         val loginPage = target == Destination.Login
         val accountPage = loginPage || target == Destination.Account || (remotePage && !account.signedIn)
-        val gallery = if (searchPage) searchVm else browseVm
-        val galleryState = if (searchPage) matches else feed
+        val searchStateValue = entrySearchVm?.state?.collectAsStateWithLifecycle()?.value ?: GalleryUiState()
+        val gallery = if (searchPage && entrySearchVm != null) entrySearchVm else browseVm
+        val galleryState = if (searchPage) searchStateValue else feed
         val hasGallery = browse || searchPage
         val refresh: (() -> Unit)? = when {
             hasGallery -> gallery::refresh
@@ -685,7 +650,7 @@ internal fun GalleryApp(
             target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { downloads.sync() } } }
             else -> null
         }
-        val rawPosts = sourceFor(target)
+        val rawPosts = if (searchPage) searchStateValue.posts else sourceFor(target)
         val visiblePosts = remember(target, rawPosts, historyPosts, safe, rules, prefState.ready) {
             when {
                 target == Destination.History -> historyPosts
@@ -761,6 +726,7 @@ internal fun GalleryApp(
                 DownloadSearch(downloadFilter) { downloadFilter = it }
                 DownloadsScreen(
                     site = site,
+                    downloadCoordinator = downloads,
                     filter = downloadFilter,
                     safeOnly = safe || waiting,
                     rules = rules,
@@ -769,9 +735,11 @@ internal fun GalleryApp(
                     onOpenPool = ::openReader,
                     readingProgress = readingProgress,
                     noteActions = DownloadNoteActions(
-                        refreshPost = { net.exyz.app.data.OfflineNotesRefreshResult(skipped = 1) },
-                        refreshPool = { net.exyz.app.data.OfflineNotesRefreshResult(skipped = 1) },
+                        refreshPost = { record -> downloads.refreshOfflineNotesSingle(site, record.postId) },
+                        refreshPool = { key -> downloads.refreshOfflineNotesPool(site, key.poolId) },
                         loadOfflineNotes = { postId -> session.offlineNotesRepository.load(postId)?.notes },
+                        showNotes = appSettings.showNotes,
+                        onToggleShowNotes = settingsStore::setShowNotes,
                     ),
                 )
             } else {
@@ -843,10 +811,7 @@ internal fun GalleryApp(
                             settingsStore.edit { it.copy(mediaPreferences = prefs) }
                         },
                         appSettings.downloadPreferences,
-                        { next ->
-                            settingsStore.edit { it.copy(downloadPreferences = next) }
-                            scope.launch(Dispatchers.IO) { downloads.updateSettings(next) }
-                        },
+                        { next -> scope.launch(Dispatchers.IO) { downloads.updateSettings(next) } },
                         appSettings.themeMode,
                         settingsStore::setThemeMode,
                         appSettings.demoTheme,
@@ -1024,10 +989,19 @@ internal fun GalleryApp(
         }
 
         val snackbar: @Composable () -> Unit = { SnackbarHost(snacks) }
-        if (searchPage) {
+        if (searchPage && entrySearchVm != null) {
+            LaunchedEffect(searchStateValue.loading, searchStateValue.query, searchStateValue.filters, searchStateValue.page) {
+                if (searchStateValue.loading) searchGrid.reset()
+                else if (searchDisplay.paginated && searchStateValue.page > 0) {
+                    searchGrid.animateScrollToTop(searchDisplay.layoutMode)
+                }
+            }
+            DisposableEffect(entrySearchVm) {
+                onDispose { entrySearchVm.dismissSuggestions() }
+            }
             SearchScreen(
-                model = searchVm,
-                searchState = matches,
+                model = entrySearchVm,
+                searchState = searchStateValue,
                 adaptiveLayout = adaptiveLayout,
                 safeOnly = safe,
                 openMenu = openMenu,
@@ -1036,12 +1010,22 @@ internal fun GalleryApp(
                 useGlobal = targetUseGlobal,
                 updateDisplay = targetUpdateDisplay,
                 updateUseGlobal = targetUpdateUseGlobal,
-                onSearchSubmit = ::submitSearch,
+                onSearchSubmit = { raw ->
+                    val normalized = normalizeSearchQuery(raw)
+                    searchSidePaneVisible = normalized.isEmpty()
+                    if (normalized == normalizeSearchQuery(searchStateValue.query)) {
+                        entrySearchVm.submit(normalized, searchStateValue.filters)
+                    } else {
+                        navigator.openSearch(normalized)
+                    }
+                },
                 onFiltersSubmit = { query, filters ->
-                    if (matches.hasSearch) cacheSearchState(matches)
                     val normalized = normalizeSearchQuery(query)
-                    navigator.openSearch(normalized)
-                    searchVm.submit(normalized, filters)
+                    if (normalized == normalizeSearchQuery(searchStateValue.query)) {
+                        entrySearchVm.submit(normalized, filters)
+                    } else {
+                        navigator.openSearch(normalized)
+                    }
                 },
                 sidePaneVisible = searchSidePaneVisible,
                 onSidePaneVisibleChange = { searchSidePaneVisible = it },
@@ -1224,95 +1208,87 @@ internal fun GalleryApp(
                         },
                         entryProvider = entryProvider {
                             entry<AppRoute.Browse>(metadata = destinationMetadata(Destination.Browse)) {
-                                shell(Destination.Browse, null, null)
+                                shell(Destination.Browse, null, null, null)
                             }
-                            entry<AppRoute.Search>(metadata = destinationMetadata(Destination.Search)) {
-                                shell(Destination.Search, null, null)
+                            entry<AppRoute.Search>(metadata = destinationMetadata(Destination.Search)) { route ->
+                                val entrySearchVm: FeedViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            FeedViewModel(siteSession, settingsStore, page = GalleryPage.SEARCH).also { vm ->
+                                                val initialQuery = normalizeSearchQuery(route.query)
+                                                if (initialQuery.isNotEmpty()) vm.submit(initialQuery)
+                                            }
+                                        }
+                                    },
+                                )
+                                shell(Destination.Search, null, null, entrySearchVm)
                             }
                             entry<AppRoute.Popular>(metadata = destinationMetadata(Destination.Popular)) {
-                                shell(Destination.Popular, null, null)
+                                shell(Destination.Popular, null, null, null)
                             }
                             entry<AppRoute.Pools>(metadata = destinationMetadata(Destination.Pools)) {
-                                shell(Destination.Pools, null, null)
+                                shell(Destination.Pools, null, null, null)
                             }
                             entry<AppRoute.Subscriptions>(metadata = destinationMetadata(Destination.Subscriptions)) {
-                                shell(Destination.Subscriptions, null, null)
+                                shell(Destination.Subscriptions, null, null, null)
                             }
                             entry<AppRoute.Bookmarks>(metadata = destinationMetadata(Destination.Bookmarks)) {
-                                shell(Destination.Bookmarks, null, null)
+                                shell(Destination.Bookmarks, null, null, null)
                             }
                             entry<AppRoute.History>(metadata = destinationMetadata(Destination.History)) {
-                                shell(Destination.History, null, null)
+                                shell(Destination.History, null, null, null)
                             }
                             entry<AppRoute.Favorites>(metadata = destinationMetadata(Destination.Favorites)) {
-                                shell(Destination.Favorites, null, null)
+                                shell(Destination.Favorites, null, null, null)
                             }
                             entry<AppRoute.Downloads>(metadata = destinationMetadata(Destination.Downloads)) {
-                                shell(Destination.Downloads, null, null)
+                                shell(Destination.Downloads, null, null, null)
                             }
                             entry<AppRoute.Account>(metadata = destinationMetadata(Destination.Account)) {
-                                shell(Destination.Account, null, null)
+                                shell(Destination.Account, null, null, null)
                             }
                             entry<AppRoute.Login>(metadata = destinationMetadata(Destination.Login)) {
-                                shell(Destination.Login, null, null)
+                                shell(Destination.Login, null, null, null)
                             }
                             entry<AppRoute.Settings> { route ->
-                                shell(Destination.Account, route.section, null)
+                                shell(Destination.Account, route.section, null, null)
                             }
                             entry<AppRoute.GalleryDisplaySettings> { route ->
-                                shell(Destination.Account, SettingsSection.Gallery, route.page)
+                                shell(Destination.Account, SettingsSection.Gallery, route.page, null)
                             }
                             entry<AppRoute.About> {
                                 AboutScreen(updates) { navigator.pop() }
                             }
                             entry<AppRoute.PostDetail> { route ->
+                                val detailVm: PostDetailViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            PostDetailViewModel(
+                                                siteSession = siteSession,
+                                                postId = route.postId,
+                                                commentGateway = session.commentGateway,
+                                                offlineNotesResolver = offlineNotesResolver,
+                                                localPostLookup = { id ->
+                                                    session.libraries.bookmarks.bookmarks.value.firstOrNull { it.id == id }
+                                                        ?: downloads.record(id, site)?.toLocalPost()
+                                                },
+                                            )
+                                        }
+                                    },
+                                )
+                                val detailState by detailVm.state.collectAsStateWithLifecycle()
                                 val originDest = route.source.toDestination()
                                 val originPosts = visiblePostsFor(originDest)
-                                val cachedPost = remember(route.postId, originPosts, safe, rules, waiting) {
-                                    if (waiting) {
-                                        null
-                                    } else {
-                                        originPosts.firstOrNull { it.id == route.postId }
-                                            ?: siteSession.postCache.get(route.postId)?.takeIf {
-                                                it.site == site && (!safe || it.rating == "s") && !rules.hides(it)
-                                            }
-                                    }
-                                }
-                                var reloaded by remember(route.postId, site, account.username, safe) {
-                                    mutableStateOf<Post?>(null)
-                                }
-                                var loadFailed by remember(route.postId, site, account.username, safe) {
-                                    mutableStateOf(false)
-                                }
-                                LaunchedEffect(route.postId, cachedPost == null, waiting, site, account.username, safe) {
-                                    if (cachedPost == null && !waiting) {
-                                        loadFailed = false
-                                        val loaded = try {
-                                            siteSession.galleryGateway.post(route.postId, siteSession.credentials.get())
-                                        } catch (_: Exception) { null }
-                                        if (loaded != null) {
-                                            reloaded = loaded
-                                        } else {
-                                            loadFailed = true
-                                        }
-                                    }
-                                }
-                                val targetPost = cachedPost ?: reloaded?.takeIf {
-                                    !waiting && (!safe || it.rating == "s") && !rules.hides(it)
+                                val targetPost = detailState.post?.takeIf {
+                                    !waiting && it.site == site && (!safe || it.rating == "s") && !rules.hides(it)
                                 }
                                 LaunchedEffect(targetPost?.site, targetPost?.id, currentRoute) {
                                     if (targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
                                         libraryVm.recordBrowsingHistory(targetPost)
                                     }
                                 }
-                                LaunchedEffect(targetPost?.id, route.source, account.username, safe) {
-                                    if (route.source == PostDetailSource.BOOKMARKS &&
-                                        targetPost != null && !targetPost.relationshipsKnown
-                                    ) {
-                                        // Tag groups are restored when the post is fetched online.
-                                    }
-                                }
-                                if (targetPost != null) {
+                                val commentsThread = detailVm.comments
+                                if (targetPost != null && commentsThread != null) {
                                     val navigationPosts = when (originDest) {
                                         Destination.History -> remember(originPosts, historyDetailOrder) {
                                             val byId = originPosts.associateBy { it.id }
@@ -1329,18 +1305,14 @@ internal fun GalleryApp(
                                     val (previousPost, nextPost) = adjacentPosts(navigationPosts, targetPost.id)
                                     PostDetailScreen(
                                         post = targetPost,
+                                        downloads = downloads,
+                                        defaultDownloadLocation = appSettings.downloadPreferences.location,
+                                        playbackVolume = appSettings.playbackVolume,
+                                        playbackLoop = appSettings.playbackLoop,
                                         wideLayout = adaptiveLayout.useArtworkTwoPaneLayout,
                                         saved = targetPost.id in savedIds,
                                         favoritePending = targetPost.id in account.pendingFavoriteIds,
-                                        thread = remember(scope, siteSession) {
-                                            net.exyz.app.state.CommentThread(
-                                                scope,
-                                                session.commentGateway,
-                                                siteSession.credentials::get,
-                                                siteSession::isEffectiveSafe,
-                                                siteSession.epoch::get,
-                                            )
-                                        },
+                                        thread = commentsThread,
                                         signedIn = account.signedIn,
                                         login = { navigator.openLogin() },
                                         snacks = snacks,
@@ -1348,7 +1320,7 @@ internal fun GalleryApp(
                                         bookmark = { libraryVm.toggleBookmark(targetPost) },
                                         chooseBookmarkFolder = { bookmarkPickerPost = targetPost },
                                         favorite = {
-                                            if (account.signedIn) siteSession.toggleFavorite(targetPost) else navigator.openLogin()
+                                            if (account.signedIn) detailVm.toggleFavorite() else navigator.openLogin()
                                         },
                                         search = ::submitSearch,
                                         query = if (route.source == PostDetailSource.SEARCH) navigator.activeSearchQuery() else "",
@@ -1366,8 +1338,8 @@ internal fun GalleryApp(
                                         loadPool = ::artworkPool,
                                         noteCache = siteSession.notesCache,
                                         loadNotes = { post -> siteSession.galleryGateway.notes(post.id, siteSession.credentials.get()) },
-                                        loadOfflineNotes = { post -> session.offlineNotesRepository.load(post.id)?.notes },
-                                        onRefreshNotes = { net.exyz.app.data.OfflineNotesRefreshResult(skipped = 1) },
+                                        loadOfflineNotes = { post -> offlineNotesResolver.loadOffline(post) },
+                                        onRefreshNotes = { postId -> downloads.refreshOfflineNotesSingle(site, postId) },
                                         showNotes = appSettings.showNotes,
                                         setShowNotes = settingsStore::setShowNotes,
                                         onPoolPageSettled = libraryVm::recordPoolReadingProgress,
@@ -1397,28 +1369,28 @@ internal fun GalleryApp(
                                     )
                                 } else {
                                     RouteFallbackScreen(
-                                        loading = !loadFailed,
-                                        errorText = stringResource(R.string.download_details_failed),
+                                        loading = waiting || detailState.loading || (detailState.post == null && detailState.error == null),
+                                        errorText = stringResource(detailState.error ?: R.string.download_details_failed),
                                         onBack = { navigator.pop() },
                                     )
                                 }
                             }
                             entry<AppRoute.PoolDetail> { route ->
-                                val cachedPool = siteSession.poolCache.get(route.poolId)
-                                val bookmarkSnapshot = if (route.fromBookmark) {
-                                    poolBookmarks.firstOrNull { it.poolId == route.poolId }?.toPoolSummary()
-                                } else {
-                                    null
-                                }
-                                val snapshot = cachedPool ?: bookmarkSnapshot
-                                var reloadedPool by remember(route.poolId, site, account.username) {
-                                    mutableStateOf<PoolSummary?>(null)
-                                }
-                                var poolLoadFailed by remember(route.poolId, site, account.username) {
-                                    mutableStateOf(false)
-                                }
+                                val poolDetailVm: PoolDetailViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            PoolDetailViewModel(
+                                                siteSession = siteSession,
+                                                poolId = route.poolId,
+                                                poolBookmarkRepository = session.libraries.poolBookmarks,
+                                            )
+                                        }
+                                    },
+                                )
+                                val poolDetailState by poolDetailVm.state.collectAsStateWithLifecycle()
+                                val basePool = poolDetailState.pool
                                 val (onlineBookmarked, loadingBookmarkedDetail) = rememberBookmarkedPoolDetail(
-                                    bookmark = if (route.fromBookmark) snapshot else null,
+                                    bookmark = if (route.fromBookmark) basePool else null,
                                     site = site,
                                     username = account.username,
                                     load = { id ->
@@ -1428,21 +1400,6 @@ internal fun GalleryApp(
                                         } catch (_: Exception) { null }
                                     },
                                 )
-                                LaunchedEffect(route.poolId, route.fromBookmark, snapshot == null, site, account.username) {
-                                    if (!route.fromBookmark && snapshot == null) {
-                                        poolLoadFailed = false
-                                        val loaded = try {
-                                            siteSession.galleryGateway.poolSummary(route.poolId, siteSession.credentials.get())
-                                                .also { siteSession.poolCache.put(it) }
-                                        } catch (_: Exception) { null }
-                                        if (loaded != null) {
-                                            reloadedPool = loaded
-                                        } else {
-                                            poolLoadFailed = true
-                                        }
-                                    }
-                                }
-                                val basePool = snapshot ?: reloadedPool
                                 if (basePool != null) {
                                     val online = onlineBookmarked?.takeIf { it.id == basePool.id && route.fromBookmark }
                                     val useLocal = route.fromBookmark && online == null
@@ -1461,7 +1418,7 @@ internal fun GalleryApp(
                                     PoolDetailScreen(
                                         pool = detail,
                                         site = site,
-                                        controller = poolDetailController,
+                                        controller = poolDetailVm.detailController,
                                         downloadAction = poolDownloadAction,
                                         saved = savedIds,
                                         display = displays.global,
@@ -1493,8 +1450,8 @@ internal fun GalleryApp(
                                     )
                                 } else {
                                     RouteFallbackScreen(
-                                        loading = !poolLoadFailed,
-                                        errorText = stringResource(R.string.network_error),
+                                        loading = poolDetailState.loading || poolDetailState.error == null,
+                                        errorText = stringResource(poolDetailState.error ?: R.string.network_error),
                                         onBack = { navigator.pop() },
                                     )
                                 }
@@ -1511,8 +1468,8 @@ internal fun GalleryApp(
                                     noteCache = siteSession.notesCache,
                                     loadPool = ::artworkPool,
                                     loadNotes = { post -> siteSession.galleryGateway.notes(post.id, siteSession.credentials.get()) },
-                                    loadOfflineNotes = { post -> session.offlineNotesRepository.load(post.id)?.notes },
-                                    onRefreshNotes = { net.exyz.app.data.OfflineNotesRefreshResult(skipped = 1) },
+                                    loadOfflineNotes = { post -> offlineNotesResolver.loadOffline(post) },
+                                    onRefreshNotes = { postId -> downloads.refreshOfflineNotesSingle(site, postId) },
                                     showNotes = appSettings.showNotes,
                                     onToggleShowNotes = settingsStore::setShowNotes,
                                     loadRelated = ::poolPosts,
@@ -1521,6 +1478,8 @@ internal fun GalleryApp(
                                     close = { navigator.pop() },
                                     poolBookmarked = route.poolId in bookmarkedPoolIds,
                                     onTogglePoolBookmark = { libraryVm.togglePoolBookmark(it) },
+                                    downloadRecords = downloads.records,
+                                    resolveDisplayUri = downloads::displayUri,
                                 )
                             }
                         },
@@ -1557,242 +1516,4 @@ internal fun GalleryApp(
     BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) {
         scope.launch { drawer.close() }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun RouteFallbackScreen(
-    loading: Boolean,
-    errorText: String,
-    onBack: () -> Unit,
-) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {},
-                navigationIcon = {
-                    IconButton(onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Box(
-            Modifier.fillMaxSize().padding(padding).padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (loading) {
-                CircularProgressIndicator()
-            } else {
-                Text(errorText, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-    }
-}
-
-@Composable
-private fun FloatingBottomBarVisibility(
-    visible: Boolean,
-    modifier: Modifier = Modifier,
-    enter: EnterTransition,
-    exit: ExitTransition,
-    content: @Composable AnimatedVisibilityScope.() -> Unit,
-) {
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = enter,
-        exit = exit,
-        content = content,
-    )
-}
-
-@Composable
-private fun CompactGalleryTopBar(
-    destination: Destination,
-    hint: Int,
-    openDrawer: () -> Unit,
-    showMenu: Boolean,
-    today: (() -> Unit)?,
-    refresh: (() -> Unit)?,
-    manageSubscriptions: (() -> Unit)?,
-    markSubscriptionsRead: (() -> Unit)? = null,
-    display: GalleryDisplaySettings,
-    useGlobal: Boolean,
-    updateDisplay: (GalleryDisplaySettings) -> Unit,
-    updateUseGlobal: (Boolean) -> Unit,
-) {
-    var showQuickSettings by remember { mutableStateOf(false) }
-    val page = destination.galleryPage
-    if (showQuickSettings && page != null) GalleryQuickSettingsDialog(
-        page = page,
-        useGlobal = useGlobal,
-        display = display,
-        setUseGlobal = updateUseGlobal,
-        updateDisplay = updateDisplay,
-        dismiss = { showQuickSettings = false },
-    )
-    Surface(color = MaterialTheme.colorScheme.surface) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .padding(start = if (showMenu) 0.dp else 16.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (showMenu) IconButton(openDrawer) {
-                Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
-            }
-            Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                Text(
-                    stringResource(destination.label),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    stringResource(hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (today != null) {
-                TextButton(today, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                    Text(stringResource(R.string.popular_today))
-                }
-            }
-            if (markSubscriptionsRead != null) {
-                IconButton(markSubscriptionsRead) {
-                    Icon(Icons.Default.Check, stringResource(R.string.subscriptions_mark_all_read))
-                }
-            }
-            if (manageSubscriptions != null) {
-                IconButton(manageSubscriptions) {
-                    Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
-                }
-            }
-            if (refresh != null) {
-                IconButton({ showQuickSettings = true }) {
-                    Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
-                }
-                IconButton(refresh) {
-                    Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun GalleryQuickSettingsDialog(
-    page: GalleryPage,
-    useGlobal: Boolean,
-    display: GalleryDisplaySettings,
-    setUseGlobal: (Boolean) -> Unit,
-    updateDisplay: (GalleryDisplaySettings) -> Unit,
-    dismiss: () -> Unit,
-) {
-    var draft by remember(page, useGlobal, display) { mutableStateOf(display) }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        modifier = Modifier.widthIn(max = 420.dp),
-        title = { Text(stringResource(R.string.gallery_quick_settings)) },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                GalleryToggleSetting(
-                    title = stringResource(R.string.gallery_use_global),
-                    hint = stringResource(
-                        if (useGlobal) R.string.gallery_use_global_hint_on
-                        else R.string.gallery_use_global_hint_off,
-                    ),
-                    checked = useGlobal,
-                    onChange = setUseGlobal,
-                )
-                HorizontalDivider()
-                GalleryDisplaySettingsForm(
-                    draft = draft,
-                    page = page,
-                    onChange = { draft = it },
-                    onCommit = { if (it != display) updateDisplay(it) },
-                    contentAlignment = Alignment.Start,
-                )
-            }
-        },
-        confirmButton = {
-            TextButton(dismiss) { Text(stringResource(R.string.close)) }
-        },
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-internal fun GalleryTopBar(
-    destination: Destination,
-    hint: Int,
-    openDrawer: () -> Unit,
-    showMenu: Boolean,
-    section: SettingsSection?,
-    settingsPage: GalleryPage?,
-    closeSection: () -> Unit,
-    today: (() -> Unit)?,
-    refresh: (() -> Unit)?,
-    manageSubscriptions: (() -> Unit)?,
-    markSubscriptionsRead: (() -> Unit)? = null,
-    display: GalleryDisplaySettings,
-    useGlobal: Boolean,
-    updateDisplay: (GalleryDisplaySettings) -> Unit,
-    updateUseGlobal: (Boolean) -> Unit,
-    bookmarksPools: Boolean = false,
-) {
-    val showQuickSettingsButton = section == null && when (destination) {
-        Destination.Bookmarks -> !bookmarksPools
-        Destination.History -> true
-        Destination.Subscriptions -> true
-        Destination.Favorites -> refresh != null
-        else -> false
-    }
-    var showQuickSettings by remember(showQuickSettingsButton) { mutableStateOf(false) }
-    val page = destination.galleryPage
-    if (showQuickSettings && page != null) GalleryQuickSettingsDialog(
-        page = page,
-        useGlobal = useGlobal,
-        display = display,
-        setUseGlobal = updateUseGlobal,
-        updateDisplay = updateDisplay,
-        dismiss = { showQuickSettings = false },
-    )
-    TopAppBar(
-        title = {
-            if (section == null) PageTitle(stringResource(destination.label), hint)
-            else if (section == SettingsSection.Gallery && settingsPage != null)
-                Text(stringResource(settingsPage.titleRes))
-            else Text(stringResource(section.title))
-        },
-        navigationIcon = {
-            if (section == null) {
-                if (showMenu) IconButton(openDrawer) {
-                    Icon(Icons.Default.Menu, stringResource(R.string.open_menu))
-                }
-            } else {
-                IconButton(closeSection) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
-            }
-        },
-        actions = {
-            if (today != null) TextButton(today) { Text(stringResource(R.string.popular_today)) }
-            if (markSubscriptionsRead != null) IconButton(markSubscriptionsRead) {
-                Icon(Icons.Default.Check, stringResource(R.string.subscriptions_mark_all_read))
-            }
-            if (manageSubscriptions != null) IconButton(manageSubscriptions) {
-                Icon(Icons.Default.Edit, stringResource(R.string.subscriptions_manage))
-            }
-            if (showQuickSettingsButton) IconButton({ showQuickSettings = true }) {
-                Icon(Icons.Default.Settings, stringResource(R.string.gallery_quick_settings_desc))
-            }
-            if (refresh != null) IconButton(refresh) { Icon(Icons.Default.Refresh, stringResource(R.string.refresh)) }
-        },
-    )
 }

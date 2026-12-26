@@ -38,7 +38,7 @@ internal class PoolDetailViewModel(
     private val loadingPool = MutableStateFlow(false)
     private val poolError = MutableStateFlow<Int?>(null)
 
-    private val controller = PoolDetailController(
+    val detailController = PoolDetailController(
         scope = vmScope,
         loadBatch = { tags ->
             val requestSession = siteSession.epoch.get()
@@ -50,6 +50,7 @@ internal class PoolDetailViewModel(
             loaded
         },
     )
+    private val controller get() = detailController
 
     val state: StateFlow<PoolDetailUiState> = combine(
         controller.state,
@@ -143,5 +144,10 @@ internal class PoolDetailViewModel(
             safe = siteSession.isEffectiveSafe(),
             rules = Blacklist(prefs.value.blocked),
         )
+    }
+
+    override fun onCleared() {
+        controller.close()
+        super.onCleared()
     }
 }

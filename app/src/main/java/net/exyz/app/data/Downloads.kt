@@ -197,7 +197,7 @@ internal class DownloadCoordinator(
                 updateRecordMetadata = { postId, metadata ->
                     updatePostMetadata(DownloadKey(site.id, postId), metadata)
                 },
-                saveNotesEnabled = { settingsRepository.settings.value.downloadPreferences.saveNotes },
+                saveNotesEnabled = { settingsRepository.currentSettings().downloadPreferences.saveNotes },
             )
         }
     }
@@ -214,11 +214,10 @@ internal class DownloadCoordinator(
 
     fun localRecord(post: Post): DownloadRecord? = localRecord(post.id, post.site)
 
-    fun needsStoragePermission(
-        location: DownloadLocation = settingsRepository.settings.value.downloadPreferences.location,
-    ): Boolean = requiresLegacyStoragePermission(location, Build.VERSION.SDK_INT) {
-        app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-    }
+    fun needsStoragePermission(location: DownloadLocation): Boolean =
+        requiresLegacyStoragePermission(location, Build.VERSION.SDK_INT) {
+            app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
 
     suspend fun initialize() = engine.initialize()
 
@@ -235,6 +234,12 @@ internal class DownloadCoordinator(
 
     suspend fun updatePostMetadata(key: DownloadKey, metadata: PostNoteMetadata): Boolean =
         engine.updatePostMetadata(key, metadata)
+
+    suspend fun refreshOfflineNotesSingle(site: Site, postId: Long): OfflineNotesRefreshResult =
+        offlineNotesCoordinatorFor(site).refreshSingle(postId)
+
+    suspend fun refreshOfflineNotesPool(site: Site, poolId: Long): OfflineNotesRefreshResult =
+        offlineNotesCoordinatorFor(site).refreshPool(poolId)
 
     suspend fun start(post: Post): Boolean = engine.start(post)
 

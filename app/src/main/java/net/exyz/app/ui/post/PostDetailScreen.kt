@@ -32,9 +32,10 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import net.exyz.app.ui.navigation.PageTitle
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadState
-import net.exyz.app.ExyzApp
 import net.exyz.app.data.downloadKey
+import net.exyz.app.model.DownloadLocation
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.runOfflineNotesRefresh
@@ -75,6 +76,10 @@ import net.exyz.app.ui.media.FullscreenVideo
 @Composable
 internal fun PostDetailScreen(
     post: Post,
+    downloads: DownloadCoordinator,
+    defaultDownloadLocation: DownloadLocation,
+    playbackVolume: Float,
+    playbackLoop: Boolean,
     wideLayout: Boolean,
     saved: Boolean,
     favoritePending: Boolean,
@@ -100,7 +105,7 @@ internal fun PostDetailScreen(
     noteCache: NotesCache,
     loadNotes: suspend (Post) -> List<Note>,
     loadOfflineNotes: suspend (Post) -> List<Note>? = { null },
-    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult(skipped = 1) },
+    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult() },
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
     onPoolPageSettled: (Long, PoolPageSettlement) -> Unit = { _, _ -> },
@@ -117,9 +122,6 @@ internal fun PostDetailScreen(
     onOpenPoolReader: ((poolId: Long, startPostId: Long) -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val container = remember(context) { (context.applicationContext as ExyzApp).appContainer }
-    val downloads = container.downloadCoordinator
-    val appSettings by container.settingsRepository.settings.collectAsStateWithLifecycle()
     val uri = LocalUriHandler.current
     val link = post.site.postUrl(post.id)
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
@@ -196,6 +198,8 @@ internal fun PostDetailScreen(
             close = { readingPool = null },
             poolBookmarked = poolId in bookmarkedPoolIds,
             onTogglePoolBookmark = onTogglePoolBookmark,
+            downloadRecords = downloads.records,
+            resolveDisplayUri = downloads::displayUri,
         )
         return
     }
@@ -267,8 +271,8 @@ internal fun PostDetailScreen(
         rememberVideoPlayer(
             post.site.id to post.id,
             playbackUrl,
-            initialVolume = appSettings.playbackVolume,
-            initialLoop = appSettings.playbackLoop,
+            initialVolume = playbackVolume,
+            initialLoop = playbackLoop,
         )
     } else null
     if (fullscreen && player != null) {
@@ -356,7 +360,16 @@ internal fun PostDetailScreen(
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
-                DownloadButton(post, loadPool, loadRelated, safe, rules, onDownloadStarted = onDownloadStarted)
+                DownloadButton(
+                    post = post,
+                    downloads = downloads,
+                    defaultLocation = defaultDownloadLocation,
+                    loadPool = loadPool,
+                    loadRelated = loadRelated,
+                    safe = safe,
+                    rules = rules,
+                    onDownloadStarted = onDownloadStarted,
+                )
                 if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
                     zoomOriginal = true
                     zoom = true

@@ -37,7 +37,6 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolMetadataLoader
-import net.exyz.app.ExyzApp
 import net.exyz.app.data.downloadKey
 import kotlinx.coroutines.flow.MutableStateFlow
 import net.exyz.app.data.NotesCache
@@ -96,7 +95,7 @@ internal fun ArtworkPoolReader(
     loadRelated: suspend (String) -> List<Post>,
     loadNotes: suspend (Post) -> List<Note>,
     loadOfflineNotes: suspend (Post) -> List<Note>? = { null },
-    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult(skipped = 1) },
+    onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult() },
     showNotes: Boolean,
     onToggleShowNotes: (Boolean) -> Unit,
     onPageSettled: (PoolPageSettlement) -> Unit = {},
@@ -105,11 +104,9 @@ internal fun ArtworkPoolReader(
     onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
     knownPoolPostCount: Long? = null,
     downloadRecords: StateFlow<Map<DownloadKey, DownloadRecord>> = MutableStateFlow(emptyMap()),
+    resolveDisplayUri: (DownloadRecord) -> String? = { it.localUri },
 ) {
     val context = LocalContext.current
-    val downloadCoordinator = remember(context) {
-        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
-    }
     val snackbarHostState = remember { SnackbarHostState() }
     var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId) { mutableStateOf<Pair<Long, Note>?>(null) }
@@ -297,6 +294,7 @@ internal fun ArtworkPoolReader(
                                                         pageNotes[opened.id] = (pageNotes[opened.id] ?: PageNoteState()).copy(notes = notes, loadError = error)
                                                     }
                                                 },
+                                                resolveDisplayUri = resolveDisplayUri,
                                                 onSettledPage = { opened, notes, error, retry ->
                                                     settledPostId = opened.id
                                                     pageNotes[opened.id] = (pageNotes[opened.id] ?: PageNoteState()).copy(notes = notes, loadError = error)
@@ -425,17 +423,14 @@ private fun PoolPageMedia(
     retryVersion: Int,
     onSelectNote: (Note) -> Unit,
     onOutsideNote: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
+    resolveDisplayUri: (DownloadRecord) -> String? = { it.localUri },
     onSettledPage: (Post, List<Note>, Boolean, () -> Unit) -> Unit,
     onOpenZoom: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
 ) {
-    val context = LocalContext.current
-    val downloadCoordinator = remember(context) {
-        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
-    }
     val downloadedRecord = localRecord?.takeIf { it.hasDownloadedPoolPage() }
-    var resolvedUri by remember(context, downloadedRecord) { mutableStateOf<String?>(null) }
-    LaunchedEffect(context, downloadedRecord) {
-        if (downloadedRecord != null) resolvedUri = withContext(Dispatchers.IO) { downloadCoordinator.displayUri(downloadedRecord) }
+    var resolvedUri by remember(downloadedRecord) { mutableStateOf<String?>(null) }
+    LaunchedEffect(downloadedRecord) {
+        if (downloadedRecord != null) resolvedUri = withContext(Dispatchers.IO) { resolveDisplayUri(downloadedRecord) }
     }
     val localUri = resolvedUri
     val localVideo = downloadedRecord?.isVideo == true

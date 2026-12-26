@@ -47,7 +47,7 @@ internal class OfflineNotesCoordinator(
     private val loadPostMetadata: suspend (Long) -> Post?,
     private val records: () -> List<DownloadRecord>,
     private val updateRecordMetadata: suspend (Long, PostNoteMetadata) -> Boolean,
-    private val saveNotesEnabled: () -> Boolean,
+    private val saveNotesEnabled: suspend () -> Boolean,
     private val cache: NotesCache? = null,
     private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -58,12 +58,12 @@ internal class OfflineNotesCoordinator(
      * The decision to fetch is captured at download initiation time.
      */
     fun scheduleDownload(posts: Collection<Post>): Job? {
-        if (!saveNotesEnabled()) return null
         val eligible = posts
             .filter { it.site == site && it.supportsNotes && it.width > 0 && it.height > 0 }
             .distinctBy { it.id }
         if (eligible.isEmpty()) return null
         return scope.launch(io) {
+            if (!saveNotesEnabled()) return@launch
             for (post in eligible) {
                 currentCoroutineContext().ensureActive()
                 fetchAutomatic(post)
@@ -76,10 +76,10 @@ internal class OfflineNotesCoordinator(
      * Never throws or alters the media record's DONE state on failure.
      */
     fun syncCompleted(record: DownloadRecord): Job? {
-        if (!saveNotesEnabled()) return null
         if (record.site != site.id || !record.isCompletedImage) return null
         if (record.hasNoteProjectionMetadata && record.hasNotes == false) return null
         return scope.launch(io) {
+            if (!saveNotesEnabled()) return@launch
             if (record.hasNoteProjectionMetadata && record.hasNotes == true) {
                 fetchAutomatic(record.toLocalPost())
             } else {

@@ -463,7 +463,8 @@ private fun parseStoredPlacement(value: JSONObject, placementKey: String, legacy
     }
 
 private fun parseStringList(raw: String?): List<String> =
-    if (raw.isNullOrEmpty()) emptyList() else runCatching { PostJson.parseStrings(raw) }.getOrDefault(emptyList())
+    if (raw.isNullOrEmpty()) emptyList()
+    else runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
 private fun parseGalleryPageDisplays(raw: String?): Map<GalleryPage, GalleryPageDisplay> {
     if (raw.isNullOrEmpty()) return emptyMap()
@@ -594,7 +595,8 @@ internal class SettingsRepository internal constructor(
 
     suspend fun setRecentSearches(site: Site, account: String? = null, queries: List<String>) {
         dataStore.edit { preferences ->
-            preferences[scopedKey(RECENT_SEARCHES_SCOPE, site, account)] = JSONArray(queries).toString()
+            preferences[scopedKey(RECENT_SEARCHES_SCOPE, site, account)] =
+                kotlinx.serialization.json.Json.encodeToString(queries)
         }
     }
 
@@ -603,7 +605,8 @@ internal class SettingsRepository internal constructor(
 
     suspend fun setSavedSearches(site: Site, account: String? = null, queries: List<String>) {
         dataStore.edit { preferences ->
-            preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, account)] = JSONArray(queries).toString()
+            preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, account)] =
+                kotlinx.serialization.json.Json.encodeToString(queries)
         }
     }
 

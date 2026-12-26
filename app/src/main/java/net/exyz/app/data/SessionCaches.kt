@@ -3,29 +3,46 @@ package net.exyz.app.data
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 
-/** Bounded LRU cache of hot [Post] values scoped to a single active Site session. */
-internal class SessionPostCache(private val maxEntries: Int = DEFAULT_MAX_POSTS) {
-    private val entries = object : LinkedHashMap<Long, Post>(maxEntries, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Post>?) = size > maxEntries
+/** Thread-safe bounded LRU cache scoped to a single active Site session. */
+internal class SessionLruCache<K, V>(private val maxEntries: Int) {
+    private val entries = object : LinkedHashMap<K, V>(maxEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<K, V>?) = size > maxEntries
     }
 
-    fun get(postId: Long): Post? = synchronized(entries) { entries[postId] }
+    fun get(key: K): V? = synchronized(entries) { entries[key] }
 
-    fun put(post: Post) {
-        synchronized(entries) { entries[post.id] = post }
+    fun put(key: K, value: V) {
+        synchronized(entries) { entries[key] = value }
     }
 
-    fun putAll(posts: Iterable<Post>) {
-        synchronized(entries) {
-            for (post in posts) {
-                entries[post.id] = post
-            }
-        }
+    fun <T> read(block: (Map<K, V>) -> T): T = synchronized(entries) { block(entries) }
+
+    fun mutate(block: (MutableMap<K, V>) -> Unit) {
+        synchronized(entries) { block(entries) }
     }
 
     fun clear() {
         synchronized(entries) { entries.clear() }
     }
+}
+
+/** Bounded LRU cache of hot [Post] values scoped to a single active Site session. */
+internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
+    private val entries = SessionLruCache<Long, Post>(maxEntries)
+
+    fun get(postId: Long): Post? = entries.get(postId)
+
+    fun put(post: Post) = entries.put(post.id, post)
+
+    fun putAll(posts: Iterable<Post>) {
+        entries.mutate { map ->
+            for (post in posts) {
+                map[post.id] = post
+            }
+        }
+    }
+
+    fun clear() = entries.clear()
 
     companion object {
         const val DEFAULT_MAX_POSTS = 512
@@ -33,28 +50,22 @@ internal class SessionPostCache(private val maxEntries: Int = DEFAULT_MAX_POSTS)
 }
 
 /** Bounded LRU cache of hot [PoolSummary] values scoped to a single active Site session. */
-internal class SessionPoolCache(private val maxEntries: Int = DEFAULT_MAX_POOLS) {
-    private val entries = object : LinkedHashMap<Long, PoolSummary>(maxEntries, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, PoolSummary>?) = size > maxEntries
-    }
+internal class SessionPoolCache(maxEntries: Int = DEFAULT_MAX_POOLS) {
+    private val entries = SessionLruCache<Long, PoolSummary>(maxEntries)
 
-    fun get(poolId: Long): PoolSummary? = synchronized(entries) { entries[poolId] }
+    fun get(poolId: Long): PoolSummary? = entries.get(poolId)
 
-    fun put(pool: PoolSummary) {
-        synchronized(entries) { entries[pool.id] = pool }
-    }
+    fun put(pool: PoolSummary) = entries.put(pool.id, pool)
 
     fun putAll(pools: Iterable<PoolSummary>) {
-        synchronized(entries) {
+        entries.mutate { map ->
             for (pool in pools) {
-                entries[pool.id] = pool
+                map[pool.id] = pool
             }
         }
     }
 
-    fun clear() {
-        synchronized(entries) { entries.clear() }
-    }
+    fun clear() = entries.clear()
 
     companion object {
         const val DEFAULT_MAX_POOLS = 128

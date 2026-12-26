@@ -85,7 +85,7 @@ class OfflineNotesCoordinatorTest {
         assertTrue(loaded.isEmpty())
 
         saveNotes = false
-        assertNull(coordinator.scheduleDownload(listOf(supported)))
+        coordinator.scheduleDownload(listOf(supported))?.join()
         assertTrue(loaded.isEmpty())
         assertNull(repository.load(20))
 
@@ -407,7 +407,7 @@ class OfflineNotesCoordinatorTest {
         },
         loadPostMetadata: suspend (Long) -> Post? = { null },
         updateRecordMetadata: suspend (Long, PostNoteMetadata) -> Boolean = { _, _ -> true },
-        saveNotesEnabled: () -> Boolean = { true },
+        saveNotesEnabled: suspend () -> Boolean = { true },
     ) = OfflineNotesCoordinator(
         site = Site.E621,
         repository = repository,

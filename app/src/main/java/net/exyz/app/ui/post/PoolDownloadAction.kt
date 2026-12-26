@@ -23,7 +23,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
-import net.exyz.app.ExyzApp
 import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolDownloadPreparation
@@ -119,6 +118,7 @@ internal fun rememberPoolDownloadAction(
     loadRelated: suspend (String) -> List<Post>,
     safe: Boolean,
     rules: Blacklist,
+    downloads: DownloadCoordinator? = null,
     report: ((PoolDownloadFeedback) -> Unit)? = null,
     onPoolStarted: (List<Post>) -> Unit = {},
 ): PoolDownloadAction {
@@ -137,9 +137,6 @@ internal fun rememberPoolDownloadAction(
     val currentRules by rememberUpdatedState(rules)
     val currentReport by rememberUpdatedState(report)
     val currentOnPoolStarted by rememberUpdatedState(onPoolStarted)
-    val downloads = remember(context) {
-        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
-    }
     return remember(scope, context, resources, downloads) {
         PoolDownloadAction(
             scope = scope,
@@ -147,9 +144,9 @@ internal fun rememberPoolDownloadAction(
             loadRelated = { currentLoadRelated(it) },
             safe = { currentSafe },
             rules = { currentRules },
-            needsStoragePermission = { posts -> downloads.poolNeedsStoragePermission(posts) },
+            needsStoragePermission = { posts -> downloads?.poolNeedsStoragePermission(posts) ?: false },
             startPool = { ready ->
-                downloads.startPool(ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds)
+                downloads?.startPool(ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds) ?: 0
             },
             requestStoragePermission = { result ->
                 pendingPermission = result

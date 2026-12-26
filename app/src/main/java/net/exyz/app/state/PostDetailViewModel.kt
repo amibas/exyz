@@ -72,6 +72,7 @@ internal class PostDetailViewModel(
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
+                    baseState.value = baseState.value.copy(notes = emptyList(), notesLoading = false)
                     comments?.reset()
                     comments?.open(postId)
                 }
@@ -164,8 +165,10 @@ internal class PostDetailViewModel(
 
     private fun loadTagCounts(post: Post) {
         val allTags = post.tags.ifEmpty { return }
+        val requestSession = siteSession.epoch.get()
         vmScope.launch {
             val counts = siteSession.tagCounts(allTags)
+            if (requestSession != siteSession.epoch.get()) return@launch
             baseState.value = baseState.value.copy(tagCounts = counts)
         }
     }

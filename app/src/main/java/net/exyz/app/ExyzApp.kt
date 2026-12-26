@@ -40,7 +40,7 @@ class ExyzApp : Application(), ImageLoaderFactory, Configuration.Provider {
             .build()
 
     override fun newImageLoader(): ImageLoader {
-        val gifFactory = ResumableGifFetcherFactory(appContainer.httpClient)
+        val gifFactory = ResumableGifFetcherFactory(appContainer.imageHttpClient)
         return ImageLoader.Builder(this)
             .okHttpClient(appContainer.imageHttpClient)
             .components {

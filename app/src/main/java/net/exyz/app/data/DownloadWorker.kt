@@ -21,13 +21,14 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
+import androidx.work.workDataOf
 import net.exyz.app.AppContainer
 import net.exyz.app.R
 import java.util.concurrent.TimeUnit
 
 internal sealed interface DrainWorkerOutcome {
     data object Success : DrainWorkerOutcome
-    data class Retry(val backoffMs: Long) : DrainWorkerOutcome
+    data class Retry(val backoffMs: Long, val wifiOnly: Boolean) : DrainWorkerOutcome
     data class Reschedule(val wifiOnly: Boolean) : DrainWorkerOutcome
 }
 
@@ -57,7 +58,7 @@ internal class DownloadDrainRunner(
                 totalBytes = 0L,
             ),
         )
-        return try {
+        val outcome = try {
             val result = drain { snapshot ->
                 val now = clock()
                 if (now - lastNotifyAt >= notifyThrottleMs || snapshot.progressPercent == 100) {
@@ -67,15 +68,16 @@ internal class DownloadDrainRunner(
             }
             when (result) {
                 DownloadDrainResult.Completed -> DrainWorkerOutcome.Success
-                is DownloadDrainResult.Retry -> DrainWorkerOutcome.Retry(result.backoffMs)
-                is DownloadDrainResult.Paused -> {
-                    reschedule(result.wifiOnly)
-                    DrainWorkerOutcome.Reschedule(result.wifiOnly)
-                }
+                is DownloadDrainResult.Retry -> DrainWorkerOutcome.Retry(result.backoffMs, result.wifiOnly)
+                is DownloadDrainResult.Paused -> DrainWorkerOutcome.Reschedule(result.wifiOnly)
             }
         } finally {
             releaseForeground()
         }
+        if (outcome is DrainWorkerOutcome.Reschedule) {
+            reschedule(outcome.wifiOnly)
+        }
+        return outcome
     }
 }
 
@@ -85,15 +87,32 @@ internal class WorkManagerDownloadScheduler(
     private val app = context.applicationContext
 
     override fun schedule(wifiOnly: Boolean) {
-        enqueue(wifiOnly, ExistingWorkPolicy.KEEP)
+        enqueue(wifiOnly, ExistingWorkPolicy.KEEP, initialDelayMs = 0L, retryAttempt = 0)
     }
 
     override fun reschedule(wifiOnly: Boolean) {
-        enqueue(wifiOnly, ExistingWorkPolicy.REPLACE)
+        enqueue(wifiOnly, ExistingWorkPolicy.REPLACE, initialDelayMs = 0L, retryAttempt = 0)
     }
 
-    private fun enqueue(wifiOnly: Boolean, policy: ExistingWorkPolicy) {
-        val request = buildDownloadWorkRequest(wifiOnly)
+    fun scheduleAfterFinish(
+        wifiOnly: Boolean,
+        initialDelayMs: Long = 0L,
+        retryAttempt: Int = 0,
+    ) {
+        enqueue(wifiOnly, ExistingWorkPolicy.APPEND_OR_REPLACE, initialDelayMs, retryAttempt)
+    }
+
+    private fun enqueue(
+        wifiOnly: Boolean,
+        policy: ExistingWorkPolicy,
+        initialDelayMs: Long,
+        retryAttempt: Int,
+    ) {
+        val request = buildDownloadWorkRequest(
+            wifiOnly = wifiOnly,
+            initialDelayMs = initialDelayMs,
+            retryAttempt = retryAttempt,
+        )
         try {
             WorkManager.getInstance(app).enqueueUniqueWork(
                 DownloadWorker.UNIQUE_WORK_NAME,
@@ -106,7 +125,11 @@ internal class WorkManagerDownloadScheduler(
     }
 }
 
-internal fun buildDownloadWorkRequest(wifiOnly: Boolean): OneTimeWorkRequest {
+internal fun buildDownloadWorkRequest(
+    wifiOnly: Boolean,
+    initialDelayMs: Long = 0L,
+    retryAttempt: Int = 0,
+): OneTimeWorkRequest {
     val constraints = Constraints.Builder()
         .setRequiredNetworkType(networkTypeFor(wifiOnly))
         .build()
@@ -117,6 +140,12 @@ internal fun buildDownloadWorkRequest(wifiOnly: Boolean): OneTimeWorkRequest {
             WorkRequest.MIN_BACKOFF_MILLIS,
             TimeUnit.MILLISECONDS,
         )
+        .setInputData(workDataOf(DownloadWorker.KEY_RETRY_ATTEMPT to retryAttempt))
+        .apply {
+            if (initialDelayMs > 0L) {
+                setInitialDelay(initialDelayMs, TimeUnit.MILLISECONDS)
+            }
+        }
         .addTag(DownloadWorker.UNIQUE_WORK_NAME)
         .build()
 }
@@ -130,6 +159,8 @@ internal class DownloadWorker(
     override suspend fun doWork(): Result {
         val coordinator = container.downloadCoordinator
         coordinator.initialize()
+        val retryAttempt = inputData.getInt(KEY_RETRY_ATTEMPT, 0)
+        val scheduler = WorkManagerDownloadScheduler(applicationContext)
         val runner = DownloadDrainRunner(
             hasPendingWork = { coordinator.hasPendingWork() },
             drain = { onProgress ->
@@ -154,12 +185,23 @@ internal class DownloadWorker(
                 }
             },
             reschedule = { wifiOnly ->
-                WorkManagerDownloadScheduler(applicationContext).reschedule(wifiOnly)
+                scheduler.scheduleAfterFinish(wifiOnly = wifiOnly)
             },
         )
-        return when (runner.run()) {
+        return when (val outcome = runner.run()) {
             DrainWorkerOutcome.Success -> Result.success()
-            is DrainWorkerOutcome.Retry -> Result.retry()
+            is DrainWorkerOutcome.Retry -> {
+                if (retryAttempt < MAX_WORKER_RETRIES) {
+                    scheduler.scheduleAfterFinish(
+                        wifiOnly = outcome.wifiOnly,
+                        initialDelayMs = outcome.backoffMs.coerceAtLeast(0L),
+                        retryAttempt = retryAttempt + 1,
+                    )
+                    Result.success()
+                } else {
+                    Result.failure()
+                }
+            }
             is DrainWorkerOutcome.Reschedule -> Result.success()
         }
     }
@@ -241,5 +283,7 @@ internal class DownloadWorker(
         const val UNIQUE_WORK_NAME = "exyz_download_drain"
         const val CHANNEL_ID = "exyz_downloads"
         const val NOTIFICATION_ID = 1001
+        const val KEY_RETRY_ATTEMPT = "retry_attempt"
+        const val MAX_WORKER_RETRIES = 5
     }
 }

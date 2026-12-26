@@ -661,10 +661,12 @@ internal class DownloadEngine(
                             try {
                                 runSingleTransfer(record, partFile, deferredRetries, onProgress)
                             } finally {
-                                mutex.withLock {
-                                    activeJobs.remove(record.key)
+                                withContext(NonCancellable) {
+                                    mutex.withLock {
+                                        activeJobs.remove(record.key)
+                                    }
+                                    completionSignal.trySend(Unit)
                                 }
-                                completionSignal.trySend(Unit)
                             }
                         }
                         val started = mutex.withLock {
@@ -868,9 +870,9 @@ internal class DownloadEngine(
                 updatedAt = clock(),
             )
             save(LinkedHashMap(_records.value).apply { this[key] = done })
-            done
+            done.takeIf { preferences.saveNotes && it.isCompletedImage }
         }
-        return completed?.takeIf { preferences.saveNotes && it.isCompletedImage }
+        return completed
     }
 
     private suspend fun handleFailure(
@@ -1142,29 +1144,14 @@ internal class DownloadEngine(
         source: DownloadSource,
         existing: DownloadRecord?,
         all: Collection<DownloadRecord>,
-    ): DownloadPaths.Plan {
-        val poolId = existing?.poolId
-            ?: return DownloadPaths.singlePlan(post.site.id, post.id, source.artists.firstOrNull(), source.ext)
-        val position = existing.poolPosition ?: 0
-        val lastPosition = all.asSequence()
-            .filter { it.site == post.site.id && it.poolId == poolId }
-            .maxOfOrNull { it.poolPosition ?: 0 } ?: position
-        val directory = DownloadPaths.poolDirectory(post.site.id, poolId, existing.poolName)
-        val existingWidth = if (existing.relativePath?.substringBeforeLast('/') == directory) {
-            existing.filename.takeWhile(Char::isDigit).length
-        } else 0
-        val width = maxOf(existingWidth, DownloadPaths.indexWidth(maxOf(existing.poolPostCount ?: 0, lastPosition + 1)))
-        return DownloadPaths.poolPlan(
-            site = post.site.id,
-            postId = post.id,
-            artist = source.artists.firstOrNull(),
-            ext = source.ext,
-            poolId = poolId,
-            poolName = existing.poolName,
-            index = position + 1,
-            indexWidth = width,
-        )
-    }
+    ): DownloadPaths.Plan = planForItem(
+        site = post.site.id,
+        postId = post.id,
+        artist = source.artists.firstOrNull(),
+        ext = source.ext,
+        existing = existing,
+        all = all,
+    )
 
     private fun planExistingRecord(
         record: DownloadRecord,
@@ -1173,27 +1160,42 @@ internal class DownloadEngine(
         val ext = record.ext.trim().lowercase(Locale.ROOT).takeIf { it.isNotBlank() }
             ?: record.filename.substringAfterLast('.', "").lowercase(Locale.ROOT).takeIf { it.isNotBlank() }
             ?: "bin"
-        val artist = record.artists.firstOrNull()
-        val poolId = record.poolId
-        if (poolId == null) {
-            return DownloadPaths.singlePlan(record.site, record.postId, artist, ext)
-        }
-        val position = record.poolPosition ?: 0
-        val lastPosition = all.asSequence()
-            .filter { it.site == record.site && it.poolId == poolId }
-            .maxOfOrNull { it.poolPosition ?: 0 } ?: position
-        val directory = DownloadPaths.poolDirectory(record.site, poolId, record.poolName)
-        val existingWidth = if (record.relativePath?.substringBeforeLast('/') == directory) {
-            record.filename.takeWhile(Char::isDigit).length
-        } else 0
-        val width = maxOf(existingWidth, DownloadPaths.indexWidth(maxOf(record.poolPostCount ?: 0, lastPosition + 1)))
-        return DownloadPaths.poolPlan(
+        return planForItem(
             site = record.site,
             postId = record.postId,
+            artist = record.artists.firstOrNull(),
+            ext = ext,
+            existing = record,
+            all = all,
+        )
+    }
+
+    private fun planForItem(
+        site: String,
+        postId: Long,
+        artist: String?,
+        ext: String,
+        existing: DownloadRecord?,
+        all: Collection<DownloadRecord>,
+    ): DownloadPaths.Plan {
+        val poolId = existing?.poolId
+            ?: return DownloadPaths.singlePlan(site, postId, artist, ext)
+        val position = existing.poolPosition ?: 0
+        val lastPosition = all.asSequence()
+            .filter { it.site == site && it.poolId == poolId }
+            .maxOfOrNull { it.poolPosition ?: 0 } ?: position
+        val directory = DownloadPaths.poolDirectory(site, poolId, existing.poolName)
+        val existingWidth = if (existing.relativePath?.substringBeforeLast('/') == directory) {
+            existing.filename.takeWhile(Char::isDigit).length
+        } else 0
+        val width = maxOf(existingWidth, DownloadPaths.indexWidth(maxOf(existing.poolPostCount ?: 0, lastPosition + 1)))
+        return DownloadPaths.poolPlan(
+            site = site,
+            postId = postId,
             artist = artist,
             ext = ext,
             poolId = poolId,
-            poolName = record.poolName,
+            poolName = existing.poolName,
             index = position + 1,
             indexWidth = width,
         )

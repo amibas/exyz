@@ -41,11 +41,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
+import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadState
-import net.exyz.app.ExyzApp
 import net.exyz.app.data.downloadKey
 import net.exyz.app.data.downloadSource
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.downloads.downloadLocationLabel
@@ -55,6 +56,8 @@ import net.exyz.app.ui.theme.appFullShape
 @Composable
 internal fun DownloadButton(
     post: Post,
+    downloads: DownloadCoordinator,
+    defaultLocation: DownloadLocation,
     loadPool: suspend (Long) -> ArtworkPool,
     loadRelated: suspend (String) -> List<Post>,
     safe: Boolean,
@@ -62,9 +65,6 @@ internal fun DownloadButton(
     onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
     val context = LocalContext.current
-    val downloads = remember(context) {
-        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
-    }
     if (remember(post) { downloadSource(post) } == null) return
     val poolId = post.poolIds.firstOrNull()
     val scope = rememberCoroutineScope()
@@ -77,6 +77,7 @@ internal fun DownloadButton(
         loadRelated = loadRelated,
         safe = safe,
         rules = rules,
+        downloads = downloads,
         onPoolStarted = onDownloadStarted,
     )
 
@@ -95,10 +96,8 @@ internal fun DownloadButton(
     }
 
     fun requestSingle() {
-        val location = record?.location
-        val needsPermission = if (location == null) downloads.needsStoragePermission()
-        else downloads.needsStoragePermission(location)
-        if (needsPermission) {
+        val location = record?.location ?: defaultLocation
+        if (downloads.needsStoragePermission(location)) {
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             startSingle()

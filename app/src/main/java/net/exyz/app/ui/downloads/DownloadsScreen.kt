@@ -54,7 +54,7 @@ import net.exyz.app.data.DownloadKey
 import net.exyz.app.data.DownloadPoolKey
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
-import net.exyz.app.ExyzApp
+import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.loadStoredOfflineNotes
@@ -84,10 +84,10 @@ internal data class DownloadPoolGroup(
 
 internal data class DownloadNoteActions(
     val refreshPost: suspend (DownloadRecord) -> OfflineNotesRefreshResult = {
-        OfflineNotesRefreshResult(skipped = 1)
+        OfflineNotesRefreshResult()
     },
     val refreshPool: suspend (DownloadPoolKey) -> OfflineNotesRefreshResult = {
-        OfflineNotesRefreshResult(skipped = 1)
+        OfflineNotesRefreshResult()
     },
     val loadOfflineNotes: (suspend (Long) -> List<Note>?)? = null,
     val showNotes: Boolean? = null,
@@ -102,6 +102,7 @@ private sealed interface ExportTarget {
 @Composable
 internal fun DownloadsScreen(
     site: Site,
+    downloadCoordinator: DownloadCoordinator,
     filter: DownloadFilter,
     safeOnly: Boolean,
     rules: Blacklist,
@@ -111,9 +112,6 @@ internal fun DownloadsScreen(
     readingProgress: Map<Long, ReadingProgress> = emptyMap(),
     noteActions: DownloadNoteActions = DownloadNoteActions(),
 ) {
-    val context = LocalContext.current
-    val container = remember(context) { (context.applicationContext as ExyzApp).appContainer }
-    val downloadCoordinator = container.downloadCoordinator
     val records by downloadCoordinator.records.collectAsStateWithLifecycle()
     val speeds by downloadCoordinator.speeds.collectAsStateWithLifecycle()
     LaunchedEffect(downloadCoordinator) { withContext(Dispatchers.IO) { downloadCoordinator.sync() } }
@@ -128,6 +126,7 @@ internal fun DownloadsScreen(
         readingProgress,
         records,
         speeds,
+        downloadCoordinator = downloadCoordinator,
         noteActions = noteActions,
     )
 }
@@ -144,6 +143,7 @@ internal fun DownloadsScreenContent(
     readingProgress: Map<Long, ReadingProgress>,
     allRecords: Map<DownloadKey, DownloadRecord>,
     speeds: Map<DownloadKey, Long>,
+    downloadCoordinator: DownloadCoordinator? = null,
     noteActions: DownloadNoteActions = DownloadNoteActions(),
 ) {
     val onRefreshNotes = noteActions.refreshPost
@@ -152,8 +152,9 @@ internal fun DownloadsScreenContent(
     val showNotes = noteActions.showNotes
     val onToggleShowNotes = noteActions.onToggleShowNotes
     val context = LocalContext.current
-    val container = remember(context) { (context.applicationContext as ExyzApp).appContainer }
-    val downloadCoordinator = container.downloadCoordinator
+    val resolveDisplayUri: (DownloadRecord) -> String? = remember(downloadCoordinator) {
+        { record -> downloadCoordinator?.displayUri(record) ?: record.localUri }
+    }
     val resources = LocalResources.current
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
@@ -219,11 +220,12 @@ internal fun DownloadsScreenContent(
     fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
         if (exporting) return
         exporting = true
+        val coordinator = downloadCoordinator ?: return
         scope.launch {
             val result = try {
                 when (target) {
-                    is ExportTarget.File -> downloadCoordinator.exportDownload(target.key)
-                    is ExportTarget.Pool -> downloadCoordinator.exportPool(target.key)
+                    is ExportTarget.File -> coordinator.exportDownload(target.key)
+                    is ExportTarget.Pool -> coordinator.exportPool(target.key)
                 }
             } finally {
                 exporting = false
@@ -268,34 +270,37 @@ internal fun DownloadsScreenContent(
         val pool = pendingPoolRetry
         pendingRetry = null
         pendingPoolRetry = null
+        val coordinator = downloadCoordinator ?: return@rememberLauncherForActivityResult
         if (pool != null) scope.launch(Dispatchers.IO) {
             // Missing permission is recorded as permission-denied by the engine.
-            downloadCoordinator.retryPoolFailed(pool.site, pool.poolId)
+            coordinator.retryPoolFailed(pool.site, pool.poolId)
         } else if (key != null) scope.launch(Dispatchers.IO) {
-            if (granted) downloadCoordinator.retry(key) else downloadCoordinator.permissionDenied(key)
+            if (granted) coordinator.retry(key) else coordinator.permissionDenied(key)
         }
     }
 
     fun retry(record: DownloadRecord) {
-        if (downloadCoordinator.needsStoragePermission(record.location)) {
+        val coordinator = downloadCoordinator ?: return
+        if (coordinator.needsStoragePermission(record.location)) {
             pendingRetry = record.key
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            scope.launch(Dispatchers.IO) { downloadCoordinator.retry(record.key) }
+            scope.launch(Dispatchers.IO) { coordinator.retry(record.key) }
         }
     }
 
     fun retryPoolFailed(site: Site, poolId: Long, records: List<DownloadRecord>) {
+        val coordinator = downloadCoordinator ?: return
         val needsPermission = records.any { record ->
             record.state == DownloadState.FAILED &&
                 record.sourceUrl.startsWith("https://", ignoreCase = true) &&
-                downloadCoordinator.needsStoragePermission(record.location)
+                coordinator.needsStoragePermission(record.location)
         }
         if (needsPermission) {
             pendingPoolRetry = DownloadPoolKey(site, poolId)
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            scope.launch(Dispatchers.IO) { downloadCoordinator.retryPoolFailed(site, poolId) }
+            scope.launch(Dispatchers.IO) { coordinator.retryPoolFailed(site, poolId) }
         }
     }
 
@@ -303,7 +308,7 @@ internal fun DownloadsScreenContent(
 
     fun openExternal(record: DownloadRecord) {
         if (!mediaAllowed(record)) return
-        if (!downloadCoordinator.open(record)) {
+        if (downloadCoordinator?.open(record) != true) {
             scope.launch { snackbar.showSnackbar(openFailed) }
         }
     }
@@ -311,7 +316,7 @@ internal fun DownloadsScreenContent(
     fun share(record: DownloadRecord) {
         if (!mediaAllowed(record)) return
         scope.launch {
-            if (!downloadCoordinator.share(record)) snackbar.showSnackbar(resources.getString(R.string.download_share_failed))
+            if (downloadCoordinator?.share(record) != true) snackbar.showSnackbar(resources.getString(R.string.download_share_failed))
         }
     }
 
@@ -365,7 +370,7 @@ internal fun DownloadsScreenContent(
             onShare = ::share,
             onRetry = ::retry,
             onCancel = { record ->
-                scope.launch(Dispatchers.IO) { downloadCoordinator.cancel(record.key) }
+                downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.cancel(record.key) } }
             },
             onOpen = ::open,
             onOpenExternal = ::openExternal,
@@ -373,6 +378,7 @@ internal fun DownloadsScreenContent(
             onDelete = { deleteTarget = it },
             onRefreshNotes = { record -> refreshNotes { onRefreshNotes(record) } },
             onRefreshPoolNotes = { refreshNotes { onRefreshPoolNotes(DownloadPoolKey(site, detailsId)) } },
+            resolveDisplayUri = resolveDisplayUri,
         )
     } else if (singles.isEmpty() && poolGroups.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -450,9 +456,9 @@ internal fun DownloadsScreenContent(
                         mediaAllowed = mediaAllowed(record),
                         speed = speeds[record.key] ?: 0L,
                         onDetails = { onOpenDetails(record) },
-                        onCancel = { scope.launch(Dispatchers.IO) { downloadCoordinator.cancel(record.key) } },
+                        onCancel = { downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.cancel(record.key) } } },
                         onRetry = { retry(record) },
-                        onRemove = { scope.launch(Dispatchers.IO) { downloadCoordinator.delete(record.key) } },
+                        onRemove = { downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.delete(record.key) } } },
                         onOpen = { open(record) },
                         onOpenExternal = { openExternal(record) },
                         onShare = { share(record) },
@@ -460,6 +466,7 @@ internal fun DownloadsScreenContent(
                         exportEnabled = exportEnabled,
                         onDelete = { deleteTarget = record },
                         onRefreshNotes = { refreshNotes { onRefreshNotes(record) } },
+                        resolveDisplayUri = resolveDisplayUri,
                     )
                 }
             }
@@ -492,9 +499,8 @@ internal fun DownloadsScreenContent(
         if (mediaAllowed(record)) {
             DownloadedImageViewer(
                 record = record,
-                loadOfflineNotes = loadOfflineNotes ?: { postId ->
-                    loadStoredOfflineNotes(container.database, site, postId)
-                },
+                resolveDisplayUri = resolveDisplayUri,
+                loadOfflineNotes = loadOfflineNotes ?: { null },
                 refreshNotes = { onRefreshNotes(record) },
                 showNotesOverride = showNotes,
                 onToggleShowNotes = onToggleShowNotes,
@@ -512,8 +518,10 @@ internal fun DownloadsScreenContent(
             confirmButton = {
                 TextButton({
                     deletePoolTarget = null
-                    scope.launch(Dispatchers.IO) {
-                        downloadCoordinator.deletePool(DownloadPoolKey(target.site, target.poolId))
+                    downloadCoordinator?.let { coordinator ->
+                        scope.launch(Dispatchers.IO) {
+                            coordinator.deletePool(DownloadPoolKey(target.site, target.poolId))
+                        }
                     }
                 }) { Text(stringResource(R.string.download_delete)) }
             },
@@ -531,7 +539,9 @@ internal fun DownloadsScreenContent(
             confirmButton = {
                 TextButton({
                     deleteTarget = null
-                    scope.launch(Dispatchers.IO) { downloadCoordinator.delete(target.key) }
+                    downloadCoordinator?.let { coordinator ->
+                        scope.launch(Dispatchers.IO) { coordinator.delete(target.key) }
+                    }
                 }) { Text(stringResource(R.string.download_delete)) }
             },
             dismissButton = {
@@ -720,6 +730,7 @@ internal fun PoolDownloadDetailsView(
     onDelete: (DownloadRecord) -> Unit,
     onRefreshNotes: (DownloadRecord) -> Unit = {},
     onRefreshPoolNotes: () -> Unit = {},
+    resolveDisplayUri: (DownloadRecord) -> String? = { it.localUri },
 ) {
     val failed = records.count { it.state == DownloadState.FAILED }
     Column(Modifier.fillMaxSize()) {
@@ -783,6 +794,7 @@ internal fun PoolDownloadDetailsView(
                     exportEnabled = exportEnabled,
                     onDelete = { onDelete(record) },
                     onRefreshNotes = { onRefreshNotes(record) },
+                    resolveDisplayUri = resolveDisplayUri,
                 )
             }
         }
@@ -805,6 +817,7 @@ private fun DownloadRow(
     exportEnabled: Boolean,
     onDelete: () -> Unit,
     onRefreshNotes: () -> Unit = {},
+    resolveDisplayUri: (DownloadRecord) -> String? = { it.localUri },
 ) {
     val context = LocalContext.current
     val title = record.artists.joinToString(", ").ifBlank { stringResource(R.string.post, record.postId) }
@@ -819,7 +832,7 @@ private fun DownloadRow(
                 .padding(horizontal = 10.dp, vertical = 8.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                DownloadThumbnail(record, mediaAllowed, Modifier.size(60.dp))
+                DownloadThumbnail(record, mediaAllowed, resolveDisplayUri, Modifier.size(60.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1011,6 +1024,7 @@ private fun DownloadRow(
 @Composable
 private fun DownloadedImageViewer(
     record: DownloadRecord,
+    resolveDisplayUri: (DownloadRecord) -> String?,
     loadOfflineNotes: suspend (Long) -> List<Note>?,
     refreshNotes: suspend () -> OfflineNotesRefreshResult,
     showNotesOverride: Boolean?,
@@ -1018,12 +1032,8 @@ private fun DownloadedImageViewer(
     onClose: () -> Unit,
 ) {
     val context = LocalContext.current
-    val container = remember(context) { (context.applicationContext as ExyzApp).appContainer }
-    val downloadCoordinator = container.downloadCoordinator
-    val settingsRepository = container.settingsRepository
-    val settings by settingsRepository.settings.collectAsStateWithLifecycle()
-    val showNotes = showNotesOverride ?: settings.showNotes
-    val toggleShowNotes: (Boolean) -> Unit = onToggleShowNotes ?: { settingsRepository.setShowNotes(it) }
+    val showNotes = showNotesOverride ?: true
+    val toggleShowNotes: (Boolean) -> Unit = onToggleShowNotes ?: {}
     val scope = rememberCoroutineScope()
     val dialogSnackbar = remember { SnackbarHostState() }
     val post = remember(record) { record.toLocalPost() }
@@ -1032,8 +1042,8 @@ private fun DownloadedImageViewer(
     var notesError by remember(record.site, record.postId) { mutableStateOf(false) }
     var notesVersion by remember(record.site, record.postId) { mutableIntStateOf(0) }
     var refreshing by remember(record.site, record.postId) { mutableStateOf(false) }
-    LaunchedEffect(context, record) {
-        localUri = withContext(Dispatchers.IO) { downloadCoordinator.displayUri(record) }
+    LaunchedEffect(record) {
+        localUri = withContext(Dispatchers.IO) { resolveDisplayUri(record) }
     }
     LaunchedEffect(record.site, record.postId, notesVersion) {
         notesError = false
@@ -1093,12 +1103,13 @@ private fun downloadSpeedLabel(speed: Long): String? {
 }
 
 @Composable
-private fun DownloadThumbnail(record: DownloadRecord, mediaAllowed: Boolean, modifier: Modifier) {
-    val context = LocalContext.current
-    val downloadCoordinator = remember(context) {
-        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
-    }
-    val localUri = if (mediaAllowed) downloadCoordinator.displayUri(record) else null
+private fun DownloadThumbnail(
+    record: DownloadRecord,
+    mediaAllowed: Boolean,
+    resolveDisplayUri: (DownloadRecord) -> String?,
+    modifier: Modifier,
+) {
+    val localUri = if (mediaAllowed) resolveDisplayUri(record) else null
     val shape = MaterialTheme.shapes.small
     if (mediaAllowed && record.state == DownloadState.DONE && localUri != null) {
         when {

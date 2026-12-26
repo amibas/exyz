@@ -57,7 +57,7 @@ import net.exyz.app.state.FeedViewModel
 import net.exyz.app.state.isMetatagPrefix
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.AdaptiveLayout
-import net.exyz.app.ui.GalleryQuickSettingsDialog
+import net.exyz.app.ui.navigation.GalleryQuickSettingsDialog
 import net.exyz.app.ui.navigation.EndModalDrawer
 import net.exyz.app.ui.navigation.rememberEndDrawerState
 import net.exyz.app.ui.theme.ExyzMotion

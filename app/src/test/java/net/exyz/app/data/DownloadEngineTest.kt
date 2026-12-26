@@ -1182,6 +1182,28 @@ class DownloadEngineTest {
             .toSet()
     }
 
+    @Test
+    fun cancellingDrainQueueCleansUpActiveJobWithNonCancellable() = runBlocking {
+        val store = MemoryStore(emptyList(), DownloadPreferences(location = DownloadLocation.DOWNLOADS))
+        val started = CompletableDeferred<Unit>()
+        val transfer = FakeTransfer { _, partFile, _, _ ->
+            started.complete(Unit)
+            kotlinx.coroutines.awaitCancellation()
+        }
+        val engine = DownloadEngine(store = store, storage = storage, transfer = transfer)
+        val item = post(301)
+        assertTrue(engine.start(item))
+
+        val drainJob = launch { engine.drainQueue() }
+        withTimeout(2_000) { started.await() }
+        drainJob.cancel()
+        drainJob.join()
+
+        // After cancellation cleanup, deleting or re-queueing the item must not hang.
+        assertTrue(engine.cancel(DownloadKey(Site.E621.id, 301L)))
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+    }
+
     private fun root(location: DownloadLocation): File = roots.getValue(location)
 
     private fun file(location: DownloadLocation, relativePath: String, content: String): File {

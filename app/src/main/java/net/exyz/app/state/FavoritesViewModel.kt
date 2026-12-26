@@ -135,11 +135,14 @@ internal class FavoritesViewModel(
     fun clearFilter() = setFilter(FavoriteFilter())
 
     fun toggleFavorite(post: Post) {
-        siteSession.toggleFavorite(post)
-        val nowFavorited = siteSession.favoriteOverrides.value[post.id] ?: !post.favorited
-        if (nowFavorited && current.value.filter.active) {
-            load(reset = true)
-        }
+        siteSession.toggleFavorite(
+            post = post,
+            onSettled = { nowFavorited ->
+                if (nowFavorited && current.value.filter.active) {
+                    load(reset = true)
+                }
+            },
+        )
     }
 
     private fun load(reset: Boolean, step: Int = 1, targetPage: Int? = null) {

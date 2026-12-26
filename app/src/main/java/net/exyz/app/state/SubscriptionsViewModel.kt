@@ -45,7 +45,9 @@ internal class SubscriptionsViewModel(
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
 
     private val _observedPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
+    val observedPosts: StateFlow<Map<Long, Post>> = _observedPosts
     private val _sessionSeenPosts = MutableStateFlow<Set<Long>>(emptySet())
+    val sessionSeenPosts: StateFlow<Set<Long>> = _sessionSeenPosts
 
     private fun currentPageSize() = GalleryDisplayState(
         settingsRepository.settings.value.galleryDisplay,

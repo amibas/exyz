@@ -15,6 +15,7 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SessionLruCache
 import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
 import net.exyz.app.model.Post
@@ -48,6 +49,9 @@ internal class SiteSession(
     private val _sessionEpoch = MutableStateFlow(accountSession.epoch.get())
     val sessionEpoch: StateFlow<Long> = _sessionEpoch.asStateFlow()
 
+    private val _savedSearchesEpoch = MutableStateFlow(0L)
+    val savedSearchesEpoch: StateFlow<Long> = _savedSearchesEpoch.asStateFlow()
+
     val safeOnly = MutableStateFlow(initialSafeOnly)
 
     val preferences = PreferenceController(
@@ -73,9 +77,7 @@ internal class SiteSession(
 
     private val favoriteMutationJobs = mutableMapOf<Long, Job>()
 
-    private val tagCountCache = object : LinkedHashMap<String, Long>(MAX_TAG_COUNTS, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > MAX_TAG_COUNTS
-    }
+    private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
 
     fun isEffectiveSafe(): Boolean {
         val prefs = preferences.state.value
@@ -115,6 +117,7 @@ internal class SiteSession(
         }
         _favoriteOverrides.update { it + (post.id to target) }
 
+        var launchedJob: Job? = null
         val job = scope.launch {
             try {
                 val applied = galleryGateway.setFavorite(post.id, target, auth) {
@@ -132,10 +135,13 @@ internal class SiteSession(
                 }
             } finally {
                 synchronized(favoriteMutationJobs) {
-                    favoriteMutationJobs.remove(post.id)
+                    if (favoriteMutationJobs[post.id] === launchedJob) {
+                        favoriteMutationJobs.remove(post.id)
+                    }
                 }
             }
         }
+        launchedJob = job
         synchronized(favoriteMutationJobs) {
             favoriteMutationJobs[post.id] = job
         }
@@ -154,17 +160,18 @@ internal class SiteSession(
             }
         } else {
             onResetSearches(restoredSavedSearches.orEmpty())
+            _savedSearchesEpoch.update { it + 1L }
             preferences.refresh()
         }
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> {
-        val missing = synchronized(tagCountCache) { tags.filter { tagCountCache[it] == null } }
+        val missing = tagCountCache.read { cache -> tags.filter { cache[it] == null } }
         if (missing.isNotEmpty()) {
             try {
                 val loaded = galleryGateway.tagCounts(missing)
-                synchronized(tagCountCache) {
-                    loaded.forEach { (tag, count) -> tagCountCache[tag] = count }
+                tagCountCache.mutate { cache ->
+                    loaded.forEach { (tag, count) -> cache[tag] = count }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -172,8 +179,8 @@ internal class SiteSession(
                 // Retain the cached subset offline.
             }
         }
-        return synchronized(tagCountCache) {
-            buildMap { tags.forEach { tag -> tagCountCache[tag]?.let { put(tag, it) } } }
+        return tagCountCache.read { cache ->
+            buildMap { tags.forEach { tag -> cache[tag]?.let { put(tag, it) } } }
         }
     }
 
@@ -193,7 +200,7 @@ internal class SiteSession(
     fun release() {
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
-        synchronized(tagCountCache) { tagCountCache.clear() }
+        tagCountCache.clear()
         postCache.clear()
         poolCache.clear()
         notesCache.clearAll()
