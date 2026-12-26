@@ -4,8 +4,9 @@ import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
-import net.exyz.app.ui.PageTarget
-import net.exyz.app.ui.navigation.Destination
+import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.navigation.PostDetailSource
+import net.exyz.app.ui.navigation.visiblePostId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -195,21 +196,21 @@ class BrowsingHistoryRepositoryTest {
         val repository = BrowsingHistoryRepository(store, Site.E621, now = { 10L })
         val recorder = BrowsingHistoryRecorder(repository, Site.E621) { enabled }
 
-        suspend fun open(target: PageTarget, post: Post) {
-            target.visibleDetailPost(post)?.let { recorder.postOpened(it) }
+        suspend fun open(route: AppRoute, post: Post) {
+            post.takeIf { route.visiblePostId() == it.id }?.let { recorder.postOpened(it) }
         }
 
-        open(PageTarget(Destination.Browse, about = false, postId = 1), post(1))
+        open(AppRoute.PostDetail(postId = 1, source = PostDetailSource.BROWSE), post(1))
         assertTrue(repository.readSnapshot().isEmpty())
 
         enabled = true
-        open(PageTarget(Destination.Pools, about = false, postId = null, poolId = 99), post(4))
-        open(PageTarget(Destination.Pools, about = false, postId = null, poolId = 99), post(5))
-        open(PageTarget(Destination.Downloads, about = false, postId = null), post(6))
-        open(PageTarget(Destination.Browse, about = false, postId = 3), post(3, site = Site.BLEP))
+        open(AppRoute.PoolReader(poolId = 99, startPostId = 4), post(4))
+        open(AppRoute.PoolReader(poolId = 99, startPostId = 5), post(5))
+        open(AppRoute.Downloads, post(6))
+        open(AppRoute.PostDetail(postId = 3, source = PostDetailSource.BROWSE), post(3, site = Site.BLEP))
         assertTrue(repository.readSnapshot().isEmpty())
 
-        open(PageTarget(Destination.Browse, about = false, postId = 2), post(2))
+        open(AppRoute.PostDetail(postId = 2, source = PostDetailSource.BROWSE), post(2))
         assertEquals(listOf(2L), repository.readSnapshot().map { it.postId })
     }
 }

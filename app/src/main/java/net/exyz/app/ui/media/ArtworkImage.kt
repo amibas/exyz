@@ -34,10 +34,8 @@ import coil.compose.AsyncImage
 import coil.compose.AsyncImagePainter
 import coil.compose.SubcomposeAsyncImage
 import coil.decode.BitmapFactoryDecoder
-import coil.fetch.Fetcher
 import coil.request.ImageRequest
 import net.exyz.app.R
-import net.exyz.app.ResumableGifFetcherFactory
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
@@ -159,15 +157,6 @@ private fun ArtworkImageContent(
     }
 }
 
-// Coil maps request data to Android URIs before selecting a fetcher.
-private val artworkGifFetcherFactory = Fetcher.Factory<Uri> { data, options, imageLoader ->
-    if (data.encodedPath?.endsWith(".gif", ignoreCase = true) == true) {
-        data.toString().toHttpUrlOrNull()?.let { ResumableGifFetcherFactory.create(it, options, imageLoader) }
-    } else {
-        null
-    }
-}
-
 private fun artworkRequest(
     context: Context,
     cache: MediaCacheScope,
@@ -176,7 +165,6 @@ private fun artworkRequest(
     attempt: Int,
 ): ImageRequest.Builder = ImageRequest.Builder(context)
     .scopedMedia(url, cache, staticFrame)
-    .fetcherFactory(artworkGifFetcherFactory)
     .setParameter("retry", attempt, memoryCacheKey = null)
     .apply {
         if (staticFrame) {

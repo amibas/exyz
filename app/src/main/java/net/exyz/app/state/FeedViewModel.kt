@@ -1,0 +1,290 @@
+package net.exyz.app.state
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.accountScope
+import net.exyz.app.model.GalleryDisplayState
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.Post
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Pure Navigation 3 entry-scoped [ViewModel] backing `Browse` and `Search(query)` destinations.
+ * Reuses [GalleryFeed] and autonomously reacts to [SiteSession.favoriteOverrides],
+ * [SiteSession.sessionEpoch], safe/`Blacklist` policy, and per-page display settings.
+ */
+internal class FeedViewModel(
+    val siteSession: SiteSession,
+    private val settingsRepository: SettingsRepository,
+    private val gateway: GalleryGateway = siteSession.galleryGateway,
+    val page: GalleryPage,
+    queryRequired: Boolean = page == GalleryPage.SEARCH,
+    private val suggestDebounceMs: Long = SUGGEST_DEBOUNCE_MS,
+    coroutineScope: CoroutineScope? = null,
+) : ViewModel() {
+    private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
+    private val site = siteSession.site
+    private val suggestionEpoch = AtomicLong(0)
+    private val recentLoadEpoch = AtomicLong(0)
+    private val savedLoadEpoch = AtomicLong(0)
+    private var suggestionsJob: Job? = null
+
+    private fun currentDisplay() = GalleryDisplayState(
+        settingsRepository.settings.value.galleryDisplay,
+        settingsRepository.settings.value.galleryPageDisplays,
+    ).forPage(page)
+
+    private val feed = GalleryFeed(
+        scope = vmScope,
+        gateway = gateway,
+        site = site,
+        credentials = siteSession.credentials::get,
+        pageSize = { currentDisplay().pageSize },
+        paginated = { currentDisplay().paginated },
+        session = siteSession.epoch::get,
+        safeOnly = siteSession::isEffectiveSafe,
+        ready = siteSession::isPreferencesReady,
+        onLoaded = { posts -> siteSession.postCache.putAll(posts) },
+        queryRequired = queryRequired,
+    )
+
+    val state: StateFlow<GalleryUiState> = combine(
+        feed.state,
+        siteSession.favoriteOverrides,
+    ) { current, overrides ->
+        val overlaid = current.posts.withFavoriteOverrides(overrides)
+        if (overlaid === current.posts) current else current.copy(posts = overlaid)
+    }.stateIn(vmScope, SharingStarted.Eagerly, feed.state.value)
+
+    private val _suggestions = MutableStateFlow<List<String>>(emptyList())
+    val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
+
+    private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
+    val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
+
+    private val _savedSearches = MutableStateFlow<List<String>>(emptyList())
+    val savedSearches: StateFlow<List<String>> = _savedSearches.asStateFlow()
+
+    init {
+        loadScopedSearches()
+        vmScope.launch {
+            siteSession.sessionEpoch
+                .drop(1)
+                .collect {
+                    resetSearchesForAccount()
+                    feed.clearContent()
+                    if (siteSession.isPreferencesReady()) feed.refresh()
+                }
+        }
+        vmScope.launch {
+            siteSession.savedSearchesEpoch
+                .drop(1)
+                .collect {
+                    loadScopedSearches()
+                }
+        }
+        vmScope.launch {
+            combine(
+                siteSession.effectiveSafe,
+                siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
+            ) { safe, ready -> safe to ready }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect { (_, ready) ->
+                    if (ready) feed.refresh()
+                }
+        }
+        vmScope.launch {
+            settingsRepository.settings
+                .map { GalleryDisplayState(it.galleryDisplay, it.galleryPageDisplays).forPage(page) }
+                .map { it.pageSize to it.paginated }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (siteSession.isPreferencesReady()) feed.refresh()
+                }
+        }
+    }
+
+    fun submit(query: String, filters: Map<String, String> = feed.state.value.filters) {
+        val normalized = normalizeSearchQuery(query)
+        if (normalized.isNotEmpty()) addRecentSearch(normalized)
+        dismissSuggestions()
+        feed.submit(normalized, filters)
+    }
+
+    fun refresh() = feed.refresh()
+
+    fun loadMore() = feed.loadMore()
+
+    fun previousPage() = feed.previousPage()
+
+    fun goToPage(target: Int) = feed.goToPage(target)
+
+    fun setSort(sort: SortMode) = feed.setSort(sort)
+
+    fun setRankingPeriod(period: RankingPeriod) = feed.setRankingPeriod(period)
+
+    fun toggleFavorite(post: Post) = siteSession.toggleFavorite(post)
+
+    fun onQueryChange(text: String) {
+        val prefix = currentTagToken(text)
+        suggestionsJob?.cancel()
+        val epoch = suggestionEpoch.incrementAndGet()
+        val requestSession = siteSession.epoch.get()
+        val local = metatagSuggestions(prefix, siteSession.isEffectiveSafe(), site)
+        _suggestions.value = local
+        if (prefix.isEmpty() || ':' in prefix) return
+        suggestionsJob = vmScope.launch {
+            try {
+                delay(suggestDebounceMs)
+                if (requestSession != siteSession.epoch.get()) return@launch
+                val tags = gateway.suggestions(prefix)
+                if (epoch == suggestionEpoch.get() && requestSession == siteSession.epoch.get()) {
+                    _suggestions.value = if (local.isEmpty()) tags else local + tags.filterNot { it in local }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: java.io.IOException) {
+                // Keep local completions when the tag endpoint is unavailable.
+            } catch (_: org.json.JSONException) {
+                // Keep local completions when the tag response cannot be read.
+            }
+        }
+    }
+
+    fun dismissSuggestions() {
+        suggestionEpoch.incrementAndGet()
+        suggestionsJob?.cancel()
+        _suggestions.value = emptyList()
+    }
+
+    fun removeRecentSearch(query: String) {
+        val current = _recentSearches.value
+        val next = current.filterNot { it == query }
+        if (next.size == current.size) return
+        recentLoadEpoch.incrementAndGet()
+        _recentSearches.value = next
+        persistRecentSearches(next)
+    }
+
+    fun clearRecentSearches() {
+        if (_recentSearches.value.isEmpty()) return
+        recentLoadEpoch.incrementAndGet()
+        _recentSearches.value = emptyList()
+        persistRecentSearches(emptyList())
+    }
+
+    fun saveSearch(query: String) {
+        val normalized = normalizeSearchQuery(query)
+        val current = _savedSearches.value
+        if (normalized.isEmpty() || current.any { it.equals(normalized, ignoreCase = true) }) return
+        updateSavedSearches(listOf(normalized) + current)
+    }
+
+    fun removeSavedSearch(query: String) {
+        val current = _savedSearches.value
+        val next = current.filterNot { it == query }
+        if (next.size != current.size) updateSavedSearches(next)
+    }
+
+    private fun updateSavedSearches(queries: List<String>) {
+        savedLoadEpoch.incrementAndGet()
+        _savedSearches.value = queries
+        persistSavedSearches(queries)
+    }
+
+    private fun addRecentSearch(query: String) {
+        val next = (listOf(query) + _recentSearches.value.filterNot {
+            normalizeSearchQuery(it).equals(query, ignoreCase = true)
+        }).take(MAX_RECENT_SEARCHES)
+        recentLoadEpoch.incrementAndGet()
+        _recentSearches.value = next
+        persistRecentSearches(next)
+    }
+
+    private fun resetSearchesForAccount() {
+        recentLoadEpoch.incrementAndGet()
+        savedLoadEpoch.incrementAndGet()
+        _recentSearches.value = emptyList()
+        _savedSearches.value = emptyList()
+        loadScopedSearches()
+    }
+
+    private fun loadScopedSearches() {
+        val account = siteSession.credentials.get().accountScope()
+        val requestSession = siteSession.epoch.get()
+        val requestRecentEpoch = recentLoadEpoch.get()
+        val requestSavedEpoch = savedLoadEpoch.get()
+        vmScope.launch {
+            val recent = try {
+                settingsRepository.recentSearches(site, account)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
+            val saved = try {
+                settingsRepository.savedSearches(site, account)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (requestSession != siteSession.epoch.get()) return@launch
+            if (requestRecentEpoch == recentLoadEpoch.get()) _recentSearches.value = recent
+            if (requestSavedEpoch == savedLoadEpoch.get()) _savedSearches.value = saved
+        }
+    }
+
+    private fun persistRecentSearches(queries: List<String>) {
+        val requestSession = siteSession.epoch.get()
+        val account = siteSession.credentials.get().accountScope()
+        vmScope.launch {
+            if (requestSession != siteSession.epoch.get()) return@launch
+            try {
+                settingsRepository.setRecentSearches(site, account, queries)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep in-memory state if persistence fails.
+            }
+        }
+    }
+
+    private fun persistSavedSearches(queries: List<String>) {
+        val requestSession = siteSession.epoch.get()
+        val account = siteSession.credentials.get().accountScope()
+        vmScope.launch {
+            if (requestSession != siteSession.epoch.get()) return@launch
+            try {
+                settingsRepository.setSavedSearches(site, account, queries)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                // Keep in-memory state if persistence fails.
+            }
+        }
+    }
+
+    private companion object {
+        const val MAX_RECENT_SEARCHES = 20
+        const val SUGGEST_DEBOUNCE_MS = 280L
+    }
+}

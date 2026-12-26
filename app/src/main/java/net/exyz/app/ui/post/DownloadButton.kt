@@ -41,9 +41,12 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
+import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadState
-import net.exyz.app.data.Downloads
+import net.exyz.app.data.downloadKey
+import net.exyz.app.data.downloadSource
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.downloads.downloadLocationLabel
@@ -53,6 +56,8 @@ import net.exyz.app.ui.theme.appFullShape
 @Composable
 internal fun DownloadButton(
     post: Post,
+    downloads: DownloadCoordinator,
+    defaultLocation: DownloadLocation,
     loadPool: suspend (Long) -> ArtworkPool,
     loadRelated: suspend (String) -> List<Post>,
     safe: Boolean,
@@ -60,24 +65,25 @@ internal fun DownloadButton(
     onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
     val context = LocalContext.current
-    if (remember(post) { Downloads.source(post) } == null) return
+    if (remember(post) { downloadSource(post) } == null) return
     val poolId = post.poolIds.firstOrNull()
     val scope = rememberCoroutineScope()
-    val records by Downloads.records.collectAsStateWithLifecycle()
-    val speeds by Downloads.speeds.collectAsStateWithLifecycle()
-    val record = records[Downloads.key(post)]
+    val records by downloads.records.collectAsStateWithLifecycle()
+    val speeds by downloads.speeds.collectAsStateWithLifecycle()
+    val record = records[downloadKey(post)]
     var showPoolPrompt by remember { mutableStateOf(false) }
     val poolDownload = rememberPoolDownloadAction(
         loadPool = { id -> loadPool(id) },
         loadRelated = loadRelated,
         safe = safe,
         rules = rules,
+        downloads = downloads,
         onPoolStarted = onDownloadStarted,
     )
 
     fun startSingle() {
         scope.launch(Dispatchers.IO) {
-            if (Downloads.start(context, post)) onDownloadStarted(listOf(post))
+            if (downloads.start(post)) onDownloadStarted(listOf(post))
         }
     }
 
@@ -85,15 +91,13 @@ internal fun DownloadButton(
         if (granted) {
             startSingle()
         } else {
-            scope.launch(Dispatchers.IO) { Downloads.permissionDenied(context, post) }
+            scope.launch(Dispatchers.IO) { downloads.permissionDenied(post) }
         }
     }
 
     fun requestSingle() {
-        val location = record?.location
-        val needsPermission = if (location == null) Downloads.needsStoragePermission(context)
-        else Downloads.needsStoragePermission(context, location)
-        if (needsPermission) {
+        val location = record?.location ?: defaultLocation
+        if (downloads.needsStoragePermission(location)) {
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
             startSingle()
@@ -105,7 +109,7 @@ internal fun DownloadButton(
     }
 
     LaunchedEffect(post.site, post.id) {
-        withContext(Dispatchers.IO) { Downloads.sync(context) }
+        withContext(Dispatchers.IO) { downloads.sync() }
     }
 
     if (showPoolPrompt && poolId != null) {
@@ -201,7 +205,7 @@ internal fun DownloadButton(
             }
             DownloadState.DONE -> {
                 FilledTonalButton(onClick = {
-                    if (!Downloads.open(context, record)) {
+                    if (!downloads.open(record)) {
                         Toast.makeText(context, R.string.download_open_failed, Toast.LENGTH_SHORT).show()
                     }
                 }, shape = appFullShape()) {

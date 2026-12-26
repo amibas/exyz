@@ -23,7 +23,7 @@ import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
-import net.exyz.app.ui.GalleryTopBar
+import net.exyz.app.ui.navigation.GalleryTopBar
 import net.exyz.app.ui.account.GalleryThumbnailSettings
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
 import net.exyz.app.ui.navigation.Destination

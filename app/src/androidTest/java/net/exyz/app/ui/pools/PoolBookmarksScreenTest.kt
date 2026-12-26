@@ -30,7 +30,7 @@ import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.toPoolSummary
 import net.exyz.app.state.PoolDetailController
-import net.exyz.app.ui.GalleryTopBar
+import net.exyz.app.ui.navigation.GalleryTopBar
 import net.exyz.app.ui.navigation.Destination
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader

@@ -115,4 +115,11 @@
     </plurals>
     <string name="download_notes_refresh_none">没有可下载的注释。</string>
     <string name="download_notes_refresh_failed">无法下载注释，请重试。</string>
+    <string name="download_notification_channel">下载</string>
+    <string name="download_notification_channel_desc">正在进行的媒体下载</string>
+    <plurals name="download_notification_title">
+        <item quantity="other">正在下载 %1$d 项</item>
+    </plurals>
+    <string name="download_notification_progress">%1$d%% · 剩余 %2$d 项</string>
+    <string name="download_notification_cancel">取消</string>
 </resources>

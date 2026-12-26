@@ -23,12 +23,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import net.exyz.app.R
-import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.Site
 import net.exyz.app.ui.theme.appFullShape
-
-internal fun Site.accepted(context: Context): Boolean =
-    SettingsRepository.get(context).settings.value.siteRevisions[origin] == revision
 
 internal fun Context.openWeb(url: String) {
     try {
@@ -39,8 +35,14 @@ internal fun Context.openWeb(url: String) {
 }
 
 @Composable
-internal fun SiteConsent(site: Site, exitOnDecline: Boolean = false, decline: () -> Unit, proceed: (() -> Unit)? = null) {
-    val context = LocalContext.current
+internal fun SiteConsent(
+    site: Site,
+    accepted: Boolean = false,
+    onAccept: () -> Unit,
+    exitOnDecline: Boolean = false,
+    decline: () -> Unit,
+    proceed: (() -> Unit)? = null,
+) {
     val resources = LocalResources.current
     var adult by rememberSaveable(site) { mutableStateOf(false) }
     var agreed by rememberSaveable(site) { mutableStateOf(false) }
@@ -63,8 +65,8 @@ internal fun SiteConsent(site: Site, exitOnDecline: Boolean = false, decline: ()
                 Confirmation(stringResource(R.string.consent_age), adult) { adult = it }
                 Confirmation(stringResource(R.string.consent_terms, site.title), agreed) { agreed = it }
                 Button(
-                    onClick = { SettingsRepository.get(context).acceptSite(site.origin, site.revision); proceed?.invoke() },
-                    enabled = adult && agreed,
+                    onClick = { onAccept(); proceed?.invoke() },
+                    enabled = (adult && agreed) || accepted,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     shape = appFullShape(),
                 ) { Text(stringResource(R.string.consent_accept)) }

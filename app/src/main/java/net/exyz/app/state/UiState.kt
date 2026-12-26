@@ -1,5 +1,7 @@
 package net.exyz.app.state
 
+import net.exyz.app.model.GalleryDisplayState
+import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Post
 
 enum class SortMode { NEWEST, HOT, TOP_SCORE, FAVORITES }
@@ -34,3 +36,12 @@ data class AccountUiState(
     val favoritesEndReached: Boolean = false,
     val pendingFavoriteIds: Set<Long> = emptySet(),
 )
+
+internal fun changedGalleryDisplayPages(
+    previous: GalleryDisplayState,
+    next: GalleryDisplayState,
+): Set<GalleryPage> = GalleryPage.entries.filterTo(mutableSetOf()) { page ->
+    val before = previous.forPage(page)
+    val after = next.forPage(page)
+    before.pageSize != after.pageSize || before.paginated != after.paginated
+}

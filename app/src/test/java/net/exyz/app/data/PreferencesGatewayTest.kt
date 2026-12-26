@@ -65,6 +65,7 @@ class PreferencesGatewayTest {
             readLocal = { error("Unexpected local preference read") },
             writeLocal = { _, _ -> error("Unexpected local preference write") },
             fetchRemote = { _, _ -> SitePreferences(id = 43) },
+            saveRemote = { _, _, _, _ -> error("Unexpected remote preference save") },
         )
         val error = assertThrows(IOException::class.java) {
             runBlocking { gateway.fetch(Credentials("reader", "key", "42")) }

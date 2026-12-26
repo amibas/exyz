@@ -131,14 +131,6 @@ internal class BrowsingHistoryRepository(
 
     companion object {
         private val locks = Site.entries.associateWith { Mutex() }
-        private val repositories = mutableMapOf<Site, BrowsingHistoryRepository>()
-
-        fun get(context: Context, site: Site): BrowsingHistoryRepository = synchronized(repositories) {
-            repositories.getOrPut(site) {
-                val dao = AppDatabase.get(context).browsingHistoryDao()
-                BrowsingHistoryRepository(RoomBrowsingHistoryStore(dao), site)
-            }
-        }
     }
 }
 

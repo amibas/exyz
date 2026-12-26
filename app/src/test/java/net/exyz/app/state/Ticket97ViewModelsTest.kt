@@ -1,0 +1,406 @@
+package net.exyz.app.state
+
+import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import net.exyz.app.NativeBridgeTransport
+import net.exyz.app.NativeClient
+import net.exyz.app.data.BookmarkCodec
+import net.exyz.app.data.BookmarkEntity
+import net.exyz.app.data.BookmarkFolderEntity
+import net.exyz.app.data.BookmarkRepository
+import net.exyz.app.data.BookmarkStore
+import net.exyz.app.data.BrowsingHistoryRepository
+import net.exyz.app.data.BrowsingHistoryStore
+import net.exyz.app.data.CommentGateway
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.PoolBookmarkEntity
+import net.exyz.app.data.PoolBookmarkRepository
+import net.exyz.app.data.PoolBookmarkStore
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.ReadingProgressEntity
+import net.exyz.app.data.ReadingProgressRepository
+import net.exyz.app.data.ReadingProgressStore
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.BrowsingHistoryEntry
+import net.exyz.app.model.PoolPageSettlement
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import net.exyz.app.model.SitePreferences
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+private class FakeBookmarkStore : BookmarkStore {
+    val bookmarks = mutableListOf<BookmarkEntity>()
+    val folders = mutableListOf<BookmarkFolderEntity>()
+
+    override suspend fun loadBookmarks(site: String) = bookmarks.filter { it.site == site }
+    override suspend fun replaceBookmarks(site: String, items: List<BookmarkEntity>) {
+        bookmarks.removeAll { it.site == site }
+        bookmarks.addAll(items)
+    }
+    override suspend fun prepend(item: BookmarkEntity) {
+        bookmarks.removeAll { it.site == item.site && it.postId == item.postId }
+        bookmarks.add(0, item)
+    }
+    override suspend fun deleteBookmark(site: String, postId: Long) {
+        bookmarks.removeAll { it.site == site && it.postId == postId }
+    }
+    override suspend fun updatePayload(site: String, postId: Long, payload: String) {
+        val idx = bookmarks.indexOfFirst { it.site == site && it.postId == postId }
+        if (idx >= 0) bookmarks[idx] = bookmarks[idx].copy(payload = payload)
+    }
+    override suspend fun loadFolders(site: String) = folders.filter { it.site == site }
+    override suspend fun insertFolder(item: BookmarkFolderEntity) {
+        folders.add(item)
+    }
+    override suspend fun renameFolder(site: String, folderId: String, name: String): Boolean {
+        val idx = folders.indexOfFirst { it.site == site && it.folderId == folderId }
+        if (idx < 0) return false
+        folders[idx] = folders[idx].copy(name = name)
+        return true
+    }
+    override suspend fun deleteFolder(site: String, folderId: String): Boolean =
+        folders.removeAll { it.site == site && it.folderId == folderId }
+    override suspend fun moveBookmarks(site: String, postIds: Set<Long>, folderId: String?): Int {
+        var count = 0
+        for (i in bookmarks.indices) {
+            val item = bookmarks[i]
+            if (item.site == site && item.postId in postIds) {
+                bookmarks[i] = item.copy(folderId = folderId)
+                count++
+            }
+        }
+        return count
+    }
+    override suspend fun replaceLibrary(
+        site: String,
+        folders: List<BookmarkFolderEntity>,
+        bookmarks: List<BookmarkEntity>,
+    ) {
+        this.folders.removeAll { it.site == site }
+        this.folders.addAll(folders)
+        this.bookmarks.removeAll { it.site == site }
+        this.bookmarks.addAll(bookmarks)
+    }
+}
+
+private class FakeHistoryStore : BrowsingHistoryStore {
+    val entries = mutableListOf<BrowsingHistoryEntry>()
+
+    override suspend fun loadAll(site: String) = entries.filter { it.site == Site.E621 }
+    override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {
+        entries.removeAll { it.postId == entry.postId }
+        entries.add(0, entry)
+        if (entries.size > limit) entries.subList(limit, entries.size).clear()
+    }
+    override suspend fun delete(site: String, postId: Long) {
+        entries.removeAll { it.postId == postId }
+    }
+    override suspend fun clear(site: String) {
+        entries.clear()
+    }
+    override suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntry>) {
+        entries.clear()
+        entries.addAll(items)
+    }
+}
+
+private class FakePoolBookmarkStore : PoolBookmarkStore {
+    val items = mutableListOf<PoolBookmarkEntity>()
+
+    override suspend fun loadAll(site: String) = items.filter { it.site == site }
+    override suspend fun insert(item: PoolBookmarkEntity) {
+        items.removeAll { it.site == item.site && it.poolId == item.poolId }
+        items.add(0, item)
+    }
+    override suspend fun delete(site: String, poolId: Long) {
+        items.removeAll { it.site == site && it.poolId == poolId }
+    }
+    override suspend fun replaceAll(site: String, items: List<PoolBookmarkEntity>) {
+        this.items.removeAll { it.site == site }
+        this.items.addAll(items)
+    }
+}
+
+private class FakeReadingProgressStore : ReadingProgressStore {
+    val items = mutableListOf<ReadingProgressEntity>()
+
+    override suspend fun loadAll(site: String) = items.filter { it.site == site }
+    override suspend fun insert(item: ReadingProgressEntity) {
+        items.removeAll { it.site == item.site && it.poolId == item.poolId }
+        items.add(item)
+    }
+    override suspend fun replaceAll(site: String, items: List<ReadingProgressEntity>) {
+        this.items.removeAll { it.site == site }
+        this.items.addAll(items)
+    }
+}
+
+private fun fakeTransport(handler: (String) -> String): NativeBridgeTransport =
+    object : NativeBridgeTransport {
+        override fun request(
+            requestId: Long,
+            siteId: String,
+            opJson: String,
+            username: String,
+            apiKey: String,
+        ): String = handler(opJson)
+
+        override fun cancel(requestId: Long) {}
+    }
+
+private fun samplePost(id: Long, favorited: Boolean = false) = Post(
+    id = id,
+    site = Site.E621,
+    preview = "https://example.com/p$id.jpg",
+    sample = "https://example.com/s$id.jpg",
+    original = "https://example.com/o$id.jpg",
+    video = "",
+    ext = "jpg",
+    width = 800,
+    height = 600,
+    rating = "s",
+    score = 1,
+    favorites = 0,
+    artists = listOf("artist_a"),
+    tags = listOf("tag_$id"),
+    description = "",
+    favorited = favorited,
+)
+
+private fun samplePostJson(id: Long, favorited: Boolean = false): String =
+    """{"id":$id,"preview":"https://example.com/p$id.jpg","sample":"https://example.com/s$id.jpg","original":"https://example.com/o$id.jpg","video":"","ext":"jpg","width":800,"height":600,"rating":"s","score":1,"favorites":0,"artists":["artist_a"],"tags":["tag_$id"],"description":"","favorited":$favorited}"""
+
+private fun samplePoolJson(id: Long, postIds: List<Long> = listOf(101L, 102L)): String =
+    """{"id":$id,"name":"Pool $id","description":"Desc $id","category":"series","is_active":true,"post_count":${postIds.size},"post_ids":[${postIds.joinToString(",")}]}"""
+
+class Ticket97ViewModelsTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun newSession(
+        transport: NativeBridgeTransport,
+    ): Pair<SiteSession, SettingsRepository> {
+        val native = NativeClient(transport = transport)
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(emptyPreferences()), scope)
+        val session = SiteSession(
+            site = Site.E621,
+            scope = scope,
+            galleryGateway = GalleryGateway(Site.E621, native),
+            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+        )
+        session.preferences.restoreGuest(SitePreferences(id = 1, name = "guest", safe = false, blocked = ""))
+        return session to settings
+    }
+
+    @Test
+    fun libraryViewModelOverlaysFavoriteOverridesAndPersistsPoolBookmarksAndProgress(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { """{"ok":[]}""" })
+        val bookmarkRepo = BookmarkRepository(
+            store = FakeBookmarkStore(),
+            site = Site.E621,
+            codec = object : BookmarkCodec {
+                private val byId = mutableMapOf<String, Post>()
+                override fun encode(post: Post): String = post.id.toString().also { byId[it] = post }
+                override fun decode(payload: String, site: Site): Post? = byId[payload]
+            },
+        )
+        val historyRepo = BrowsingHistoryRepository(FakeHistoryStore(), Site.E621)
+        val poolBookmarkRepo = PoolBookmarkRepository(FakePoolBookmarkStore(), Site.E621)
+        val progressRepo = ReadingProgressRepository(FakeReadingProgressStore(), Site.E621)
+
+        val vm = LibraryViewModel(
+            siteSession = session,
+            bookmarkRepository = bookmarkRepo,
+            browsingHistoryRepository = historyRepo,
+            poolBookmarkRepository = poolBookmarkRepo,
+            readingProgressRepository = progressRepo,
+            settingsRepository = settings,
+            coroutineScope = scope,
+        )
+
+        val post = samplePost(42L, favorited = false)
+        vm.toggleBookmark(post)
+        withTimeout(2_000) { vm.bookmarks.first { it.any { p -> p.id == 42L } } }
+        assertFalse(vm.bookmarks.value.first { it.id == 42L }.favorited)
+
+        session.setFavoriteOverride(42L, true)
+        withTimeout(2_000) { vm.bookmarks.first { it.firstOrNull { p -> p.id == 42L }?.favorited == true } }
+        assertTrue(vm.bookmarks.value.first { it.id == 42L }.favorited)
+
+        val pool = PoolSummary(7L, "Test Pool", "Desc", "series", true, 2, listOf(1L, 2L))
+        vm.togglePoolBookmark(pool)
+        withTimeout(2_000) { vm.poolBookmarks.first { it.any { p -> p.poolId == 7L } } }
+
+        vm.recordPoolReadingProgress(7L, PoolPageSettlement(postId = 2L, pageIndex = 1, totalPosts = 2, completed = true))
+        withTimeout(2_000) { vm.readingProgress.first { it.any { p -> p.poolId == 7L && p.completed } } }
+    }
+
+    @Test
+    fun poolsViewModelLoadsPoolsAndRefreshesOnSessionEpochChange(): Unit = runBlocking {
+        val poolRequests = AtomicInteger(0)
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                op.contains("\"pools\"") -> {
+                    poolRequests.incrementAndGet()
+                    """{"ok":[${samplePoolJson(11L)}]}"""
+                }
+                else -> """{"ok":[]}"""
+            }
+        })
+        val vm = PoolsViewModel(siteSession = session, coroutineScope = scope)
+        vm.load()
+        withTimeout(2_000) { vm.state.first { it.pools.isNotEmpty() } }
+        assertEquals(11L, vm.state.value.pools.first().id)
+        val beforeEpoch = poolRequests.get()
+
+        session.switchAccount(Credentials(username = "alice", key = "secret", accountId = "9"))
+        session.preferences.restoreGuest(SitePreferences(id = 9L, name = "alice", safe = false, blocked = ""))
+        withTimeout(2_000) { assertTrue(poolRequests.get() > beforeEpoch) }
+    }
+
+    @Test
+    fun poolDetailViewModelUsesHotCacheAndFallsBackToColdIdReloadWithRetry(): Unit = runBlocking {
+        val poolCalls = AtomicInteger(0)
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                op.contains("\"pool\"") -> {
+                    val call = poolCalls.incrementAndGet()
+                    if (call == 1) throw IOException("offline")
+                    """{"ok":${samplePoolJson(55L, listOf(201L))}}"""
+                }
+                op.contains("\"search\"") -> """{"ok":[${samplePostJson(201L, favorited = false)}]}"""
+                else -> """{"ok":[]}"""
+            }
+        })
+
+        // Hot-cache hit skips remote pool summary call
+        val hotPool = PoolSummary(50L, "Hot", "", "series", true, 1, listOf(201L))
+        session.poolCache.put(hotPool)
+        val hotVm = PoolDetailViewModel(siteSession = session, poolId = 50L, coroutineScope = scope)
+        withTimeout(2_000) { hotVm.state.first { it.loadedPosts.isNotEmpty() } }
+        assertEquals(0, poolCalls.get())
+        assertEquals(50L, hotVm.state.value.pool?.id)
+
+        // Reactive favorite override overlay on PoolDetailViewModel
+        session.setFavoriteOverride(201L, true)
+        withTimeout(2_000) { hotVm.state.first { it.loadedPosts.firstOrNull()?.favorited == true } }
+
+        // Cold ID reload fails once, then retry succeeds
+        val coldVm = PoolDetailViewModel(siteSession = session, poolId = 55L, coroutineScope = scope)
+        withTimeout(2_000) { coldVm.state.first { it.error != null } }
+        assertNull(coldVm.state.value.pool)
+        coldVm.retry()
+        withTimeout(2_000) { coldVm.state.first { it.pool?.id == 55L } }
+        assertNotNull(coldVm.state.value.pool)
+    }
+
+    @Test
+    fun postDetailViewModelHydratesFromHotCacheLocalLookupAndColdReloadWithRetry(): Unit = runBlocking {
+        val postCalls = AtomicInteger(0)
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                op.contains("\"post\"") -> {
+                    val call = postCalls.incrementAndGet()
+                    if (call == 1) throw IOException("network error")
+                    """{"ok":${samplePostJson(303L, favorited = false)}}"""
+                }
+                op.contains("\"notes\"") -> """{"ok":[]}"""
+                op.contains("\"tag_counts\"") -> """{"ok":{}}"""
+                else -> """{"ok":[]}"""
+            }
+        })
+        val native = NativeClient(transport = fakeTransport { """{"ok":[]}""" })
+        val commentGateway = CommentGateway(Site.E621, native)
+
+        // Hot-cache hit renders immediately with 0 post network calls
+        session.postCache.put(samplePost(301L, favorited = false))
+        val hotVm = PostDetailViewModel(
+            siteSession = session,
+            postId = 301L,
+            commentGateway = commentGateway,
+            coroutineScope = scope,
+        )
+        assertEquals(301L, hotVm.state.value.post?.id)
+        assertEquals(0, postCalls.get())
+
+        // Reactive favorite override updates PostDetailViewModel immediately
+        session.setFavoriteOverride(301L, true)
+        withTimeout(2_000) { hotVm.state.first { it.post?.favorited == true } }
+
+        // Local lookup hit avoids network call
+        val localVm = PostDetailViewModel(
+            siteSession = session,
+            postId = 302L,
+            localPostLookup = { id -> if (id == 302L) samplePost(302L) else null },
+            coroutineScope = scope,
+        )
+        withTimeout(2_000) { localVm.state.first { it.post?.id == 302L } }
+        assertEquals(0, postCalls.get())
+
+        // Cold ID reload fails once, then retry succeeds
+        val coldVm = PostDetailViewModel(
+            siteSession = session,
+            postId = 303L,
+            coroutineScope = scope,
+        )
+        withTimeout(2_000) { coldVm.state.first { it.error != null } }
+        assertNull(coldVm.state.value.post)
+        coldVm.retry()
+        withTimeout(2_000) { coldVm.state.first { it.post?.id == 303L } }
+        assertEquals(303L, coldVm.state.value.post?.id)
+    }
+
+    @Test
+    fun postDetailViewModelLoadsCommentsAndNotes(): Unit = runBlocking {
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                op.contains("\"notes\"") ->
+                    """{"ok":[{"id":9,"post_id":401,"x":10,"y":20,"width":50,"height":30,"is_active":true,"body":"Hello","creator_name":"alice"}]}"""
+                op.contains("\"tag_counts\"") -> """{"ok":{"tag_401":12}}"""
+                else -> """{"ok":[]}"""
+            }
+        })
+        val commentNative = NativeClient(transport = fakeTransport { op ->
+            if (op.contains("\"comments\"")) {
+                """{"ok":[{"id":77,"post_id":401,"creator_id":5,"creator_name":"bob","body":"Nice!","score":3,"created_at":"2026-01-01","is_hidden":false}]}"""
+            } else {
+                """{"ok":[]}"""
+            }
+        })
+        val commentGateway = CommentGateway(Site.E621, commentNative)
+
+        session.postCache.put(samplePost(401L, favorited = false).copy(hasNotes = true))
+        val vm = PostDetailViewModel(
+            siteSession = session,
+            postId = 401L,
+            commentGateway = commentGateway,
+            coroutineScope = scope,
+        )
+
+        withTimeout(2_000) { vm.state.first { it.notes.isNotEmpty() } }
+        assertEquals("Hello", vm.state.value.notes.first().body)
+
+        withTimeout(2_000) { checkNotNull(vm.comments).state.first { it.comments.isNotEmpty() } }
+        assertEquals("Nice!", checkNotNull(vm.comments).state.value.comments.first().body)
+    }
+}

@@ -55,6 +55,7 @@ import net.exyz.app.ui.theme.DemoTheme
 import net.exyz.app.ui.theme.paletteFor
 import net.exyz.app.ui.theme.appFullShape
 
+@kotlinx.serialization.Serializable
 internal enum class SettingsSection(val title: Int) {
     Account(R.string.profile),
     Appearance(R.string.appearance),
@@ -78,9 +79,20 @@ internal fun AccountScreen(
     updateTags: (TagDisplay) -> Unit,
     mediaPreferences: MediaPreferences,
     updateMediaPreferences: (MediaPreferences) -> Unit,
+    downloadPreferences: net.exyz.app.model.DownloadPreferences,
+    onUpdateDownloadPreferences: (net.exyz.app.model.DownloadPreferences) -> Unit,
+    themeMode: Int,
+    onSetThemeMode: (Int) -> Unit,
+    demoTheme: String,
+    onSetDemoTheme: (String) -> Unit,
+    bottomBarBlur: Boolean,
+    onSetBottomBarBlur: (Boolean) -> Unit,
+    showBottomBar: Boolean,
+    onSetShowBottomBar: (Boolean) -> Unit,
+    bottomBarShowLabels: Boolean,
+    onSetBottomBarShowLabels: (Boolean) -> Unit,
     cornerRadiusScale: Float,
-    updateCornerRadiusScale: (Float) -> Unit,
-    persistCornerRadiusScale: () -> Unit,
+    persistCornerRadiusScale: (Float) -> Unit,
     preferences: PreferenceController,
     galleryDisplays: GalleryDisplayState,
     galleryPage: GalleryPage?,
@@ -140,12 +152,12 @@ internal fun AccountScreen(
                     )
                 }
                 SettingsSection.Appearance -> {
-                    ThemeSetting()
-                    ThemePaletteSetting()
-                    BottomBarVisibilitySetting()
-                    BottomBarBlurSetting()
-                    BottomBarShowLabelsSetting()
-                    CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
+                    ThemeSetting(themeMode, onSetThemeMode)
+                    ThemePaletteSetting(demoTheme, onSetDemoTheme)
+                    BottomBarVisibilitySetting(showBottomBar, onSetShowBottomBar)
+                    BottomBarBlurSetting(bottomBarBlur, onSetBottomBarBlur)
+                    BottomBarShowLabelsSetting(bottomBarShowLabels, onSetBottomBarShowLabels)
+                    CornerRadiusSetting(cornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
                     PreferenceSections(preferences, account.signedIn, site = site)
@@ -169,7 +181,10 @@ internal fun AccountScreen(
                 SettingsSection.Media -> {
                     MediaQualitySettings(mediaPreferences, updateMediaPreferences)
                     HorizontalDivider()
-                    DownloadSettings()
+                    DownloadSettings(
+                        preferences = downloadPreferences,
+                        onUpdate = onUpdateDownloadPreferences,
+                    )
                 }
                 SettingsSection.General -> {
                     Text(stringResource(R.string.language), Modifier.padding(start = 16.dp, top = 16.dp, bottom = 4.dp),
@@ -250,10 +265,10 @@ private fun SignInForm(account: AccountUiState, login: (String, String) -> Unit,
 }
 
 @Composable
-private fun ThemeSetting() {
-    val context = LocalContext.current
-    val store = remember(context) { SettingsRepository.get(context) }
-    val settings by store.settings.collectAsState()
+private fun ThemeSetting(
+    themeMode: Int,
+    onSelect: (Int) -> Unit,
+) {
     val options = listOf(
         AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM to stringResource(R.string.system),
         AppCompatDelegate.MODE_NIGHT_NO to stringResource(R.string.theme_light),
@@ -267,20 +282,21 @@ private fun ThemeSetting() {
         )
         ToggleButtonGroup(
             options = options,
-            selected = settings.themeMode,
-            onSelect = store::setThemeMode,
+            selected = themeMode,
+            onSelect = onSelect,
         )
     }
 }
 
+
 @Composable
-private fun ThemePaletteSetting() {
-    val context = LocalContext.current
-    val store = remember(context) { SettingsRepository.get(context) }
+private fun ThemePaletteSetting(
+    demoTheme: String,
+    onSelect: (String) -> Unit,
+) {
     val dark = isSystemInDarkTheme()
     var show by remember { mutableStateOf(false) }
-    val settings by store.settings.collectAsState()
-    val current = DemoTheme.entries.firstOrNull { it.name == settings.demoTheme } ?: DemoTheme.E621
+    val current = DemoTheme.entries.firstOrNull { it.name == demoTheme } ?: DemoTheme.E621
     Row(
         modifier = Modifier.fillMaxWidth().clickable { show = true }
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -316,7 +332,7 @@ private fun ThemePaletteSetting() {
                     val colors = paletteFor(theme, dark)
                     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(theme == current, role = Role.RadioButton) {
                         show = false
-                        store.setDemoTheme(theme.name)
+                        onSelect(theme.name)
                     }, verticalAlignment = Alignment.CenterVertically) {
                         RadioButton(theme == current, onClick = null)
                         Text(stringResource(theme.label), Modifier.weight(1f).padding(horizontal = 12.dp))
@@ -334,7 +350,8 @@ private fun ThemePaletteSetting() {
 }
 
 @Composable
-private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommit: () -> Unit) {
+private fun CornerRadiusSetting(scale: Float, onCommit: (Float) -> Unit) {
+    var preview by remember(scale) { mutableFloatStateOf(scale) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -343,26 +360,27 @@ private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommi
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                stringResource(R.string.corner_radius_value, (scale * 100f).roundToInt()),
+                stringResource(R.string.corner_radius_value, (preview * 100f).roundToInt()),
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge,
             )
         }
         val sliderState = rememberSliderState(
-            value = scale,
+            value = preview,
             steps = 14,
             trackRange = MIN_CORNER_RADIUS_SCALE..MAX_CORNER_RADIUS_SCALE,
         )
         LaunchedEffect(scale) {
+            preview = scale
             if (sliderState.value != scale) sliderState.value = scale
         }
         Slider(
             state = sliderState,
             onValueChange = {
                 sliderState.value = it
-                onChange(it)
+                preview = it
             },
-            onValueChangeFinished = onCommit,
+            onValueChangeFinished = { onCommit(preview) },
         )
         Text(
             stringResource(R.string.corner_radius_hint),
@@ -373,11 +391,13 @@ private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommi
 }
 
 @Composable
-private fun BottomBarBlurSetting() {
+private fun BottomBarBlurSetting(
+    blurEnabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
     val context = LocalContext.current
-    val store = remember(context) { SettingsRepository.get(context) }
     val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    var enabled by remember { mutableStateOf(store.settings.value.bottomBarBlur && supported) }
+    val enabled = blurEnabled && supported
     ListItem(
         content = { Text(stringResource(R.string.bottom_bar_blur)) },
         supportingContent = {
@@ -385,42 +405,35 @@ private fun BottomBarBlurSetting() {
         },
         trailingContent = { Switch(enabled, onCheckedChange = null, enabled = supported) },
         modifier = Modifier.toggleable(value = enabled, enabled = supported, role = Role.Switch) {
-            enabled = it
-            store.setBottomBarBlur(it)
+            onToggle(it)
             (context as? Activity)?.recreate()
         },
     )
 }
 
 @Composable
-private fun BottomBarVisibilitySetting() {
-    val context = LocalContext.current
-    val store = remember(context) { SettingsRepository.get(context) }
-    var enabled by remember { mutableStateOf(store.settings.value.showBottomBar) }
+private fun BottomBarVisibilitySetting(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
     ListItem(
         content = { Text(stringResource(R.string.bottom_bar_visible)) },
         supportingContent = { Text(stringResource(R.string.bottom_bar_visible_hint)) },
         trailingContent = { Switch(enabled, onCheckedChange = null) },
-        modifier = Modifier.toggleable(value = enabled, role = Role.Switch) {
-            enabled = it
-            store.setShowBottomBar(it)
-        },
+        modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle),
     )
 }
 
 @Composable
-private fun BottomBarShowLabelsSetting() {
-    val context = LocalContext.current
-    val store = remember(context) { SettingsRepository.get(context) }
-    var enabled by remember { mutableStateOf(store.settings.value.bottomBarShowLabels) }
+private fun BottomBarShowLabelsSetting(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+) {
     ListItem(
         content = { Text(stringResource(R.string.bottom_bar_labels)) },
         supportingContent = { Text(stringResource(R.string.bottom_bar_labels_hint)) },
         trailingContent = { Switch(enabled, onCheckedChange = null) },
-        modifier = Modifier.toggleable(value = enabled, role = Role.Switch) {
-            enabled = it
-            store.setBottomBarShowLabels(it)
-        },
+        modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle),
     )
 }
 

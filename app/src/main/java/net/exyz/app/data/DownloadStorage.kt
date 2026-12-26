@@ -17,6 +17,7 @@ import java.net.URI
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.security.MessageDigest
 import java.util.Locale
 
 internal val DownloadLocation.publicDirectory: String?
@@ -27,7 +28,27 @@ internal val DownloadLocation.publicDirectory: String?
         DownloadLocation.MOVIES -> Environment.DIRECTORY_MOVIES
     }
 
+internal enum class PublicMediaCollection { DOWNLOADS, IMAGES, VIDEO }
+
+internal fun publicMediaCollection(location: DownloadLocation, mime: String): PublicMediaCollection {
+    val isImage = mime.startsWith("image/", ignoreCase = true)
+    val isVideo = mime.startsWith("video/", ignoreCase = true)
+    return when (location) {
+        DownloadLocation.PICTURES -> if (isImage) PublicMediaCollection.IMAGES else PublicMediaCollection.DOWNLOADS
+        DownloadLocation.MOVIES -> if (isVideo) PublicMediaCollection.VIDEO else PublicMediaCollection.DOWNLOADS
+        DownloadLocation.DOWNLOADS, DownloadLocation.PRIVATE -> PublicMediaCollection.DOWNLOADS
+    }
+}
+
 private const val NOMEDIA_FILE = ".nomedia"
+internal const val LEGACY_PRIVATE_STAGING = "_staging"
+private const val PUBLIC_PARTS_DIR = ".public_parts"
+
+private fun publicPartKey(location: DownloadLocation, relativePath: String): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("${location.name}:$relativePath".toByteArray(Charsets.UTF_8))
+    return digest.joinToString("") { "%02x".format(it) }.take(32)
+}
 
 internal interface DownloadStorage {
     fun root(location: DownloadLocation): File
@@ -49,6 +70,58 @@ internal interface DownloadStorage {
             }
         }
         return target
+    }
+
+    /** Returns the per-Post `.part` file path without creating parent directories. */
+    fun existingPartFileFor(location: DownloadLocation, relativePath: String): File {
+        return if (location == DownloadLocation.PRIVATE) {
+            val target = File(root(DownloadLocation.PRIVATE), relativePath)
+            File(target.parentFile, ".${target.name}.part")
+        } else {
+            File(root(DownloadLocation.PRIVATE), "$PUBLIC_PARTS_DIR/${publicPartKey(location, relativePath)}.part")
+        }
+    }
+
+    /** Returns the per-Post `.part` file path, preparing Private parent dirs and `.nomedia`. */
+    fun partFileFor(location: DownloadLocation, relativePath: String): File {
+        return if (location == DownloadLocation.PRIVATE) {
+            val target = prepareDestination(DownloadLocation.PRIVATE, relativePath)
+            File(target.parentFile, ".${target.name}.part")
+        } else {
+            val partRelative = "$PUBLIC_PARTS_DIR/${publicPartKey(location, relativePath)}.part"
+            prepareDestination(DownloadLocation.PRIVATE, partRelative)
+        }
+    }
+
+    /** Atomically renames a validated Private Storage `.part` file to its final path. */
+    fun commitPrivatePart(partFile: File, relativePath: String): String {
+        val target = prepareDestination(DownloadLocation.PRIVATE, relativePath)
+        if (!relocate(partFile, target) || !isReadableFile(target)) {
+            throw IOException("Cannot commit private download: $target")
+        }
+        partMetaFile(partFile).delete()
+        return uriForFile(target)
+    }
+
+    /** Commits a validated app-private `.part` file into Public Storage and removes temp files. */
+    fun commitPublicPart(
+        partFile: File,
+        location: DownloadLocation,
+        relativePath: String,
+        filename: String,
+        mime: String,
+    ): String
+
+    /** One-time cleanup for pre-upgrade Private Storage `_staging` leftovers. */
+    fun cleanupLegacyStaging() {
+        val staging = try {
+            File(root(DownloadLocation.PRIVATE), LEGACY_PRIVATE_STAGING)
+        } catch (_: IOException) {
+            return
+        }
+        if (staging.exists()) {
+            staging.deleteRecursively()
+        }
     }
 
     fun isReadable(uri: String?): Boolean
@@ -111,6 +184,21 @@ internal open class LocalDownloadStorage(
     override fun localSize(uri: String): Long? = fileFromUri(uri)?.takeIf { it.isFile }?.length()
 
     override fun openInputStream(uri: String): InputStream? = fileFromUri(uri)?.inputStream()
+
+    override fun commitPublicPart(
+        partFile: File,
+        location: DownloadLocation,
+        relativePath: String,
+        filename: String,
+        mime: String,
+    ): String {
+        val target = prepareDestination(location, relativePath)
+        if (!relocate(partFile, target) || !isReadableFile(target)) {
+            throw IOException("Cannot commit public download: $target")
+        }
+        partMetaFile(partFile).delete()
+        return uriForFile(target)
+    }
 
     override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream) {
         copyToPublicFile("$directory/$filename", source)
@@ -242,7 +330,7 @@ internal class AndroidDownloadStorage(
         } else {
             Environment.getExternalStoragePublicDirectory(publicDirectory)
         }
-        return File(directory, Downloads.FOLDER)
+        return File(directory, DownloadPaths.ROOT)
     }
 
     override fun isReadable(uri: String?): Boolean {
@@ -281,6 +369,67 @@ internal class AndroidDownloadStorage(
         }
     }
 
+    override fun commitPublicPart(
+        partFile: File,
+        location: DownloadLocation,
+        relativePath: String,
+        filename: String,
+        mime: String,
+    ): String {
+        val mimeType = mime.ifBlank { "application/octet-stream" }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val target = prepareDestination(location, relativePath)
+            if (!relocate(partFile, target) || !isReadableFile(target)) {
+                throw IOException("Cannot commit public download: $target")
+            }
+            partMetaFile(partFile).delete()
+            MediaScannerConnection.scanFile(app, arrayOf(target.absolutePath), arrayOf(mimeType), null)
+            return uriForFile(target)
+        }
+
+        val publicDir = location.publicDirectory ?: throw IOException("Not a public location: $location")
+        val parentDir = relativePath.substringBeforeLast('/', "").trim('/')
+        val mediaRelativePath = if (parentDir.isEmpty()) {
+            "$publicDir/${DownloadPaths.ROOT}/"
+        } else {
+            "$publicDir/${DownloadPaths.ROOT}/$parentDir/"
+        }
+        val collection = when (publicMediaCollection(location, mimeType)) {
+            PublicMediaCollection.IMAGES -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            PublicMediaCollection.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            PublicMediaCollection.DOWNLOADS -> MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        }
+        val resolver = app.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, filename)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, mediaRelativePath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = resolver.insert(collection, values) ?: throw IOException("Cannot create public download")
+        var published = false
+        try {
+            val output = resolver.openOutputStream(uri) ?: throw IOException("Cannot write public download")
+            output.use { dest ->
+                partFile.inputStream().use { src -> src.copyTo(dest) }
+            }
+            values.clear()
+            values.put(MediaStore.MediaColumns.IS_PENDING, 0)
+            published = resolver.update(uri, values, null, null) == 1
+            if (!published) throw IOException("Cannot publish public download")
+            deletePartWithMeta(partFile)
+            return uri.toString()
+        } finally {
+            if (!published) {
+                try {
+                    resolver.delete(uri, null, null)
+                } catch (error: RuntimeException) {
+                    Log.w("Downloads", "Could not remove incomplete public download", error)
+                }
+            }
+        }
+    }
+
     override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream) {
         val mimeType = mime.ifBlank { "application/octet-stream" }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -294,7 +443,7 @@ internal class AndroidDownloadStorage(
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, filename)
             put(MediaStore.Downloads.MIME_TYPE, mimeType)
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/${Downloads.FOLDER}/$directory/")
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/${DownloadPaths.ROOT}/$directory/")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(downloads, values) ?: throw IOException("Cannot create public download")

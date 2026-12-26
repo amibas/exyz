@@ -1,12 +1,11 @@
 package net.exyz.app
 
-import android.app.Application
 import android.os.Bundle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -23,20 +22,14 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import net.exyz.app.data.BackupRestoreCoordinator
-import net.exyz.app.data.BackupRestoreResult
-import net.exyz.app.data.LiveBackupStore
-import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.SettingsLoadState
 import net.exyz.app.model.Site
 import net.exyz.app.ui.about.SiteConsent
 import net.exyz.app.state.AppUpdateViewModel
-import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.ui.GalleryApp
 import net.exyz.app.ui.account.BackupRestoreFeedback
 import net.exyz.app.ui.account.BackupRestoreHost
@@ -47,22 +40,51 @@ import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.ExyzTheme
 
 class MainActivity : AppCompatActivity() {
-    private val gallery by viewModels<GallerySession>()
-    private val updates by viewModels<AppUpdateViewModel>()
+    private val container: AppContainer get() = (application as ExyzApp).appContainer
+
+    private val siteSessionHost by viewModels<SiteSessionHost<SiteSessionContainer>> {
+        val appContainer = container
+        viewModelFactory {
+            initializer {
+                SiteSessionHost(
+                    createSession = appContainer::createSiteSession,
+                    releaseSession = SiteSessionContainer::release,
+                )
+            }
+        }
+    }
+
+    private val updates by viewModels<AppUpdateViewModel> {
+        val appContainer = container
+        viewModelFactory {
+            initializer {
+                AppUpdateViewModel(appContainer.settingsRepository, appContainer.releaseGateway)
+            }
+        }
+    }
+
     private val backup by viewModels<BackupRestoreViewModel> {
         val app = application
-        val session = gallery
+        val appContainer = container
+        val host = siteSessionHost
         val updateModel = updates
         viewModelFactory {
             initializer {
                 BackupRestoreViewModel(
-                    BackupRestoreCoordinator(LiveBackupStore(app)),
+                    appContainer.backupCoordinator,
                     SafBackupDocuments(app.contentResolver),
                 ) { result ->
-                    session.refreshAfterBackup(result)
+                    host.currentSite()?.let { activeSite ->
+                        val restored = result.sites[activeSite]
+                        if (restored != null) {
+                            host.sessionFor(activeSite).session.refreshAfterBackup(
+                                restoredCredentials = restored.credentials,
+                                restoredSavedSearches = restored.savedSearches,
+                            )
+                        }
+                    }
                     result.settings?.let {
                         if (!it.checkUpdatesOnStartup) updateModel.dismissStartupNotice()
-                        AppCompatDelegate.setDefaultNightMode(it.themeMode)
                     }
                 }
             }
@@ -70,29 +92,58 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val store = SettingsRepository.get(this)
+        val appContainer = container
+        val store = appContainer.settingsRepository
+        splashScreen.setKeepOnScreenCondition { store.settingsState.value is SettingsLoadState.Loading }
         setContent {
-            val settings by store.settings.collectAsStateWithLifecycle()
+            val loadState by store.settingsState.collectAsStateWithLifecycle()
+            val settings = (loadState as? SettingsLoadState.Ready)?.settings ?: return@setContent
             val site = settings.activeSite
             var pending by rememberSaveable(site) { mutableStateOf<Site?>(null) }
-            ExyzTheme(cornerScale = settings.cornerRadiusScale, demoTheme = settings.demoTheme) {
+            ExyzTheme(
+                cornerScale = settings.cornerRadiusScale,
+                demoTheme = settings.demoTheme,
+                themeMode = settings.themeMode,
+            ) {
                 Box(Modifier.fillMaxSize()) {
                     if (settings.siteRevisions[site.origin] != site.revision) {
                         val exit = site == Site.DEFAULT
-                        SiteConsent(site, exitOnDecline = exit, decline = {
-                            if (exit) finish() else store.setActiveSite(Site.DEFAULT)
-                        })
+                        SiteConsent(
+                            site = site,
+                            accepted = false,
+                            onAccept = { store.acceptSite(site.origin, site.revision) },
+                            exitOnDecline = exit,
+                            decline = {
+                                if (exit) finish() else store.setActiveSite(Site.DEFAULT)
+                            },
+                        )
                     } else {
                         SiteTransition(site) { displayedSite ->
-                            val model = remember(displayedSite) { gallery.forSite(application, displayedSite) }
-                            GalleryApp(model, updates, backupActions = { BackupSettingsSection(backup) }) { target ->
-                                if (displayedSite == site && target != site) {
-                                    if (settings.siteRevisions[target.origin] == target.revision) {
-                                        gallery.clear()
-                                        store.setActiveSite(target)
-                                    } else pending = target
+                            val siteOwner = remember(displayedSite) {
+                                siteSessionHost.viewModelStoreOwnerFor(displayedSite)
+                            }
+                            CompositionLocalProvider(LocalViewModelStoreOwner provides siteOwner) {
+                                val session = remember(displayedSite) {
+                                    siteSessionHost.sessionFor(displayedSite)
+                                }
+                                GalleryApp(
+                                    site = displayedSite,
+                                    session = session,
+                                    settingsStore = appContainer.settingsRepository,
+                                    database = appContainer.database,
+                                    downloads = appContainer.downloadCoordinator,
+                                    updates = updates,
+                                    backupActions = { BackupSettingsSection(backup) },
+                                ) { target ->
+                                    if (displayedSite == site && target != site) {
+                                        if (settings.siteRevisions[target.origin] == target.revision) {
+                                            siteSessionHost.clear()
+                                            store.setActiveSite(target)
+                                        } else pending = target
+                                    }
                                 }
                             }
                         }
@@ -100,9 +151,14 @@ class MainActivity : AppCompatActivity() {
                             Dialog(onDismissRequest = { pending = null }, properties = DialogProperties(
                                 usePlatformDefaultWidth = false, dismissOnClickOutside = false, decorFitsSystemWindows = false,
                             )) {
-                                SiteConsent(target, decline = { pending = null }) {
+                                SiteConsent(
+                                    site = target,
+                                    accepted = settings.siteRevisions[target.origin] == target.revision,
+                                    onAccept = { store.acceptSite(target.origin, target.revision) },
+                                    decline = { pending = null },
+                                ) {
                                     pending = null
-                                    gallery.clear()
+                                    siteSessionHost.clear()
                                     store.setActiveSite(target)
                                 }
                             }
@@ -147,31 +203,3 @@ private fun SiteTransition(target: Site, content: @Composable (Site) -> Unit) {
     }
 }
 
-/** Retains only the current site's view model across configuration changes. */
-class GallerySession : ViewModel() {
-    private val store = ViewModelStore()
-    private var active: Site? = null
-    private var activeModel: GalleryViewModel? = null
-
-    internal fun forSite(application: Application, site: Site): GalleryViewModel {
-        if (active != site) {
-            clear()
-            active = site
-        }
-        return ViewModelProvider.create(store, viewModelFactory {
-            initializer { GalleryViewModel(application, site) }
-        })[GalleryViewModel::class].also { activeModel = it }
-    }
-
-    internal fun refreshAfterBackup(result: BackupRestoreResult) {
-        activeModel?.refreshAfterBackup(result)
-    }
-
-    internal fun clear() {
-        store.clear()
-        active = null
-        activeModel = null
-    }
-
-    override fun onCleared() = clear()
-}

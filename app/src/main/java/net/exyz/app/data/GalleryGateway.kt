@@ -29,7 +29,10 @@ internal fun PoolSummary.toArtworkPool() = ArtworkPool(name, postIds, this)
 
 internal data class AccountIdentity(val id: Long, val name: String)
 
-internal class GalleryGateway(private val site: Site) {
+internal class GalleryGateway(
+    private val site: Site,
+    private val nativeClient: NativeClient,
+) {
     suspend fun search(
         tags: String,
         page: Int,
@@ -43,7 +46,7 @@ internal class GalleryGateway(private val site: Site) {
             "limit" to JsonPrimitive(limit.coerceAtLeast(1)),
         ))
         BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
-            NativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+            nativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
         ).map { it.toDomain(site) }
     }
 
@@ -59,7 +62,7 @@ internal class GalleryGateway(private val site: Site) {
             "safe_only" to JsonPrimitive(safeOnly),
         ))
         BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
-            NativeClient.request(site, op, credentials.username, credentials.key),
+            nativeClient.request(site, op, credentials.username, credentials.key),
         ).map { it.toDomain(site) }
     }
 
@@ -71,13 +74,13 @@ internal class GalleryGateway(private val site: Site) {
                 "safe_only" to JsonPrimitive(safeOnly),
             ))
             BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
-                NativeClient.request(site, op, credentials.username, credentials.key),
+                nativeClient.request(site, op, credentials.username, credentials.key),
             ).map { it.toDomain(site) }
         }
 
     suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
         BridgeJson.decodeFromJsonElement<WirePostDto>(
-            NativeClient.request(site, wireOperation("post", wireFields("id" to JsonPrimitive(id))), auth.username, auth.key),
+            nativeClient.request(site, wireOperation("post", wireFields("id" to JsonPrimitive(id))), auth.username, auth.key),
         ).toDomain(site)
     }
 
@@ -88,7 +91,7 @@ internal class GalleryGateway(private val site: Site) {
     ): List<Note> = withContext(Dispatchers.IO) {
         val op = wireOperation("notes", wireFields("post_id" to JsonPrimitive(postId)))
         BridgeJson.decodeFromJsonElement<List<WireNoteDto>>(
-            NativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+            nativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
         ).map { note ->
             Note(note.id, note.postId.takeIf { it > 0 } ?: postId, note.x, note.y, note.width, note.height,
                 note.isActive, note.body, note.creatorName)
@@ -102,7 +105,7 @@ internal class GalleryGateway(private val site: Site) {
     ): PoolSummary = withContext(Dispatchers.IO) {
         val op = wireOperation("pool", wireFields("id" to JsonPrimitive(id)))
         BridgeJson.decodeFromJsonElement<WirePoolDto>(
-            NativeClient.request(site, op, auth.username, auth.key, isCurrent),
+            nativeClient.request(site, op, auth.username, auth.key, isCurrent),
         ).toDomain()
     }
 
@@ -131,19 +134,19 @@ internal class GalleryGateway(private val site: Site) {
             put("limit", kotlinx.serialization.json.JsonPrimitive(limit))
         }
         BridgeJson.decodeFromJsonElement<List<WirePoolDto>>(
-            NativeClient.request(site, wireOperation("pools", payload), credentials.username, credentials.key, isCurrent),
+            nativeClient.request(site, wireOperation("pools", payload), credentials.username, credentials.key, isCurrent),
         ).map { it.toDomain() }
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> = withContext(Dispatchers.IO) {
         val op = wireOperation("tag_counts", wireFields("tags" to JsonArray(tags.map(::JsonPrimitive))))
-        NativeClient.request(site, op, "", "").jsonObject.mapValues { (_, value) -> value.jsonPrimitive.long }
+        nativeClient.request(site, op, "", "").jsonObject.mapValues { (_, value) -> value.jsonPrimitive.long }
     }
 
     suspend fun suggestions(prefix: String): List<String> =
         withContext(Dispatchers.IO) {
             val op = wireOperation("suggestions", wireFields("prefix" to JsonPrimitive(prefix)))
-            BridgeJson.decodeFromJsonElement<List<String>>(NativeClient.request(site, op, "", ""))
+            BridgeJson.decodeFromJsonElement<List<String>>(nativeClient.request(site, op, "", ""))
         }
 
     suspend fun artistSuggestions(
@@ -155,7 +158,7 @@ internal class GalleryGateway(private val site: Site) {
         return withContext(Dispatchers.IO) {
             val op = wireOperation("artist_suggestions", wireFields("prefix" to JsonPrimitive(prefix)))
             BridgeJson.decodeFromJsonElement<List<String>>(
-                NativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+                nativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
             )
         }
     }
@@ -164,7 +167,7 @@ internal class GalleryGateway(private val site: Site) {
         if (!site.capabilities.avatars) return null
         return withContext(Dispatchers.IO) {
             val op = wireOperation("account_avatar", wireFields("safe_only" to JsonPrimitive(safeOnly)))
-            NativeClient.request(site, op, credentials.username, credentials.key)
+            nativeClient.request(site, op, credentials.username, credentials.key)
                 .takeUnless { it == JsonNull }
                 ?.jsonPrimitive?.content
         }
@@ -173,7 +176,7 @@ internal class GalleryGateway(private val site: Site) {
     suspend fun verify(username: String, key: String): AccountIdentity =
         withContext(Dispatchers.IO) {
             val identity = BridgeJson.decodeFromJsonElement<WireIdentityDto>(
-                NativeClient.request(site, wireOperation("verify"), username, key),
+                nativeClient.request(site, wireOperation("verify"), username, key),
             )
             AccountIdentity(id = identity.id, name = identity.name.trim())
         }
@@ -189,7 +192,7 @@ internal class GalleryGateway(private val site: Site) {
             "id" to JsonPrimitive(postId),
             "enabled" to JsonPrimitive(favorite),
         ))
-        NativeClient.request(site, op, credentials.username, credentials.key, isCurrent = isCurrent)
+        nativeClient.request(site, op, credentials.username, credentials.key, isCurrent = isCurrent)
         true
     }
 

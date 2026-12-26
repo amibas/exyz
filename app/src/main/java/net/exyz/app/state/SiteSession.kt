@@ -1,0 +1,228 @@
+package net.exyz.app.state
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.NotesCache
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SessionLruCache
+import net.exyz.app.data.SessionPoolCache
+import net.exyz.app.data.SessionPostCache
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Slim per-[Site] session core owning cross-destination state:
+ * active credentials and [sessionEpoch], remote/guest [preferences] and [effectiveSafe] policy,
+ * reactive [favoriteOverrides] bus with active mutation-job cancellation on account switch,
+ * bounded session caches, and the slimmed [refreshAfterBackup] coordinator.
+ */
+internal class SiteSession(
+    val site: Site,
+    val scope: CoroutineScope,
+    val galleryGateway: GalleryGateway,
+    val preferencesGateway: PreferencesGateway,
+    val accountSession: GalleryAccountSession = GalleryAccountSession(),
+    val postCache: SessionPostCache = SessionPostCache(),
+    val poolCache: SessionPoolCache = SessionPoolCache(),
+    val notesCache: NotesCache = NotesCache(),
+    initialSafeOnly: Boolean = false,
+    private val onPreferencesApplied: () -> Unit = {},
+) {
+    val credentials: AtomicReference<Credentials> get() = accountSession.credentials
+    val epoch: AtomicLong get() = accountSession.epoch
+    val account: MutableStateFlow<AccountUiState> get() = accountSession.account
+
+    private val _sessionEpoch = MutableStateFlow(accountSession.epoch.get())
+    val sessionEpoch: StateFlow<Long> = _sessionEpoch.asStateFlow()
+
+    private val _savedSearchesEpoch = MutableStateFlow(0L)
+    val savedSearchesEpoch: StateFlow<Long> = _savedSearchesEpoch.asStateFlow()
+
+    val safeOnly = MutableStateFlow(initialSafeOnly)
+
+    val preferences = PreferenceController(
+        scope = scope,
+        fetch = preferencesGateway::fetch,
+        savePreferences = preferencesGateway::save,
+        credentials = credentials::get,
+        session = epoch::get,
+    ) {
+        onPreferencesApplied()
+    }
+
+    val effectiveSafe: StateFlow<Boolean> = combine(safeOnly, preferences.state) { localSafe, prefs ->
+        localSafe || prefs.value.safe || !prefs.ready
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = initialSafeOnly || preferences.state.value.value.safe || !preferences.state.value.ready,
+    )
+
+    private val _favoriteOverrides = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
+    val favoriteOverrides: StateFlow<Map<Long, Boolean>> = _favoriteOverrides.asStateFlow()
+
+    private val favoriteMutationJobs = mutableMapOf<Long, Job>()
+
+    private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
+
+    fun isEffectiveSafe(): Boolean {
+        val prefs = preferences.state.value
+        return safeOnly.value || prefs.value.safe || !prefs.ready
+    }
+
+    fun isPreferencesReady(): Boolean = preferences.state.value.ready
+
+    fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) {
+        cancelFavoriteMutations()
+        _favoriteOverrides.value = emptyMap()
+        accountSession.switchAccount(auth, preferences, onReset)
+        _sessionEpoch.value = accountSession.epoch.get()
+    }
+
+    fun setFavoriteOverride(postId: Long, favorited: Boolean) {
+        _favoriteOverrides.update { it + (postId to favorited) }
+    }
+
+    fun clearFavoriteOverrides() {
+        _favoriteOverrides.value = emptyMap()
+    }
+
+    fun toggleFavorite(
+        post: Post,
+        onFailure: (Throwable) -> Unit = {},
+        onSettled: (Boolean) -> Unit = {},
+    ) {
+        val auth = credentials.get()
+        if (!auth.isSignedIn || post.site != site) return
+        val currentFavorited = _favoriteOverrides.value[post.id] ?: post.favorited
+        val target = !currentFavorited
+        val requestSession = epoch.get()
+
+        synchronized(favoriteMutationJobs) {
+            favoriteMutationJobs.remove(post.id)?.cancel()
+        }
+        _favoriteOverrides.update { it + (post.id to target) }
+
+        var launchedJob: Job? = null
+        val job = scope.launch {
+            try {
+                val applied = galleryGateway.setFavorite(post.id, target, auth) {
+                    requestSession == epoch.get()
+                }
+                if (applied && requestSession == epoch.get()) {
+                    onSettled(target)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (error: Exception) {
+                if (requestSession == epoch.get()) {
+                    _favoriteOverrides.update { it + (post.id to currentFavorited) }
+                    onFailure(error)
+                }
+            } finally {
+                synchronized(favoriteMutationJobs) {
+                    if (favoriteMutationJobs[post.id] === launchedJob) {
+                        favoriteMutationJobs.remove(post.id)
+                    }
+                }
+            }
+        }
+        launchedJob = job
+        synchronized(favoriteMutationJobs) {
+            favoriteMutationJobs[post.id] = job
+        }
+    }
+
+    fun refreshAfterBackup(
+        restoredCredentials: Credentials?,
+        restoredSavedSearches: List<String>? = null,
+        onResetSearches: (List<String>) -> Unit = {},
+    ) {
+        val nextAuth = restoredCredentials ?: Credentials.ANONYMOUS
+        val currentAuth = credentials.get()
+        if (nextAuth != currentAuth) {
+            switchAccount(nextAuth) {
+                onResetSearches(restoredSavedSearches.orEmpty())
+            }
+        } else {
+            onResetSearches(restoredSavedSearches.orEmpty())
+            _savedSearchesEpoch.update { it + 1L }
+            preferences.refresh()
+        }
+    }
+
+    suspend fun tagCounts(tags: List<String>): Map<String, Long> {
+        val missing = tagCountCache.read { cache -> tags.filter { cache[it] == null } }
+        if (missing.isNotEmpty()) {
+            try {
+                val loaded = galleryGateway.tagCounts(missing)
+                tagCountCache.mutate { cache ->
+                    loaded.forEach { (tag, count) -> cache[tag] = count }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: IOException) {
+                // Retain the cached subset offline.
+            }
+        }
+        return tagCountCache.read { cache ->
+            buildMap { tags.forEach { tag -> cache[tag]?.let { put(tag, it) } } }
+        }
+    }
+
+    fun activeFavoriteMutationCount(): Int = synchronized(favoriteMutationJobs) {
+        favoriteMutationJobs.values.count { it.isActive }
+    }
+
+    private fun cancelFavoriteMutations() {
+        val toCancel = synchronized(favoriteMutationJobs) {
+            val copy = favoriteMutationJobs.values.toList()
+            favoriteMutationJobs.clear()
+            copy
+        }
+        toCancel.forEach { it.cancel() }
+    }
+
+    fun release() {
+        cancelFavoriteMutations()
+        _favoriteOverrides.value = emptyMap()
+        tagCountCache.clear()
+        postCache.clear()
+        poolCache.clear()
+        notesCache.clearAll()
+    }
+
+    private companion object {
+        const val MAX_TAG_COUNTS = 256
+    }
+}
+
+/** Pure overlay helper used by destination ViewModels to reflect [SiteSession.favoriteOverrides]. */
+internal fun List<Post>.withFavoriteOverrides(overrides: Map<Long, Boolean>): List<Post> {
+    if (overrides.isEmpty()) return this
+    var changed = false
+    val mapped = map { post ->
+        val override = overrides[post.id]
+        if (override != null && override != post.favorited) {
+            changed = true
+            post.copy(favorited = override)
+        } else {
+            post
+        }
+    }
+    return if (changed) mapped else this
+}

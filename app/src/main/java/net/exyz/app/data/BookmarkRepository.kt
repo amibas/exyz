@@ -350,9 +350,8 @@ internal class BookmarkRepository(
         private val locks = Site.entries.associateWith { Mutex() }
         private val writes = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-        fun forContext(context: Context, site: Site): BookmarkRepository {
+        fun create(context: Context, database: AppDatabase, site: Site): BookmarkRepository {
             val application = context.applicationContext
-            val database = AppDatabase.get(application)
             val store = RoomBookmarkStore(database.bookmarkDao(), database.bookmarkFolderDao())
             return BookmarkRepository(
                 store = store,

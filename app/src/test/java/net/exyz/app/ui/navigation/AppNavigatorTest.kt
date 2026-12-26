@@ -1,0 +1,206 @@
+package net.exyz.app.ui.navigation
+
+import kotlinx.serialization.json.Json
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.ui.account.SettingsSection
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AppNavigatorTest {
+    private val json = Json { encodeDefaults = true }
+
+    @Test
+    fun topLevelNavigationResetsToBrowseOrBrowseTarget() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+
+        navigator.openDestination(Destination.Pools)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Pools), stack)
+        assertEquals(Destination.Pools, navigator.activeDestination())
+
+        navigator.openDestination(Destination.Subscriptions)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Subscriptions), stack)
+        assertEquals(Destination.Subscriptions, navigator.activeDestination())
+
+        navigator.openDestination(Destination.Browse)
+        assertEquals(listOf(AppRoute.Browse), stack)
+        assertEquals(Destination.Browse, navigator.activeDestination())
+    }
+
+    @Test
+    fun tagSearchAndRelatedPostDrillDownAndPopCleanly() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+
+        navigator.openDestination(Destination.Search)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Search("")), stack)
+
+        // First non-empty search replaces empty Search("") root so Back returns to Browse.
+        navigator.openSearch("  fox   blue  ")
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Search("fox blue")), stack)
+
+        // Chaining a second search pushes instead of replacing.
+        navigator.openSearch("wolf")
+        assertEquals(
+            listOf(AppRoute.Browse, AppRoute.Search("fox blue"), AppRoute.Search("wolf")),
+            stack,
+        )
+
+        // Opening the same search query again is a no-op.
+        navigator.openSearch("wolf")
+        assertEquals(3, stack.size)
+
+        // Drill into PostDetail and chain a related Post.
+        navigator.openPost(101L)
+        assertEquals(AppRoute.PostDetail(101L, PostDetailSource.SEARCH), navigator.current)
+        navigator.openRelatedPost(202L)
+        navigator.openRelatedPost(303L)
+        assertEquals(
+            listOf(
+                AppRoute.Browse,
+                AppRoute.Search("fox blue"),
+                AppRoute.Search("wolf"),
+                AppRoute.PostDetail(101L, PostDetailSource.SEARCH),
+                AppRoute.PostDetail(202L, PostDetailSource.SEARCH),
+                AppRoute.PostDetail(303L, PostDetailSource.SEARCH),
+            ),
+            stack,
+        )
+
+        // Selecting an already-visited related post in the trailing chain unwinds back to it.
+        navigator.openRelatedPost(202L)
+        assertEquals(AppRoute.PostDetail(202L, PostDetailSource.SEARCH), navigator.current)
+        assertEquals(5, stack.size)
+
+        // Neighbor traversal replaces only the top PostDetail.
+        navigator.replaceTopPost(203L)
+        assertEquals(AppRoute.PostDetail(203L, PostDetailSource.SEARCH), navigator.current)
+        assertEquals(5, stack.size)
+
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.PostDetail(101L, PostDetailSource.SEARCH), navigator.current)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Search("wolf"), navigator.current)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Search("fox blue"), navigator.current)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Browse, navigator.current)
+        assertFalse(navigator.pop())
+    }
+
+    @Test
+    fun poolAndSettingsSubFlowsPreserveBackOrder() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+
+        navigator.openDestination(Destination.Pools)
+        navigator.openPoolDetail(48L, fromBookmark = false)
+        navigator.openPoolReader(48L, startPostId = 9001L)
+        assertEquals(
+            listOf(
+                AppRoute.Browse,
+                AppRoute.Pools,
+                AppRoute.PoolDetail(48L, fromBookmark = false),
+                AppRoute.PoolReader(48L, startPostId = 9001L),
+            ),
+            stack,
+        )
+        assertEquals(Destination.Pools, navigator.activeDestination())
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.PoolDetail(48L, fromBookmark = false), navigator.current)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Pools, navigator.current)
+
+        navigator.openDestination(Destination.Account)
+        navigator.openSettings(SettingsSection.Gallery)
+        navigator.openGalleryDisplaySettings(GalleryPage.SEARCH)
+        assertEquals(Destination.Account, navigator.activeDestination())
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Settings(SettingsSection.Gallery), navigator.current)
+        navigator.openAbout()
+        assertEquals(AppRoute.About, navigator.current)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Settings(SettingsSection.Gallery), navigator.current)
+    }
+
+    @Test
+    fun visibleDetailPostIdMatchesOnlyActivePostDetailRoute() {
+        assertEquals(42L, AppRoute.PostDetail(42L, PostDetailSource.BROWSE).visiblePostId())
+        assertNull(AppRoute.Browse.visiblePostId())
+        assertNull(AppRoute.PoolReader(99L, 4L).visiblePostId())
+        assertNull(AppRoute.PoolDetail(99L).visiblePostId())
+        assertNull(AppRoute.Downloads.visiblePostId())
+        assertNull(AppRoute.About.visiblePostId())
+    }
+
+    @Test
+    fun accountSignInSignOutAndSwitchFallbackSafely() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+
+        // Sign-in returns from pushed Login to the previous route.
+        navigator.openDestination(Destination.Bookmarks)
+        navigator.openPost(10L)
+        navigator.openLogin()
+        navigator.onSignedIn()
+        assertEquals(
+            listOf(AppRoute.Browse, AppRoute.Bookmarks, AppRoute.PostDetail(10L, PostDetailSource.BOOKMARKS)),
+            stack,
+        )
+
+        // Signing out from Favorites pops back to Browse.
+        navigator.openDestination(Destination.Favorites)
+        navigator.openPost(77L)
+        navigator.onAccountChanged(signedIn = false, switched = true)
+        assertEquals(listOf(AppRoute.Browse), stack)
+
+        // Signing out from Account Settings keeps the user on Account Settings to see Sign In.
+        navigator.openDestination(Destination.Account)
+        navigator.openSettings(SettingsSection.Account)
+        navigator.onAccountChanged(signedIn = false, switched = true)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Account, AppRoute.Settings(SettingsSection.Account)), stack)
+
+        // Switching accounts pops stale Post/Pool details back to the owning root.
+        navigator.openDestination(Destination.Pools)
+        navigator.openPoolDetail(48L, fromBookmark = true)
+        navigator.openPoolReader(48L, 123L)
+        navigator.onAccountChanged(signedIn = true, switched = true)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Pools), stack)
+
+        // Site switch resets unconditionally to [Browse].
+        navigator.resetForSite()
+        assertEquals(listOf(AppRoute.Browse), stack)
+    }
+
+    @Test
+    fun appRouteSerializationRoundTripsEveryRouteVariant() {
+        val routes: List<AppRoute> = listOf(
+            AppRoute.Browse,
+            AppRoute.Search("fox blue"),
+            AppRoute.Popular,
+            AppRoute.Pools,
+            AppRoute.Subscriptions,
+            AppRoute.Bookmarks,
+            AppRoute.History,
+            AppRoute.Favorites,
+            AppRoute.Downloads,
+            AppRoute.Account,
+            AppRoute.Login,
+            AppRoute.PostDetail(42L, PostDetailSource.HISTORY),
+            AppRoute.PoolDetail(48L, fromBookmark = true),
+            AppRoute.PoolReader(48L, startPostId = 99L),
+            AppRoute.Settings(SettingsSection.Gallery),
+            AppRoute.GalleryDisplaySettings(GalleryPage.SUBSCRIPTIONS),
+            AppRoute.About,
+        )
+
+        for (route in routes) {
+            val encoded = json.encodeToString(AppRoute.serializer(), route)
+            val decoded = json.decodeFromString(AppRoute.serializer(), encoded)
+            assertEquals(route, decoded)
+        }
+    }
+}

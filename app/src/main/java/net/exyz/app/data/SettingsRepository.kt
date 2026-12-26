@@ -1,6 +1,9 @@
 package net.exyz.app.data
 
+import android.app.UiModeManager
 import android.content.Context
+import android.os.Build
+import android.util.Log
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.edit
 import androidx.datastore.core.DataMigration
@@ -9,6 +12,7 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -16,15 +20,15 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import java.io.IOException
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
@@ -459,7 +463,8 @@ private fun parseStoredPlacement(value: JSONObject, placementKey: String, legacy
     }
 
 private fun parseStringList(raw: String?): List<String> =
-    if (raw.isNullOrEmpty()) emptyList() else runCatching { PostJson.parseStrings(raw) }.getOrDefault(emptyList())
+    if (raw.isNullOrEmpty()) emptyList()
+    else runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
 private fun parseGalleryPageDisplays(raw: String?): Map<GalleryPage, GalleryPageDisplay> {
     if (raw.isNullOrEmpty()) return emptyMap()
@@ -512,40 +517,59 @@ private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay
     return root.toString()
 }
 
-internal class SettingsRepository private constructor(context: Context) {
-    private val dataStore = context.applicationContext.settingsDataStore
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val writes = Channel<Unit>(Channel.CONFLATED)
-    private val diskWrites = Mutex()
-    private val lock = Any()
-    private val _settings = MutableStateFlow(
-        runBlocking { dataStore.data.first().toAppSettings() }
-    )
-    val settings: StateFlow<AppSettings> = _settings.asStateFlow()
+internal sealed interface SettingsLoadState {
+    data object Loading : SettingsLoadState
+    data class Ready(val settings: AppSettings) : SettingsLoadState
+}
 
-    init {
-        scope.launch {
-            for (request in writes) {
-                try {
-                    diskWrites.withLock { dataStore.edit { it.writeAppSettings(_settings.value) } }
-                } catch (_: Exception) {
-                    // Keep the in-memory settings usable if storage is temporarily unavailable.
-                }
+internal class SettingsRepository internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val onThemeModeChanged: (Int) -> Unit = {},
+    private val onReadError: (IOException) -> Unit = {},
+) {
+    private constructor(context: Context, scope: CoroutineScope) : this(
+        dataStore = context.applicationContext.settingsDataStore,
+        scope = scope,
+        onThemeModeChanged = { mode -> syncApplicationNightMode(context.applicationContext, mode) },
+        onReadError = { error -> Log.w("SettingsRepository", "Failed to read settings; falling back to defaults", error) },
+    )
+
+    val settingsState: StateFlow<SettingsLoadState> = dataStore.data
+        .catch { error ->
+            if (error is IOException) {
+                onReadError(error)
+                emit(emptyPreferences())
+            } else {
+                throw error
             }
         }
-    }
+        .map<Preferences, SettingsLoadState> { SettingsLoadState.Ready(it.toAppSettings()) }
+        .stateIn(scope, SharingStarted.Eagerly, SettingsLoadState.Loading)
+
+    val settings: StateFlow<AppSettings> = settingsState
+        .map { (it as? SettingsLoadState.Ready)?.settings ?: AppSettings() }
+        .stateIn(scope, SharingStarted.Eagerly, AppSettings())
+
+    suspend fun currentSettings(): AppSettings =
+        settingsState.filterIsInstance<SettingsLoadState.Ready>().first().settings
 
     fun edit(transform: (AppSettings) -> AppSettings) {
-        synchronized(lock) {
-            val next = transform(_settings.value)
-            _settings.value = next
-            writes.trySend(Unit)
+        scope.launch {
+            try {
+                dataStore.edit { preferences ->
+                    val next = transform(preferences.toAppSettings())
+                    preferences.writeAppSettings(next)
+                }
+            } catch (_: IOException) {
+                // Keep the last readable state if storage is temporarily unavailable.
+            }
         }
     }
 
     fun setThemeMode(mode: Int) {
         edit { it.copy(themeMode = mode) }
-        AppCompatDelegate.setDefaultNightMode(mode)
+        onThemeModeChanged(mode)
     }
 
     fun setActiveSite(site: Site) = edit { it.copy(activeSite = site) }
@@ -571,7 +595,8 @@ internal class SettingsRepository private constructor(context: Context) {
 
     suspend fun setRecentSearches(site: Site, account: String? = null, queries: List<String>) {
         dataStore.edit { preferences ->
-            preferences[scopedKey(RECENT_SEARCHES_SCOPE, site, account)] = JSONArray(queries).toString()
+            preferences[scopedKey(RECENT_SEARCHES_SCOPE, site, account)] =
+                kotlinx.serialization.json.Json.encodeToString(queries)
         }
     }
 
@@ -580,7 +605,8 @@ internal class SettingsRepository private constructor(context: Context) {
 
     suspend fun setSavedSearches(site: Site, account: String? = null, queries: List<String>) {
         dataStore.edit { preferences ->
-            preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, account)] = JSONArray(queries).toString()
+            preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, account)] =
+                kotlinx.serialization.json.Json.encodeToString(queries)
         }
     }
 
@@ -613,7 +639,7 @@ internal class SettingsRepository private constructor(context: Context) {
                 put(site, decodeLocalSitePreferences(raw, site))
             }
         }
-        return BackupSettings.fromAppSettings(_settings.value, guests)
+        return BackupSettings.fromAppSettings(preferences.toAppSettings(), guests)
     }
 
     suspend fun restoreBackupPreferences(
@@ -621,20 +647,14 @@ internal class SettingsRepository private constructor(context: Context) {
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
     ) {
-        diskWrites.withLock {
-            val before = _settings.value
-            val restored = backup?.applyTo(before, includedSites)
-            dataStore.edit { preferences ->
-                if (backup != null && restored != null) preferences.writeRestoredBackupSettings(backup, restored, includedSites)
-                for ((site, searches) in savedSearches) {
-                    val key = scopedKey(SAVED_SEARCHES_SCOPE, site, searches.scope)
-                    preferences[key] = JSONArray(searches.queries).toString()
-                }
+        dataStore.edit { preferences ->
+            if (backup != null) {
+                val restored = backup.applyTo(preferences.toAppSettings(), includedSites)
+                preferences.writeRestoredBackupSettings(backup, restored, includedSites)
             }
-            if (backup != null && restored != null) synchronized(lock) {
-                val current = _settings.value
-                _settings.value = if (current == before) restored else backup.applyTo(current, includedSites)
-                if (current != before) writes.trySend(Unit)
+            for ((site, searches) in savedSearches) {
+                val key = scopedKey(SAVED_SEARCHES_SCOPE, site, searches.scope)
+                preferences[key] = JSONArray(searches.queries).toString()
             }
         }
     }
@@ -643,12 +663,20 @@ internal class SettingsRepository private constructor(context: Context) {
         edit { it.copy(siteRevisions = it.siteRevisions + (origin to revision)) }
 
     companion object {
-        @Volatile
-        private var instance: SettingsRepository? = null
+        fun create(context: Context, scope: CoroutineScope): SettingsRepository =
+            SettingsRepository(context.applicationContext, scope)
 
-        fun get(context: Context): SettingsRepository =
-            instance ?: synchronized(this) {
-                instance ?: SettingsRepository(context.applicationContext).also { instance = it }
+        private fun syncApplicationNightMode(context: Context, mode: Int) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val uiMode = context.getSystemService(UiModeManager::class.java)
+                uiMode?.setApplicationNightMode(
+                    when (mode) {
+                        AppCompatDelegate.MODE_NIGHT_YES -> UiModeManager.MODE_NIGHT_YES
+                        AppCompatDelegate.MODE_NIGHT_NO -> UiModeManager.MODE_NIGHT_NO
+                        else -> UiModeManager.MODE_NIGHT_AUTO
+                    }
+                )
             }
+        }
     }
 }

@@ -1,0 +1,211 @@
+package net.exyz.app
+
+import android.app.Application
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import net.exyz.app.data.AppDatabase
+import net.exyz.app.data.BackupRestoreCoordinator
+import net.exyz.app.data.CommentGateway
+import net.exyz.app.data.CredentialStore
+import net.exyz.app.data.DownloadCoordinator
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.LiveBackupStore
+import net.exyz.app.data.NotesCache
+import net.exyz.app.data.OfflineNotesRepository
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.ReleaseGateway
+import net.exyz.app.data.RoomOfflineNotesStore
+import net.exyz.app.data.SessionPoolCache
+import net.exyz.app.data.SessionPostCache
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.model.Site
+import net.exyz.app.state.GalleryAccountSession
+import net.exyz.app.state.SiteSession
+import okhttp3.OkHttpClient
+
+/** Process-lifetime dependency graph owned by [ExyzApp]. */
+internal interface AppContainer {
+    val applicationScope: CoroutineScope
+    val httpClient: OkHttpClient
+    val imageHttpClient: OkHttpClient
+    val nativeClient: NativeClient
+    val settingsRepository: SettingsRepository
+    val database: AppDatabase
+    val downloadCoordinator: DownloadCoordinator
+    val backupCoordinator: BackupRestoreCoordinator
+    val releaseGateway: ReleaseGateway
+
+    fun siteLibraries(site: Site): SiteLibraryRepositories
+    fun createSiteSession(site: Site): SiteSessionContainer
+}
+
+internal class DefaultAppContainer(
+    private val application: Application,
+    nativeBridgeTransport: NativeBridgeTransport? = null,
+) : AppContainer {
+    override val applicationScope: CoroutineScope by lazy {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+
+    override val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header("User-Agent", EXYZ_USER_AGENT)
+                .build()
+            chain.proceed(request)
+        }.build()
+    }
+
+    override val imageHttpClient: OkHttpClient by lazy {
+        httpClient.newBuilder()
+            .retryOnConnectionFailure(false)
+            .addInterceptor(imageFetchCancellationInterceptor)
+            .build()
+    }
+
+    override val nativeClient: NativeClient by lazy {
+        if (nativeBridgeTransport != null) NativeClient(transport = nativeBridgeTransport)
+        else NativeClient()
+    }
+
+    override val settingsRepository: SettingsRepository by lazy {
+        SettingsRepository.create(application, applicationScope)
+    }
+
+    override val database: AppDatabase by lazy {
+        AppDatabase.create(application)
+    }
+
+    private val libraryCache = mutableMapOf<Site, SiteLibraryRepositories>()
+
+    override fun siteLibraries(site: Site): SiteLibraryRepositories = synchronized(libraryCache) {
+        libraryCache.getOrPut(site) { SiteLibraryRepositories(application, database, site) }
+    }
+
+    override val downloadCoordinator: DownloadCoordinator by lazy {
+        DownloadCoordinator(
+            app = application,
+            database = database,
+            settingsRepository = settingsRepository,
+            httpClient = httpClient,
+            nativeClient = nativeClient,
+            applicationScope = applicationScope,
+        )
+    }
+
+    override val backupCoordinator: BackupRestoreCoordinator by lazy {
+        BackupRestoreCoordinator(
+            LiveBackupStore(
+                context = application,
+                settingsRepository = settingsRepository,
+                siteLibraries = ::siteLibraries,
+                downloadCoordinator = downloadCoordinator,
+            )
+        )
+    }
+
+    override val releaseGateway: ReleaseGateway by lazy {
+        ReleaseGateway()
+    }
+
+    override fun createSiteSession(site: Site): SiteSessionContainer {
+        val libraries = siteLibraries(site)
+        return SiteSessionContainer(
+            site = site,
+            credentialStore = CredentialStore(application, site),
+            libraries = libraries,
+            galleryGateway = GalleryGateway(site, nativeClient),
+            commentGateway = CommentGateway(site, nativeClient),
+            preferencesGateway = PreferencesGateway(site, settingsRepository, nativeClient),
+            offlineNotesRepository = OfflineNotesRepository(
+                RoomOfflineNotesStore(database.offlineNoteDao()),
+                site,
+            ),
+            notesCache = NotesCache(),
+            accountSession = GalleryAccountSession(),
+        )
+    }
+}
+
+/** Collaborators scoped to a single active [Site] session. */
+internal class SiteSessionContainer(
+    val site: Site,
+    val credentialStore: CredentialStore,
+    val libraries: SiteLibraryRepositories,
+    val galleryGateway: GalleryGateway,
+    val commentGateway: CommentGateway,
+    val preferencesGateway: PreferencesGateway,
+    val offlineNotesRepository: OfflineNotesRepository,
+    val notesCache: NotesCache,
+    val postCache: SessionPostCache = SessionPostCache(),
+    val poolCache: SessionPoolCache = SessionPoolCache(),
+    val accountSession: GalleryAccountSession,
+    val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    val session: SiteSession = SiteSession(
+        site = site,
+        scope = scope,
+        galleryGateway = galleryGateway,
+        preferencesGateway = preferencesGateway,
+        accountSession = accountSession,
+        postCache = postCache,
+        poolCache = poolCache,
+        notesCache = notesCache,
+    ),
+) {
+    fun release() {
+        session.release()
+        scope.cancel()
+    }
+}
+
+/** Retains a single active [Site] session container and per-[Site] [ViewModelStoreOwner]. */
+internal class SiteSessionHost<S>(
+    private val createSession: (Site) -> S,
+    private val releaseSession: (S) -> Unit,
+) : ViewModel() {
+    private var activeSite: Site? = null
+    private var activeSession: S? = null
+    private var activeOwner: SiteViewModelStoreOwner? = null
+
+    fun currentSite(): Site? = activeSite
+
+    fun sessionFor(site: Site): S {
+        val current = activeSession
+        if (activeSite == site && current != null) return current
+        clear()
+        val created = createSession(site)
+        activeSite = site
+        activeSession = created
+        activeOwner = SiteViewModelStoreOwner()
+        return created
+    }
+
+    fun viewModelStoreOwnerFor(site: Site): ViewModelStoreOwner {
+        sessionFor(site)
+        return checkNotNull(activeOwner)
+    }
+
+    fun clear() {
+        activeOwner?.clear()
+        activeOwner = null
+        activeSession?.let(releaseSession)
+        activeSession = null
+        activeSite = null
+    }
+
+    override fun onCleared() = clear()
+}
+
+private class SiteViewModelStoreOwner : ViewModelStoreOwner {
+    override val viewModelStore: ViewModelStore = ViewModelStore()
+
+    fun clear() {
+        viewModelStore.clear()
+    }
+}
