@@ -275,7 +275,9 @@ class Ticket97ViewModelsTest {
 
         session.switchAccount(Credentials(username = "alice", key = "secret", accountId = "9"))
         session.preferences.restoreGuest(SitePreferences(id = 9L, name = "alice", safe = false, blocked = ""))
-        withTimeout(2_000) { assertTrue(poolRequests.get() > beforeEpoch) }
+        withTimeout(2_000) {
+            while (poolRequests.get() <= beforeEpoch) kotlinx.coroutines.delay(10)
+        }
     }
 
     @Test
