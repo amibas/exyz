@@ -8,9 +8,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import net.exyz.app.data.AppDatabase
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.CommentGateway
+import net.exyz.app.data.Credentials
 import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.GalleryGateway
@@ -116,9 +120,10 @@ internal class DefaultAppContainer(
 
     override fun createSiteSession(site: Site): SiteSessionContainer {
         val libraries = siteLibraries(site)
-        return SiteSessionContainer(
+        val credentialStore = CredentialStore(application, site)
+        val container = SiteSessionContainer(
             site = site,
-            credentialStore = CredentialStore(application, site),
+            credentialStore = credentialStore,
             libraries = libraries,
             galleryGateway = GalleryGateway(site, nativeClient),
             commentGateway = CommentGateway(site, nativeClient),
@@ -129,8 +134,34 @@ internal class DefaultAppContainer(
             ),
             notesCache = NotesCache(),
             accountSession = GalleryAccountSession(),
+            initialSafeOnly = settingsRepository.settings.value.contentFor(site).safeOnly,
         )
+        bootstrapSiteSession(
+            site = site,
+            session = container.session,
+            scope = container.scope,
+            settingsRepository = settingsRepository,
+            loadCredentials = credentialStore::load,
+        )
+        return container
     }
+}
+
+internal fun bootstrapSiteSession(
+    site: Site,
+    session: SiteSession,
+    scope: CoroutineScope,
+    settingsRepository: SettingsRepository,
+    loadCredentials: () -> Credentials?,
+) {
+    session.safeOnly.value = settingsRepository.settings.value.contentFor(site).safeOnly
+    scope.launch {
+        settingsRepository.settings
+            .map { it.contentFor(site).safeOnly }
+            .distinctUntilChanged()
+            .collect { session.safeOnly.value = it }
+    }
+    session.switchAccount(loadCredentials() ?: Credentials.ANONYMOUS)
 }
 
 /** Collaborators scoped to a single active [Site] session. */
@@ -146,6 +177,7 @@ internal class SiteSessionContainer(
     val postCache: SessionPostCache = SessionPostCache(),
     val poolCache: SessionPoolCache = SessionPoolCache(),
     val accountSession: GalleryAccountSession,
+    initialSafeOnly: Boolean = false,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     val session: SiteSession = SiteSession(
         site = site,
@@ -156,6 +188,7 @@ internal class SiteSessionContainer(
         postCache = postCache,
         poolCache = poolCache,
         notesCache = notesCache,
+        initialSafeOnly = initialSafeOnly,
     ),
 ) {
     fun release() {

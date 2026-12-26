@@ -535,4 +535,78 @@ class DestinationViewModelsTest {
             workerScope.cancel()
         }
     }
+
+    @Test
+    fun browseFeedViewModelAutoLoadsWhenPreferencesAreAlreadyReadyBeforeCreation() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"search\"") -> """{"ok":[${postJson(81L)}]}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            assertTrue(session.isPreferencesReady())
+
+            val vm = FeedViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                page = GalleryPage.BROWSE,
+                coroutineScope = workerScope,
+            )
+
+            val loaded = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            assertEquals(listOf(81L), loaded.posts.map { it.id })
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun favoritesViewModelAutoLoadsWhenSignedInAndPreferencesAlreadyReady() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"favorites\"") -> """{"ok":[${postJson(82L, favorited = true)}]}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            session.switchAccount(Credentials("alice", "key"))
+            session.preferences.restoreGuest(SitePreferences(id = 1, name = "alice", safe = false, blocked = ""))
+
+            val vm = FavoritesViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                coroutineScope = workerScope,
+            )
+
+            val loaded = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            assertEquals(listOf(82L), loaded.posts.map { it.id })
+        } finally {
+            workerScope.cancel()
+        }
+    }
 }

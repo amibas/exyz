@@ -17,6 +17,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
+import net.exyz.app.bootstrapSiteSession
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
@@ -287,6 +288,101 @@ class SiteSessionTest {
             withTimeout(2_000) {
                 while (session.activeFavoriteMutationCount() > 0) kotlinx.coroutines.delay(10)
             }
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun bootstrapRestoresStoredCredentialsLoadsPreferencesAndSyncsSafeOnly() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val native = NativeClient(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"settings\"") -> {
+                            assertEquals("alice", username)
+                            assertEquals("secret", apiKey)
+                            """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"gore"}}"""
+                        }
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+            )
+            val settings = SettingsRepository(InMemoryPreferencesDataStore(), workerScope)
+            val session = SiteSession(
+                site = Site.E621,
+                scope = workerScope,
+                galleryGateway = GalleryGateway(Site.E621, native),
+                preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+            )
+
+            bootstrapSiteSession(
+                site = Site.E621,
+                session = session,
+                scope = workerScope,
+                settingsRepository = settings,
+                loadCredentials = { Credentials("alice", "secret", "7") },
+            )
+
+            assertTrue(session.account.value.signedIn)
+            assertEquals("alice", session.account.value.username)
+            assertTrue(session.safeOnly.value)
+            val ready = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+            assertEquals("gore", ready.value.blocked)
+
+            settings.edit { it.updateContent(Site.E621) { c -> c.copy(safeOnly = false) } }
+            withTimeout(2_000) { session.safeOnly.first { !it } }
+            assertFalse(session.isEffectiveSafe())
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun bootstrapLoadsGuestPreferencesWithoutErrorWhenAnonymous() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val native = NativeClient(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = throw AssertionError("Guest bootstrap must not hit network: $opJson")
+
+                    override fun cancel(requestId: Long) {}
+                },
+            )
+            val settings = SettingsRepository(InMemoryPreferencesDataStore(), workerScope)
+            val session = SiteSession(
+                site = Site.BLEP,
+                scope = workerScope,
+                galleryGateway = GalleryGateway(Site.BLEP, native),
+                preferencesGateway = PreferencesGateway(Site.BLEP, settings, native),
+            )
+
+            bootstrapSiteSession(
+                site = Site.BLEP,
+                session = session,
+                scope = workerScope,
+                settingsRepository = settings,
+                loadCredentials = { null },
+            )
+
+            assertFalse(session.account.value.signedIn)
+            val ready = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+            assertNull(ready.error)
         } finally {
             workerScope.cancel()
         }
