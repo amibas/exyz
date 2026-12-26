@@ -9,6 +9,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -59,6 +60,7 @@ import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolBookmark
 import net.exyz.app.model.Post
 import net.exyz.app.model.PostBookmark
@@ -67,6 +69,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.GalleryDisplayState
+import net.exyz.app.state.FeedViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -375,7 +378,16 @@ class BackupRestoreSettingsTest {
         val progress by model.libraries.readingProgress.progress.collectAsState()
         val history by model.libraries.browsingHistory.history.collectAsState()
         val subscriptions by model.libraries.artistSubscriptions.subscriptions.collectAsState()
-        val searches by remember { mutableStateOf(emptyList<String>()) }
+        val scope = rememberCoroutineScope()
+        val searchFeed = remember(model, scope) {
+            FeedViewModel(
+                siteSession = model.session,
+                settingsRepository = appContainer.settingsRepository,
+                page = GalleryPage.SEARCH,
+                coroutineScope = scope,
+            )
+        }
+        val searches by searchFeed.savedSearches.collectAsState()
         Text(listOf(
             posts.joinToString { it.id.toString() },
             folders.joinToString { it.folderId },

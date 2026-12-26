@@ -3,6 +3,7 @@ package net.exyz.app.ui.downloads
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -164,10 +166,12 @@ class DownloadsOfflineNotesTest {
         val record = record()
         val note = Note(1, record.postId, 20, 20, 120, 120, true, "Persisted toggle translation")
         val settings = (context.applicationContext as net.exyz.app.ExyzApp).appContainer.settingsRepository
-        val original = settings.settings.value.showNotes
+        val original = runBlocking { settings.currentSettings().showNotes }
         settings.setShowNotes(false)
         try {
+            compose.waitUntil(5_000) { !settings.settings.value.showNotes }
             compose.setContent {
+                val appSettings by settings.settings.collectAsState()
                 ExyzTheme {
                     DownloadsScreenContent(
                         site = Site.E621,
@@ -182,6 +186,8 @@ class DownloadsOfflineNotesTest {
                         speeds = emptyMap(),
                         noteActions = DownloadNoteActions(
                             loadOfflineNotes = { listOf(note) },
+                            showNotes = appSettings.showNotes,
+                            onToggleShowNotes = settings::setShowNotes,
                         ),
                     )
                 }
