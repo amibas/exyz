@@ -74,14 +74,17 @@ internal class FavoritesViewModel(
                 }
         }
         vmScope.launch {
+            var initialized = false
             combine(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
             ) { safe, ready -> safe to ready }
                 .distinctUntilChanged()
-                .drop(1)
                 .collect { (_, ready) ->
-                    if (ready && siteSession.credentials.get().isSignedIn) {
+                    val isInitial = !initialized
+                    initialized = true
+                    if (!ready || !siteSession.credentials.get().isSignedIn) return@collect
+                    if (!isInitial || (current.value.page == 0 && !current.value.loading)) {
                         load(reset = true)
                     }
                 }

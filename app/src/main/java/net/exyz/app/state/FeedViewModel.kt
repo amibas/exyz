@@ -100,14 +100,19 @@ internal class FeedViewModel(
                 }
         }
         vmScope.launch {
+            var initialized = false
             combine(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
             ) { safe, ready -> safe to ready }
                 .distinctUntilChanged()
-                .drop(1)
                 .collect { (_, ready) ->
-                    if (ready) feed.refresh()
+                    val isInitial = !initialized
+                    initialized = true
+                    if (!ready) return@collect
+                    if (!isInitial || (!queryRequired && feed.state.value.page == 0 && !feed.state.value.loading)) {
+                        feed.refresh()
+                    }
                 }
         }
         vmScope.launch {

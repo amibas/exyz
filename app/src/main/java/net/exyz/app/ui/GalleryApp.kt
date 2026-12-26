@@ -81,6 +81,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -662,9 +663,19 @@ internal fun GalleryApp(
         val preferenceStatus: @Composable () -> Unit = {
             if (prefState.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             else {
-                Text(stringResource(prefState.error ?: R.string.network_error), Modifier.padding(16.dp))
-                Button(siteSession.preferences::refresh, Modifier.padding(horizontal = 16.dp), shape = appFullShape()) {
-                    Text(stringResource(R.string.retry))
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+                ) {
+                    Text(
+                        stringResource(prefState.error ?: R.string.network_error),
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Button(siteSession.preferences::refresh, shape = appFullShape()) {
+                        Text(stringResource(R.string.retry))
+                    }
                 }
             }
         }
