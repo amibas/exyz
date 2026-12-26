@@ -11,6 +11,7 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.scopeId
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Site
+import net.exyz.app.model.SiteRoutes
 import net.exyz.app.state.Paginator
 import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.ui.media.MediaCacheScope
@@ -22,21 +23,30 @@ import org.junit.Test
 
 class SiteIsolationTest {
     @Test
-    fun cancellingWaitingSiteWorkDoesNotDispatchIt() = runBlocking {
-        val lane = BlepRequestLane()
-        val release = CompletableDeferred<Unit>()
-        val sent = mutableListOf<String>()
-        val running = launch(start = CoroutineStart.UNDISPATCHED) {
-            lane.dispatch { sent += "first"; release.await() }
-        }
-        val queued = launch(start = CoroutineStart.UNDISPATCHED) {
-            lane.dispatch { sent += "obsolete favorite" }
-        }
-        queued.cancelAndJoin()
-        release.complete(Unit)
-        running.join()
-        assertEquals(listOf("first"), sent)
+    fun builtInSitesUseTheirOwnOriginsForHelpPoliciesAndPosts() {
+        assertEquals(Site.E621, Site.DEFAULT)
+        assertEquals("https://e621.net/terms_of_use", Site.DEFAULT.termsUrl)
+        assertEquals("https://blep.art/static/privacy", Site.BLEP.privacyUrl)
+        assertEquals("https://blep.art/help/api#basics", Site.BLEP.apiKeyHelp)
+        assertEquals("https://e621.net/posts/42", Site.DEFAULT.postUrl(42))
+        assertEquals("https://blep.art/posts/42", Site.BLEP.postUrl(42))
     }
+
+    @Test
+    fun aSiteCanOverrideAllStandardRoutes() {
+        val origin = "https://example.org"
+        val routes = SiteRoutes(
+            apiKeyHelpPath = "/docs/key#generate",
+            termsPath = "/policies/terms",
+            privacyPath = "/policies/privacy",
+            postPathTemplate = "/gallery/{id}/view",
+        )
+        assertEquals("https://example.org/docs/key#generate", routes.apiKeyHelpUrl(origin))
+        assertEquals("https://example.org/policies/terms", routes.termsUrl(origin))
+        assertEquals("https://example.org/policies/privacy", routes.privacyUrl(origin))
+        assertEquals("https://example.org/gallery/42/view", routes.postUrl(origin, 42))
+    }
+
 
     @Test
     fun delayedPreviousAccountPageCannotReplaceCurrentPage() = runBlocking {

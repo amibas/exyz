@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::parse_json;
-use crate::error::Error;
+use crate::error::AsyncError;
 
 /// Authenticated account preferences exposed by the app.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -64,14 +64,14 @@ struct RawAccountSettings {
     show_post_statistics: Option<bool>,
 }
 
-pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, Error> {
+pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, AsyncError> {
     let raw: RawAccountSettings = parse_json(body)?;
     let Some(id) = raw.id else {
-        return Err(Error::AuthenticationFailed);
+        return Err(AsyncError::AuthenticationFailed);
     };
     let name = raw.name.unwrap_or_default();
     if name.eq_ignore_ascii_case("anonymous") {
-        return Err(Error::AuthenticationFailed);
+        return Err(AsyncError::AuthenticationFailed);
     }
     Ok(AccountSettings {
         id,
@@ -92,35 +92,39 @@ pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, Err
 /// Build form fields for changed, whitelisted preferences only.
 /// Unknown keys (including `id` and `name`) are ignored. A null or zero
 /// `avatar_id` sends `0`, which clears the avatar server-side.
-pub(crate) fn patch_form(changes: &Value) -> Result<Vec<(String, String)>, Error> {
-    let object = changes.as_object().ok_or(Error::RequestRejected)?;
+pub(crate) fn patch_form(changes: &Value) -> Result<Vec<(String, String)>, AsyncError> {
+    let object = changes.as_object().ok_or(AsyncError::RequestRejected)?;
     let mut form = Vec::new();
     for field in PATCH_FIELDS {
         let Some(value) = object.get(field) else {
             continue;
         };
         let encoded = match field {
-            "profile_about" | "profile_artinfo" | "blacklisted_tags" => {
-                value.as_str().ok_or(Error::RequestRejected)?.to_owned()
-            }
+            "profile_about" | "profile_artinfo" | "blacklisted_tags" => value
+                .as_str()
+                .ok_or(AsyncError::RequestRejected)?
+                .to_owned(),
             "blacklist_users"
             | "enable_safe_mode"
             | "hide_comments"
             | "description_collapsed_initially"
-            | "show_post_statistics" => match value.as_bool().ok_or(Error::RequestRejected)? {
+            | "show_post_statistics" => match value.as_bool().ok_or(AsyncError::RequestRejected)? {
                 true => "true".to_owned(),
                 false => "false".to_owned(),
             },
             "comment_threshold" => {
-                let threshold = value.as_i64().ok_or(Error::RequestRejected)?;
+                let threshold = value.as_i64().ok_or(AsyncError::RequestRejected)?;
                 i32::try_from(threshold)
-                    .map_err(|_| Error::RequestRejected)?
+                    .map_err(|_| AsyncError::RequestRejected)?
                     .to_string()
             }
             "avatar_id" => match value {
                 Value::Null => "0".to_owned(),
-                Value::Number(number) => number.as_u64().ok_or(Error::RequestRejected)?.to_string(),
-                _ => return Err(Error::RequestRejected),
+                Value::Number(number) => number
+                    .as_u64()
+                    .ok_or(AsyncError::RequestRejected)?
+                    .to_string(),
+                _ => return Err(AsyncError::RequestRejected),
             },
             _ => continue,
         };
@@ -201,11 +205,11 @@ mod tests {
     fn anonymous_or_missing_identity_is_rejected() {
         assert!(matches!(
             parse_account_settings(br#"{"id": null, "name": "anonymous"}"#),
-            Err(Error::AuthenticationFailed)
+            Err(AsyncError::AuthenticationFailed)
         ));
         assert!(matches!(
             parse_account_settings(br#"{"id": 7, "name": "Anonymous"}"#),
-            Err(Error::AuthenticationFailed)
+            Err(AsyncError::AuthenticationFailed)
         ));
     }
 
@@ -274,23 +278,23 @@ mod tests {
     fn patch_form_rejects_non_object_and_invalid_typed_values() {
         assert!(matches!(
             patch_form(&json!([])),
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         ));
         assert!(matches!(
             patch_form(&json!({"profile_about": null})),
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         ));
         assert!(matches!(
             patch_form(&json!({"comment_threshold": "3"})),
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         ));
         assert!(matches!(
             patch_form(&json!({"blacklist_users": 1})),
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         ));
         assert!(matches!(
             patch_form(&json!({"avatar_id": -1})),
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         ));
     }
 }

@@ -1,135 +1,211 @@
+use crate::limiter::DefaultLimiter;
 use crate::model::{
     parse_account_settings, patch_form, AccountSettings, Comment, CommentVoteResult, Identity,
     Note, NoteEdit, NoteQuery, Pool, PoolDraft, PoolQuery, PoolUpdate, PopularScale, Post,
     PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts, Single, Tag, TagOrder,
     TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult, User, VoteResult,
 };
-use reqwest::blocking::multipart::Form;
-use reqwest::blocking::{Client as Http, RequestBuilder};
+use crate::{AsyncError, AsyncRateLimiter, Auth};
+use reqwest::header::RETRY_AFTER;
+use reqwest::multipart::Form;
+use reqwest::{Client as Http, RequestBuilder, Response, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 const SITE: &str = "https://blep.art";
-static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
 
-#[derive(thiserror::Error, Debug)]
-pub enum Error {
-    #[error("invalid Blep request parameters")]
-    Invalid,
-    #[error("Blep returned HTTP {0}")]
-    Status(u16),
-    #[error("Blep authentication failed")]
-    AuthenticationFailed,
-    #[error("Blep rejected the operation")]
-    Rejected,
-    #[error("invalid Blep response")]
-    Decode(#[from] serde_json::Error),
-    #[error("Blep connection failed")]
-    Network(#[source] reqwest::Error),
-    #[error("Blep file error")]
-    Io(#[from] std::io::Error),
-    #[error("Blep rejected upload: {reason}")]
-    UploadRejected {
-        reason: String,
-        location: Option<String>,
-        post_id: Option<u64>,
-    },
+/// HTTP configuration for a Blep API client.
+#[derive(Clone)]
+pub struct ClientConfig {
+    pub base_url: String,
+    /// Overrides the default per-client limiter when provided.
+    pub limiter: Option<Arc<dyn AsyncRateLimiter>>,
 }
 
-impl Error {
-    pub fn status(&self) -> Option<u16> {
-        match self {
-            Error::Status(status) => Some(*status),
-            Error::AuthenticationFailed => Some(401),
-            _ => None,
+impl ClientConfig {
+    /// Configure a Blep-compatible URL, including an optional path prefix.
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            base_url: base_url.into(),
+            limiter: None,
         }
     }
 }
 
-fn network(e: reqwest::Error) -> Error {
-    Error::Network(e.without_url())
+impl Default for ClientConfig {
+    fn default() -> Self {
+        Self::new(SITE)
+    }
 }
 
-#[derive(Clone, Copy)]
-pub struct Auth<'a> {
-    pub username: &'a str,
-    pub api_key: &'a str,
+fn validate_base_url(value: &str, allow_loopback: bool) -> Result<Url, AsyncError> {
+    let (_, rest) = value.split_once("://").ok_or(AsyncError::Invalid)?;
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.is_empty()
+        || authority.contains('@')
+        || value.contains('\\')
+        || value
+            .bytes()
+            .any(|byte| byte.is_ascii_control() || byte == b' ')
+    {
+        return Err(AsyncError::Invalid);
+    }
+    let url = Url::parse(value).map_err(|_| AsyncError::Invalid)?;
+    let loopback = (cfg!(test) || allow_loopback)
+        && url.scheme() == "http"
+        && authority.split(':').next() == Some("127.0.0.1");
+    if (url.scheme() != "https" && !loopback)
+        || url.host().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(AsyncError::Invalid);
+    }
+    Ok(url)
 }
 
+fn network(e: reqwest::Error) -> AsyncError {
+    AsyncError::Network(e.without_url())
+}
+
+fn retry_after(response: &Response) -> Option<Duration> {
+    if !matches!(
+        response.status(),
+        StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+    ) {
+        return None;
+    }
+    let value = response.headers().get(RETRY_AFTER)?.to_str().ok()?.trim();
+    if value.bytes().all(|byte| byte.is_ascii_digit()) {
+        return value.parse().ok().map(Duration::from_secs);
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    Some(date.duration_since(SystemTime::now()).unwrap_or_default())
+}
+
+/// Native async Blep API client. Clones share HTTP connections and rate limiting.
 #[derive(Clone)]
-pub struct Client {
+pub struct AsyncClient {
     http: Http,
+    base_url: Arc<str>,
+    origin_len: usize,
+    limiter: Arc<dyn AsyncRateLimiter>,
 }
 
-impl Client {
-    pub fn new(user_agent: &str) -> Result<Self, Error> {
+impl AsyncClient {
+    pub fn new(user_agent: &str) -> Result<Self, AsyncError> {
+        Self::with_config(user_agent, ClientConfig::default())
+    }
+
+    pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, AsyncError> {
+        Self::with_config(user_agent, ClientConfig::new(base_url))
+    }
+
+    pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, AsyncError> {
+        Self::with_config_inner(user_agent, config, false)
+    }
+
+    #[cfg(feature = "test-loopback")]
+    #[doc(hidden)]
+    pub fn with_test_base_url(user_agent: &str, base_url: &str) -> Result<Self, AsyncError> {
+        Self::with_config_inner(user_agent, ClientConfig::new(base_url), true)
+    }
+
+    fn with_config_inner(
+        user_agent: &str,
+        config: ClientConfig,
+        allow_loopback: bool,
+    ) -> Result<Self, AsyncError> {
         if user_agent.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
+        let base_url = validate_base_url(&config.base_url, allow_loopback)?;
         let http = Http::builder()
             .user_agent(user_agent)
+            .https_only(base_url.scheme() == "https")
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .timeout(Duration::from_secs(30))
             .connect_timeout(Duration::from_secs(10))
             .build()
             .map_err(network)?;
-        Ok(Self { http })
+        // The validated URL has no query or fragment after its path.
+        let origin_len = base_url.as_str().len() - base_url.path().len();
+        Ok(Self {
+            http,
+            base_url: Arc::from(base_url.as_str().trim_end_matches('/')),
+            origin_len,
+            limiter: config
+                .limiter
+                .unwrap_or_else(|| Arc::new(DefaultLimiter::new())),
+        })
     }
 
-    fn send_raw(
+    /// Replace the rate limiter for this client.
+    pub fn with_rate_limiter(mut self, limiter: Arc<dyn AsyncRateLimiter>) -> Self {
+        self.limiter = limiter;
+        self
+    }
+
+    async fn send_allowing_status(
         &self,
         mut req: RequestBuilder,
         auth: Option<Auth<'_>>,
-    ) -> Result<reqwest::blocking::Response, Error> {
+        allowed_status: Option<StatusCode>,
+    ) -> Result<Response, AsyncError> {
         if let Some(auth) = auth {
             if auth.username.trim().is_empty() || auth.api_key.trim().is_empty() {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             req = req.basic_auth(auth.username, Some(auth.api_key));
         }
-        {
-            let mut next = NEXT.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some(time) = *next {
-                std::thread::sleep(time.saturating_duration_since(Instant::now()));
-            }
-            *next = Some(Instant::now() + Duration::from_secs(1));
+        let request = req.build().map_err(network)?;
+        let origin = &self.base_url[..self.origin_len];
+        self.limiter.acquire(origin).await;
+        let response = self.http.execute(request).await.map_err(network)?;
+        let status = response.status();
+        if status.is_success() || Some(status) == allowed_status {
+            return Ok(response);
         }
-        req.send().map_err(network)
+        if let Some(delay) = retry_after(&response) {
+            self.limiter.on_retry_after(origin, delay);
+            return Err(AsyncError::RateLimited {
+                status: status.as_u16(),
+                retry_after: delay,
+            });
+        }
+        Err(AsyncError::Status(status.as_u16()))
     }
 
-    fn send(
+    async fn send(
         &self,
         req: RequestBuilder,
         auth: Option<Auth<'_>>,
-    ) -> Result<reqwest::blocking::Response, Error> {
-        let response = self.send_raw(req, auth)?;
-        if !response.status().is_success() {
-            return Err(Error::Status(response.status().as_u16()));
-        }
-        Ok(response)
+    ) -> Result<Response, AsyncError> {
+        self.send_allowing_status(req, auth, None).await
     }
 
-    fn json<T: DeserializeOwned>(
+    async fn json<T: DeserializeOwned>(
         &self,
         req: RequestBuilder,
         auth: Option<Auth<'_>>,
-    ) -> Result<T, Error> {
+    ) -> Result<T, AsyncError> {
         Ok(serde_json::from_slice(
-            &self.send(req, auth)?.bytes().map_err(network)?,
+            &self.send(req, auth).await?.bytes().await.map_err(network)?,
         )?)
     }
 
-    fn list<T: DeserializeOwned>(
+    async fn list<T: DeserializeOwned>(
         &self,
         req: RequestBuilder,
         auth: Option<Auth<'_>>,
         envelope: &str,
-    ) -> Result<Vec<T>, Error> {
-        let value: serde_json::Value = self.json(req, auth)?;
+    ) -> Result<Vec<T>, AsyncError> {
+        let value: serde_json::Value = self.json(req, auth).await?;
         let list = match value {
             serde_json::Value::Array(_) => value,
             serde_json::Value::Object(mut object) => {
@@ -140,16 +216,20 @@ impl Client {
         Ok(serde_json::from_value(list)?)
     }
 
-    fn expect_ok(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<(), Error> {
-        let body = self.send(req, auth)?.bytes().map_err(network)?;
+    async fn expect_ok(
+        &self,
+        req: RequestBuilder,
+        auth: Option<Auth<'_>>,
+    ) -> Result<(), AsyncError> {
+        let body = self.send(req, auth).await?.bytes().await.map_err(network)?;
         ensure_not_rejected(&body)
     }
 
-    fn page_param(page: PostPage) -> Result<Option<String>, Error> {
+    fn page_param(page: PostPage) -> Result<Option<String>, AsyncError> {
         Ok(match page {
             PostPage::First => None,
             PostPage::Number(number) => Some(number.max(1).to_string()),
-            PostPage::Before(0) | PostPage::After(0) => return Err(Error::Invalid),
+            PostPage::Before(0) | PostPage::After(0) => return Err(AsyncError::Invalid),
             PostPage::Before(id) => Some(format!("b{id}")),
             PostPage::After(id) => Some(format!("a{id}")),
         })
@@ -158,32 +238,32 @@ impl Client {
     fn add_page(
         mut params: Vec<(&'static str, String)>,
         page: PostPage,
-    ) -> Result<Vec<(&'static str, String)>, Error> {
+    ) -> Result<Vec<(&'static str, String)>, AsyncError> {
         if let Some(value) = Self::page_param(page)? {
             params.push(("page", value));
         }
         Ok(params)
     }
 
-    fn validate_note_edit(edit: &NoteEdit) -> Result<(), Error> {
+    fn validate_note_edit(edit: &NoteEdit) -> Result<(), AsyncError> {
         if edit.width == 0 || edit.height == 0 || edit.body.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         Ok(())
     }
 
-    fn rating_param(value: &str) -> Result<String, Error> {
+    fn rating_param(value: &str) -> Result<String, AsyncError> {
         let rating = value.trim().to_ascii_lowercase();
         if matches!(rating.as_str(), "s" | "q" | "e") {
             Ok(rating)
         } else {
-            Err(Error::Invalid)
+            Err(AsyncError::Invalid)
         }
     }
 
-    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, Error> {
+    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, AsyncError> {
         if draft.tags.trim().is_empty() || draft.parent_id == Some(0) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let rating = Self::rating_param(&draft.rating)?;
         let mut fields = vec![
@@ -209,30 +289,30 @@ impl Client {
         Ok(fields)
     }
 
-    fn upload_result(&self, req: RequestBuilder, auth: Auth<'_>) -> Result<UploadResult, Error> {
-        let response = self.send_raw(req, Some(auth))?;
+    async fn upload_result(
+        &self,
+        req: RequestBuilder,
+        auth: Auth<'_>,
+    ) -> Result<UploadResult, AsyncError> {
+        let response = self
+            .send_allowing_status(req, Some(auth), Some(StatusCode::PRECONDITION_FAILED))
+            .await?;
         let status = response.status();
-        if !status.is_success() && status.as_u16() != 412 {
-            return Err(Error::Status(status.as_u16()));
-        }
-        let body = response.bytes().map_err(network)?;
+        let body = response.bytes().await.map_err(network)?;
         if body.is_empty() {
-            return Err(Error::Status(status.as_u16()));
+            return Err(AsyncError::Status(status.as_u16()));
         }
         let result: UploadResult = serde_json::from_slice(&body)?;
         if status.is_success() && result.success {
             return Ok(result);
         }
-        if status.is_success() || status.as_u16() == 412 {
-            return Err(Error::UploadRejected {
-                reason: result
-                    .reason
-                    .unwrap_or_else(|| format!("Blep returned HTTP {}", status.as_u16())),
-                location: result.location,
-                post_id: result.post_id,
-            });
-        }
-        Err(Error::Status(status.as_u16()))
+        Err(AsyncError::UploadRejected {
+            reason: result
+                .reason
+                .unwrap_or_else(|| format!("Blep returned HTTP {}", status.as_u16())),
+            location: result.location,
+            post_id: result.post_id,
+        })
     }
 
     fn note_form(edit: &NoteEdit) -> Vec<(&'static str, String)> {
@@ -245,67 +325,76 @@ impl Client {
         ]
     }
 
-    pub fn search(
+    pub async fn search(
         &self,
         tags: &str,
         page: u32,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         self.search_page(tags, PostPage::Number(page), limit, auth)
+            .await
     }
 
     /// Search posts using a numbered page or a Blep post ID cursor.
-    pub fn search_page(
+    pub async fn search_page(
         &self,
         tags: &str,
         page: PostPage,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         let req = self
             .http
-            .get(format!("{SITE}/posts.json"))
+            .get(format!("{}/posts.json", self.base_url))
             .query(&[("tags", tags)])
             .query(&[("limit", limit.clamp(1, 320))]);
         let req = match Self::page_param(page)? {
             Some(page) => req.query(&[("page", page)]),
             None => req,
         };
-        Ok(self.json::<Posts>(req, auth)?.posts)
+        Ok(self.json::<Posts>(req, auth).await?.posts)
     }
 
-    pub fn post(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Post, Error> {
+    pub async fn post(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Post, AsyncError> {
         Ok(self
-            .json::<Single>(self.http.get(format!("{SITE}/posts/{id}.json")), auth)?
+            .json::<Single>(
+                self.http.get(format!("{}/posts/{id}.json", self.base_url)),
+                auth,
+            )
+            .await?
             .post)
     }
 
-    pub fn popular(
+    pub async fn popular(
         &self,
         date: &str,
         scale: PopularScale,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         let req = self
             .http
-            .get(format!("{SITE}/popular.json"))
+            .get(format!("{}/popular.json", self.base_url))
             .query(&[("date", date)])
             .query(&[("scale", scale)]);
-        Ok(self.json::<Posts>(req, auth)?.posts)
+        Ok(self.json::<Posts>(req, auth).await?.posts)
     }
 
-    pub fn suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<Tag>, Error> {
+    pub async fn suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<Tag>, AsyncError> {
         let query = TagQuery {
             name_matches: Some(format!("{prefix}*")),
             order: Some(TagOrder::Count),
             limit: Some(limit.clamp(1, 100)),
             ..Default::default()
         };
-        self.tags(&query, None)
+        self.tags(&query, None).await
     }
 
-    pub fn tags(&self, query: &TagQuery, auth: Option<Auth<'_>>) -> Result<Vec<Tag>, Error> {
+    pub async fn tags(
+        &self,
+        query: &TagQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<Tag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &query.name_matches {
             if !name.trim().is_empty() {
@@ -328,32 +417,35 @@ impl Client {
             params.push(("limit", limit.clamp(1, 320).to_string()));
         }
         params = Self::add_page(params, query.page)?;
-        let req = self.http.get(format!("{SITE}/tags.json")).query(&params);
-        self.list(req, auth, "tags")
+        let req = self
+            .http
+            .get(format!("{}/tags.json", self.base_url))
+            .query(&params);
+        self.list(req, auth, "tags").await
     }
 
-    pub fn tag_aliases(
+    pub async fn tag_aliases(
         &self,
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<TagRelation>, Error> {
-        self.tag_relations("tag_aliases", query, auth)
+    ) -> Result<Vec<TagRelation>, AsyncError> {
+        self.tag_relations("tag_aliases", query, auth).await
     }
 
-    pub fn tag_implications(
+    pub async fn tag_implications(
         &self,
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<TagRelation>, Error> {
-        self.tag_relations("tag_implications", query, auth)
+    ) -> Result<Vec<TagRelation>, AsyncError> {
+        self.tag_relations("tag_implications", query, auth).await
     }
 
-    fn tag_relations(
+    async fn tag_relations(
         &self,
         endpoint: &'static str,
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &query.name_matches {
             if !value.trim().is_empty() {
@@ -406,196 +498,238 @@ impl Client {
         params = Self::add_page(params, query.page)?;
         let req = self
             .http
-            .get(format!("{SITE}/{endpoint}.json"))
+            .get(format!("{}/{endpoint}.json", self.base_url))
             .query(&params);
-        self.list(req, auth, endpoint)
+        self.list(req, auth, endpoint).await
     }
 
-    pub fn comments(
+    pub async fn comments(
         &self,
         post_id: u64,
         page: u32,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Comment>, Error> {
+    ) -> Result<Vec<Comment>, AsyncError> {
         if post_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .get(format!("{SITE}/comments.json"))
+            .get(format!("{}/comments.json", self.base_url))
             .query(&[("group_by", "comment")])
             .query(&[("search[post_id]", post_id)])
             .query(&[("page", page.max(1)), ("limit", limit.clamp(1, 100))]);
-        self.list(req, auth, "comments")
+        self.list(req, auth, "comments").await
     }
 
-    pub fn create_comment(
+    pub async fn create_comment(
         &self,
         post_id: u64,
         body: &str,
         auth: Auth<'_>,
-    ) -> Result<Comment, Error> {
+    ) -> Result<Comment, AsyncError> {
         if post_id == 0 || body.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
-        let req = self.http.post(format!("{SITE}/comments.json")).form(&[
-            ("comment[post_id]", post_id.to_string()),
-            ("comment[body]", body.trim().to_string()),
-        ]);
-        let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
+        let req = self
+            .http
+            .post(format!("{}/comments.json", self.base_url))
+            .form(&[
+                ("comment[post_id]", post_id.to_string()),
+                ("comment[body]", body.trim().to_string()),
+            ]);
+        let bytes = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let comment = parse_comment_value(value)?;
         if comment.post_id != post_id || comment.id == 0 {
-            return Err(Error::Rejected);
+            return Err(AsyncError::Rejected);
         }
         Ok(comment)
     }
 
-    pub fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, Error> {
+    pub async fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
-        }
-        let req = self.http.get(format!("{SITE}/comments/{id}.json"));
-        self.json(req, auth)
-    }
-
-    pub fn update_comment(&self, id: u64, body: &str, auth: Auth<'_>) -> Result<(), Error> {
-        if id == 0 || body.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .patch(format!("{SITE}/comments/{id}.json"))
-            .form(&[("comment[body]", body.trim().to_string())]);
-        self.expect_ok(req, Some(auth))
+            .get(format!("{}/comments/{id}.json", self.base_url));
+        self.json(req, auth).await
     }
 
-    pub fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
-        if id == 0 {
-            return Err(Error::Invalid);
+    pub async fn update_comment(
+        &self,
+        id: u64,
+        body: &str,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
+        if id == 0 || body.trim().is_empty() {
+            return Err(AsyncError::Invalid);
         }
-        let req = self.http.delete(format!("{SITE}/comments/{id}.json"));
-        self.expect_ok(req, Some(auth))
+        let req = self
+            .http
+            .patch(format!("{}/comments/{id}.json", self.base_url))
+            .form(&[("comment[body]", body.trim().to_string())]);
+        self.expect_ok(req, Some(auth)).await
     }
 
-    pub fn vote_comment(
+    pub async fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{}/comments/{id}.json", self.base_url));
+        self.expect_ok(req, Some(auth)).await
+    }
+
+    pub async fn vote_comment(
         &self,
         comment_id: u64,
         score: i8,
         no_unvote: bool,
         auth: Auth<'_>,
-    ) -> Result<CommentVoteResult, Error> {
+    ) -> Result<CommentVoteResult, AsyncError> {
         if comment_id == 0 || !matches!(score, -1 | 1) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .post(format!("{SITE}/comments/{comment_id}/votes.json"))
+            .post(format!(
+                "{}/comments/{comment_id}/votes.json",
+                self.base_url
+            ))
             .query(&[
                 ("score", score.to_string()),
                 ("no_unvote", no_unvote.to_string()),
             ]);
-        self.json(req, Some(auth))
+        self.json(req, Some(auth)).await
     }
 
-    pub fn delete_comment_vote(&self, comment_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn delete_comment_vote(
+        &self,
+        comment_id: u64,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if comment_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
-        let req = self
-            .http
-            .delete(format!("{SITE}/comments/{comment_id}/votes.json"));
-        self.expect_ok(req, Some(auth))
+        let req = self.http.delete(format!(
+            "{}/comments/{comment_id}/votes.json",
+            self.base_url
+        ));
+        self.expect_ok(req, Some(auth)).await
     }
 
-    pub fn user(&self, id_or_name: &str, auth: Option<Auth<'_>>) -> Result<User, Error> {
+    pub async fn user(&self, id_or_name: &str, auth: Option<Auth<'_>>) -> Result<User, AsyncError> {
         let value = id_or_name.trim();
         if value.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
-        let req = self
-            .http
-            .get(format!("{SITE}/users/{}.json", encode_path_segment(value)));
-        self.json(req, auth)
+        let req = self.http.get(format!(
+            "{}/users/{}.json",
+            self.base_url,
+            encode_path_segment(value)
+        ));
+        self.json(req, auth).await
     }
 
     /// Verify the authenticated account through the protected `/users/me.json` endpoint.
-    pub fn verify(&self, auth: Auth<'_>) -> Result<Identity, Error> {
-        let req = self.http.get(format!("{SITE}/users/me.json"));
-        let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
+    pub async fn verify(&self, auth: Auth<'_>) -> Result<Identity, AsyncError> {
+        let req = self.http.get(format!("{}/users/me.json", self.base_url));
+        let bytes = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
         parse_identity(&bytes)
     }
 
     /// Fetch the authenticated account's app-visible settings.
-    pub fn settings(&self, auth: Auth<'_>) -> Result<AccountSettings, Error> {
-        let req = self.http.get(format!("{SITE}/users/me.json"));
-        let bytes = self.send(req, Some(auth))?.bytes().map_err(network)?;
+    pub async fn settings(&self, auth: Auth<'_>) -> Result<AccountSettings, AsyncError> {
+        let req = self.http.get(format!("{}/users/me.json", self.base_url));
+        let bytes = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
         parse_account_settings(&bytes)
     }
 
     /// Update changed whitelisted preferences, then refetch from the server.
-    pub fn update_settings(
+    pub async fn update_settings(
         &self,
         id: u64,
         changes: &serde_json::Value,
         auth: Auth<'_>,
-    ) -> Result<AccountSettings, Error> {
+    ) -> Result<AccountSettings, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let form = patch_form(changes)?;
         if !form.is_empty() {
             let req = self
                 .http
-                .patch(format!("{SITE}/users/{id}.json"))
+                .patch(format!("{}/users/{id}.json", self.base_url))
                 .form(&form);
-            let body = self.send(req, Some(auth))?.bytes().map_err(network)?;
+            let body = self
+                .send(req, Some(auth))
+                .await?
+                .bytes()
+                .await
+                .map_err(network)?;
             ensure_not_rejected(&body)?;
         }
-        let settings = self.settings(auth)?;
+        let settings = self.settings(auth).await?;
         if settings.id != id {
-            return Err(Error::Rejected);
+            return Err(AsyncError::Rejected);
         }
         Ok(settings)
     }
 
     /// List a Blep user's favorites. With no user ID, Blep uses the authenticated account.
-    pub fn favorites(
+    pub async fn favorites(
         &self,
         user_id: Option<u64>,
         page: u32,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         if user_id == Some(0) || (user_id.is_none() && auth.is_none()) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .get(format!("{SITE}/favorites.json"))
+            .get(format!("{}/favorites.json", self.base_url))
             .query(&[("page", page.max(1)), ("limit", limit.clamp(1, 320))]);
         let req = match user_id {
             Some(id) => req.query(&[("user_id", id)]),
             None => req,
         };
-        self.list(req, auth, "posts")
+        self.list(req, auth, "posts").await
     }
 
     /// Look up public post totals for one batch of exact tag names.
-    pub fn tag_counts(&self, names: &[String]) -> Result<HashMap<String, u64>, Error> {
+    pub async fn tag_counts(&self, names: &[String]) -> Result<HashMap<String, u64>, AsyncError> {
         if names.is_empty() {
             return Ok(HashMap::new());
         }
         if names.len() > 100 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let query = names.join(",");
         let req = self
             .http
-            .get(format!("{SITE}/tags.json"))
+            .get(format!("{}/tags.json", self.base_url))
             .query(&[("search[name]", query.as_str()), ("limit", "100")]);
-        let entries: Vec<TagCountEntry> = self.list(req, None, "tags")?;
+        let entries: Vec<TagCountEntry> = self.list(req, None, "tags").await?;
         Ok(entries
             .into_iter()
             .filter_map(|entry| {
@@ -606,29 +740,39 @@ impl Client {
             .collect())
     }
 
-    pub fn pool(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Pool, Error> {
+    pub async fn pool(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Pool, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
-        let req = self.http.get(format!("{SITE}/pools/{id}.json"));
-        self.json(req, auth)
+        let req = self.http.get(format!("{}/pools/{id}.json", self.base_url));
+        self.json(req, auth).await
     }
 
-    pub fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn set_favorite(
+        &self,
+        id: u64,
+        enabled: bool,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = if enabled {
             self.http
-                .post(format!("{SITE}/favorites.json"))
+                .post(format!("{}/favorites.json", self.base_url))
                 .form(&[("post_id", id)])
         } else {
-            self.http.delete(format!("{SITE}/favorites/{id}.json"))
+            self.http
+                .delete(format!("{}/favorites/{id}.json", self.base_url))
         };
-        self.expect_ok(req, Some(auth))
+        self.expect_ok(req, Some(auth)).await
     }
 
-    pub fn notes(&self, query: &NoteQuery, auth: Option<Auth<'_>>) -> Result<Vec<Note>, Error> {
+    pub async fn notes(
+        &self,
+        query: &NoteQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<Note>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &query.body_matches {
             if !value.trim().is_empty() {
@@ -637,7 +781,7 @@ impl Client {
         }
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[post_id]", post_id.to_string()));
         }
@@ -653,7 +797,7 @@ impl Client {
         }
         if let Some(creator_id) = query.creator_id {
             if creator_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[creator_id]", creator_id.to_string()));
         }
@@ -663,69 +807,94 @@ impl Client {
         if let Some(limit) = query.limit {
             params.push(("limit", limit.clamp(1, 320).to_string()));
         }
-        let req = self.http.get(format!("{SITE}/notes.json")).query(&params);
-        self.list(req, auth, "notes")
+        let req = self
+            .http
+            .get(format!("{}/notes.json", self.base_url))
+            .query(&params);
+        self.list(req, auth, "notes").await
     }
 
-    pub fn create_note(
+    pub async fn create_note(
         &self,
         post_id: u64,
         edit: &NoteEdit,
         auth: Auth<'_>,
-    ) -> Result<Note, Error> {
+    ) -> Result<Note, AsyncError> {
         if post_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         Self::validate_note_edit(edit)?;
         let params = Self::note_form(edit)
             .into_iter()
             .chain([("note[post_id]", post_id.to_string())])
             .collect::<Vec<_>>();
-        let req = self.http.post(format!("{SITE}/notes.json")).form(&params);
-        self.json(req, Some(auth))
+        let req = self
+            .http
+            .post(format!("{}/notes.json", self.base_url))
+            .form(&params);
+        self.json(req, Some(auth)).await
     }
 
-    pub fn update_note(&self, id: u64, edit: &NoteEdit, auth: Auth<'_>) -> Result<Note, Error> {
+    pub async fn update_note(
+        &self,
+        id: u64,
+        edit: &NoteEdit,
+        auth: Auth<'_>,
+    ) -> Result<Note, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         Self::validate_note_edit(edit)?;
         let req = self
             .http
-            .put(format!("{SITE}/notes/{id}.json"))
+            .put(format!("{}/notes/{id}.json", self.base_url))
             .form(&Self::note_form(edit));
-        self.json(req, Some(auth))
+        self.json(req, Some(auth)).await
     }
 
-    pub fn delete_note(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn delete_note(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
-        }
-        let req = self.http.delete(format!("{SITE}/notes/{id}.json"));
-        self.expect_ok(req, Some(auth))
-    }
-
-    pub fn revert_note(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
-        if id == 0 || version_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .put(format!("{SITE}/notes/{id}/revert.json"))
+            .delete(format!("{}/notes/{id}.json", self.base_url));
+        self.expect_ok(req, Some(auth)).await
+    }
+
+    pub async fn revert_note(
+        &self,
+        id: u64,
+        version_id: u64,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
+        if id == 0 || version_id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .put(format!("{}/notes/{id}/revert.json", self.base_url))
             .form(&[("version_id", version_id.to_string())]);
-        self.expect_ok(req, Some(auth))
+        self.expect_ok(req, Some(auth)).await
     }
 
-    pub fn pools(&self, query: &PoolQuery, auth: Option<Auth<'_>>) -> Result<Vec<Pool>, Error> {
+    pub async fn pools(
+        &self,
+        query: &PoolQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<Pool>, AsyncError> {
         let params = pool_query_params(query)?;
-        let req = self.http.get(format!("{SITE}/pools.json")).query(&params);
-        self.list(req, auth, "pools")
+        let req = self
+            .http
+            .get(format!("{}/pools.json", self.base_url))
+            .query(&params);
+        self.list(req, auth, "pools").await
     }
 
-    pub fn create_pool(&self, draft: &PoolDraft, auth: Auth<'_>) -> Result<Pool, Error> {
+    pub async fn create_pool(&self, draft: &PoolDraft, auth: Auth<'_>) -> Result<Pool, AsyncError> {
         let name = draft.name.trim();
         if name.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("pool[name]", name.to_string()),
@@ -740,19 +909,27 @@ impl Client {
                 if is_locked { "1" } else { "0" }.to_string(),
             ));
         }
-        let req = self.http.post(format!("{SITE}/pools.json")).form(&params);
-        self.json(req, Some(auth))
+        let req = self
+            .http
+            .post(format!("{}/pools.json", self.base_url))
+            .form(&params);
+        self.json(req, Some(auth)).await
     }
 
-    pub fn update_pool(&self, id: u64, update: &PoolUpdate, auth: Auth<'_>) -> Result<Pool, Error> {
+    pub async fn update_pool(
+        &self,
+        id: u64,
+        update: &PoolUpdate,
+        auth: Auth<'_>,
+    ) -> Result<Pool, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &update.name {
             let name = name.trim();
             if name.is_empty() {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("pool[name]", name.to_string()));
         }
@@ -761,7 +938,7 @@ impl Client {
         }
         if let Some(post_ids) = &update.post_ids {
             if post_ids.contains(&0) {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             let post_ids = post_ids
                 .iter()
@@ -780,98 +957,106 @@ impl Client {
             params.push(("pool[category]", category.as_str().to_string()));
         }
         if params.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .put(format!("{SITE}/pools/{id}.json"))
+            .put(format!("{}/pools/{id}.json", self.base_url))
             .form(&params);
-        self.json(req, Some(auth))
+        self.json(req, Some(auth)).await
     }
 
-    pub fn revert_pool(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn revert_pool(
+        &self,
+        id: u64,
+        version_id: u64,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .put(format!("{SITE}/pools/{id}/revert.json"))
+            .put(format!("{}/pools/{id}/revert.json", self.base_url))
             .form(&[("version_id", version_id.to_string())]);
-        self.expect_ok(req, Some(auth))
+        self.expect_ok(req, Some(auth)).await
     }
 
-    pub fn vote(
+    pub async fn vote(
         &self,
         post_id: u64,
         score: i8,
         no_unvote: bool,
         auth: Auth<'_>,
-    ) -> Result<VoteResult, Error> {
+    ) -> Result<VoteResult, AsyncError> {
         if post_id == 0 || !matches!(score, -1 | 1) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .post(format!("{SITE}/posts/{post_id}/votes.json"))
+            .post(format!("{}/posts/{post_id}/votes.json", self.base_url))
             .query(&[
                 ("score", score.to_string()),
                 ("no_unvote", no_unvote.to_string()),
             ]);
-        self.json(req, Some(auth))
+        self.json(req, Some(auth)).await
     }
 
     /// Upload a post from a direct URL. Blep downloads the file from that URL.
-    pub fn upload_from_url(
+    pub async fn upload_from_url(
         &self,
         draft: &UploadDraft,
         direct_url: &str,
         auth: Auth<'_>,
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let direct_url = direct_url.trim();
         if direct_url.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut fields = Self::upload_fields(draft)?;
         fields.push(("upload[direct_url]", direct_url.to_string()));
-        let req = self.http.post(format!("{SITE}/uploads.json")).form(&fields);
-        self.upload_result(req, auth)
+        let req = self
+            .http
+            .post(format!("{}/uploads.json", self.base_url))
+            .form(&fields);
+        self.upload_result(req, auth).await
     }
 
     /// Upload a local file as multipart form data.
-    pub fn upload_file(
+    pub async fn upload_file(
         &self,
         draft: &UploadDraft,
         path: &Path,
         auth: Auth<'_>,
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let fields = Self::upload_fields(draft)?;
         let mut form = Form::new();
         for (name, value) in fields {
             form = form.text(name, value);
         }
-        form = form.file("upload[file]", path)?;
+        form = form.file("upload[file]", path).await?;
         let req = self
             .http
-            .post(format!("{SITE}/uploads.json"))
+            .post(format!("{}/uploads.json", self.base_url))
             .multipart(form);
-        self.upload_result(req, auth)
+        self.upload_result(req, auth).await
     }
 
-    pub fn post_flags(
+    pub async fn post_flags(
         &self,
         query: &PostFlagQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<PostFlag>, Error> {
+    ) -> Result<Vec<PostFlag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[post_id]", post_id.to_string()));
         }
         if let Some(creator_id) = query.creator_id {
             if creator_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[creator_id]", creator_id.to_string()));
         }
@@ -886,18 +1071,18 @@ impl Client {
         params = Self::add_page(params, query.page)?;
         let req = self
             .http
-            .get(format!("{SITE}/post_flags.json"))
+            .get(format!("{}/post_flags.json", self.base_url))
             .query(&params);
-        self.list(req, auth, "post_flags")
+        self.list(req, auth, "post_flags").await
     }
 
-    pub fn create_post_flag(
+    pub async fn create_post_flag(
         &self,
         draft: &PostFlagDraft,
         auth: Auth<'_>,
-    ) -> Result<PostFlag, Error> {
+    ) -> Result<PostFlag, AsyncError> {
         if draft.post_id == 0 || draft.reason_name.trim().is_empty() || draft.parent_id == Some(0) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("post_flag[post_id]", draft.post_id.to_string()),
@@ -911,14 +1096,19 @@ impl Client {
         }
         let req = self
             .http
-            .post(format!("{SITE}/post_flags.json"))
+            .post(format!("{}/post_flags.json", self.base_url))
             .form(&params);
-        self.json(req, Some(auth))
+        self.json(req, Some(auth)).await
     }
 
-    pub fn update_post(&self, id: u64, update: &PostUpdate, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn update_post(
+        &self,
+        id: u64,
+        update: &PostUpdate,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &update.tag_string_diff {
@@ -941,13 +1131,13 @@ impl Client {
         }
         if let Some(parent_id) = update.parent_id {
             if parent_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("post[parent_id]", parent_id.to_string()));
         }
         if let Some(parent_id) = update.old_parent_id {
             if parent_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("post[old_parent_id]", parent_id.to_string()));
         }
@@ -976,13 +1166,13 @@ impl Client {
             params.push(("post[edit_reason]", value.clone()));
         }
         if params.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
-            .patch(format!("{SITE}/posts/{id}.json"))
+            .patch(format!("{}/posts/{id}.json", self.base_url))
             .form(&params);
-        self.expect_ok(req, Some(auth))
+        self.expect_ok(req, Some(auth)).await
     }
 }
 
@@ -994,18 +1184,18 @@ struct TagCountEntry {
     post_count: Option<i64>,
 }
 
-fn ensure_not_rejected(body: &[u8]) -> Result<(), Error> {
+fn ensure_not_rejected(body: &[u8]) -> Result<(), AsyncError> {
     if body.is_empty() {
         return Ok(());
     }
     let value: serde_json::Value = serde_json::from_slice(body)?;
     if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
-        return Err(Error::Rejected);
+        return Err(AsyncError::Rejected);
     }
     Ok(())
 }
 
-fn parse_identity(body: &[u8]) -> Result<Identity, Error> {
+fn parse_identity(body: &[u8]) -> Result<Identity, AsyncError> {
     let value: serde_json::Value = serde_json::from_slice(body)?;
     let id = value
         .get("id")
@@ -1021,13 +1211,13 @@ fn parse_identity(body: &[u8]) -> Result<Identity, Error> {
             id,
             name: name.to_owned(),
         }),
-        _ => Err(Error::AuthenticationFailed),
+        _ => Err(AsyncError::AuthenticationFailed),
     }
 }
 
-fn parse_comment_value(value: serde_json::Value) -> Result<Comment, Error> {
+fn parse_comment_value(value: serde_json::Value) -> Result<Comment, AsyncError> {
     if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
-        return Err(Error::Rejected);
+        return Err(AsyncError::Rejected);
     }
     let target = match value.get("comment") {
         Some(inner) if !inner.is_null() => inner.clone(),
@@ -1036,7 +1226,7 @@ fn parse_comment_value(value: serde_json::Value) -> Result<Comment, Error> {
     Ok(serde_json::from_value(target)?)
 }
 
-fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, Error> {
+fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, AsyncError> {
     let mut params: Vec<(&'static str, String)> = Vec::new();
     if let Some(value) = &query.name_matches {
         if !value.trim().is_empty() {
@@ -1045,7 +1235,7 @@ fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, E
     }
     if let Some(ids) = &query.ids {
         if ids.is_empty() || ids.contains(&0) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
         params.push(("search[id]", ids));
@@ -1062,7 +1252,7 @@ fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, E
     }
     if let Some(creator_id) = query.creator_id {
         if creator_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         params.push(("search[creator_id]", creator_id.to_string()));
     }
@@ -1078,7 +1268,7 @@ fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, E
     if let Some(limit) = query.limit {
         params.push(("limit", limit.clamp(1, 320).to_string()));
     }
-    params = Client::add_page(params, query.page)?;
+    params = AsyncClient::add_page(params, query.page)?;
     Ok(params)
 }
 
@@ -1097,6 +1287,34 @@ fn encode_path_segment(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "blocking")]
+    use crate::{Client, Error};
+
+    #[test]
+    fn base_url_rejects_insecure_or_ambiguous_origins() {
+        for url in [
+            "http://blep.art",
+            "http://localhost",
+            "http://127.0.0.2",
+            "http://127.1",
+            "https:///blep.art",
+            "https://",
+            "https://demo@blep.art",
+            "https://@blep.art",
+            "https://blep.art?",
+            "https://blep.art#",
+        ] {
+            assert!(
+                matches!(
+                    AsyncClient::with_base_url("test", url),
+                    Err(AsyncError::Invalid)
+                ),
+                "accepted {url}"
+            );
+        }
+        assert!(AsyncClient::with_base_url("test", "https://blep.art/api///").is_ok());
+        assert!(AsyncClient::with_base_url("test", "http://127.0.0.1:1234").is_ok());
+    }
 
     #[test]
     fn identity_requires_numeric_non_anonymous_user() {
@@ -1112,10 +1330,13 @@ mod tests {
         ] {
             assert!(matches!(
                 parse_identity(body),
-                Err(Error::AuthenticationFailed)
+                Err(AsyncError::AuthenticationFailed)
             ));
         }
-        assert!(matches!(parse_identity(b"not json"), Err(Error::Decode(_))));
+        assert!(matches!(
+            parse_identity(b"not json"),
+            Err(AsyncError::Decode(_))
+        ));
     }
 
     #[test]
@@ -1130,10 +1351,11 @@ mod tests {
             serde_json::from_str(r#"{"success": false, "reason": "nope"}"#).unwrap();
         assert!(matches!(
             parse_comment_value(rejected),
-            Err(Error::Rejected)
+            Err(AsyncError::Rejected)
         ));
     }
 
+    #[cfg(feature = "blocking")]
     #[test]
     fn tag_counts_validate_batch_before_sending() {
         let client = Client::new("Exyz/0.1.0 (test)").unwrap();
@@ -1144,11 +1366,12 @@ mod tests {
 
     #[test]
     fn authentication_error_reports_401() {
-        assert_eq!(Error::AuthenticationFailed.status(), Some(401));
-        assert_eq!(Error::Status(503).status(), Some(503));
-        assert_eq!(Error::Invalid.status(), None);
+        assert_eq!(AsyncError::AuthenticationFailed.status(), Some(401));
+        assert_eq!(AsyncError::Status(503).status(), Some(503));
+        assert_eq!(AsyncError::Invalid.status(), None);
     }
 
+    #[cfg(feature = "blocking")]
     #[test]
     fn settings_requests_validate_before_sending() {
         let client = Client::new("Exyz/0.1.0 (test)").unwrap();
@@ -1204,11 +1427,12 @@ mod tests {
                     page,
                     ..Default::default()
                 }),
-                Err(Error::Invalid)
+                Err(AsyncError::Invalid)
             ));
         }
     }
 
+    #[cfg(feature = "blocking")]
     #[test]
     fn pool_query_rejects_zero_cursor_page() {
         assert_eq!(PoolQuery::default().page, PostPage::First);

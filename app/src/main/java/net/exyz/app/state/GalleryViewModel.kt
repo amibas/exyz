@@ -177,6 +177,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     )
 
     private var suggestionsJob: Job? = null
+    private val favoriteMutationJobs = mutableSetOf<Job>()
     private val artistSuggestionController = ArtistSuggestionController(
         scope = viewModelScope,
         load = { prefix, current ->
@@ -558,7 +559,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal suspend fun loadDrawerAvatar() {
-        if (!site.supportsAvatars) return
+        if (!site.capabilities.avatars) return
         val auth = credentials.get()
         if (!auth.isSignedIn || _account.value.avatarUrl != null) return
         val safe = effectiveSafe()
@@ -922,13 +923,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 if (attempt != loginEpoch.get()) return@launch
                 val identity = gateway.verify(username, key)
                 if (attempt != loginEpoch.get()) return@launch
-                val canonicalName = if (site == Site.E621) username else identity.name.ifBlank { username }
-                val accountId = if (site == Site.E621) {
-                    null
-                } else {
-                    identity.id.takeIf { it > 0L }?.toString()
-                }
-                val newCredentials = Credentials(canonicalName, key, accountId)
+                val newCredentials = site.verifiedCredentials(username, key, identity)
                 credentialStore.save(newCredentials)
                 if (attempt != loginEpoch.get()) return@launch
                 activateAccount(newCredentials)
@@ -949,11 +944,6 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal fun refreshAfterBackup(result: BackupRestoreResult) {
-        val restored = result.sites.getValue(site)
-        val currentCredentials = credentials.get()
-        val restoredCredentials = restored.credentials ?: Credentials.ANONYMOUS
-        val accountChanged = currentCredentials.username != restoredCredentials.username ||
-            currentCredentials.key != restoredCredentials.key || currentCredentials.accountId != restoredCredentials.accountId
         val settings = result.settings
         if (settings != null) {
             val applied = settingsStore.settings.value
@@ -964,6 +954,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             _mediaPreferences.value = applied.mediaPreferences
             _cornerRadiusScale.value = applied.cornerRadiusScale
         }
+        val restored = result.sites[site] ?: return
+        val currentCredentials = credentials.get()
+        val restoredCredentials = restored.credentials ?: Credentials.ANONYMOUS
+        val accountChanged = currentCredentials.username != restoredCredentials.username ||
+            currentCredentials.key != restoredCredentials.key || currentCredentials.accountId != restoredCredentials.accountId
         if (accountChanged) {
             loginEpoch.incrementAndGet()
             activateAccount(restoredCredentials, restored.savedSearches)
@@ -982,6 +977,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     private fun activateAccount(auth: Credentials, restoredSearches: List<String> = emptyList()) {
+        favoriteMutationJobs.toList().forEach { it.cancel() }
+        favoriteMutationJobs.clear()
         accountSession.switchAccount(auth, preferences) {
             dismissSuggestions()
             clearArtistSuggestions()
@@ -1013,7 +1010,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         val target = !post.favorited
         val session = sessionEpoch.get()
         _account.update { it.copy(pendingFavoriteIds = it.pendingFavoriteIds + id, error = null) }
-        viewModelScope.launch {
+        val mutation = viewModelScope.launch {
             try {
                 val sent = gateway.setFavorite(id, target, creds) { session == sessionEpoch.get() }
                 if (sent && session == sessionEpoch.get()) applyFavorite(post, target)
@@ -1029,6 +1026,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 }
             }
         }
+        favoriteMutationJobs += mutation
+        mutation.invokeOnCompletion { favoriteMutationJobs -= mutation }
     }
 
     internal fun setFavoriteFilter(next: FavoriteFilter) {

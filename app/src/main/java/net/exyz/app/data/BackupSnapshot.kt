@@ -14,6 +14,7 @@ internal data class BackupPayload(
     val snapshot: BackupSnapshot,
     val schemaVersion: Int = BACKUP_SCHEMA_VERSION,
     val encrypted: Boolean = false,
+    val skippedSiteIds: Set<String> = emptySet(),
 )
 
 internal data class BackupSnapshot(

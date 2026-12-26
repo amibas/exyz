@@ -22,6 +22,8 @@
     <string name="backup_history_omitted">未包含浏览历史</string>
     <string name="backup_accounts_included">包含已登录的账号</string>
     <string name="backup_accounts_omitted">未包含已登录的账号</string>
+    <string name="backup_sites_omitted">%1$s 的本地数据将保持不变。</string>
+    <string name="backup_sites_skipped">已跳过不受支持的站点（%1$s）的数据。</string>
     <string name="backup_merge">合并</string>
     <string name="backup_merge_description">将备份与当前资料库合并。</string>
     <string name="backup_replace">替换</string>

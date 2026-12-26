@@ -36,8 +36,10 @@ internal fun PreferenceSections(
     profileOnly: Boolean = false,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    val scopeLabel = if (signedIn) stringResource(R.string.pref_remote, site.title)
-        else stringResource(R.string.pref_device, site.title)
+    val scopeLabel = stringResource(
+        if (signedIn && site.capabilities.remotePreferences) R.string.pref_remote else R.string.pref_device,
+        site.title,
+    )
     var section by rememberSaveable(signedIn, site) { mutableStateOf<Section?>(null) }
     var saved by rememberSaveable(signedIn, site) { mutableIntStateOf(state.saved) }
     var confirmed by remember { mutableStateOf(false) }
@@ -84,9 +86,10 @@ internal fun PreferenceSections(
         var hide by rememberSaveable(editor) { mutableStateOf(data.hideComments) }
         var collapse by rememberSaveable(editor) { mutableStateOf(data.collapseDescription) }
         var stats by rememberSaveable(editor) { mutableStateOf(data.showStats) }
+        val supportsAvatars = site.capabilities.avatars
         val valid = score.toIntOrNull() != null &&
-            (!site.supportsAvatars || avatar.isBlank() || (avatar.toLongOrNull() ?: 0) > 0)
-        val draft = data.copy(avatar = if (site.supportsAvatars) avatar.toLongOrNull() else data.avatar, about = about, artInfo = art,
+            (!supportsAvatars || avatar.isBlank() || (avatar.toLongOrNull() ?: 0) > 0)
+        val draft = data.copy(avatar = if (supportsAvatars) avatar.toLongOrNull() else data.avatar, about = about, artInfo = art,
             blocked = blocked, blockAuthors = authors, safe = safe, threshold = score.toIntOrNull() ?: data.threshold,
             hideComments = hide, collapseDescription = collapse, showStats = stats)
         AlertDialog(
@@ -98,7 +101,7 @@ internal fun PreferenceSections(
                     when (editor) {
                         Section.Profile -> {
                             Text(data.name, style = MaterialTheme.typography.titleMedium)
-                            if (site.supportsAvatars) Field(R.string.pref_avatar, avatar, 1) { avatar = it.trim() }
+                            if (supportsAvatars) Field(R.string.pref_avatar, avatar, 1) { avatar = it.trim() }
                             Field(R.string.pref_about, about, 3) { about = it }
                             Field(R.string.pref_art, art, 3) { art = it }
                         }

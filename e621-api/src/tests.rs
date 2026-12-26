@@ -1,24 +1,32 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::client::{
     check_identity, ensure_not_rejected, parse_json, parse_list, parse_suggestions,
     pool_query_params,
 };
+use crate::config::STATIC_MEDIA_BASE;
 use crate::limiter::plan_slot;
 use crate::post::{Post, RawPost};
+use crate::{AsyncError, Error, Page, PoolCategory, PoolOrder, PoolQuery};
+#[cfg(feature = "blocking")]
 use crate::{
-    Client, Error, NoteEdit, NoteQuery, Page, PoolCategory, PoolDraft, PoolOrder, PoolQuery,
-    PoolUpdate, PostFlagDraft, PostFlagQuery, PostUpdate, TagQuery, TagRelationQuery, UploadDraft,
+    Client, NoteEdit, NoteQuery, PoolDraft, PoolUpdate, PostFlagDraft, PostFlagQuery, PostUpdate,
+    TagQuery, TagRelationQuery, UploadDraft,
 };
 
-fn parse_post(json: &str) -> Result<Post, Error> {
+fn parse_post(json: &str) -> Result<Post, AsyncError> {
     let raw: RawPost = parse_json(json.as_bytes())?;
-    Ok(Post::from_raw(raw))
+    Ok(Post::from_raw(raw, Some(STATIC_MEDIA_BASE)))
 }
 
-fn parse_posts(json: &str) -> Result<Vec<Post>, Error> {
+fn parse_posts(json: &str) -> Result<Vec<Post>, AsyncError> {
     let raw: Vec<RawPost> = parse_json(json.as_bytes())?;
-    Ok(raw.into_iter().map(Post::from_raw).collect())
+    Ok(raw
+        .into_iter()
+        .map(|post| Post::from_raw(post, Some(STATIC_MEDIA_BASE)))
+        .collect())
 }
 
 #[test]
@@ -431,11 +439,11 @@ fn parses_suggestion_shapes_and_orders_by_count() {
 fn verifies_identity_payload() {
     assert!(matches!(
         check_identity(br#"{"id": null, "name": "Anonymous"}"#),
-        Err(Error::AuthenticationFailed)
+        Err(AsyncError::AuthenticationFailed)
     ));
     assert!(matches!(
         check_identity(br#"{"id": 12, "name": "anonymous"}"#),
-        Err(Error::AuthenticationFailed)
+        Err(AsyncError::AuthenticationFailed)
     ));
     assert!(matches!(check_identity(br#"{"id": 123}"#), Ok(())));
     assert!(matches!(
@@ -444,11 +452,11 @@ fn verifies_identity_payload() {
     ));
     assert!(matches!(
         check_identity(b"not json"),
-        Err(Error::Json { .. })
+        Err(AsyncError::Json { .. })
     ));
     assert!(matches!(
         check_identity(br#"{"name": "someone"}"#),
-        Err(Error::AuthenticationFailed)
+        Err(AsyncError::AuthenticationFailed)
     ));
 }
 
@@ -462,7 +470,7 @@ fn mutation_body_checks_success_flag() {
     ));
     assert!(matches!(
         ensure_not_rejected(br#"{"success": false, "reason": "duplicate"}"#),
-        Err(Error::RequestRejected)
+        Err(AsyncError::RequestRejected)
     ));
     assert!(matches!(
         ensure_not_rejected(br#"{"success": true}"#),
@@ -502,13 +510,13 @@ fn errors_are_safe_english_and_expose_status() {
     assert_eq!(Error::InvalidUserAgent.status(), None);
 
     let err = parse_posts("not json").unwrap_err();
-    assert!(matches!(err, Error::Json { .. }));
+    assert!(matches!(err, AsyncError::Json { .. }));
     assert_eq!(err.status(), None);
     assert!(!err.to_string().contains("secret"));
     assert!(!err.to_string().contains('?'));
 
     let missing_id = parse_post(r#"{"files": null}"#).unwrap_err();
-    assert!(matches!(missing_id, Error::Json { .. }));
+    assert!(matches!(missing_id, AsyncError::Json { .. }));
     assert_eq!(missing_id.status(), None);
 }
 
@@ -589,11 +597,12 @@ fn pool_query_params_serialize_filters_pagination_and_limit() {
                 page,
                 ..Default::default()
             }),
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         ));
     }
 }
 
+#[cfg(feature = "blocking")]
 #[test]
 fn validates_new_request_parameters_before_sending() {
     let client = Client::new("exyz-e621-tests/1.0 (offline unit test)").unwrap();
@@ -825,6 +834,7 @@ fn validates_new_request_parameters_before_sending() {
     ));
 }
 
+#[cfg(feature = "blocking")]
 #[test]
 fn client_rejects_bad_user_agent() {
     assert!(matches!(Client::new(""), Err(Error::InvalidUserAgent)));

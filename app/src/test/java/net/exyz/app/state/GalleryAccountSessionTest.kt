@@ -5,14 +5,39 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import net.exyz.app.R
+import net.exyz.app.data.AccountIdentity
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.scopeId
+import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
 class GalleryAccountSessionTest {
+    @Test
+    fun verifiedE621LoginKeepsTheExistingUsernameSearchScope() {
+        val identity = AccountIdentity(42, "ServerName")
+        val credentials = Site.E621.verifiedCredentials("EnteredName", "key", identity)
+
+        assertEquals("EnteredName", credentials.username)
+        assertNull(credentials.accountId)
+        assertEquals("enteredname", credentials.scopeId())
+    }
+
+    @Test
+    fun verifiedBlepLoginPersistsCanonicalNameAndKeepsScopeAcrossRenames() {
+        val first = Site.BLEP.verifiedCredentials("EnteredName", "key", AccountIdentity(42, "Canonical"))
+        val renamed = Site.BLEP.verifiedCredentials("Canonical", "key", AccountIdentity(42, "Renamed"))
+
+        assertEquals("Canonical", first.username)
+        assertEquals("42", first.accountId)
+        assertEquals("id:42", first.scopeId())
+        assertEquals(first.scopeId(), renamed.scopeId())
+    }
+
     @Test
     fun restoredAccountIsSignedInBeforeOnlinePreferencesArrive() = runBlocking {
         val session = GalleryAccountSession()

@@ -324,7 +324,7 @@ internal fun Preferences.toAppSettings(): AppSettings {
         legacyVisible = this[GALLERY_SHOW_FAVORITE],
     )
     return AppSettings(
-        activeSite = this[ACTIVE_SITE]?.let { Site.fromId(it) } ?: Site.E621,
+        activeSite = this[ACTIVE_SITE]?.let { Site.fromId(it) } ?: Site.DEFAULT,
         themeMode = this[THEME_MODE] ?: AppCompatDelegate.MODE_NIGHT_YES,
         demoTheme = this[DEMO_THEME] ?: "E621",
         cornerRadiusScale = normalizeCornerRadiusScale(this[CORNER_RADIUS_SCALE] ?: DEFAULT_CORNER_RADIUS_SCALE),
@@ -378,8 +378,12 @@ internal fun Preferences.toAppSettings(): AppSettings {
     )
 }
 
-internal fun MutablePreferences.writeAppSettings(settings: AppSettings) {
-    this[ACTIVE_SITE] = settings.activeSite.id
+internal fun MutablePreferences.writeAppSettings(
+    settings: AppSettings,
+    siteContent: Map<Site, SiteContentSettings> = settings.siteContent,
+    activeSite: Site? = settings.activeSite,
+) {
+    if (activeSite != null) this[ACTIVE_SITE] = activeSite.id
     this[THEME_MODE] = settings.themeMode
     this[DEMO_THEME] = settings.demoTheme
     this[CORNER_RADIUS_SCALE] = normalizeCornerRadiusScale(settings.cornerRadiusScale)
@@ -388,7 +392,7 @@ internal fun MutablePreferences.writeAppSettings(settings: AppSettings) {
     this[SHOW_BOTTOM_BAR] = settings.showBottomBar
     this[SHOW_NOTES] = settings.showNotes
     this[RECORD_BROWSING_HISTORY] = settings.recordBrowsingHistory
-    writeSiteContent(settings.siteContent)
+    writeSiteContent(siteContent)
     this[CHECK_UPDATES] = settings.checkUpdatesOnStartup
     remove(CARD_BOOKMARK)
     remove(CARD_FAVORITE)
@@ -485,6 +489,16 @@ private fun parseGalleryDisplay(value: JSONObject) = decodeGalleryDisplay(
     readInt = value::optInt,
     readBoolean = value::optBoolean,
 ).normalized()
+
+internal fun MutablePreferences.writeRestoredBackupSettings(backup: BackupSettings, restored: AppSettings, includedSites: Set<Site>) {
+    writeAppSettings(restored, backup.siteContent.filterKeys { it in includedSites }, backup.activeSite)
+    for (site in includedSites) {
+        val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)
+        val guest = backup.guestPreferences[site]
+        if (guest == null) remove(key)
+        else this[key] = encodeSitePreferences(guest).put("name", guest.name).toString()
+    }
+}
 
 private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay>): String? {
     val overrides = pages.filterValues { it != GalleryPageDisplay() }
@@ -602,20 +616,16 @@ internal class SettingsRepository private constructor(context: Context) {
         return BackupSettings.fromAppSettings(_settings.value, guests)
     }
 
-    suspend fun restoreBackupPreferences(backup: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>) {
+    suspend fun restoreBackupPreferences(
+        backup: BackupSettings?,
+        savedSearches: Map<Site, BackupSavedSearches>,
+        includedSites: Set<Site>,
+    ) {
         diskWrites.withLock {
             val before = _settings.value
-            val restored = backup?.applyTo(before)
+            val restored = backup?.applyTo(before, includedSites)
             dataStore.edit { preferences ->
-                if (backup != null && restored != null) {
-                    preferences.writeAppSettings(restored)
-                    for (site in Site.entries) {
-                        val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)
-                        val guest = backup.guestPreferences[site]
-                        if (guest == null) preferences.remove(key)
-                        else preferences[key] = encodeSitePreferences(guest).put("name", guest.name).toString()
-                    }
-                }
+                if (backup != null && restored != null) preferences.writeRestoredBackupSettings(backup, restored, includedSites)
                 for ((site, searches) in savedSearches) {
                     val key = scopedKey(SAVED_SEARCHES_SCOPE, site, searches.scope)
                     preferences[key] = JSONArray(searches.queries).toString()
@@ -623,7 +633,7 @@ internal class SettingsRepository private constructor(context: Context) {
             }
             if (backup != null && restored != null) synchronized(lock) {
                 val current = _settings.value
-                _settings.value = if (current == before) restored else backup.applyTo(current)
+                _settings.value = if (current == before) restored else backup.applyTo(current, includedSites)
                 if (current != before) writes.trySend(Unit)
             }
         }

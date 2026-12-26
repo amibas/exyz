@@ -22,6 +22,8 @@
     <string name="backup_history_omitted">Browsing history omitted</string>
     <string name="backup_accounts_included">Includes signed-in accounts</string>
     <string name="backup_accounts_omitted">Signed-in accounts omitted</string>
+    <string name="backup_sites_omitted">Local data for %1$s will stay unchanged.</string>
+    <string name="backup_sites_skipped">Skipped data for unsupported sites (%1$s).</string>
     <string name="backup_merge">Merge</string>
     <string name="backup_merge_description">Combine the backup with your current library.</string>
     <string name="backup_replace">Replace</string>

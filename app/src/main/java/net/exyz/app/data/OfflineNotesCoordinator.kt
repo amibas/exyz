@@ -37,7 +37,7 @@ internal suspend fun runOfflineNotesRefresh(
 /**
  * Fetches and persists Room-only offline Notes for a single Site without blocking media downloads.
  * Remote Note and Post metadata requests are serialized so Pool downloads never issue unbounded
- * concurrent requests; Blep requests are further paced by [BlepRequestLane] through [GalleryGateway].
+ * concurrent requests; Site-specific pacing and cancellation are owned by the native bridge.
  */
 internal class OfflineNotesCoordinator(
     private val site: Site,

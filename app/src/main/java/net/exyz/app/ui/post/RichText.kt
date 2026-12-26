@@ -22,7 +22,7 @@ import net.exyz.app.R
 import net.exyz.app.model.Site
 
 @Composable
-internal fun RichText(body: String, site: Site = Site.E621) {
+internal fun RichText(body: String, site: Site = Site.DEFAULT) {
     val link = MaterialTheme.colorScheme.primary
     val blocks = remember(body, link, site) { parseDText(body, link, site) }
     DTextBlocks(blocks, MaterialTheme.colorScheme.onSurface)

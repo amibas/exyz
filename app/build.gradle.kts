@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "9.5.3"
     id("org.jetbrains.kotlin.android") version "2.5.0" apply false
     id("org.jetbrains.kotlin.plugin.compose") version "2.5.0"
+    id("org.jetbrains.kotlin.plugin.serialization") version "2.5.0"
     id("com.google.devtools.ksp") version "2.3.16"
 }
 
@@ -9,6 +10,21 @@ val appVersion = providers.gradleProperty("appVersion").orElse("0.1.0")
 val appUserAgent = appVersion.map { "Exyz/$it (native Android client)" }
 val nativeLibs = layout.buildDirectory.dir("generated/rust")
 val targets = mapOf("arm64-v8a" to "aarch64-linux-android", "x86_64" to "x86_64-linux-android")
+val supportedAbis = targets.keys.joinToString(",")
+val rustAbis = providers.gradleProperty("rustAbis").orElse(supportedAbis).get()
+val requestedAbis = rustAbis.split(',').map(String::trim)
+val uniqueAbis = requestedAbis.toSet()
+if (requestedAbis.isEmpty() || uniqueAbis.size != requestedAbis.size || !targets.keys.containsAll(uniqueAbis)) {
+    throw GradleException("Invalid -PrustAbis='$rustAbis'. Use a unique comma-separated subset of $supportedAbis.")
+}
+val selectedTargets = targets.filterKeys { it in uniqueAbis }
+
+val rustProfile = providers.gradleProperty("rustProfile").orElse("release").get()
+if (rustProfile != "debug" && rustProfile != "release") {
+    throw GradleException("Invalid -PrustProfile='$rustProfile'. Use debug or release.")
+}
+
+
 android {
     namespace = "net.exyz.app"
     compileSdk {
@@ -24,7 +40,7 @@ android {
         targetSdk = 37
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
         versionName = appVersion.get()
-        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        ndk { abiFilters += selectedTargets.keys }
     }
     buildFeatures {
         compose = true
@@ -49,18 +65,21 @@ val buildRust = tasks.register("buildRust") {
     inputs.files(rootProject.fileTree("e621-api/src"), rootProject.fileTree("blep-api/src"), rootProject.fileTree("android-bridge/src"))
     inputs.files(listOf("Cargo.toml", "Cargo.lock", "e621-api/Cargo.toml", "blep-api/Cargo.toml", "android-bridge/Cargo.toml").map(rootProject::file))
     inputs.property("userAgent", appUserAgent)
+    inputs.property("rustAbis", selectedTargets.keys.toList())
+    inputs.property("rustProfile", rustProfile)
+    // Own the entire generated JNI directory so changes can remove obsolete ABI outputs.
     outputs.dir(nativeLibs)
     doLast {
         val userAgent = appUserAgent.get()
         val bin = ndkDir.get().asFile.resolve("toolchains/llvm/prebuilt/$host/bin")
         val clang = bin.resolve(if (windows) "clang.exe" else "clang").absolutePath
         val ar = bin.resolve(if (windows) "llvm-ar.exe" else "llvm-ar").absolutePath
-        for ((abi, triple) in targets) {
+        for (triple in selectedTargets.values) {
             val key = triple.replace('-', '_')
             val target = "--target=${triple}26"
-            val process = ProcessBuilder(
-                "cargo", "build", "--locked", "--release", "-p", "exyz-bridge", "--target", triple
-            )
+            val command = mutableListOf("cargo", "build", "--locked", "-p", "exyz-bridge", "--target", triple)
+            if (rustProfile == "release") command.add("--release")
+            val process = ProcessBuilder(command)
                 .directory(rootDir)
                 .redirectErrorStream(true)
                 .apply {
@@ -78,14 +97,67 @@ val buildRust = tasks.register("buildRust") {
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val exit = process.waitFor()
             if (exit != 0) {
-                throw org.gradle.api.GradleException("cargo build failed for $triple (exit $exit):\n$output")
+                throw GradleException("cargo build failed for $triple (exit $exit):\n$output")
             }
-            val lib = "libexyz_bridge.so"
-            rootDir.resolve("target/$triple/release/$lib").copyTo(nativeLibs.get().file("$abi/$lib").asFile, overwrite = true)
+        }
+
+        val generatedLibs = nativeLibs.get()
+        for (abi in targets.keys - selectedTargets.keys) {
+            val staleAbi = generatedLibs.dir(abi).asFile
+            if (!staleAbi.deleteRecursively()) {
+                throw GradleException("Could not remove stale Rust libraries from $staleAbi")
+            }
+        }
+        val lib = "libexyz_bridge.so"
+        for ((abi, triple) in selectedTargets) {
+            rootDir.resolve("target/$triple/$rustProfile/$lib")
+                .copyTo(generatedLibs.file("$abi/$lib").asFile, overwrite = true)
         }
     }
 }
 tasks.named("preBuild").configure { dependsOn(buildRust) }
+
+if (selectedTargets.size != targets.size || rustProfile != "release") {
+    val appPath = project.path
+    val error = "Release tasks require -PrustAbis=$supportedAbis and -PrustProfile=release. " +
+        "Remove the local Rust overrides or use those values."
+    gradle.projectsEvaluated {
+        val allTasks = mutableListOf<Task>()
+        gradle.rootProject.allprojects.forEach { currentProject ->
+            allTasks.addAll(currentProject.tasks.withType(Task::class.java).toList())
+        }
+        fun taskNameMatches(candidate: String, selector: String): Boolean {
+            if (candidate.startsWith(selector)) return true
+            var previous = -1
+            for (char in selector) {
+                val index = candidate.indexOf(char, previous + 1)
+                if (index < 0 || (previous >= 0 && index != previous + 1 && !candidate[index].isUpperCase())) {
+                    return false
+                }
+                previous = index
+            }
+            return previous >= 0
+        }
+
+        val requestedRelease = gradle.startParameter.taskNames.any { request ->
+            val separator = request.lastIndexOf(':')
+            val requestedProject = if (separator >= 0) {
+                request.substring(0, separator).ifEmpty { ":" }.let { path -> if (path.startsWith(":")) path else ":$path" }
+            } else {
+                null
+            }
+            val requestedName = request.substring(separator + 1)
+            val aggregateReleaseTasks = setOf("assemble", "build", "bundle", "check", "test", "connectedCheck", "install")
+            allTasks.any { candidate ->
+                (requestedProject == null || candidate.project.path == requestedProject) &&
+                    taskNameMatches(candidate.name, requestedName) &&
+                    candidate.project.path == appPath &&
+                    (candidate.name.contains("Release") || candidate.name in aggregateReleaseTasks)
+            }
+        }
+        if (requestedRelease) throw GradleException(error)
+    }
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
@@ -102,6 +174,7 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer:$media3Version")
     implementation("androidx.media3:media3-ui-compose-material3:$media3Version")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("androidx.room3:room3-runtime:3.0.3")
     ksp("androidx.room3:room3-compiler:3.0.3")
     testImplementation("junit:junit:4.13.2")

@@ -2,43 +2,59 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import net.exyz.app.NativeClient
 import net.exyz.app.model.Comment
 import net.exyz.app.model.Site
-import org.json.JSONArray
-import org.json.JSONObject
 
 internal class CommentGateway(private val site: Site) {
-    val supportsAvatars: Boolean get() = site.supportsAvatars
+    val supportsAvatars: Boolean get() = site.capabilities.avatars
 
     suspend fun list(postId: Long, page: Int, auth: Credentials): List<Comment> =
         withContext(Dispatchers.IO) {
-            val json = JSONArray(NativeClient.request(site, "comments", postId.toString(), page, auth.username, auth.key))
-            List(json.length()) { parse(json.getJSONObject(it)) }
+            val op = wireOperation("comments", wireFields(
+                "post_id" to JsonPrimitive(postId),
+                "page" to JsonPrimitive(page.coerceAtLeast(1)),
+            ))
+            BridgeJson.decodeFromJsonElement<List<WireCommentDto>>(
+                NativeClient.request(site, op, auth.username, auth.key),
+            ).map(WireCommentDto::toDomain)
         }
 
     suspend fun send(postId: Long, body: String, auth: Credentials): Comment =
         withContext(Dispatchers.IO) {
-            val result = NativeClient.request(site, "create_comment", "$postId:$body", 0, auth.username, auth.key)
-            val raw = JSONObject(result)
-            parse(raw.optJSONObject("comment") ?: raw)
+            val op = wireOperation("create_comment", wireFields(
+                "post_id" to JsonPrimitive(postId),
+                "body" to JsonPrimitive(body),
+            ))
+            BridgeJson.decodeFromJsonElement<WireCommentDto>(
+                NativeClient.request(site, op, auth.username, auth.key),
+            ).toDomain()
         }
 
-    suspend fun avatars(ids: Set<Long>, safeOnly: Boolean): Map<Long, String?> =
-        withContext(Dispatchers.IO) {
-            if (!site.supportsAvatars || ids.isEmpty()) return@withContext emptyMap()
-            val action = if (safeOnly) "avatars_safe" else "avatars"
-            val result = JSONObject(NativeClient.request(site, action, JSONArray(ids).toString(), 0, "", ""))
-            ids.associateWith { result.optString(it.toString()).ifBlank { null } }
+    suspend fun avatars(ids: Set<Long>, safeOnly: Boolean): Map<Long, String?> {
+        if (!supportsAvatars || ids.isEmpty()) return emptyMap()
+        return withContext(Dispatchers.IO) {
+            val op = wireOperation("avatar_previews", wireFields(
+                "ids" to JsonArray(ids.map(::JsonPrimitive)),
+                "safe_only" to JsonPrimitive(safeOnly),
+            ))
+            val result = NativeClient.request(site, op, "", "").jsonObject
+            ids.associateWith { result[it.toString()]?.jsonPrimitive?.content?.ifBlank { null } }
         }
-
-    private fun parse(json: JSONObject) = Comment(
-        id = json.getLong("id"),
-        author = json.getString("creator_name"),
-        authorId = json.getLong("creator_id"),
-        body = json.getString("body"),
-        createdAt = json.getString("created_at"),
-        score = json.getInt("score"),
-        hidden = json.getBoolean("is_hidden"),
-    )
+    }
 }
+
+private fun WireCommentDto.toDomain() = Comment(
+    id = id,
+    author = creatorName,
+    authorId = creatorId,
+    body = body,
+    createdAt = createdAt,
+    score = score,
+    hidden = isHidden,
+)

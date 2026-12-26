@@ -1,3 +1,5 @@
+#![cfg(feature = "blocking")]
+
 use blep_api::{
     Auth, Client, Error, NoteEdit, NoteQuery, PoolDraft, PoolQuery, PoolUpdate, PopularScale,
     PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, TagOrder, TagQuery, TagRelationQuery,
@@ -260,6 +262,24 @@ fn validates_metadata_and_write_parameters_before_sending() {
         Err(Error::Invalid)
     ));
     assert!(matches!(client.user(" ", None), Err(Error::Invalid)));
+}
+
+#[test]
+fn synchronous_error_enum_remains_exhaustive() {
+    let error = match Client::new("") {
+        Err(error) => error,
+        Ok(_) => panic!("empty user agent was accepted"),
+    };
+    match error {
+        Error::Invalid
+        | Error::Status(_)
+        | Error::AuthenticationFailed
+        | Error::Rejected
+        | Error::Decode(_)
+        | Error::Network(_)
+        | Error::Io(_)
+        | Error::UploadRejected { .. } => {}
+    }
 }
 
 #[test]

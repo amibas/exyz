@@ -1,6 +1,7 @@
 package net.exyz.app.ui.account
 
 import android.content.ActivityNotFoundException
+import android.icu.text.ListFormatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -275,6 +276,17 @@ private fun RestoreBackupDialog(summary: BackupPreviewSummary, dismiss: () -> Un
                     Text(stringResource(if (summary.includesSettings) R.string.backup_settings_included else R.string.backup_settings_omitted))
                     Text(stringResource(if (summary.includesBrowsingHistory) R.string.backup_history_included else R.string.backup_history_omitted))
                     Text(stringResource(if (summary.includesAccounts) R.string.backup_accounts_included else R.string.backup_accounts_omitted))
+                }
+                if (summary.omittedSites.isNotEmpty() || summary.skippedSiteIds.isNotEmpty()) {
+                    val formatter = remember(locale) { ListFormatter.getInstance(locale) }
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        if (summary.omittedSites.isNotEmpty()) {
+                            Text(stringResource(R.string.backup_sites_omitted, formatter.format(summary.omittedSites.map { it.title })))
+                        }
+                        if (summary.skippedSiteIds.isNotEmpty()) {
+                            Text(stringResource(R.string.backup_sites_skipped, formatter.format(summary.skippedSiteIds.sorted())))
+                        }
+                    }
                 }
                 Column(Modifier.selectableGroup()) {
                     RestoreModeChoice(R.string.backup_merge, R.string.backup_merge_description, options.mode == RestoreMode.MERGE) {
