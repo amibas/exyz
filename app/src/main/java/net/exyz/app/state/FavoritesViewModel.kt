@@ -3,6 +3,7 @@ package net.exyz.app.state
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -38,8 +39,10 @@ internal class FavoritesViewModel(
     val siteSession: SiteSession,
     private val settingsRepository: SettingsRepository,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
+    coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
-    private val paginator = Paginator<Post>(viewModelScope) { it.id }
+    private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
+    private val paginator = Paginator<Post>(vmScope) { it.id }
     private val current = MutableStateFlow(FavoritesUiState())
 
     val state: StateFlow<FavoritesUiState> = combine(
@@ -56,10 +59,10 @@ internal class FavoritesViewModel(
             }
         }
         if (filtered == ui.posts) ui else ui.copy(posts = filtered)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, current.value)
+    }.stateIn(vmScope, SharingStarted.Eagerly, current.value)
 
     init {
-        viewModelScope.launch {
+        vmScope.launch {
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
@@ -70,7 +73,7 @@ internal class FavoritesViewModel(
                     }
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             combine(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
@@ -83,7 +86,7 @@ internal class FavoritesViewModel(
                     }
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             settingsRepository.settings
                 .map { GalleryDisplayState(it.galleryDisplay, it.galleryPageDisplays).forPage(GalleryPage.FAVORITES) }
                 .map { it.pageSize to it.paginated }

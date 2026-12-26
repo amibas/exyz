@@ -2,6 +2,7 @@ package net.exyz.app.state
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -21,9 +22,12 @@ import net.exyz.app.model.Post
 internal class PopularViewModel(
     val siteSession: SiteSession,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
+    coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
+    private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
+
     private val board = PopularBoard(
-        scope = viewModelScope,
+        scope = vmScope,
         gateway = gateway,
         session = siteSession.epoch::get,
     )
@@ -34,17 +38,17 @@ internal class PopularViewModel(
     ) { current, overrides ->
         val overlaid = current.posts.withFavoriteOverrides(overrides)
         if (overlaid === current.posts) current else current.copy(posts = overlaid)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, board.state.value)
+    }.stateIn(vmScope, SharingStarted.Eagerly, board.state.value)
 
     init {
-        viewModelScope.launch {
+        vmScope.launch {
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
                     board.invalidate()
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             siteSession.effectiveSafe
                 .drop(1)
                 .collect {

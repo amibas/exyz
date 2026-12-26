@@ -3,6 +3,7 @@ package net.exyz.app.state
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,7 +36,9 @@ internal class FeedViewModel(
     val page: GalleryPage,
     queryRequired: Boolean = page == GalleryPage.SEARCH,
     private val suggestDebounceMs: Long = SUGGEST_DEBOUNCE_MS,
+    coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
+    private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val site = siteSession.site
     private val suggestionEpoch = AtomicLong(0)
     private val recentLoadEpoch = AtomicLong(0)
@@ -48,7 +51,7 @@ internal class FeedViewModel(
     ).forPage(page)
 
     private val feed = GalleryFeed(
-        scope = viewModelScope,
+        scope = vmScope,
         gateway = gateway,
         site = site,
         credentials = siteSession.credentials::get,
@@ -67,7 +70,7 @@ internal class FeedViewModel(
     ) { current, overrides ->
         val overlaid = current.posts.withFavoriteOverrides(overrides)
         if (overlaid === current.posts) current else current.copy(posts = overlaid)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, feed.state.value)
+    }.stateIn(vmScope, SharingStarted.Eagerly, feed.state.value)
 
     private val _suggestions = MutableStateFlow<List<String>>(emptyList())
     val suggestions: StateFlow<List<String>> = _suggestions.asStateFlow()
@@ -80,7 +83,7 @@ internal class FeedViewModel(
 
     init {
         loadScopedSearches()
-        viewModelScope.launch {
+        vmScope.launch {
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
@@ -89,7 +92,7 @@ internal class FeedViewModel(
                     if (siteSession.isPreferencesReady()) feed.refresh()
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             combine(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
@@ -100,7 +103,7 @@ internal class FeedViewModel(
                     if (ready) feed.refresh()
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             settingsRepository.settings
                 .map { GalleryDisplayState(it.galleryDisplay, it.galleryPageDisplays).forPage(page) }
                 .map { it.pageSize to it.paginated }
@@ -141,7 +144,7 @@ internal class FeedViewModel(
         val local = metatagSuggestions(prefix, siteSession.isEffectiveSafe(), site)
         _suggestions.value = local
         if (prefix.isEmpty() || ':' in prefix) return
-        suggestionsJob = viewModelScope.launch {
+        suggestionsJob = vmScope.launch {
             try {
                 delay(suggestDebounceMs)
                 if (requestSession != siteSession.epoch.get()) return@launch
@@ -222,7 +225,7 @@ internal class FeedViewModel(
         val requestSession = siteSession.epoch.get()
         val requestRecentEpoch = recentLoadEpoch.get()
         val requestSavedEpoch = savedLoadEpoch.get()
-        viewModelScope.launch {
+        vmScope.launch {
             val recent = try {
                 settingsRepository.recentSearches(site, account)
             } catch (ce: CancellationException) {
@@ -246,7 +249,7 @@ internal class FeedViewModel(
     private fun persistRecentSearches(queries: List<String>) {
         val requestSession = siteSession.epoch.get()
         val account = siteSession.credentials.get().accountScope()
-        viewModelScope.launch {
+        vmScope.launch {
             if (requestSession != siteSession.epoch.get()) return@launch
             try {
                 settingsRepository.setRecentSearches(site, account, queries)
@@ -261,7 +264,7 @@ internal class FeedViewModel(
     private fun persistSavedSearches(queries: List<String>) {
         val requestSession = siteSession.epoch.get()
         val account = siteSession.credentials.get().accountScope()
-        viewModelScope.launch {
+        vmScope.launch {
             if (requestSession != siteSession.epoch.get()) return@launch
             try {
                 settingsRepository.setSavedSearches(site, account, queries)

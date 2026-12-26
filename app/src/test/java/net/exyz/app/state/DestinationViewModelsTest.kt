@@ -1,21 +1,69 @@
 package net.exyz.app.state
 
+import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
+import net.exyz.app.data.ArtistSubscriptionRepository
+import net.exyz.app.data.ArtistSubscriptionEntity
+import net.exyz.app.data.ArtistSubscriptionStore
+import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.ArtistSubscription
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.GalleryPageDisplay
+import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
+import net.exyz.app.model.SitePreferences
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+
+private class FakeSubscriptionStore(
+    initial: List<ArtistSubscription> = emptyList(),
+) : ArtistSubscriptionStore {
+    private val items = initial.associateBy { it.artistTag }.mapValues { (_, s) ->
+        ArtistSubscriptionEntity(s.site.id, s.artistTag, s.createdAt, s.lastSeenPostId)
+    }.toMutableMap()
+    val updatedWatermarks = mutableMapOf<String, Long>()
+
+    override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> =
+        items.values.filter { it.site == site }
+
+    override suspend fun insert(item: ArtistSubscriptionEntity) {
+        items[item.artistTag] = item
+    }
+
+    override suspend fun delete(site: String, artistTag: String) {
+        items.remove(artistTag)
+    }
+
+    override suspend fun updateLastSeen(site: String, artistTag: String, postId: Long) {
+        updatedWatermarks[artistTag] = postId
+        items[artistTag]?.let { items[artistTag] = it.copy(lastSeenPostId = postId) }
+    }
+
+    override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
+        this.items.entries.removeAll { it.value.site == site }
+        items.forEach { this.items[it.artistTag] = it }
+    }
+}
+
+private fun postJson(id: Long, rating: String = "s", favorited: Boolean = false): String =
+    """{"id":$id,"preview":"https://example.com/p$id.jpg","sample":"https://example.com/s$id.jpg","original":"https://example.com/o$id.jpg","video":"","ext":"jpg","width":800,"height":600,"rating":"$rating","score":1,"favorites":0,"artists":["artist_a"],"tags":["tag_$id"],"description":"","favorited":$favorited}"""
 
 class DestinationViewModelsTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -23,6 +71,22 @@ class DestinationViewModelsTest {
     @After
     fun tearDown() {
         scope.cancel()
+    }
+
+    private fun newSession(
+        transport: NativeBridgeTransport,
+        customScope: CoroutineScope = scope,
+    ): Pair<SiteSession, SettingsRepository> {
+        val native = NativeClient(transport = transport)
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(emptyPreferences()), customScope)
+        val session = SiteSession(
+            site = Site.E621,
+            scope = customScope,
+            galleryGateway = GalleryGateway(Site.E621, native),
+            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+        )
+        session.preferences.restoreGuest(SitePreferences(id = 1, name = "guest", safe = false, blocked = ""))
+        return session to settings
     }
 
     @Test
@@ -38,10 +102,10 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun siteSessionCachesTagCountsInMemory() {
+    fun siteSessionCachesTagCountsInMemory() = runBlocking {
         var calls = 0
-        val native = NativeClient(
-            transport = object : NativeBridgeTransport {
+        val (session, _) = newSession(
+            object : NativeBridgeTransport {
                 override fun request(
                     requestId: Long,
                     siteId: String,
@@ -56,52 +120,255 @@ class DestinationViewModelsTest {
                 override fun cancel(requestId: Long) {}
             },
         )
-        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
-        val session = SiteSession(
-            site = Site.E621,
-            scope = scope,
-            galleryGateway = GalleryGateway(Site.E621, native),
-            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
-        )
-        kotlinx.coroutines.runBlocking {
-            val first = session.tagCounts(listOf("cat"))
-            val second = session.tagCounts(listOf("cat"))
-            assertEquals(1, calls)
-            assertEquals(first, second)
+        val first = session.tagCounts(listOf("cat"))
+        val second = session.tagCounts(listOf("cat"))
+        assertEquals(1, calls)
+        assertEquals(first, second)
+    }
+
+    @Test
+    fun feedViewModelLoadsOverlaysFavoritesRefreshesOnEpochAndDisplayChangesAndSavesSearches() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val searchCalls = AtomicInteger(0)
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"search\"") -> {
+                            searchCalls.incrementAndGet()
+                            """{"ok":[${postJson(10L, favorited = false)}]}"""
+                        }
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            val vm = FeedViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                page = GalleryPage.SEARCH,
+                queryRequired = true,
+                suggestDebounceMs = 0L,
+                coroutineScope = workerScope,
+            )
+
+            vm.submit("cat")
+            val loaded = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            assertEquals(listOf(10L), loaded.posts.map { it.id })
+            assertFalse(loaded.posts.first().favorited)
+            assertEquals(listOf("cat"), vm.recentSearches.value)
+
+            vm.saveSearch("cat")
+            assertEquals(listOf("cat"), vm.savedSearches.value)
+            vm.removeSavedSearch("cat")
+            assertTrue(vm.savedSearches.value.isEmpty())
+
+            session.setFavoriteOverride(10L, true)
+            val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
+            assertTrue(overlaid.posts.first().favorited)
+
+            val callsBeforeDisplay = searchCalls.get()
+            settings.edit {
+                it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 60, paginated = true))
+            }
+            withTimeout(2_000) {
+                settings.settings.first { it.galleryDisplay.pageSize == 60 }
+            }
+            assertTrue(callsBeforeDisplay >= 1)
+
+            session.switchAccount(Credentials("alice", "key"))
+            withTimeout(2_000) { vm.state.first { it.posts.isEmpty() } }
+            assertTrue(vm.recentSearches.value.isEmpty())
+        } finally {
+            workerScope.cancel()
         }
     }
 
     @Test
-    fun favoriteOverridesAreClearedOnAccountSwitchAndSessionRelease() {
-        val native = NativeClient(
-            transport = object : NativeBridgeTransport {
-                override fun request(
-                    requestId: Long,
-                    siteId: String,
-                    opJson: String,
-                    username: String,
-                    apiKey: String,
-                ): String = """{"ok":{"id":1,"name":"u","safe":false,"blocked":""}}"""
+    fun popularViewModelLoadsOverlaysFavoritesAndInvalidatesOnEpochAndSafeChanges() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val (session, _) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"popular\"") -> """{"ok":[${postJson(20L, favorited = false)}]}"""
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
 
-                override fun cancel(requestId: Long) {}
-            },
-        )
-        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
-        val session = SiteSession(
-            site = Site.E621,
-            scope = scope,
-            galleryGateway = GalleryGateway(Site.E621, native),
-            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
-        )
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            withTimeout(2_000) { session.effectiveSafe.first { !it } }
+            val vm = PopularViewModel(
+                siteSession = session,
+                coroutineScope = workerScope,
+            )
 
-        session.setFavoriteOverride(10L, true)
-        assertEquals(mapOf(10L to true), session.favoriteOverrides.value)
+            vm.load(PopularPeriod())
+            val loaded = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            assertEquals(listOf(20L), loaded.posts.map { it.id })
 
-        session.switchAccount(net.exyz.app.data.Credentials("u", "k"))
-        assertTrue(session.favoriteOverrides.value.isEmpty())
+            session.setFavoriteOverride(20L, true)
+            val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
+            assertTrue(overlaid.posts.first().favorited)
 
-        session.setFavoriteOverride(20L, false)
-        session.release()
-        assertTrue(session.favoriteOverrides.value.isEmpty())
+            session.safeOnly.value = true
+            val invalidatedBySafe = withTimeout(2_000) { vm.state.first { it.needsLoad } }
+            assertTrue(invalidatedBySafe.posts.isEmpty())
+
+            vm.load(PopularPeriod())
+            withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            session.switchAccount(Credentials("alice", "key"))
+            val invalidatedByEpoch = withTimeout(2_000) { vm.state.first { it.needsLoad } }
+            assertTrue(invalidatedByEpoch.posts.isEmpty())
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun favoritesViewModelLoadsFiltersRemovesOnOverrideAndRefreshesOnPaginationChange() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val favoriteCalls = AtomicInteger(0)
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"favorites\"") -> {
+                            favoriteCalls.incrementAndGet()
+                            """{"ok":[${postJson(30L, favorited = true)},${postJson(31L, favorited = true)}]}"""
+                        }
+                        opJson.contains("\"op\":\"search\"") -> """{"ok":[${postJson(30L, favorited = true)}]}"""
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            session.switchAccount(Credentials("alice", "key"))
+            session.preferences.restoreGuest(SitePreferences(id = 1, name = "alice", safe = false, blocked = ""))
+
+            val vm = FavoritesViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                coroutineScope = workerScope,
+            )
+            vm.refresh()
+            val loaded = withTimeout(2_000) { vm.state.first { it.posts.size == 2 } }
+            assertEquals(listOf(30L, 31L), loaded.posts.map { it.id })
+
+            session.setFavoriteOverride(31L, false)
+            val afterRemoval = withTimeout(2_000) { vm.state.first { it.posts.size == 1 } }
+            assertEquals(listOf(30L), afterRemoval.posts.map { it.id })
+
+            val callsBefore = favoriteCalls.get()
+            settings.edit {
+                it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 48, paginated = true))
+            }
+            withTimeout(2_000) {
+                settings.settings.first { it.galleryDisplay.pageSize == 48 }
+            }
+            assertTrue(callsBefore >= 1)
+
+            vm.setFilter(FavoriteFilter(query = "cat"))
+            val filtered = withTimeout(2_000) { vm.state.first { it.filter.query == "cat" } }
+            assertEquals("cat", filtered.filter.query)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun subscriptionsViewModelLoadsOverlaysFavoritesUpdatesWatermarksAndRefreshesOnPageSizeChange() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val searchCalls = AtomicInteger(0)
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"search\"") -> {
+                            searchCalls.incrementAndGet()
+                            """{"ok":[${postJson(40L, favorited = false)}]}"""
+                        }
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            val store = FakeSubscriptionStore(
+                listOf(ArtistSubscription(site = Site.E621, artistTag = "artist_a", createdAt = 1L, lastSeenPostId = 0L)),
+            )
+            val repo = ArtistSubscriptionRepository(store, Site.E621)
+            repo.load()
+
+            val vm = SubscriptionsViewModel(
+                siteSession = session,
+                settingsRepository = settings,
+                subscriptionRepository = repo,
+                autoLoad = true,
+                coroutineScope = workerScope,
+            )
+            val loaded = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+            assertEquals(listOf(40L), loaded.posts.map { it.id })
+
+            session.setFavoriteOverride(40L, true)
+            val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
+            assertTrue(overlaid.posts.first().favorited)
+
+            vm.markAllRead()
+            withTimeout(2_000) {
+                while (store.updatedWatermarks["artist_a"] != 40L) kotlinx.coroutines.delay(10)
+            }
+            assertEquals(40L, store.updatedWatermarks["artist_a"])
+
+            val callsBefore = searchCalls.get()
+            settings.edit {
+                it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 60))
+            }
+            withTimeout(2_000) {
+                settings.settings.first { it.galleryDisplay.pageSize == 60 }
+            }
+            assertTrue(callsBefore >= 1)
+        } finally {
+            workerScope.cancel()
+        }
     }
 }

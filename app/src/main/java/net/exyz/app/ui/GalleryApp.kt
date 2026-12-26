@@ -85,7 +85,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
@@ -113,8 +116,12 @@ import net.exyz.app.model.poolCoverFilterKey
 import net.exyz.app.model.toPoolSummary
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.DownloadFilter
+import net.exyz.app.state.FavoritesViewModel
+import net.exyz.app.state.FeedViewModel
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.state.PopularViewModel
+import net.exyz.app.state.SubscriptionsViewModel
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.state.SortMode
 import net.exyz.app.state.adjacentPosts
@@ -1106,18 +1113,58 @@ internal fun GalleryApp(
                         },
                         entryProvider = entryProvider {
                             entry<AppRoute.Browse>(metadata = destinationMetadata(Destination.Browse)) {
+                                val browseVm: FeedViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            FeedViewModel(
+                                                siteSession = model.siteSession,
+                                                settingsRepository = model.settingsStore,
+                                                page = GalleryPage.BROWSE,
+                                            )
+                                        }
+                                    },
+                                )
                                 shell(Destination.Browse, null, null)
                             }
                             entry<AppRoute.Search>(metadata = destinationMetadata(Destination.Search)) {
+                                val searchVm: FeedViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            FeedViewModel(
+                                                siteSession = model.siteSession,
+                                                settingsRepository = model.settingsStore,
+                                                page = GalleryPage.SEARCH,
+                                            )
+                                        }
+                                    },
+                                )
                                 shell(Destination.Search, null, null)
                             }
                             entry<AppRoute.Popular>(metadata = destinationMetadata(Destination.Popular)) {
+                                val popularVm: PopularViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            PopularViewModel(siteSession = model.siteSession)
+                                        }
+                                    },
+                                )
                                 shell(Destination.Popular, null, null)
                             }
                             entry<AppRoute.Pools>(metadata = destinationMetadata(Destination.Pools)) {
                                 shell(Destination.Pools, null, null)
                             }
                             entry<AppRoute.Subscriptions>(metadata = destinationMetadata(Destination.Subscriptions)) {
+                                val subscriptionsVm: SubscriptionsViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            SubscriptionsViewModel(
+                                                siteSession = model.siteSession,
+                                                settingsRepository = model.settingsStore,
+                                                subscriptionRepository = model.subscriptionRepository,
+                                            )
+                                        }
+                                    },
+                                )
                                 shell(Destination.Subscriptions, null, null)
                             }
                             entry<AppRoute.Bookmarks>(metadata = destinationMetadata(Destination.Bookmarks)) {
@@ -1127,6 +1174,16 @@ internal fun GalleryApp(
                                 shell(Destination.History, null, null)
                             }
                             entry<AppRoute.Favorites>(metadata = destinationMetadata(Destination.Favorites)) {
+                                val favoritesVm: FavoritesViewModel = viewModel(
+                                    factory = viewModelFactory {
+                                        initializer {
+                                            FavoritesViewModel(
+                                                siteSession = model.siteSession,
+                                                settingsRepository = model.settingsStore,
+                                            )
+                                        }
+                                    },
+                                )
                                 shell(Destination.Favorites, null, null)
                             }
                             entry<AppRoute.Downloads>(metadata = destinationMetadata(Destination.Downloads)) {

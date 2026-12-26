@@ -3,6 +3,7 @@ package net.exyz.app.state
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,7 +38,9 @@ internal class SubscriptionsViewModel(
     private val subscriptionRepository: ArtistSubscriptionRepository,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
     autoLoad: Boolean = false,
+    coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
+    private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
 
@@ -50,7 +53,7 @@ internal class SubscriptionsViewModel(
     ).forPage(GalleryPage.SUBSCRIPTIONS).pageSize
 
     private val feed = SubscriptionsFeed(
-        scope = viewModelScope,
+        scope = vmScope,
         site = siteSession.site,
         searchPosts = { tags, page, limit ->
             val auth = siteSession.credentials.get()
@@ -73,10 +76,10 @@ internal class SubscriptionsViewModel(
     ) { current, overrides ->
         val overlaid = current.posts.withFavoriteOverrides(overrides)
         if (overlaid === current.posts) current else current.copy(posts = overlaid)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, feed.state.value)
+    }.stateIn(vmScope, SharingStarted.Eagerly, feed.state.value)
 
     private val suggestionController = ArtistSuggestionController(
-        scope = viewModelScope,
+        scope = vmScope,
         subscribed = { subscribedArtistTags.value },
         load = { prefix, _ -> gateway.suggestions(prefix) },
     )
@@ -85,19 +88,19 @@ internal class SubscriptionsViewModel(
     val artistSuggestionsLoading: StateFlow<Boolean> = suggestionController.loading
 
     init {
-        viewModelScope.launch {
+        vmScope.launch {
             subscriptions.collect { items ->
                 feed.onSubscriptionsChanged(items.map { it.artistTag })
             }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
                     if (siteSession.isPreferencesReady()) feed.refresh(keepContent = false)
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             combine(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
@@ -108,7 +111,7 @@ internal class SubscriptionsViewModel(
                     if (ready) feed.refresh(keepContent = true)
                 }
         }
-        viewModelScope.launch {
+        vmScope.launch {
             settingsRepository.settings
                 .map { GalleryDisplayState(it.galleryDisplay, it.galleryPageDisplays).forPage(GalleryPage.SUBSCRIPTIONS).pageSize }
                 .distinctUntilChanged()
@@ -157,7 +160,7 @@ internal class SubscriptionsViewModel(
             seenPostIds = nextSeen,
         )
         if (updates.isNotEmpty()) {
-            viewModelScope.launch { subscriptionRepository.updateLastSeen(updates) }
+            vmScope.launch { subscriptionRepository.updateLastSeen(updates) }
         }
     }
 
@@ -170,20 +173,20 @@ internal class SubscriptionsViewModel(
         )
         _sessionSeenPosts.value = emptySet()
         if (updates.isNotEmpty()) {
-            viewModelScope.launch { subscriptionRepository.updateLastSeen(updates) }
+            vmScope.launch { subscriptionRepository.updateLastSeen(updates) }
         }
     }
 
     fun subscribeArtist(tag: String) {
-        viewModelScope.launch { subscriptionRepository.subscribe(tag) }
+        vmScope.launch { subscriptionRepository.subscribe(tag) }
     }
 
     fun unsubscribeArtist(tag: String) {
-        viewModelScope.launch { subscriptionRepository.unsubscribe(tag) }
+        vmScope.launch { subscriptionRepository.unsubscribe(tag) }
     }
 
     fun toggleArtistSubscription(tag: String) {
-        viewModelScope.launch { subscriptionRepository.toggle(tag) }
+        vmScope.launch { subscriptionRepository.toggle(tag) }
     }
 
     fun suggestArtists(prefix: String) = suggestionController.suggest(prefix)
@@ -203,7 +206,7 @@ internal class SubscriptionsViewModel(
             selectedArtist = feedState.selectedArtist,
         )
         if (seeds.isNotEmpty()) {
-            viewModelScope.launch { subscriptionRepository.updateLastSeen(seeds) }
+            vmScope.launch { subscriptionRepository.updateLastSeen(seeds) }
         }
     }
 
@@ -214,7 +217,7 @@ internal class SubscriptionsViewModel(
             loadedPosts = _observedPosts.value.values.toList(),
         )
         if (updates.isNotEmpty()) {
-            viewModelScope.launch { subscriptionRepository.updateLastSeen(updates) }
+            vmScope.launch { subscriptionRepository.updateLastSeen(updates) }
         }
     }
 }

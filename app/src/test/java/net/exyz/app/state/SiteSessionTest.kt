@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
@@ -32,14 +34,16 @@ import org.junit.Test
 internal class InMemoryPreferencesDataStore(
     initial: Preferences = emptyPreferences(),
 ) : DataStore<Preferences> {
+    private val mutex = Mutex()
     private val state = MutableStateFlow(initial)
     override val data: Flow<Preferences> = state
 
-    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
-        val next = transform(state.value)
-        state.value = next
-        return next
-    }
+    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+        mutex.withLock {
+            val next = transform(state.value)
+            state.value = next
+            next
+        }
 }
 
 internal fun testPost(id: Long, site: Site = Site.E621, favorited: Boolean = false) = Post(

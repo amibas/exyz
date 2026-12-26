@@ -70,6 +70,8 @@ class GalleryViewModel internal constructor(
     internal val downloads: DownloadCoordinator,
     private val session: SiteSessionContainer,
 ) : ViewModel() {
+    internal val siteSession: SiteSession = session.session
+    val favoriteOverrides: StateFlow<Map<Long, Boolean>> = siteSession.favoriteOverrides
     private val credentialStore = session.credentialStore
     private val initialSettings = settingsStore.settings.value
     internal val galleryDisplays: StateFlow<GalleryDisplayState> = settingsStore.settings
@@ -82,7 +84,7 @@ class GalleryViewModel internal constructor(
         )
     private val libraryRepositories = session.libraries
     private val bookmarkRepository = libraryRepositories.bookmarks
-    private val subscriptionRepository = libraryRepositories.artistSubscriptions
+    internal val subscriptionRepository = libraryRepositories.artistSubscriptions
     private val poolBookmarkRepository = libraryRepositories.poolBookmarks
     private val readingProgressRepository = libraryRepositories.readingProgress
     private val browsingHistoryRepository = libraryRepositories.browsingHistory
@@ -1155,6 +1157,7 @@ class GalleryViewModel internal constructor(
 
     private fun applyFavorite(post: Post, favorited: Boolean) {
         val id = post.id
+        siteSession.setFavoriteOverride(id, favorited)
         popular.updateFavorite(id, favorited)
         discovery.updateFavorite(id, favorited)
         searchResults.updateFavorite(id, favorited)
