@@ -242,7 +242,7 @@ internal class AndroidDownloadStorage(
         } else {
             Environment.getExternalStoragePublicDirectory(publicDirectory)
         }
-        return File(directory, Downloads.FOLDER)
+        return File(directory, DownloadPaths.ROOT)
     }
 
     override fun isReadable(uri: String?): Boolean {
@@ -294,7 +294,7 @@ internal class AndroidDownloadStorage(
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, filename)
             put(MediaStore.Downloads.MIME_TYPE, mimeType)
-            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/${Downloads.FOLDER}/$directory/")
+            put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/${DownloadPaths.ROOT}/$directory/")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
         val uri = resolver.insert(downloads, values) ?: throw IOException("Cannot create public download")

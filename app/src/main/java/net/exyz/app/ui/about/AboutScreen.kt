@@ -33,13 +33,23 @@ import net.exyz.app.ui.navigation.PageTitle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
+internal fun AboutScreen(
+    updates: AppUpdateViewModel,
+    isSiteAccepted: (Site) -> Boolean = { false },
+    onAcceptSite: (Site) -> Unit = {},
+    back: () -> Unit,
+) {
     val context = LocalContext.current
     val updateStatus by updates.status.collectAsStateWithLifecycle()
     var pendingSite by rememberSaveable { mutableStateOf<Site?>(null) }
     val siteToConfirm = pendingSite
     if (siteToConfirm != null) {
-        SiteConsent(siteToConfirm, decline = { pendingSite = null }) {
+        SiteConsent(
+            site = siteToConfirm,
+            accepted = isSiteAccepted(siteToConfirm),
+            onAccept = { onAcceptSite(siteToConfirm) },
+            decline = { pendingSite = null },
+        ) {
             pendingSite = null
             context.openWeb(siteToConfirm.origin)
         }
@@ -70,7 +80,7 @@ internal fun AboutScreen(updates: AppUpdateViewModel, back: () -> Unit) {
                         content = { Text(stringResource(R.string.visit_site, site.title)) },
                         supportingContent = { Text(stringResource(R.string.in_browser, site.host)) },
                         modifier = Modifier.clickable {
-                            if (site.accepted(context)) context.openWeb(site.origin) else pendingSite = site
+                            if (isSiteAccepted(site)) context.openWeb(site.origin) else pendingSite = site
                         },
                     )
                 }

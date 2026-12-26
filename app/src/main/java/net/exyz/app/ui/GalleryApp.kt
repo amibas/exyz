@@ -66,7 +66,6 @@ import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
-import net.exyz.app.data.Downloads
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.PopularPeriod
@@ -180,7 +179,7 @@ internal fun GalleryApp(
     val artistSuggestions by model.artistSuggestions.collectAsStateWithLifecycle()
     val artistSuggestionsLoading by model.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by model.account.collectAsStateWithLifecycle()
-    val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
+    val downloadRecords by model.downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
     val favoriteFilter by model.favoriteFilter.collectAsStateWithLifecycle()
     val prefState by model.preferences.state.collectAsStateWithLifecycle()
@@ -227,17 +226,17 @@ internal fun GalleryApp(
     val adaptiveLayout = remember(windowSize) { AdaptiveLayout(windowSize) }
     val useRail = adaptiveLayout.useNavigationRail
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) { Downloads.initialize(context) }
+        withContext(Dispatchers.IO) { model.downloads.initialize() }
     }
     val hasActiveDownloads = downloadRecords.values.any { it.state == DownloadState.DOWNLOADING }
     LifecycleResumeEffect(hasActiveDownloads) {
         val job = scope.launch(Dispatchers.IO) {
-            Downloads.sync(context)
+            model.downloads.sync()
             if (hasActiveDownloads) {
                 while (isActive) {
                     delay(450)
-                    Downloads.sync(context, activeOnly = true)
-                    if (Downloads.records.value.values.none { it.state == DownloadState.DOWNLOADING }) break
+                    model.downloads.sync(activeOnly = true)
+                    if (model.downloads.records.value.values.none { it.state == DownloadState.DOWNLOADING }) break
                 }
             }
         }
@@ -492,7 +491,7 @@ internal fun GalleryApp(
         },
         onFinished = { if (quickReadBookmark === it) quickReadBookmark = null },
     )
-    val appSettings by remember(context) { SettingsRepository.get(context) }.settings.collectAsStateWithLifecycle()
+    val appSettings by model.settingsStore.settings.collectAsStateWithLifecycle()
     val bottomBarHeight = appBottomBarHeight(appSettings.bottomBarShowLabels)
     val bottomBarBlur = appSettings.bottomBarBlur && backdropBlurSupported
     val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
@@ -615,7 +614,7 @@ internal fun GalleryApp(
             popular -> { { model.loadPopular(board.period) } }
             remote && account.signedIn -> model::refreshFavorites
             target == Destination.Subscriptions -> { { model.subscriptionsFeed.refresh(keepContent = true) } }
-            target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { Downloads.sync(context) } } }
+            target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { model.downloads.sync() } } }
             else -> null
         }
         val rawPosts = if (target == destination) source else sourceFor(target)
@@ -734,6 +733,21 @@ internal fun GalleryApp(
                         model::login, model::logout, model::setSafeOnly,
                         tagDisplay, model::setTagDisplay,
                         mediaPreferences, model::setMediaPreferences,
+                        appSettings.downloadPreferences,
+                        { next ->
+                            model.settingsStore.edit { it.copy(downloadPreferences = next) }
+                            scope.launch(Dispatchers.IO) { model.downloads.updateSettings(next) }
+                        },
+                        appSettings.themeMode,
+                        model.settingsStore::setThemeMode,
+                        appSettings.demoTheme,
+                        model.settingsStore::setDemoTheme,
+                        appSettings.bottomBarBlur,
+                        model.settingsStore::setBottomBarBlur,
+                        appSettings.showBottomBar,
+                        model.settingsStore::setShowBottomBar,
+                        appSettings.bottomBarShowLabels,
+                        model.settingsStore::setBottomBarShowLabels,
                         cornerRadiusScale, model::persistCornerRadiusScale,
                         model.preferences,
                         galleryDisplays = displays,

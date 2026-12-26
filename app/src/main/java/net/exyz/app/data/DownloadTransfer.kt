@@ -66,7 +66,7 @@ internal class AndroidDownloadTransfer(
 
     override fun enqueue(request: DownloadTransferRequest): Long? {
         val manager = app.getSystemService(DownloadManager::class.java) ?: return null
-        val relativePath = "${Downloads.FOLDER}/${request.relativePath}"
+        val relativePath = "${DownloadPaths.ROOT}/${request.relativePath}"
         val download = DownloadManager.Request(request.sourceUrl.toUri())
             .setTitle(request.filename)
             .setDescription("Exyz")

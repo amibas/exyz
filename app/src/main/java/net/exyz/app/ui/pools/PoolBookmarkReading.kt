@@ -11,7 +11,7 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.exyz.app.data.DownloadRecord
-import net.exyz.app.data.Downloads
+import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.PoolMetadataLoader
 import net.exyz.app.data.toArtworkPool
@@ -108,18 +108,18 @@ internal fun rememberOfflinePoolPages(
     records: List<DownloadRecord>?,
     safe: Boolean,
     rules: Blacklist,
+    displayUri: (DownloadRecord) -> String? = { null },
 ): OfflinePoolPages {
-    val context = LocalContext.current
-    var result by remember(records, safe, rules, context) {
+    var result by remember(records, safe, rules) {
         mutableStateOf(OfflinePoolPages(records?.let { emptyList() }, loading = !records.isNullOrEmpty()))
     }
-    LaunchedEffect(records, safe, rules, context) {
+    LaunchedEffect(records, safe, rules) {
         if (records == null) return@LaunchedEffect
         result = withContext(Dispatchers.IO) {
             val completed = records.filter { it.hasDownloadedPoolPage() }
             val eligible = completed.filter { it.isReadablePoolPage(safe, rules) }
             val posts = eligible.mapNotNull { record ->
-                Downloads.displayUri(context, record)?.let { record.toLocalPost().copy(preview = it) }
+                displayUri(record)?.let { record.toLocalPost().copy(preview = it) }
             }
             val positions = records.mapIndexed { index, record -> record.postId to (record.poolPosition ?: index) }.toMap()
             OfflinePoolPages(posts, completed.isNotEmpty() && eligible.isEmpty(), positions)
@@ -137,7 +137,7 @@ internal suspend fun resolveQuickRead(
 ): Long? {
     val pool = model.loadBookmarkedPool(bookmark.poolId)
     if (pool != null) model.refreshPoolBookmark(pool)
-    val downloads = downloadedPoolRecords(Downloads.records.value.values, bookmark.site, bookmark.poolId)
+    val downloads = downloadedPoolRecords(model.downloads.records.value.values, bookmark.site, bookmark.poolId)
     val progress = model.loadReadingProgress(bookmark.poolId)
     val start = resolvePoolBookmarkStart(pool, downloads, progress, safe, rules) { query ->
         cache.searches.await(query, model::poolPosts, retry = true).getOrThrow()

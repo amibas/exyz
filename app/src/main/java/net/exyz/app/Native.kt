@@ -35,13 +35,11 @@ private object JniNativeBridgeTransport : NativeBridgeTransport {
     override fun cancel(requestId: Long) = Native.cancel(requestId)
 }
 
-internal object NativeClient {
-    private const val PENDING = 0
-    private const val IN_NATIVE = 1
-    private const val DONE = 2
+internal class NativeClient(
+    private val transport: NativeBridgeTransport = JniNativeBridgeTransport,
+    private val executor: Executor = Executors.newCachedThreadPool(),
+) {
     private val requestIds = AtomicLong(0)
-    @Volatile internal var executor: Executor = Executors.newCachedThreadPool()
-    @Volatile internal var transport: NativeBridgeTransport = JniNativeBridgeTransport
 
     suspend fun request(
         site: Site,
@@ -87,5 +85,11 @@ internal object NativeClient {
         }
         envelope.error?.let { throw BridgeException.from(it) }
         return requireNotNull(envelope.ok)
+    }
+
+    private companion object {
+        const val PENDING = 0
+        const val IN_NATIVE = 1
+        const val DONE = 2
     }
 }

@@ -1,7 +1,6 @@
 package net.exyz.app.state
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -21,26 +20,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import net.exyz.app.R
+import net.exyz.app.SiteSessionContainer
 import net.exyz.app.data.AppDatabase
 import net.exyz.app.data.BackupRestoreResult
 import net.exyz.app.data.BrowsingHistoryRecorder
-import net.exyz.app.data.CommentGateway
-import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadKey
 import net.exyz.app.data.DownloadPoolKey
 import net.exyz.app.data.DownloadRecord
-import net.exyz.app.data.Downloads
-import net.exyz.app.data.GalleryGateway
-import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesCoordinator
 import net.exyz.app.data.OfflineNotesRefreshResult
-import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.OfflineNotesResolver
-import net.exyz.app.data.PreferencesGateway
-import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.SettingsRepository
-import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.data.downloadKey
 import net.exyz.app.data.accountScope
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.ArtistSubscription
@@ -70,9 +63,14 @@ import net.exyz.app.model.TagDisplay
 import net.exyz.app.model.normalizeCornerRadiusScale
 import java.util.concurrent.atomic.AtomicLong
 
-class GalleryViewModel(application: Application, val site: Site) : AndroidViewModel(application) {
-    private val credentialStore = CredentialStore(application, site)
-    private val settingsStore = SettingsRepository.get(application)
+class GalleryViewModel internal constructor(
+    val site: Site,
+    internal val settingsStore: SettingsRepository,
+    internal val database: AppDatabase,
+    internal val downloads: DownloadCoordinator,
+    private val session: SiteSessionContainer,
+) : ViewModel() {
+    private val credentialStore = session.credentialStore
     private val initialSettings = settingsStore.settings.value
     internal val galleryDisplays: StateFlow<GalleryDisplayState> = settingsStore.settings
         .map { GalleryDisplayState(it.galleryDisplay, it.galleryPageDisplays) }
@@ -82,7 +80,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             SharingStarted.Eagerly,
             GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
         )
-    private val libraryRepositories = SiteLibraryRepositories.get(application, site)
+    private val libraryRepositories = session.libraries
     private val bookmarkRepository = libraryRepositories.bookmarks
     private val subscriptionRepository = libraryRepositories.artistSubscriptions
     private val poolBookmarkRepository = libraryRepositories.poolBookmarks
@@ -106,17 +104,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     internal val observedSubscriptionPosts: StateFlow<Map<Long, Post>> = _observedSubscriptionPosts.asStateFlow()
     private val _sessionSeenSubscriptionPosts = MutableStateFlow<Set<Long>>(emptySet())
     internal val sessionSeenSubscriptionPosts: StateFlow<Set<Long>> = _sessionSeenSubscriptionPosts.asStateFlow()
-    private val gateway = GalleryGateway(site)
-    internal val notesCache = NotesCache()
-    private val offlineNotesRepository = OfflineNotesRepository(
-        RoomOfflineNotesStore(AppDatabase.get(application).offlineNoteDao()),
-        site,
-    )
+    private val gateway = session.galleryGateway
+    internal val notesCache = session.notesCache
+    private val offlineNotesRepository = session.offlineNotesRepository
     private val offlineNotesResolver = OfflineNotesResolver(
         repository = offlineNotesRepository,
         site = site,
         shouldPersist = { post ->
-            val record = Downloads.records.value[Downloads.key(post)]
+            val record = downloads.records.value[downloadKey(post)]
             record?.isCompletedImage == true && (
                 settingsStore.settings.value.downloadPreferences.saveNotes ||
                     offlineNotesRepository.load(post.id) != null
@@ -129,21 +124,21 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         scope = viewModelScope,
         loadNotes = { post -> artworkNotes(post) },
         loadPostMetadata = { postId -> artworkPostMetadata(postId) },
-        records = { Downloads.records.value.values.filter { it.site == site.id } },
+        records = { downloads.records.value.values.filter { it.site == site.id } },
         updateRecordMetadata = { postId, metadata ->
-            Downloads.updatePostMetadata(getApplication(), DownloadKey(site.id, postId), metadata)
+            downloads.updatePostMetadata(DownloadKey(site.id, postId), metadata)
         },
         saveNotesEnabled = { settingsStore.settings.value.downloadPreferences.saveNotes },
         cache = notesCache,
     )
-    private val accountSession = GalleryAccountSession()
+    private val accountSession = session.accountSession
     private val credentials = accountSession.credentials
     private val sessionEpoch = accountSession.epoch
     private val loginEpoch = AtomicLong(0)
     private val suggestionEpoch = AtomicLong(0)
     private val recentLoadEpoch = AtomicLong(0)
     private val savedLoadEpoch = AtomicLong(0)
-    private val commentGateway = CommentGateway(site)
+    private val commentGateway = session.commentGateway
     internal val comments = CommentThread(
         viewModelScope,
         commentGateway,
@@ -338,7 +333,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     private val _account = accountSession.account
     val account: StateFlow<AccountUiState> = _account.asStateFlow()
 
-    private val preferenceGateway = PreferencesGateway(application, site)
+    private val preferenceGateway = session.preferencesGateway
     internal val preferences = PreferenceController(
         scope = viewModelScope,
         fetch = preferenceGateway::fetch,

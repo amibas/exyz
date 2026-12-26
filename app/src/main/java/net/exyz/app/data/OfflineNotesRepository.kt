@@ -101,9 +101,9 @@ internal class OfflineNotesRepository(
 }
 
 /** Loads raw stored offline Notes for a downloaded Post without any network request. */
-internal suspend fun loadStoredOfflineNotes(context: Context, site: Site, postId: Long): List<Note>? =
+internal suspend fun loadStoredOfflineNotes(database: AppDatabase, site: Site, postId: Long): List<Note>? =
     OfflineNotesRepository(
-        RoomOfflineNotesStore(AppDatabase.get(context).offlineNoteDao()),
+        RoomOfflineNotesStore(database.offlineNoteDao()),
         site,
     ).load(postId)?.notes
 

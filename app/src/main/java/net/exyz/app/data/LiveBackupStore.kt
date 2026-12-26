@@ -3,12 +3,14 @@ package net.exyz.app.data
 import android.content.Context
 import net.exyz.app.model.Site
 
-internal class LiveBackupStore(context: Context) : BackupRestoreStore {
-    private val application = context.applicationContext
-    private val settings get() = SettingsRepository.get(application)
-
+internal class LiveBackupStore(
+    private val context: Context,
+    private val settingsRepository: SettingsRepository,
+    private val siteLibraries: (Site) -> SiteLibraryRepositories,
+    private val downloadCoordinator: DownloadCoordinator,
+) : BackupRestoreStore {
     override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot {
-        val repositories = SiteLibraryRepositories.get(application, site)
+        val repositories = siteLibraries(site)
         return BackupSiteSnapshot(
             site = site,
             bookmarks = repositories.bookmarks.readSnapshot(),
@@ -19,13 +21,13 @@ internal class LiveBackupStore(context: Context) : BackupRestoreStore {
         )
     }
 
-    override suspend fun readAllSavedSearches(site: Site): List<String> = settings.allBackupSavedSearches(site)
-    override suspend fun readSavedSearches(site: Site, scope: String?): List<String> = settings.savedSearches(site, scope)
-    override suspend fun readSettings(): BackupSettings = settings.readBackupSettings()
-    override suspend fun readCredentials(site: Site): Credentials? = CredentialStore(application, site).load()
+    override suspend fun readAllSavedSearches(site: Site): List<String> = settingsRepository.allBackupSavedSearches(site)
+    override suspend fun readSavedSearches(site: Site, scope: String?): List<String> = settingsRepository.savedSearches(site, scope)
+    override suspend fun readSettings(): BackupSettings = settingsRepository.readBackupSettings()
+    override suspend fun readCredentials(site: Site): Credentials? = CredentialStore(context, site).load()
 
     override suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot) {
-        val repositories = SiteLibraryRepositories.get(application, after.site)
+        val repositories = siteLibraries(after.site)
         if (before.bookmarks != after.bookmarks) repositories.bookmarks.replaceSnapshot(after.bookmarks)
         if (before.poolBookmarks != after.poolBookmarks) repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks)
         if (before.readingProgress != after.readingProgress) repositories.readingProgress.replaceSnapshot(after.readingProgress)
@@ -41,11 +43,12 @@ internal class LiveBackupStore(context: Context) : BackupRestoreStore {
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
     ) {
-        val repository = this.settings
-        repository.restoreBackupPreferences(settings, savedSearches, includedSites)
-        if (settings != null) Downloads.updateSettings(application, repository.currentSettings().downloadPreferences)
+        settingsRepository.restoreBackupPreferences(settings, savedSearches, includedSites)
+        if (settings != null) {
+            downloadCoordinator.updateSettings(settingsRepository.currentSettings().downloadPreferences)
+        }
     }
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials) =
-        CredentialStore(application, site).save(credentials)
+        CredentialStore(context, site).save(credentials)
 }

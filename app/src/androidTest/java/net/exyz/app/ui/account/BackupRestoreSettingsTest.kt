@@ -29,7 +29,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
-import net.exyz.app.GallerySession
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import net.exyz.app.ExyzApp
+import net.exyz.app.SiteSessionContainer
+import net.exyz.app.SiteSessionHost
 import net.exyz.app.R
 import net.exyz.app.data.BackupPayload
 import net.exyz.app.data.BackupRestoreCoordinator
@@ -38,7 +43,6 @@ import net.exyz.app.data.BackupSavedSearches
 import net.exyz.app.data.BackupSettings
 import net.exyz.app.data.BackupSiteSnapshot
 import net.exyz.app.data.BackupSnapshot
-import net.exyz.app.data.Downloads
 import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.accountScope
 import net.exyz.app.data.backupObject
@@ -78,8 +82,12 @@ class BackupRestoreSettingsTest {
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val context get() = instrumentation.targetContext
+    private val appContainer get() = (context.applicationContext as ExyzApp).appContainer
     private val uri = Uri.parse("content://net.exyz.app.test/backup.json")
-    private val session = GallerySession()
+    private val session = SiteSessionHost(
+        createSession = { appContainer.createSiteSession(it) },
+        releaseSession = SiteSessionContainer::release,
+    )
 
     @After
     fun clearSession() = instrumentation.runOnMainSync { session.clear() }
@@ -132,12 +140,13 @@ class BackupRestoreSettingsTest {
     fun encryptedImportRetriesThenReplaceRefreshesTheOpenSessionAndDownloadEngine() = withLiveStore { store ->
         val restored = library(721L)
         val restoredDownload = DownloadPreferences(1, DownloadLocation.PRIVATE, wifiOnly = true, showNotification = false, saveNotes = false)
+        val downloads = (context.applicationContext as net.exyz.app.ExyzApp).appContainer.downloadCoordinator
         runBlocking {
             store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(720L))
             store.restorePreferences(BackupSettings.fromAppSettings(AppSettings(
                 downloadPreferences = DownloadPreferences(location = DownloadLocation.PICTURES),
             )), emptyMap(), Site.entries.toSet())
-            Downloads.initialize(context)
+            downloads.initialize()
         }
         val passphrase = "backup password".toCharArray()
         val backup = try {
@@ -186,10 +195,10 @@ class BackupRestoreSettingsTest {
             assertEquals(Site.BLEP, store.readSettings().activeSite)
             assertEquals(restoredDownload, store.readSettings().download)
             try {
-                Downloads.start(context, downloadPost)
-                assertEquals(DownloadLocation.PRIVATE, Downloads.record(downloadPost)?.location)
+                downloads.start(downloadPost)
+                assertEquals(DownloadLocation.PRIVATE, downloads.record(downloadPost)?.location)
             } finally {
-                Downloads.cancel(context, Downloads.key(downloadPost))
+                downloads.cancel(net.exyz.app.data.downloadKey(downloadPost))
             }
         }
     }
@@ -265,28 +274,71 @@ class BackupRestoreSettingsTest {
         waitForLibrary("731|folder-731|folder-731|pool-731|731|731|artist_731|")
     }
 
+    private fun liveStore(): LiveBackupStore = LiveBackupStore(
+        context = context,
+        settingsRepository = appContainer.settingsRepository,
+        siteLibraries = appContainer::siteLibraries,
+        downloadCoordinator = appContainer.downloadCoordinator,
+    )
+
     private fun openGeneral(
         documents: TestDocuments,
-        store: BackupRestoreStore = LiveBackupStore(context),
+        store: BackupRestoreStore = liveStore(),
         observeLibrary: Boolean = false,
     ) {
-        val flow = BackupRestoreViewModel(BackupRestoreCoordinator(store), documents, session::refreshAfterBackup)
+        val flow = BackupRestoreViewModel(BackupRestoreCoordinator(store), documents) { result ->
+            session.currentSite()?.let { activeSite ->
+                val owner = session.viewModelStoreOwnerFor(activeSite)
+                ViewModelProvider(owner)[GalleryViewModel::class.java].refreshAfterBackup(result)
+            }
+        }
         compose.setContent {
             MaterialTheme {
                 var section by remember { mutableStateOf<SettingsSection?>(null) }
-                val model = remember { session.forSite(context.applicationContext as Application, Site.E621) }
+                val model = remember {
+                    val siteSession = session.sessionFor(Site.E621)
+                    val owner = session.viewModelStoreOwnerFor(Site.E621)
+                    ViewModelProvider.create(
+                        owner.viewModelStore,
+                        viewModelFactory {
+                            initializer {
+                                GalleryViewModel(
+                                    site = Site.E621,
+                                    settingsStore = appContainer.settingsRepository,
+                                    database = appContainer.database,
+                                    downloads = appContainer.downloadCoordinator,
+                                    session = siteSession,
+                                )
+                            }
+                        },
+                    )[GalleryViewModel::class]
+                }
                 val account by model.account.collectAsState()
                 val display by model.galleryDisplays.collectAsState()
                 val corner by model.cornerRadiusScale.collectAsState()
                 val media by model.mediaPreferences.collectAsState()
                 val safeOnly by model.safeOnly.collectAsState()
                 val tags by model.tagDisplay.collectAsState()
+                val appSettings by appContainer.settingsRepository.settings.collectAsState()
                 Box {
                     AccountScreen(
                         account = account, safeOnly = safeOnly, loginOnly = false, section = section,
                         openSection = { section = it }, login = { _, _ -> }, logout = {}, setSafeOnly = {},
                         tagDisplay = tags, updateTags = {}, mediaPreferences = media,
-                        updateMediaPreferences = {}, cornerRadiusScale = corner, persistCornerRadiusScale = {}, preferences = model.preferences, galleryDisplays = display,
+                        updateMediaPreferences = {},
+                        downloadPreferences = appSettings.downloadPreferences,
+                        onUpdateDownloadPreferences = {},
+                        themeMode = appSettings.themeMode,
+                        onSetThemeMode = {},
+                        demoTheme = appSettings.demoTheme,
+                        onSetDemoTheme = {},
+                        bottomBarBlur = appSettings.bottomBarBlur,
+                        onSetBottomBarBlur = {},
+                        showBottomBar = appSettings.showBottomBar,
+                        onSetShowBottomBar = {},
+                        bottomBarShowLabels = appSettings.bottomBarShowLabels,
+                        onSetBottomBarShowLabels = {},
+                        cornerRadiusScale = corner, persistCornerRadiusScale = {}, preferences = model.preferences, galleryDisplays = display,
                         galleryPage = null, openGalleryPage = {}, updateGlobalGalleryDisplay = {},
                         saveGalleryPageDisplay = { _, _, _ -> }, checkOnStartup = false, setCheckOnStartup = {},
                         about = {}, site = Site.E621, recordBrowsingHistory = true, setRecordBrowsingHistory = {},
@@ -347,7 +399,7 @@ class BackupRestoreSettingsTest {
     }
 
     private fun withLiveStore(test: (LiveBackupStore) -> Unit) {
-        val store = LiveBackupStore(context)
+        val store = liveStore()
         val (settings, libraries, searches) = runBlocking {
             Triple(store.readSettings(), Site.entries.associateWith { store.readLibrary(it, includeHistory = true) },
                 Site.entries.associateWith { site ->

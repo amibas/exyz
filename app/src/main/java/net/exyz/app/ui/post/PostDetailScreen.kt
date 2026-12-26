@@ -31,7 +31,8 @@ import net.exyz.app.ui.navigation.PredictivePage
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.DownloadState
-import net.exyz.app.data.Downloads
+import net.exyz.app.ExyzApp
+import net.exyz.app.data.downloadKey
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.runOfflineNotesRefresh
@@ -113,14 +114,17 @@ internal fun PostDetailScreen(
     chooseBookmarkFolder: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
+    val container = remember(context) { (context.applicationContext as ExyzApp).appContainer }
+    val downloads = container.downloadCoordinator
+    val appSettings by container.settingsRepository.settings.collectAsStateWithLifecycle()
     val uri = LocalUriHandler.current
     val link = post.site.postUrl(post.id)
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
-    val downloadRecords by Downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloadRecords[Downloads.key(post)]?.takeIf {
+    val downloadRecords by downloads.records.collectAsStateWithLifecycle()
+    val localRecord = downloadRecords[downloadKey(post)]?.takeIf {
         it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
     }
-    val localUri = localRecord?.let { Downloads.displayUri(context, it) }
+    val localUri = localRecord?.let { downloads.displayUri(it) }
     val localVideo = localRecord?.isVideo == true
     val localImageUri = localUri?.takeIf { !localVideo }
     val imageUrls = remember(post, mediaPreferences.image, localImageUri) {
@@ -251,7 +255,12 @@ internal fun PostDetailScreen(
     val localVideoPreview = if (localVideoUri != null) rememberLocalVideoThumbnail(localVideoUri) else null
     val playbackUrl = localVideoUri ?: videoSource?.url
     val player = if (!playbackUrl.isNullOrBlank()) {
-        rememberVideoPlayer(post.site.id to post.id, playbackUrl)
+        rememberVideoPlayer(
+            post.site.id to post.id,
+            playbackUrl,
+            initialVolume = appSettings.playbackVolume,
+            initialLoop = appSettings.playbackLoop,
+        )
     } else null
     if (fullscreen && player != null) {
         PredictivePage(enabled = true, back = { fullscreen = false }) {

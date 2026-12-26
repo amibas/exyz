@@ -22,38 +22,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
-import net.exyz.app.data.Downloads
-import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.ui.downloads.downloadLocationLabel
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 
 @Composable
-internal fun DownloadSettings() {
-    val context = LocalContext.current
-    val store = remember(context) { SettingsRepository.get(context) }
-    val settings by store.settings.collectAsStateWithLifecycle()
-    val preferences = settings.downloadPreferences
-    val scope = rememberCoroutineScope()
-    fun update(next: DownloadPreferences) {
-        store.edit { it.copy(downloadPreferences = next) }
-        scope.launch(Dispatchers.IO) { Downloads.updateSettings(context, next) }
-    }
+internal fun DownloadSettings(
+    preferences: DownloadPreferences,
+    onUpdate: (DownloadPreferences) -> Unit,
+) {
+    fun update(next: DownloadPreferences) = onUpdate(next)
     Text(
         stringResource(R.string.downloads_section),
         Modifier.padding(start = 16.dp, top = 16.dp),

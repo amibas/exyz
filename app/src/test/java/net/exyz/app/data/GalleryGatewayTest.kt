@@ -15,11 +15,22 @@ import org.junit.Test
 import java.util.concurrent.Executor
 
 class GalleryGatewayTest {
+    private fun unusedClient(): NativeClient = NativeClient(
+        transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                error("Unexpected native request: $opJson")
+
+            override fun cancel(requestId: Long) = Unit
+        },
+        executor = Executor { it.run() },
+    )
+
     @Test
     fun sitesWithoutAvatarsSkipAccountAndCommentAvatarRequests() = runBlocking {
         val auth = Credentials("reader", "key", "42")
-        val gallery = GalleryGateway(Site.BLEP)
-        val comments = CommentGateway(Site.BLEP)
+        val client = unusedClient()
+        val gallery = GalleryGateway(Site.BLEP, client)
+        val comments = CommentGateway(Site.BLEP, client)
         for (safeOnly in listOf(false, true)) {
             assertNull(gallery.accountAvatar(auth, safeOnly))
             assertTrue(comments.avatars(setOf(42L), safeOnly).isEmpty())
@@ -28,20 +39,18 @@ class GalleryGatewayTest {
 
     @Test
     fun artistSuggestionsBlankInputReturnsEmptyWithoutCallingNativeBridge() = runBlocking {
+        val client = unusedClient()
         for (site in Site.entries) {
-            assertTrue(GalleryGateway(site).artistSuggestions("").isEmpty())
-            assertTrue(GalleryGateway(site).artistSuggestions("  \t\n ").isEmpty())
+            assertTrue(GalleryGateway(site, client).artistSuggestions("").isEmpty())
+            assertTrue(GalleryGateway(site, client).artistSuggestions("  \t\n ").isEmpty())
         }
     }
 
     @Test
     fun gatewaysSendTypedOperationsAndDecodeStructuredPayloads() = runBlocking {
-        val oldTransport = NativeClient.transport
-        val oldExecutor = NativeClient.executor
         val operations = mutableListOf<String>()
-        try {
-            NativeClient.executor = Executor { it.run() }
-            NativeClient.transport = object : NativeBridgeTransport {
+        val client = NativeClient(
+            transport = object : NativeBridgeTransport {
                 override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
                     val op = Json.parseToJsonElement(opJson).jsonObject
                     operations += op.getValue("op").jsonPrimitive.content
@@ -54,24 +63,26 @@ class GalleryGatewayTest {
                 }
 
                 override fun cancel(requestId: Long) = Unit
-            }
+            },
+            executor = Executor { it.run() },
+        )
 
-            val auth = Credentials("reader", "key", "4")
-            val posts = GalleryGateway(Site.E621).search("fox", 2, 20, auth)
-            val comments = CommentGateway(Site.E621).list(5, 1, auth)
-            val preferences = PreferencesGateway(
-                Site.E621,
-                readLocal = { SitePreferences() },
-                writeLocal = { _, _ -> error("Unexpected local write") },
-            ).fetch(auth)
+        val auth = Credentials("reader", "key", "4")
+        val posts = GalleryGateway(Site.E621, client).search("fox", 2, 20, auth)
+        val comments = CommentGateway(Site.E621, client).list(5, 1, auth)
+        val preferences = PreferencesGateway(
+            Site.E621,
+            readLocal = { SitePreferences() },
+            writeLocal = { _, _ -> error("Unexpected local write") },
+            fetchRemote = { _, _ ->
+                SitePreferences(id = 4, name = "reader", about = "about", artInfo = "art", safe = true)
+            },
+            saveRemote = { _, _, _, _ -> error("Unexpected remote save") },
+        ).fetch(auth)
 
-            assertEquals(5L, posts.single().id)
-            assertEquals("Artist", comments.single().author)
-            assertEquals("about", preferences.about)
-            assertEquals(listOf("search", "comments", "settings"), operations)
-        } finally {
-            NativeClient.transport = oldTransport
-            NativeClient.executor = oldExecutor
-        }
+        assertEquals(5L, posts.single().id)
+        assertEquals("Artist", comments.single().author)
+        assertEquals("about", preferences.about)
+        assertEquals(listOf("search", "comments"), operations)
     }
 }

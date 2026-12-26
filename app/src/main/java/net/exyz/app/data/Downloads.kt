@@ -132,54 +132,38 @@ private const val PREFS_NAME = "exyz_downloads"
 private const val LEGACY_KEY_PREFIX = "post_"
 private const val DATA_FILE = "downloads.json"
 
-internal object Downloads {
-    const val FOLDER = DownloadPaths.ROOT
+internal fun downloadKey(postId: Long, site: Site): DownloadKey = DownloadKey(site.id, postId)
 
+internal fun downloadKey(post: Post): DownloadKey = DownloadKey(post.site.id, post.id)
+
+internal class DownloadCoordinator(
+    private val app: Context,
+    private val database: AppDatabase,
+    private val settingsRepository: SettingsRepository,
+) {
     private val recordFlow = MutableStateFlow<Map<DownloadKey, DownloadRecord>>(emptyMap())
     val records: StateFlow<Map<DownloadKey, DownloadRecord>> = recordFlow.asStateFlow()
     private val speedFlow = MutableStateFlow<Map<DownloadKey, Long>>(emptyMap())
     val speeds: StateFlow<Map<DownloadKey, Long>> = speedFlow.asStateFlow()
 
-    @Volatile
-    private var adapters: AndroidAdapters? = null
-
-    private class AndroidAdapters(
-        val storage: AndroidDownloadStorage,
-        val transfer: AndroidDownloadTransfer,
-        val engine: DownloadEngine,
-    )
-
-    private fun adapters(context: Context): AndroidAdapters {
-        adapters?.let { return it }
-        return synchronized(this) {
-            adapters ?: run {
-                val app = context.applicationContext
-                val storage = AndroidDownloadStorage(app)
-                val transfer = AndroidDownloadTransfer(app)
-                val store = AndroidDownloadStore(app, transfer)
-                val engine = DownloadEngine(
-                    store = store,
-                    storage = storage,
-                    transfer = transfer,
-                    _records = recordFlow,
-                    _speeds = speedFlow,
-                    permissionRequired = { location -> needsStoragePermission(app, location) },
-                )
-                AndroidAdapters(storage, transfer, engine).also { adapters = it }
-            }
-        }
+    private val storage by lazy { AndroidDownloadStorage(app) }
+    private val transfer by lazy { AndroidDownloadTransfer(app) }
+    private val engine by lazy {
+        val store = AndroidDownloadStore(app, database, settingsRepository, transfer)
+        DownloadEngine(
+            store = store,
+            storage = storage,
+            transfer = transfer,
+            _records = recordFlow,
+            _speeds = speedFlow,
+            permissionRequired = { location -> needsStoragePermission(location) },
+        )
     }
-
-    private fun engine(context: Context): DownloadEngine = adapters(context).engine
-
-    fun key(postId: Long, site: Site): DownloadKey = DownloadKey(site.id, postId)
-
-    fun key(post: Post): DownloadKey = DownloadKey(post.site.id, post.id)
 
     fun record(postId: Long, site: Site): DownloadRecord? =
         recordFlow.value[DownloadKey(site.id, postId)]
 
-    fun record(post: Post): DownloadRecord? = recordFlow.value[key(post)]
+    fun record(post: Post): DownloadRecord? = recordFlow.value[downloadKey(post)]
 
     fun localRecord(postId: Long, site: Site): DownloadRecord? =
         recordFlow.value[DownloadKey(site.id, postId)]?.takeIf {
@@ -188,92 +172,80 @@ internal object Downloads {
 
     fun localRecord(post: Post): DownloadRecord? = localRecord(post.id, post.site)
 
-    fun source(post: Post): DownloadSource? = downloadSource(post)
-
     fun needsStoragePermission(
-        context: Context,
-        location: DownloadLocation = SettingsRepository.get(context).settings.value.downloadPreferences.location,
+        location: DownloadLocation = settingsRepository.settings.value.downloadPreferences.location,
     ): Boolean = requiresLegacyStoragePermission(location, Build.VERSION.SDK_INT) {
-        context.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     }
 
-    suspend fun initialize(context: Context) = engine(context).initialize()
+    suspend fun initialize() = engine.initialize()
 
-    suspend fun sync(context: Context, activeOnly: Boolean = false) = engine(context).sync(activeOnly)
+    suspend fun sync(activeOnly: Boolean = false) = engine.sync(activeOnly)
 
-    suspend fun updateSettings(context: Context, preferences: DownloadPreferences) =
-        engine(context).updateSettings(preferences)
+    suspend fun updateSettings(preferences: DownloadPreferences) = engine.updateSettings(preferences)
 
-    suspend fun updatePostMetadata(
-        context: Context,
-        key: DownloadKey,
-        metadata: PostNoteMetadata,
-    ): Boolean = engine(context).updatePostMetadata(key, metadata)
+    suspend fun updatePostMetadata(key: DownloadKey, metadata: PostNoteMetadata): Boolean =
+        engine.updatePostMetadata(key, metadata)
 
-    suspend fun start(context: Context, post: Post): Boolean = engine(context).start(post)
+    suspend fun start(post: Post): Boolean = engine.start(post)
 
-    suspend fun poolNeedsStoragePermission(context: Context, posts: List<Post>): Boolean =
-        engine(context).poolNeedsStoragePermission(posts)
+    suspend fun poolNeedsStoragePermission(posts: List<Post>): Boolean =
+        engine.poolNeedsStoragePermission(posts)
 
     suspend fun startPool(
-        context: Context,
         poolId: Long,
         poolName: String,
         posts: List<Post>,
         poolPostIds: List<Long>,
-    ): Int = engine(context).startPool(poolId, poolName, posts, poolPostIds)
+    ): Int = engine.startPool(poolId, poolName, posts, poolPostIds)
 
-    suspend fun retry(context: Context, key: DownloadKey): Boolean = engine(context).retry(key)
+    suspend fun retry(key: DownloadKey): Boolean = engine.retry(key)
 
-    suspend fun retryPoolFailed(context: Context, site: Site, poolId: Long): Int =
-        engine(context).retryPoolFailed(site, poolId)
+    suspend fun retryPoolFailed(site: Site, poolId: Long): Int = engine.retryPoolFailed(site, poolId)
 
-    suspend fun permissionDenied(context: Context, post: Post) =
-        engine(context).permissionDenied(post)
+    suspend fun permissionDenied(post: Post) = engine.permissionDenied(post)
 
-    suspend fun permissionDenied(context: Context, key: DownloadKey) =
-        engine(context).permissionDenied(key)
+    suspend fun permissionDenied(key: DownloadKey) = engine.permissionDenied(key)
 
-    suspend fun cancel(context: Context, key: DownloadKey): Boolean = engine(context).cancel(key)
+    suspend fun cancel(key: DownloadKey): Boolean = engine.cancel(key)
 
-    suspend fun delete(context: Context, key: DownloadKey): Boolean = engine(context).delete(key)
+    suspend fun delete(key: DownloadKey): Boolean = engine.delete(key)
 
-    suspend fun deletePool(context: Context, pool: DownloadPoolKey): Int =
-        engine(context).deletePool(pool)
+    suspend fun deletePool(pool: DownloadPoolKey): Int = engine.deletePool(pool)
 
-    suspend fun exportDownload(context: Context, key: DownloadKey): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine(context).exportDownload(key) }
+    suspend fun exportDownload(key: DownloadKey): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportDownload(key) }
 
-    suspend fun exportPool(context: Context, pool: DownloadPoolKey): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine(context).exportPool(pool) }
+    suspend fun exportPool(pool: DownloadPoolKey): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportPool(pool) }
 
-    fun open(context: Context, record: DownloadRecord): Boolean {
-        val uri = externalUri(context, record) ?: return false
+    fun open(record: DownloadRecord): Boolean {
+        val uri = externalUri(record) ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, record.mime.ifBlank { "*/*" })
             grantMediaReadAccess(uri)
         }
-        return launchExternal(context, intent)
+        return launchExternal(intent)
     }
 
-    suspend fun share(context: Context, record: DownloadRecord): Boolean {
-        val uri = withContext(Dispatchers.IO) { externalUri(context, record) } ?: return false
+    suspend fun share(record: DownloadRecord): Boolean {
+        val uri = withContext(Dispatchers.IO) { externalUri(record) } ?: return false
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = record.mime.ifBlank { "*/*" }
             putExtra(Intent.EXTRA_STREAM, uri)
             grantMediaReadAccess(uri)
         }
-        return launchExternal(context, Intent.createChooser(intent, null))
+        return launchExternal(Intent.createChooser(intent, null))
     }
 
-    private fun externalUri(context: Context, record: DownloadRecord): Uri? {
-        val uri = displayUri(context, record)?.let(Uri::parse) ?: return null
+    private fun externalUri(record: DownloadRecord): Uri? {
+        val uri = displayUri(record)?.let(Uri::parse) ?: return null
         return when (uri.scheme?.lowercase(Locale.ROOT)) {
             ContentResolver.SCHEME_CONTENT -> uri
             ContentResolver.SCHEME_FILE -> {
                 val file = uri.path?.let(::File) ?: return null
                 try {
-                    FileProvider.getUriForFile(context, "${context.packageName}.downloads", file)
+                    FileProvider.getUriForFile(app, "${app.packageName}.downloads", file)
                 } catch (_: IllegalArgumentException) {
                     null
                 }
@@ -287,14 +259,14 @@ internal object Downloads {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
 
-    private fun launchExternal(context: Context, intent: Intent): Boolean = try {
-        context.applicationContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    private fun launchExternal(intent: Intent): Boolean = try {
+        app.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         true
     } catch (_: Exception) {
         false
     }
 
-    fun displayUri(context: Context, record: DownloadRecord): String? {
+    fun displayUri(record: DownloadRecord): String? {
         if (record.state != DownloadState.DONE) return null
         val raw = record.localUri?.takeIf { it.isNotBlank() } ?: return null
         val parsed = try {
@@ -302,19 +274,18 @@ internal object Downloads {
         } catch (_: Exception) {
             return null
         }
-        val androidAdapters = adapters(context)
         if (!parsed.scheme.equals("file", ignoreCase = true)) {
-            return raw.takeIf { androidAdapters.storage.isReadable(it) }
+            return raw.takeIf { storage.isReadable(it) }
         }
-        if (androidAdapters.storage.isReadable(raw)) return raw
+        if (storage.isReadable(raw)) return raw
         val downloadUri = record.downloadId?.let { id ->
             try {
-                androidAdapters.transfer.downloadedUri(id)
+                transfer.downloadedUri(id)
             } catch (_: Exception) {
                 null
             }
         }
-        return downloadUri?.takeIf { androidAdapters.storage.isReadable(it) }
+        return downloadUri?.takeIf { storage.isReadable(it) }
     }
 }
 
@@ -326,10 +297,12 @@ internal inline fun requiresLegacyStoragePermission(
 
 private class AndroidDownloadStore(
     private val app: Context,
+    private val database: AppDatabase,
+    private val settingsRepository: SettingsRepository,
     private val transfer: DownloadTransfer,
 ) : DownloadStore {
     override suspend fun load(): List<DownloadRecord> {
-        val downloadDao = AppDatabase.get(app).downloadDao()
+        val downloadDao = database.downloadDao()
         val loaded = LinkedHashMap<DownloadKey, DownloadRecord>()
         for (entity in downloadDao.loadAll()) {
             entity.toRecord()?.let { loaded[it.key] = it }
@@ -356,13 +329,13 @@ private class AndroidDownloadStore(
     }
 
     override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean =
-        persist(AppDatabase.get(app).downloadDao(), records, removedNotes)
+        persist(database.downloadDao(), records, removedNotes)
 
     override suspend fun loadPreferences(): DownloadPreferences =
-        SettingsRepository.get(app).currentSettings().downloadPreferences
+        settingsRepository.currentSettings().downloadPreferences
 
     override suspend fun savePreferences(preferences: DownloadPreferences) {
-        SettingsRepository.get(app).edit { it.copy(downloadPreferences = preferences) }
+        settingsRepository.edit { it.copy(downloadPreferences = preferences) }
     }
 
     private suspend fun persist(

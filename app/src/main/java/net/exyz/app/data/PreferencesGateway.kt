@@ -1,6 +1,5 @@
 package net.exyz.app.data
 
-import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -21,19 +20,20 @@ internal class PreferencesGateway(
     private val readLocal: suspend (Site) -> SitePreferences,
     private val writeLocal: suspend (Site, SitePreferences) -> Unit,
     private val capabilities: SiteCapabilities = site.capabilities,
-    private val fetchRemote: suspend (Site, Credentials) -> SitePreferences = ::fetchRemotePreferences,
-    private val saveRemote: suspend (Site, Credentials, SitePreferences, SitePreferences) -> SitePreferences =
-        ::saveRemotePreferences,
+    private val fetchRemote: suspend (Site, Credentials) -> SitePreferences,
+    private val saveRemote: suspend (Site, Credentials, SitePreferences, SitePreferences) -> SitePreferences,
 ) {
-    constructor(context: Context, site: Site) : this(site, SettingsRepository.get(context))
-
-    private constructor(site: Site, store: SettingsRepository) : this(
+    constructor(site: Site, store: SettingsRepository, nativeClient: NativeClient) : this(
         site = site,
         readLocal = { localSite ->
             store.localPreferences(localSite)?.let { decodeLocalSitePreferences(it, localSite) } ?: SitePreferences()
         },
         writeLocal = { localSite, updated ->
             store.setLocalPreferences(localSite, raw = encodeSitePreferences(updated).toString())
+        },
+        fetchRemote = { remoteSite, auth -> fetchRemotePreferences(nativeClient, remoteSite, auth) },
+        saveRemote = { remoteSite, auth, before, updated ->
+            saveRemotePreferences(nativeClient, remoteSite, auth, before, updated)
         },
     )
 
@@ -62,12 +62,17 @@ internal class PreferencesGateway(
         if (capabilities.avatars || avatar == null) this else copy(avatar = null)
 }
 
-private suspend fun fetchRemotePreferences(site: Site, auth: Credentials): SitePreferences =
+private suspend fun fetchRemotePreferences(
+    nativeClient: NativeClient,
+    site: Site,
+    auth: Credentials,
+): SitePreferences =
     BridgeJson.decodeFromJsonElement<WireSettingsDto>(
-        NativeClient.request(site, wireOperation("settings"), auth.username, auth.key),
+        nativeClient.request(site, wireOperation("settings"), auth.username, auth.key),
     ).toPreferences()
 
 private suspend fun saveRemotePreferences(
+    nativeClient: NativeClient,
     site: Site,
     auth: Credentials,
     before: SitePreferences,
@@ -94,7 +99,7 @@ private suspend fun saveRemotePreferences(
         "changes" to changes,
     ))
     val saved = BridgeJson.decodeFromJsonElement<WireSettingsDto>(
-        NativeClient.request(site, op, auth.username, auth.key),
+        nativeClient.request(site, op, auth.username, auth.key),
     ).toPreferences()
     val confirmed = encodeSitePreferences(saved)
     if (changes.keys.any { key ->

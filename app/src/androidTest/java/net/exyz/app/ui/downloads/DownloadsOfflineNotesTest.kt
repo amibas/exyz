@@ -163,7 +163,7 @@ class DownloadsOfflineNotesTest {
     fun downloadViewerUsesAndPersistsGlobalShowNotesSetting() {
         val record = record()
         val note = Note(1, record.postId, 20, 20, 120, 120, true, "Persisted toggle translation")
-        val settings = SettingsRepository.get(context)
+        val settings = (context.applicationContext as net.exyz.app.ExyzApp).appContainer.settingsRepository
         val original = settings.settings.value.showNotes
         settings.setShowNotes(false)
         try {

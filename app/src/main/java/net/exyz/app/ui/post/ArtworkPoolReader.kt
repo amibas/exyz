@@ -37,7 +37,9 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolMetadataLoader
-import net.exyz.app.data.Downloads
+import net.exyz.app.ExyzApp
+import net.exyz.app.data.downloadKey
+import kotlinx.coroutines.flow.MutableStateFlow
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.runOfflineNotesRefresh
@@ -100,9 +102,12 @@ internal fun ArtworkPoolReader(
     poolBookmarked: Boolean = false,
     onTogglePoolBookmark: ((PoolSummary) -> Unit)? = null,
     knownPoolPostCount: Long? = null,
-    downloadRecords: StateFlow<Map<DownloadKey, DownloadRecord>> = Downloads.records,
+    downloadRecords: StateFlow<Map<DownloadKey, DownloadRecord>> = MutableStateFlow(emptyMap()),
 ) {
     val context = LocalContext.current
+    val downloadCoordinator = remember(context) {
+        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     var zoomTarget by remember(site, poolId) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId) { mutableStateOf<Pair<Long, Note>?>(null) }
@@ -136,7 +141,7 @@ internal fun ArtworkPoolReader(
     }
     val localPool = remember(localRecords, downloads, site, currentPost) {
         val available = localRecords.filter { it.hasDownloadedPoolPage() }
-        val extra = downloads[Downloads.key(currentPost, site)]
+        val extra = downloads[downloadKey(currentPost, site)]
             ?.takeIf { record -> record.hasDownloadedPoolPage() && available.none { it.postId == currentPost } }
         val ids = available.map { it.postId } + listOfNotNull(extra?.postId)
         ids.takeIf { it.isNotEmpty() }?.let {
@@ -174,7 +179,7 @@ internal fun ArtworkPoolReader(
                             }
                         }
                         val settledLocal = settledPostId?.let { id ->
-                            downloads[Downloads.key(id, site)]?.takeIf {
+                            downloads[downloadKey(id, site)]?.takeIf {
                                 it.hasDownloadedPoolPage() && !it.isVideo
                             }
                         }
@@ -223,11 +228,11 @@ internal fun ArtworkPoolReader(
                         val offline = pool === localPool
                         val page = pager.settledPage
                         val postId = ids[page]
-                        val localPage = downloads[Downloads.key(postId, site)]
+                        val localPage = downloads[downloadKey(postId, site)]
                         val localPosition = localPage?.takeIf { it.poolId == poolId }?.poolPosition
                         val localEligible = localPage?.isReadablePoolPage(safe, rules) == true
                         val localLastEligible = if (offline) ids.lastOrNull { id ->
-                            downloads[Downloads.key(id, site)]?.isReadablePoolPage(safe, rules) == true
+                            downloads[downloadKey(id, site)]?.isReadablePoolPage(safe, rules) == true
                         } else null
                         LaunchedEffect(ids, page) {
                             selectedNote = null
@@ -255,7 +260,7 @@ internal fun ArtworkPoolReader(
                                 val batchIds = ids.subList(start, minOf(start + batchSize, ids.size))
                                 val query = batchIds.joinToString(",", prefix = "id:")
                                 val (localBatch, hasLocalBatch) = remember(downloads, site, safe, rules, batchIds) {
-                                    val records = batchIds.mapNotNull { id -> downloads[Downloads.key(id, site)] }
+                                    val records = batchIds.mapNotNull { id -> downloads[downloadKey(id, site)] }
                                         .filter { it.hasDownloadedPoolPage() }
                                     records.filter { it.isReadablePoolPage(safe, rules) }.map { it.toLocalPost() } to
                                         records.isNotEmpty()
@@ -277,7 +282,7 @@ internal fun ArtworkPoolReader(
                                                 loadNotes = loadNotes,
                                                 loadOfflineNotes = loadOfflineNotes,
                                                 preferOffline = localFallback,
-                                                localRecord = downloads[Downloads.key(post)],
+                                                localRecord = downloads[downloadKey(post)],
                                                 selectedNoteId = selectedNote?.takeIf { it.first == post.id }?.second?.id,
                                                 retryVersion = pageNotes[post.id]?.retryVersion ?: 0,
                                                 onSelectNote = { note -> selectedNote = post.id to note },
@@ -360,7 +365,7 @@ internal fun ArtworkPoolReader(
             }
             zoomTarget?.let { target ->
                 val state = pageNotes[target.post.id] ?: PageNoteState()
-                val targetLocal = downloads[Downloads.key(target.post)]?.takeIf {
+                val targetLocal = downloads[downloadKey(target.post)]?.takeIf {
                     it.hasDownloadedPoolPage() && !it.isVideo
                 }
                 val zoomPost = remember(target.post, targetLocal) {
@@ -419,10 +424,13 @@ private fun PoolPageMedia(
     onOpenZoom: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
 ) {
     val context = LocalContext.current
+    val downloadCoordinator = remember(context) {
+        (context.applicationContext as ExyzApp).appContainer.downloadCoordinator
+    }
     val downloadedRecord = localRecord?.takeIf { it.hasDownloadedPoolPage() }
     var resolvedUri by remember(context, downloadedRecord) { mutableStateOf<String?>(null) }
     LaunchedEffect(context, downloadedRecord) {
-        if (downloadedRecord != null) resolvedUri = withContext(Dispatchers.IO) { Downloads.displayUri(context, downloadedRecord) }
+        if (downloadedRecord != null) resolvedUri = withContext(Dispatchers.IO) { downloadCoordinator.displayUri(downloadedRecord) }
     }
     val localUri = resolvedUri
     val localVideo = downloadedRecord?.isVideo == true
@@ -484,7 +492,7 @@ private fun PoolPageMedia(
     when {
         localVideo && localUri != null -> {
             if (active) {
-                val player = rememberVideoPlayer(post.site.id to post.id, localUri)
+                val player = rememberVideoPlayer(post.site.id to post.id, localUri, initialVolume = 1f, initialLoop = false)
                 VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview, previewBitmap = localPreview)
             }
         }
@@ -507,7 +515,7 @@ private fun PoolPageMedia(
         }
         video != null -> {
             if (active) {
-                val player = rememberVideoPlayer(post.site.id to post.id, video.url)
+                val player = rememberVideoPlayer(post.site.id to post.id, video.url, initialVolume = 1f, initialLoop = false)
                 VideoPlayer(player, Modifier.fillMaxSize(), fullscreen = true, preview = post.preview)
             }
         }

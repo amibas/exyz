@@ -1,7 +1,6 @@
 package net.exyz.app.state
 
-import android.app.Application
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,9 +22,10 @@ internal sealed interface UpdateStatus {
     data class Available(val release: AppRelease) : UpdateStatus
 }
 
-internal class AppUpdateViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = SettingsRepository.get(application)
-    private val gateway = ReleaseGateway()
+internal class AppUpdateViewModel(
+    private val store: SettingsRepository,
+    private val gateway: ReleaseGateway = ReleaseGateway(),
+) : ViewModel() {
     private val _status = MutableStateFlow<UpdateStatus>(UpdateStatus.Idle)
     val status = _status.asStateFlow()
     private val _startupNotice = MutableStateFlow<AppRelease?>(null)

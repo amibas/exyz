@@ -527,8 +527,9 @@ internal class SettingsRepository internal constructor(
     private val onThemeModeChanged: (Int) -> Unit = {},
     private val onReadError: (IOException) -> Unit = {},
 ) {
-    private constructor(context: Context) : this(
+    private constructor(context: Context, scope: CoroutineScope) : this(
         dataStore = context.applicationContext.settingsDataStore,
+        scope = scope,
         onThemeModeChanged = { mode -> syncApplicationNightMode(context.applicationContext, mode) },
         onReadError = { error -> Log.w("SettingsRepository", "Failed to read settings; falling back to defaults", error) },
     )
@@ -659,13 +660,8 @@ internal class SettingsRepository internal constructor(
         edit { it.copy(siteRevisions = it.siteRevisions + (origin to revision)) }
 
     companion object {
-        @Volatile
-        private var instance: SettingsRepository? = null
-
-        fun get(context: Context): SettingsRepository =
-            instance ?: synchronized(this) {
-                instance ?: SettingsRepository(context.applicationContext).also { instance = it }
-            }
+        fun create(context: Context, scope: CoroutineScope): SettingsRepository =
+            SettingsRepository(context.applicationContext, scope)
 
         private fun syncApplicationNightMode(context: Context, mode: Int) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {

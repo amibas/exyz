@@ -15,14 +15,17 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.buffer
 import okio.source
 
-internal object ResumableGifFetcherFactory : Fetcher.Factory<HttpUrl> {
+internal class ResumableGifFetcherFactory(
+    private val httpClient: OkHttpClient,
+) : Fetcher.Factory<HttpUrl> {
     override fun create(data: HttpUrl, options: Options, imageLoader: ImageLoader): Fetcher? =
         if (data.encodedPath.endsWith(".gif", ignoreCase = true)) {
-            ResumableGifFetcher(data.toString(), options)
+            ResumableGifFetcher(data.toString(), options, httpClient)
         } else {
             null
         }
@@ -31,6 +34,7 @@ internal object ResumableGifFetcherFactory : Fetcher.Factory<HttpUrl> {
 private class ResumableGifFetcher(
     private val url: String,
     private val options: Options,
+    private val httpClient: OkHttpClient,
 ) : Fetcher {
     override suspend fun fetch(): FetchResult? {
         val bytes = ByteArrayOutputStream()
@@ -53,7 +57,7 @@ private class ResumableGifFetcher(
             }.build()
 
             try {
-                exyzHttpClient.newCall(request).execute().use { response ->
+                httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
                     val body = response.body ?: throw IOException("Empty response body")
                     if (offset > 0 && response.code == 200) {

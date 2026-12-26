@@ -11,7 +11,10 @@ import net.exyz.app.NativeClient
 import net.exyz.app.model.Comment
 import net.exyz.app.model.Site
 
-internal class CommentGateway(private val site: Site) {
+internal class CommentGateway(
+    private val site: Site,
+    private val nativeClient: NativeClient,
+) {
     val supportsAvatars: Boolean get() = site.capabilities.avatars
 
     suspend fun list(postId: Long, page: Int, auth: Credentials): List<Comment> =
@@ -21,7 +24,7 @@ internal class CommentGateway(private val site: Site) {
                 "page" to JsonPrimitive(page.coerceAtLeast(1)),
             ))
             BridgeJson.decodeFromJsonElement<List<WireCommentDto>>(
-                NativeClient.request(site, op, auth.username, auth.key),
+                nativeClient.request(site, op, auth.username, auth.key),
             ).map(WireCommentDto::toDomain)
         }
 
@@ -32,7 +35,7 @@ internal class CommentGateway(private val site: Site) {
                 "body" to JsonPrimitive(body),
             ))
             BridgeJson.decodeFromJsonElement<WireCommentDto>(
-                NativeClient.request(site, op, auth.username, auth.key),
+                nativeClient.request(site, op, auth.username, auth.key),
             ).toDomain()
         }
 
@@ -43,7 +46,7 @@ internal class CommentGateway(private val site: Site) {
                 "ids" to JsonArray(ids.map(::JsonPrimitive)),
                 "safe_only" to JsonPrimitive(safeOnly),
             ))
-            val result = NativeClient.request(site, op, "", "").jsonObject
+            val result = nativeClient.request(site, op, "", "").jsonObject
             ids.associateWith { result[it.toString()]?.jsonPrimitive?.content?.ifBlank { null } }
         }
     }
