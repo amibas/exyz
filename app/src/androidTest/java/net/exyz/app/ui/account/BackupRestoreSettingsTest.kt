@@ -66,7 +66,7 @@ import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
-import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.model.GalleryDisplayState
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -288,38 +288,28 @@ class BackupRestoreSettingsTest {
     ) {
         val flow = BackupRestoreViewModel(BackupRestoreCoordinator(store), documents) { result ->
             session.currentSite()?.let { activeSite ->
-                val owner = session.viewModelStoreOwnerFor(activeSite)
-                ViewModelProvider(owner)[GalleryViewModel::class.java].refreshAfterBackup(result)
+                val restored = result.sites[activeSite]
+                if (restored != null) {
+                    session.sessionFor(activeSite).session.refreshAfterBackup(
+                        restoredCredentials = restored.credentials,
+                        restoredSavedSearches = restored.savedSearches,
+                    )
+                }
             }
         }
         compose.setContent {
             MaterialTheme {
                 var section by remember { mutableStateOf<SettingsSection?>(null) }
-                val model = remember {
-                    val siteSession = session.sessionFor(Site.E621)
-                    val owner = session.viewModelStoreOwnerFor(Site.E621)
-                    ViewModelProvider.create(
-                        owner.viewModelStore,
-                        viewModelFactory {
-                            initializer {
-                                GalleryViewModel(
-                                    site = Site.E621,
-                                    settingsStore = appContainer.settingsRepository,
-                                    database = appContainer.database,
-                                    downloads = appContainer.downloadCoordinator,
-                                    session = siteSession,
-                                )
-                            }
-                        },
-                    )[GalleryViewModel::class]
-                }
-                val account by model.account.collectAsState()
-                val display by model.galleryDisplays.collectAsState()
-                val corner by model.cornerRadiusScale.collectAsState()
-                val media by model.mediaPreferences.collectAsState()
-                val safeOnly by model.safeOnly.collectAsState()
-                val tags by model.tagDisplay.collectAsState()
+                val model = remember { session.sessionFor(Site.E621) }
+                val account by model.session.account.collectAsState()
                 val appSettings by appContainer.settingsRepository.settings.collectAsState()
+                val display = remember(appSettings) {
+                    GalleryDisplayState(appSettings.galleryDisplay, appSettings.galleryPageDisplays)
+                }
+                val corner = appSettings.cornerRadiusScale
+                val media = appSettings.mediaPreferences
+                val safeOnly = appSettings.contentFor(Site.E621).safeOnly
+                val tags = appSettings.contentFor(Site.E621).tagDisplay
                 Box {
                     AccountScreen(
                         account = account, safeOnly = safeOnly, loginOnly = false, section = section,
@@ -338,7 +328,7 @@ class BackupRestoreSettingsTest {
                         onSetShowBottomBar = {},
                         bottomBarShowLabels = appSettings.bottomBarShowLabels,
                         onSetBottomBarShowLabels = {},
-                        cornerRadiusScale = corner, persistCornerRadiusScale = {}, preferences = model.preferences, galleryDisplays = display,
+                        cornerRadiusScale = corner, persistCornerRadiusScale = {}, preferences = model.session.preferences, galleryDisplays = display,
                         galleryPage = null, openGalleryPage = {}, updateGlobalGalleryDisplay = {},
                         saveGalleryPageDisplay = { _, _, _ -> }, checkOnStartup = false, setCheckOnStartup = {},
                         about = {}, site = Site.E621, recordBrowsingHistory = true, setRecordBrowsingHistory = {},
@@ -377,15 +367,15 @@ class BackupRestoreSettingsTest {
     }
 
     @androidx.compose.runtime.Composable
-    private fun LiveLibrary(model: GalleryViewModel) {
-        val posts by model.bookmarks.collectAsState()
-        val folders by model.bookmarkFolders.collectAsState()
-        val assignments by model.bookmarkFolderByPostId.collectAsState()
-        val pools by model.poolBookmarks.collectAsState()
-        val progress by model.readingProgress.collectAsState()
-        val history by model.browsingHistory.collectAsState()
-        val subscriptions by model.subscriptions.collectAsState()
-        val searches by model.savedSearches.collectAsState()
+    private fun LiveLibrary(model: SiteSessionContainer) {
+        val posts by model.libraries.bookmarks.bookmarks.collectAsState()
+        val folders by model.libraries.bookmarks.folders.collectAsState()
+        val assignments by model.libraries.bookmarks.folderByPostId.collectAsState()
+        val pools by model.libraries.poolBookmarks.bookmarks.collectAsState()
+        val progress by model.libraries.readingProgress.progress.collectAsState()
+        val history by model.libraries.browsingHistory.history.collectAsState()
+        val subscriptions by model.libraries.artistSubscriptions.subscriptions.collectAsState()
+        val searches by remember { mutableStateOf(emptyList<String>()) }
         Text(listOf(
             posts.joinToString { it.id.toString() },
             folders.joinToString { it.folderId },

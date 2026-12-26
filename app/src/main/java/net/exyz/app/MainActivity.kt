@@ -22,7 +22,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
@@ -31,7 +30,6 @@ import net.exyz.app.data.SettingsLoadState
 import net.exyz.app.model.Site
 import net.exyz.app.ui.about.SiteConsent
 import net.exyz.app.state.AppUpdateViewModel
-import net.exyz.app.state.GalleryViewModel
 import net.exyz.app.ui.GalleryApp
 import net.exyz.app.ui.account.BackupRestoreFeedback
 import net.exyz.app.ui.account.BackupRestoreHost
@@ -77,8 +75,13 @@ class MainActivity : AppCompatActivity() {
                     SafBackupDocuments(app.contentResolver),
                 ) { result ->
                     host.currentSite()?.let { activeSite ->
-                        val owner = host.viewModelStoreOwnerFor(activeSite)
-                        ViewModelProvider(owner)[GalleryViewModel::class.java].refreshAfterBackup(result)
+                        val restored = result.sites[activeSite]
+                        if (restored != null) {
+                            host.sessionFor(activeSite).session.refreshAfterBackup(
+                                restoredCredentials = restored.credentials,
+                                restoredSavedSearches = restored.savedSearches,
+                            )
+                        }
                     }
                     result.settings?.let {
                         if (!it.checkUpdatesOnStartup) updateModel.dismissStartupNotice()
@@ -123,24 +126,18 @@ class MainActivity : AppCompatActivity() {
                                 siteSessionHost.viewModelStoreOwnerFor(displayedSite)
                             }
                             CompositionLocalProvider(LocalViewModelStoreOwner provides siteOwner) {
-                                val model = remember(displayedSite, siteOwner) {
-                                    val session = siteSessionHost.sessionFor(displayedSite)
-                                    ViewModelProvider.create(
-                                        siteOwner.viewModelStore,
-                                        viewModelFactory {
-                                            initializer {
-                                                GalleryViewModel(
-                                                    site = displayedSite,
-                                                    settingsStore = appContainer.settingsRepository,
-                                                    database = appContainer.database,
-                                                    downloads = appContainer.downloadCoordinator,
-                                                    session = session,
-                                                )
-                                            }
-                                        },
-                                    )[GalleryViewModel::class]
+                                val session = remember(displayedSite) {
+                                    siteSessionHost.sessionFor(displayedSite)
                                 }
-                                GalleryApp(model, updates, backupActions = { BackupSettingsSection(backup) }) { target ->
+                                GalleryApp(
+                                    site = displayedSite,
+                                    session = session,
+                                    settingsStore = appContainer.settingsRepository,
+                                    database = appContainer.database,
+                                    downloads = appContainer.downloadCoordinator,
+                                    updates = updates,
+                                    backupActions = { BackupSettingsSection(backup) },
+                                ) { target ->
                                     if (displayedSite == site && target != site) {
                                         if (settings.siteRevisions[target.origin] == target.revision) {
                                             siteSessionHost.clear()

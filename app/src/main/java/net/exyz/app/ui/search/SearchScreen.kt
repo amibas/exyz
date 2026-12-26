@@ -53,7 +53,7 @@ import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Site
 import net.exyz.app.state.GalleryUiState
-import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.state.FeedViewModel
 import net.exyz.app.state.isMetatagPrefix
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.AdaptiveLayout
@@ -66,7 +66,7 @@ import net.exyz.app.ui.theme.appFullShape
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SearchScreen(
-    model: GalleryViewModel,
+    model: FeedViewModel,
     searchState: GalleryUiState,
     adaptiveLayout: AdaptiveLayout,
     safeOnly: Boolean,
@@ -87,7 +87,7 @@ internal fun SearchScreen(
     onFiltersSubmit: ((String, Map<String, String>) -> Unit)? = null,
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
-    val site = model.site
+    val site = model.siteSession.site
     val query = searchState.query
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
     var quickSettings by remember { mutableStateOf(false) }
@@ -138,7 +138,7 @@ internal fun SearchScreen(
         val submitted = normalizeSearchQuery(text)
         onBeforeSearch()
         finishEditing(submitted)
-        if (onSearchSubmit != null) onSearchSubmit(submitted) else model.submitSearch(submitted)
+        if (onSearchSubmit != null) onSearchSubmit(submitted) else model.submit(submitted)
         onSidePaneVisibleChange(submitted.isEmpty())
     }
 
@@ -169,7 +169,7 @@ internal fun SearchScreen(
         finishEditing(currentQuery)
         onBeforeSearch()
         if (onFiltersSubmit != null) onFiltersSubmit(currentQuery, filters)
-        else model.applySearchFilters(currentQuery, filters)
+        else model.submit(currentQuery, filters)
         onSidePaneVisibleChange(currentQuery.isEmpty() && filters.isEmpty())
     }
     if (quickSettings) GalleryQuickSettingsDialog(
@@ -342,7 +342,7 @@ internal fun SearchScreen(
 
 @Composable
 private fun SearchSuggestions(
-    model: GalleryViewModel,
+    model: FeedViewModel,
     site: Site,
     complete: (String) -> Unit,
     search: (String) -> Unit,

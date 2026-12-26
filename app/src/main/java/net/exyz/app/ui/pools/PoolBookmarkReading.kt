@@ -26,7 +26,7 @@ import net.exyz.app.model.resolvePositionedResumeTarget
 import net.exyz.app.model.passesContentFilter
 import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.data.toLocalPost
-import net.exyz.app.state.GalleryViewModel
+import net.exyz.app.SiteSessionContainer
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 
 internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Site, poolId: Long): List<DownloadRecord> =
@@ -130,17 +130,31 @@ internal fun rememberOfflinePoolPages(
 
 internal suspend fun resolveQuickRead(
     bookmark: PoolBookmark,
-    model: GalleryViewModel,
+    session: SiteSessionContainer,
+    downloads: DownloadCoordinator,
     cache: ArtworkConnectionsCache,
     safe: Boolean,
     rules: Blacklist,
 ): Long? {
-    val pool = model.loadBookmarkedPool(bookmark.poolId)
-    if (pool != null) model.refreshPoolBookmark(pool)
-    val downloads = downloadedPoolRecords(model.downloads.records.value.values, bookmark.site, bookmark.poolId)
-    val progress = model.loadReadingProgress(bookmark.poolId)
-    val start = resolvePoolBookmarkStart(pool, downloads, progress, safe, rules) { query ->
-        cache.searches.await(query, model::poolPosts, retry = true).getOrThrow()
+    val siteSession = session.session
+    val requestSession = siteSession.epoch.get()
+    val auth = siteSession.credentials.get()
+    val pool = try {
+        siteSession.galleryGateway.poolSummary(bookmark.poolId, auth) {
+            requestSession == siteSession.epoch.get()
+        }.also { siteSession.poolCache.put(it) }
+    } catch (_: Exception) {
+        siteSession.poolCache.get(bookmark.poolId)
+    }
+    if (pool != null) session.libraries.poolBookmarks.refresh(pool, null, null, updateCover = false)
+    val downloaded = downloadedPoolRecords(downloads.records.value.values, bookmark.site, bookmark.poolId)
+    val progress = session.libraries.readingProgress.progress.value.firstOrNull { it.poolId == bookmark.poolId }
+    val start = resolvePoolBookmarkStart(pool, downloaded, progress, safe, rules) { query ->
+        cache.searches.await(query, { tags ->
+            siteSession.galleryGateway.search(tags, page = 1, limit = 40, credentials = auth) {
+                requestSession == siteSession.epoch.get()
+            }
+        }, retry = true).getOrThrow()
     }
     if (start != null && pool != null) cache.pools.prime(pool.id, pool.toArtworkPool())
     return start
