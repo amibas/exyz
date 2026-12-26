@@ -26,6 +26,7 @@ import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
 import net.exyz.app.model.Site
 import net.exyz.app.state.GalleryAccountSession
+import net.exyz.app.state.SiteSession
 import okhttp3.OkHttpClient
 
 /** Process-lifetime dependency graph owned by [ExyzApp]. */
@@ -146,11 +147,20 @@ internal class SiteSessionContainer(
     val poolCache: SessionPoolCache = SessionPoolCache(),
     val accountSession: GalleryAccountSession,
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+    val session: SiteSession = SiteSession(
+        site = site,
+        scope = scope,
+        galleryGateway = galleryGateway,
+        preferencesGateway = preferencesGateway,
+        accountSession = accountSession,
+        postCache = postCache,
+        poolCache = poolCache,
+        notesCache = notesCache,
+    ),
 ) {
     fun release() {
+        session.release()
         scope.cancel()
-        postCache.clear()
-        poolCache.clear()
     }
 }
 

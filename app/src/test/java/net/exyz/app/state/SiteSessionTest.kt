@@ -1,0 +1,233 @@
+package net.exyz.app.state
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import net.exyz.app.NativeBridgeTransport
+import net.exyz.app.NativeClient
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.Post
+import net.exyz.app.model.Site
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+internal class InMemoryPreferencesDataStore(
+    initial: Preferences = emptyPreferences(),
+) : DataStore<Preferences> {
+    private val state = MutableStateFlow(initial)
+    override val data: Flow<Preferences> = state
+
+    override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+        val next = transform(state.value)
+        state.value = next
+        return next
+    }
+}
+
+internal fun testPost(id: Long, site: Site = Site.E621, favorited: Boolean = false) = Post(
+    site = site,
+    id = id,
+    preview = "https://example.com/p$id.jpg",
+    sample = "https://example.com/s$id.jpg",
+    original = "https://example.com/o$id.jpg",
+    video = "",
+    ext = "jpg",
+    width = 800,
+    height = 600,
+    rating = "s",
+    score = 1,
+    favorites = 0,
+    artists = emptyList(),
+    tags = listOf("test"),
+    description = "",
+    favorited = favorited,
+)
+
+internal fun testPool(id: Long) = PoolSummary(
+    id = id,
+    name = "Pool $id",
+    description = "Description $id",
+    category = "series",
+    isActive = true,
+    postCount = 1,
+    postIds = listOf(1L),
+)
+
+class SiteSessionTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun createSession(transport: NativeBridgeTransport, customScope: CoroutineScope = scope): SiteSession {
+        val native = NativeClient(transport = transport)
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), customScope)
+        return SiteSession(
+            site = Site.E621,
+            scope = customScope,
+            galleryGateway = GalleryGateway(Site.E621, native),
+            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+        )
+    }
+
+    @Test
+    fun favoriteOverridesPropagateOptimisticallyAndRollbackOnFailure() = runBlocking {
+        var shouldFail = false
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val session = createSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("set_favorite") -> if (shouldFail) """{"error":"offline"}""" else """{"ok":{}}"""
+                        opJson.contains("preferences") -> """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            session.switchAccount(Credentials("alice", "key"))
+            val post = testPost(101L, favorited = false)
+
+            val firstSettled = CompletableDeferred<Boolean>()
+            session.toggleFavorite(post, onSettled = { firstSettled.complete(it) })
+            assertEquals(true, session.favoriteOverrides.value[101L])
+            withTimeout(2_000) { firstSettled.await() }
+
+            shouldFail = true
+            val secondFailed = CompletableDeferred<Throwable>()
+            session.toggleFavorite(post.copy(favorited = true), onFailure = { secondFailed.complete(it) })
+            withTimeout(2_000) { secondFailed.await() }
+            assertEquals(true, session.favoriteOverrides.value[101L])
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun accountSwitchCancelsActiveFavoriteMutationJobsAndAdvancesSessionEpoch() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val session = createSession(
+            transport = object : NativeBridgeTransport {
+                override fun request(
+                    requestId: Long,
+                    siteId: String,
+                    opJson: String,
+                    username: String,
+                    apiKey: String,
+                ): String = when {
+                    opJson.contains("set_favorite") -> {
+                        started.complete(Unit)
+                        Thread.sleep(5_000)
+                        """{"ok":{}}"""
+                    }
+                    opJson.contains("preferences") -> """{"ok":{"id":2,"name":"bob","safe":false,"blocked":""}}"""
+                    else -> """{"ok":{}}"""
+                }
+
+                override fun cancel(requestId: Long) {}
+            },
+            customScope = workerScope,
+        )
+        try {
+            val initialEpoch = session.sessionEpoch.value
+            session.switchAccount(Credentials("alice", "key"))
+            assertTrue(session.sessionEpoch.value > initialEpoch)
+
+            session.toggleFavorite(testPost(42L))
+            withTimeout(2_000) { started.await() }
+            assertEquals(1, session.activeFavoriteMutationCount())
+
+            session.switchAccount(Credentials("bob", "key2"))
+            assertEquals(0, session.activeFavoriteMutationCount())
+            assertTrue(session.favoriteOverrides.value.isEmpty())
+            assertEquals("bob", session.account.value.username)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun refreshAfterBackupSwitchesCredentialsAndResetsSavedSearches() {
+        val session = createSession(
+            object : NativeBridgeTransport {
+                override fun request(
+                    requestId: Long,
+                    siteId: String,
+                    opJson: String,
+                    username: String,
+                    apiKey: String,
+                ): String = """{"ok":{"id":1,"name":"restored","safe":false,"blocked":""}}"""
+
+                override fun cancel(requestId: Long) {}
+            },
+        )
+        var resetSearches: List<String>? = null
+        val epochBefore = session.sessionEpoch.value
+
+        session.refreshAfterBackup(
+            restoredCredentials = Credentials("restored", "secret"),
+            restoredSavedSearches = listOf("landscape", "cat"),
+            onResetSearches = { resetSearches = it },
+        )
+
+        assertTrue(session.sessionEpoch.value > epochBefore)
+        assertEquals("restored", session.account.value.username)
+        assertEquals(listOf("landscape", "cat"), resetSearches)
+    }
+
+    @Test
+    fun releaseClearsAllSessionCachesAndOverrides() {
+        val session = createSession(
+            object : NativeBridgeTransport {
+                override fun request(
+                    requestId: Long,
+                    siteId: String,
+                    opJson: String,
+                    username: String,
+                    apiKey: String,
+                ): String = """{"ok":{}}"""
+
+                override fun cancel(requestId: Long) {}
+            },
+        )
+        session.postCache.put(testPost(1L))
+        session.poolCache.put(testPool(9L))
+        session.setFavoriteOverride(1L, true)
+
+        session.release()
+
+        assertNull(session.postCache.get(1L))
+        assertNull(session.poolCache.get(9L))
+        assertTrue(session.favoriteOverrides.value.isEmpty())
+        assertFalse(session.activeFavoriteMutationCount() > 0)
+    }
+}
