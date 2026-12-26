@@ -87,16 +87,26 @@ impl From<AsyncError> for Error {
     fn from(error: AsyncError) -> Self {
         match error {
             AsyncError::InvalidUserAgent => Self::InvalidUserAgent,
-            AsyncError::InvalidBaseUrl => Self::Http { kind: "invalid API base URL" },
+            AsyncError::InvalidBaseUrl => Self::Http {
+                kind: "invalid API base URL",
+            },
             AsyncError::Http { kind } => Self::Http { kind },
-            AsyncError::Status { status } | AsyncError::RateLimited { status, .. } => Self::Status { status },
+            AsyncError::Status { status } | AsyncError::RateLimited { status, .. } => {
+                Self::Status { status }
+            }
             AsyncError::Json { kind } => Self::Json { kind },
             AsyncError::AuthenticationFailed => Self::AuthenticationFailed,
             AsyncError::RequestRejected => Self::RequestRejected,
             AsyncError::Io(error) => Self::Io(error),
-            AsyncError::UploadRejected { reason, location, post_id } => {
-                Self::UploadRejected { reason, location, post_id }
-            }
+            AsyncError::UploadRejected {
+                reason,
+                location,
+                post_id,
+            } => Self::UploadRejected {
+                reason,
+                location,
+                post_id,
+            },
         }
     }
 }

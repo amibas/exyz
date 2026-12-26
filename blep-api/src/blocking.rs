@@ -84,11 +84,13 @@ impl Client {
         scale: PopularScale,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<Post>, Error> {
-        self.runtime.block_on_legacy(self.inner.popular(date, scale, auth))
+        self.runtime
+            .block_on_legacy(self.inner.popular(date, scale, auth))
     }
 
     pub fn suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<Tag>, Error> {
-        self.runtime.block_on_legacy(self.inner.suggestions(prefix, limit))
+        self.runtime
+            .block_on_legacy(self.inner.suggestions(prefix, limit))
     }
 
     pub fn tags(&self, query: &TagQuery, auth: Option<Auth<'_>>) -> Result<Vec<Tag>, Error> {
@@ -100,7 +102,8 @@ impl Client {
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<TagRelation>, Error> {
-        self.runtime.block_on_legacy(self.inner.tag_aliases(query, auth))
+        self.runtime
+            .block_on_legacy(self.inner.tag_aliases(query, auth))
     }
 
     pub fn tag_implications(
@@ -143,7 +146,8 @@ impl Client {
     }
 
     pub fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
-        self.runtime.block_on_legacy(self.inner.delete_comment(id, auth))
+        self.runtime
+            .block_on_legacy(self.inner.delete_comment(id, auth))
     }
 
     pub fn vote_comment(
@@ -163,7 +167,8 @@ impl Client {
     }
 
     pub fn user(&self, id_or_name: &str, auth: Option<Auth<'_>>) -> Result<User, Error> {
-        self.runtime.block_on_legacy(self.inner.user(id_or_name, auth))
+        self.runtime
+            .block_on_legacy(self.inner.user(id_or_name, auth))
     }
 
     /// Verify the authenticated account through the protected `/users/me.json` endpoint.
@@ -233,7 +238,8 @@ impl Client {
     }
 
     pub fn delete_note(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
-        self.runtime.block_on_legacy(self.inner.delete_note(id, auth))
+        self.runtime
+            .block_on_legacy(self.inner.delete_note(id, auth))
     }
 
     pub fn revert_note(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
@@ -246,7 +252,8 @@ impl Client {
     }
 
     pub fn create_pool(&self, draft: &PoolDraft, auth: Auth<'_>) -> Result<Pool, Error> {
-        self.runtime.block_on_legacy(self.inner.create_pool(draft, auth))
+        self.runtime
+            .block_on_legacy(self.inner.create_pool(draft, auth))
     }
 
     pub fn update_pool(&self, id: u64, update: &PoolUpdate, auth: Auth<'_>) -> Result<Pool, Error> {
@@ -297,7 +304,8 @@ impl Client {
         query: &PostFlagQuery,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<PostFlag>, Error> {
-        self.runtime.block_on_legacy(self.inner.post_flags(query, auth))
+        self.runtime
+            .block_on_legacy(self.inner.post_flags(query, auth))
     }
 
     pub fn create_post_flag(

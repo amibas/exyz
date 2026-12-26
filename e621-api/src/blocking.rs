@@ -41,11 +41,15 @@ impl Client {
     }
 
     pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, Error> {
-        AsyncClient::with_base_url(user_agent, base_url).map(Self).map_err(Error::from)
+        AsyncClient::with_base_url(user_agent, base_url)
+            .map(Self)
+            .map_err(Error::from)
     }
 
     pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, Error> {
-        AsyncClient::with_config(user_agent, config).map(Self).map_err(Error::from)
+        AsyncClient::with_config(user_agent, config)
+            .map(Self)
+            .map_err(Error::from)
     }
 }
 

@@ -10,7 +10,9 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::{AsyncClient, AsyncRateLimiter, ClientConfig, AsyncError, Error, PopularScale, UploadDraft};
+use crate::{
+    AsyncClient, AsyncError, AsyncRateLimiter, ClientConfig, Error, PopularScale, UploadDraft,
+};
 
 const USER_AGENT: &str = "e621-api-tests/1.0 (loopback)";
 

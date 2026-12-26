@@ -5,7 +5,7 @@ use crate::model::{
     PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts, Single, Tag, TagOrder,
     TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult, User, VoteResult,
 };
-use crate::{AsyncRateLimiter, Auth, AsyncError};
+use crate::{AsyncError, AsyncRateLimiter, Auth};
 use reqwest::header::RETRY_AFTER;
 use reqwest::multipart::Form;
 use reqwest::{Client as Http, RequestBuilder, Response, StatusCode, Url};
@@ -181,7 +181,11 @@ impl AsyncClient {
         Err(AsyncError::Status(status.as_u16()))
     }
 
-    async fn send(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<Response, AsyncError> {
+    async fn send(
+        &self,
+        req: RequestBuilder,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Response, AsyncError> {
         self.send_allowing_status(req, auth, None).await
     }
 
@@ -212,7 +216,11 @@ impl AsyncClient {
         Ok(serde_json::from_value(list)?)
     }
 
-    async fn expect_ok(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<(), AsyncError> {
+    async fn expect_ok(
+        &self,
+        req: RequestBuilder,
+        auth: Option<Auth<'_>>,
+    ) -> Result<(), AsyncError> {
         let body = self.send(req, auth).await?.bytes().await.map_err(network)?;
         ensure_not_rejected(&body)
     }
@@ -382,7 +390,11 @@ impl AsyncClient {
         self.tags(&query, None).await
     }
 
-    pub async fn tags(&self, query: &TagQuery, auth: Option<Auth<'_>>) -> Result<Vec<Tag>, AsyncError> {
+    pub async fn tags(
+        &self,
+        query: &TagQuery,
+        auth: Option<Auth<'_>>,
+    ) -> Result<Vec<Tag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &query.name_matches {
             if !name.trim().is_empty() {
@@ -550,7 +562,12 @@ impl AsyncClient {
         self.json(req, auth).await
     }
 
-    pub async fn update_comment(&self, id: u64, body: &str, auth: Auth<'_>) -> Result<(), AsyncError> {
+    pub async fn update_comment(
+        &self,
+        id: u64,
+        body: &str,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 || body.trim().is_empty() {
             return Err(AsyncError::Invalid);
         }
@@ -594,7 +611,11 @@ impl AsyncClient {
         self.json(req, Some(auth)).await
     }
 
-    pub async fn delete_comment_vote(&self, comment_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+    pub async fn delete_comment_vote(
+        &self,
+        comment_id: u64,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if comment_id == 0 {
             return Err(AsyncError::Invalid);
         }
@@ -727,7 +748,12 @@ impl AsyncClient {
         self.json(req, auth).await
     }
 
-    pub async fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), AsyncError> {
+    pub async fn set_favorite(
+        &self,
+        id: u64,
+        enabled: bool,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 {
             return Err(AsyncError::Invalid);
         }
@@ -836,7 +862,12 @@ impl AsyncClient {
         self.expect_ok(req, Some(auth)).await
     }
 
-    pub async fn revert_note(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+    pub async fn revert_note(
+        &self,
+        id: u64,
+        version_id: u64,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
             return Err(AsyncError::Invalid);
         }
@@ -935,7 +966,12 @@ impl AsyncClient {
         self.json(req, Some(auth)).await
     }
 
-    pub async fn revert_pool(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+    pub async fn revert_pool(
+        &self,
+        id: u64,
+        version_id: u64,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
             return Err(AsyncError::Invalid);
         }
@@ -1269,7 +1305,10 @@ mod tests {
             "https://blep.art#",
         ] {
             assert!(
-                matches!(AsyncClient::with_base_url("test", url), Err(AsyncError::Invalid)),
+                matches!(
+                    AsyncClient::with_base_url("test", url),
+                    Err(AsyncError::Invalid)
+                ),
                 "accepted {url}"
             );
         }
@@ -1294,7 +1333,10 @@ mod tests {
                 Err(AsyncError::AuthenticationFailed)
             ));
         }
-        assert!(matches!(parse_identity(b"not json"), Err(AsyncError::Decode(_))));
+        assert!(matches!(
+            parse_identity(b"not json"),
+            Err(AsyncError::Decode(_))
+        ));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use reqwest::Url;
 
-use crate::{AsyncRateLimiter, AsyncError};
+use crate::{AsyncError, AsyncRateLimiter};
 
 const API_BASE: &str = "https://e621.net";
 const SAFE_ORIGIN: &str = "https://e926.net";

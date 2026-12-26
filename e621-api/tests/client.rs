@@ -20,7 +20,9 @@ fn downstream_test_feature_exposes_only_an_explicit_loopback_constructor() {
     let loopback = "http://127.0.0.1:8080";
     assert!(e621_api::AsyncClient::with_base_url(user_agent, loopback).is_err());
     assert!(e621_api::AsyncClient::with_test_base_url(user_agent, loopback).is_ok());
-    assert!(e621_api::AsyncClient::with_test_base_url(user_agent, "http://example.com:8080").is_err());
+    assert!(
+        e621_api::AsyncClient::with_test_base_url(user_agent, "http://example.com:8080").is_err()
+    );
 }
 
 #[cfg(feature = "blocking")]

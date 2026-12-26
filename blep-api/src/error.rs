@@ -84,15 +84,23 @@ impl From<AsyncError> for Error {
     fn from(error: AsyncError) -> Self {
         match error {
             AsyncError::Invalid => Self::Invalid,
-            AsyncError::Status(status) | AsyncError::RateLimited { status, .. } => Self::Status(status),
+            AsyncError::Status(status) | AsyncError::RateLimited { status, .. } => {
+                Self::Status(status)
+            }
             AsyncError::AuthenticationFailed => Self::AuthenticationFailed,
             AsyncError::Rejected => Self::Rejected,
             AsyncError::Decode(error) => Self::Decode(error),
             AsyncError::Network(error) => Self::Network(error),
             AsyncError::Io(error) => Self::Io(error),
-            AsyncError::UploadRejected { reason, location, post_id } => {
-                Self::UploadRejected { reason, location, post_id }
-            }
+            AsyncError::UploadRejected {
+                reason,
+                location,
+                post_id,
+            } => Self::UploadRejected {
+                reason,
+                location,
+                post_id,
+            },
         }
     }
 }

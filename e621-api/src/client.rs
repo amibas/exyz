@@ -129,8 +129,8 @@ impl AsyncClient {
         if user_agent.is_empty() {
             return Err(AsyncError::InvalidUserAgent);
         }
-        let header_value =
-            HeaderValue::from_bytes(user_agent.as_bytes()).map_err(|_| AsyncError::InvalidUserAgent)?;
+        let header_value = HeaderValue::from_bytes(user_agent.as_bytes())
+            .map_err(|_| AsyncError::InvalidUserAgent)?;
 
         let base_url = validate_base_url(&config.base_url, allow_loopback)?;
         let origin = base_url.origin().ascii_serialization();
@@ -808,7 +808,11 @@ impl AsyncClient {
         self.get_list("/pools.json", &params, auth, "pools").await
     }
 
-    pub async fn create_pool(&self, draft: &PoolDraft, auth: (&str, &str)) -> Result<Pool, AsyncError> {
+    pub async fn create_pool(
+        &self,
+        draft: &PoolDraft,
+        auth: (&str, &str),
+    ) -> Result<Pool, AsyncError> {
         let name = draft.name.trim();
         if name.is_empty() {
             return Err(AsyncError::RequestRejected);
@@ -1136,7 +1140,11 @@ impl AsyncClient {
         ensure_not_rejected(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn comment(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Comment, AsyncError> {
+    pub async fn comment(
+        &self,
+        id: u64,
+        auth: Option<(&str, &str)>,
+    ) -> Result<Comment, AsyncError> {
         if id == 0 {
             return Err(AsyncError::RequestRejected);
         }
@@ -1215,7 +1223,11 @@ impl AsyncClient {
         ensure_not_rejected(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn user(&self, id_or_name: &str, auth: Option<(&str, &str)>) -> Result<User, AsyncError> {
+    pub async fn user(
+        &self,
+        id_or_name: &str,
+        auth: Option<(&str, &str)>,
+    ) -> Result<User, AsyncError> {
         let value = id_or_name.trim();
         if value.is_empty() {
             return Err(AsyncError::RequestRejected);
@@ -1397,7 +1409,9 @@ fn encode_path_segment(value: &str) -> String {
 }
 
 #[cfg(feature = "async")]
-pub(crate) fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, AsyncError> {
+pub(crate) fn pool_query_params(
+    query: &PoolQuery,
+) -> Result<Vec<(&'static str, String)>, AsyncError> {
     let mut params: Vec<(&'static str, String)> = Vec::new();
     if let Some(value) = &query.name_matches {
         if !value.trim().is_empty() {

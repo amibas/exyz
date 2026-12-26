@@ -100,9 +100,10 @@ pub(crate) fn patch_form(changes: &Value) -> Result<Vec<(String, String)>, Async
             continue;
         };
         let encoded = match field {
-            "profile_about" | "profile_artinfo" | "blacklisted_tags" => {
-                value.as_str().ok_or(AsyncError::RequestRejected)?.to_owned()
-            }
+            "profile_about" | "profile_artinfo" | "blacklisted_tags" => value
+                .as_str()
+                .ok_or(AsyncError::RequestRejected)?
+                .to_owned(),
             "blacklist_users"
             | "enable_safe_mode"
             | "hide_comments"
@@ -119,7 +120,10 @@ pub(crate) fn patch_form(changes: &Value) -> Result<Vec<(String, String)>, Async
             }
             "avatar_id" => match value {
                 Value::Null => "0".to_owned(),
-                Value::Number(number) => number.as_u64().ok_or(AsyncError::RequestRejected)?.to_string(),
+                Value::Number(number) => number
+                    .as_u64()
+                    .ok_or(AsyncError::RequestRejected)?
+                    .to_string(),
                 _ => return Err(AsyncError::RequestRejected),
             },
             _ => continue,

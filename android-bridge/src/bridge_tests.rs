@@ -735,7 +735,8 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     // Anonymous identity returned from settings must be rejected as auth.
     let anon_server = StubServer::start(|_| Reply::ok(sample_settings(0, "Anonymous", None))).await;
     let anon_bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &anon_server.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &anon_server.base_url)
+            .unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
@@ -1008,7 +1009,8 @@ async fn retry_after_preserves_raw_ms_applies_cooldown_and_never_retries() {
     .await;
     let bridge = Bridge::with_clients(
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep_server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep_server.base_url)
+            .unwrap(),
         Duration::from_millis(50),
         [Some("e621"), None],
     );
@@ -1195,8 +1197,10 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
     })
     .await;
     let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &header_server.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &body_server.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &header_server.base_url)
+            .unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &body_server.base_url)
+            .unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     ));
