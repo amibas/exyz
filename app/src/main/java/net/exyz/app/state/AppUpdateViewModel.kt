@@ -32,7 +32,9 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
     val startupNotice = _startupNotice.asStateFlow()
 
     init {
-        if (store.settings.value.checkUpdatesOnStartup) check(startup = true)
+        viewModelScope.launch {
+            if (store.currentSettings().checkUpdatesOnStartup) check(startup = true)
+        }
     }
 
     fun setCheckOnStartup(enabled: Boolean) {
@@ -58,7 +60,7 @@ internal class AppUpdateViewModel(application: Application) : AndroidViewModel(a
                 UpdateStatus.Failed
             }
             _status.value = result
-            if (startup && store.settings.value.checkUpdatesOnStartup && result is UpdateStatus.Available) {
+            if (startup && store.currentSettings().checkUpdatesOnStartup && result is UpdateStatus.Available) {
                 _startupNotice.value = result.release
             }
         }

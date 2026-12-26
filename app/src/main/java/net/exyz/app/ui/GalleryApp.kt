@@ -734,7 +734,7 @@ internal fun GalleryApp(
                         model::login, model::logout, model::setSafeOnly,
                         tagDisplay, model::setTagDisplay,
                         mediaPreferences, model::setMediaPreferences,
-                        cornerRadiusScale, model::previewCornerRadiusScale, model::persistCornerRadiusScale,
+                        cornerRadiusScale, model::persistCornerRadiusScale,
                         model.preferences,
                         galleryDisplays = displays,
                         galleryPage = settingsPage,

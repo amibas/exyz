@@ -79,8 +79,7 @@ internal fun AccountScreen(
     mediaPreferences: MediaPreferences,
     updateMediaPreferences: (MediaPreferences) -> Unit,
     cornerRadiusScale: Float,
-    updateCornerRadiusScale: (Float) -> Unit,
-    persistCornerRadiusScale: () -> Unit,
+    persistCornerRadiusScale: (Float) -> Unit,
     preferences: PreferenceController,
     galleryDisplays: GalleryDisplayState,
     galleryPage: GalleryPage?,
@@ -145,7 +144,7 @@ internal fun AccountScreen(
                     BottomBarVisibilitySetting()
                     BottomBarBlurSetting()
                     BottomBarShowLabelsSetting()
-                    CornerRadiusSetting(cornerRadiusScale, updateCornerRadiusScale, persistCornerRadiusScale)
+                    CornerRadiusSetting(cornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
                     PreferenceSections(preferences, account.signedIn, site = site)
@@ -334,7 +333,8 @@ private fun ThemePaletteSetting() {
 }
 
 @Composable
-private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommit: () -> Unit) {
+private fun CornerRadiusSetting(scale: Float, onCommit: (Float) -> Unit) {
+    var preview by remember(scale) { mutableFloatStateOf(scale) }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -343,26 +343,27 @@ private fun CornerRadiusSetting(scale: Float, onChange: (Float) -> Unit, onCommi
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                stringResource(R.string.corner_radius_value, (scale * 100f).roundToInt()),
+                stringResource(R.string.corner_radius_value, (preview * 100f).roundToInt()),
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge,
             )
         }
         val sliderState = rememberSliderState(
-            value = scale,
+            value = preview,
             steps = 14,
             trackRange = MIN_CORNER_RADIUS_SCALE..MAX_CORNER_RADIUS_SCALE,
         )
         LaunchedEffect(scale) {
+            preview = scale
             if (sliderState.value != scale) sliderState.value = scale
         }
         Slider(
             state = sliderState,
             onValueChange = {
                 sliderState.value = it
-                onChange(it)
+                preview = it
             },
-            onValueChangeFinished = onCommit,
+            onValueChangeFinished = { onCommit(preview) },
         )
         Text(
             stringResource(R.string.corner_radius_hint),

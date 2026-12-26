@@ -1,8 +1,6 @@
 package net.exyz.app
 
 import android.app.Application
-import androidx.appcompat.app.AppCompatDelegate
-import net.exyz.app.data.SettingsRepository
 import android.os.Build
 import coil.ImageLoader
 import coil.ImageLoaderFactory
@@ -29,11 +27,6 @@ internal val exyzImageHttpClient: OkHttpClient by lazy {
 }
 
 class ExyzApp : Application(), ImageLoaderFactory {
-    override fun onCreate() {
-        super.onCreate()
-        AppCompatDelegate.setDefaultNightMode(SettingsRepository.get(this).settings.value.themeMode)
-    }
-
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient(exyzImageHttpClient)
         .components {

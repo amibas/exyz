@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
@@ -72,10 +74,14 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     private val credentialStore = CredentialStore(application, site)
     private val settingsStore = SettingsRepository.get(application)
     private val initialSettings = settingsStore.settings.value
-    private val _galleryDisplays = MutableStateFlow(
-        GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
-    )
-    internal val galleryDisplays = _galleryDisplays.asStateFlow()
+    internal val galleryDisplays: StateFlow<GalleryDisplayState> = settingsStore.settings
+        .map { GalleryDisplayState(it.galleryDisplay, it.galleryPageDisplays) }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            GalleryDisplayState(initialSettings.galleryDisplay, initialSettings.galleryPageDisplays),
+        )
     private val libraryRepositories = SiteLibraryRepositories.get(application, site)
     private val bookmarkRepository = libraryRepositories.bookmarks
     private val subscriptionRepository = libraryRepositories.artistSubscriptions
@@ -196,29 +202,42 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     private val favoritesPager = Paginator<Post>(viewModelScope) { it.id }
     private val initialContent = initialSettings.contentFor(site)
-    private val _safeOnly = MutableStateFlow(initialContent.safeOnly)
-    internal val safeOnly = _safeOnly.asStateFlow()
+    internal val safeOnly: StateFlow<Boolean> = settingsStore.settings
+        .map { it.contentFor(site).safeOnly }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialContent.safeOnly)
     internal val discovery = createFeed(GalleryPage.BROWSE, queryRequired = false)
     internal val searchResults = createFeed(GalleryPage.SEARCH, queryRequired = true)
-    private val _tagDisplay = MutableStateFlow(initialContent.tagDisplay)
-    private val _mediaPreferences = MutableStateFlow(initialSettings.mediaPreferences)
-    internal val mediaPreferences = _mediaPreferences.asStateFlow()
-    internal val tagDisplay = _tagDisplay.asStateFlow()
-    private val _cornerRadiusScale = MutableStateFlow(initialSettings.cornerRadiusScale)
-    internal val cornerRadiusScale = _cornerRadiusScale.asStateFlow()
+    internal val tagDisplay: StateFlow<TagDisplay> = settingsStore.settings
+        .map { it.contentFor(site).tagDisplay }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialContent.tagDisplay)
+    internal val mediaPreferences: StateFlow<MediaPreferences> = settingsStore.settings
+        .map { it.mediaPreferences }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialSettings.mediaPreferences)
+    internal val cornerRadiusScale: StateFlow<Float> = settingsStore.settings
+        .map { it.cornerRadiusScale }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, initialSettings.cornerRadiusScale)
     private val counts = android.util.LruCache<String, Long>(1500)
 
-    internal fun previewCornerRadiusScale(scale: Float) {
-        _cornerRadiusScale.value = normalizeCornerRadiusScale(scale)
+    init {
+        viewModelScope.launch {
+            var previous: GalleryDisplayState? = null
+            galleryDisplays.collect { next ->
+                val before = previous
+                previous = next
+                if (before != null) onGalleryDisplaysChanged(before, next)
+            }
+        }
     }
 
-    internal fun persistCornerRadiusScale() {
-        val scale = _cornerRadiusScale.value
-        settingsStore.edit { it.copy(cornerRadiusScale = scale) }
+    internal fun persistCornerRadiusScale(scale: Float) {
+        settingsStore.setCornerRadiusScale(normalizeCornerRadiusScale(scale))
     }
 
     internal fun setMediaPreferences(preferences: MediaPreferences) {
-        _mediaPreferences.value = preferences
         settingsStore.edit { it.copy(mediaPreferences = preferences) }
     }
 
@@ -227,33 +246,32 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     internal fun setTagDisplay(display: TagDisplay) {
-        _tagDisplay.value = display
         settingsStore.edit { settings -> settings.updateContent(site) { it.copy(tagDisplay = display) } }
     }
 
     internal fun setGlobalGalleryDisplay(display: GalleryDisplaySettings) {
-        val previous = _galleryDisplays.value
-        val next = previous.copy(global = display.normalized())
-        commitGalleryDisplays(previous, next)
+        val normalized = display.normalized()
+        settingsStore.edit { it.copy(galleryDisplay = normalized) }
     }
 
     internal fun setGalleryPageUsesGlobal(page: GalleryPage, useGlobal: Boolean) {
-        val previous = _galleryDisplays.value
-        val current = previous.entry(page)
-        val target = if (useGlobal) {
-            current.copy(useGlobal = true)
-        } else {
-            current.copy(useGlobal = false, custom = current.custom ?: previous.forPage(page))
+        settingsStore.edit { settings ->
+            val state = GalleryDisplayState(settings.galleryDisplay, settings.galleryPageDisplays)
+            val current = state.entry(page)
+            val target = if (useGlobal) {
+                current.copy(useGlobal = true)
+            } else {
+                current.copy(useGlobal = false, custom = current.custom ?: state.forPage(page))
+            }
+            settings.copy(galleryPageDisplays = state.pages.withPage(page, target))
         }
-        val next = previous.copy(pages = previous.pages.withPage(page, target))
-        commitGalleryDisplays(previous, next)
     }
 
     internal fun setGalleryPageDisplay(page: GalleryPage, display: GalleryDisplaySettings) {
-        val previous = _galleryDisplays.value
         val target = GalleryPageDisplay(useGlobal = false, custom = display.normalized())
-        val next = previous.copy(pages = previous.pages.withPage(page, target))
-        commitGalleryDisplays(previous, next)
+        settingsStore.edit { settings ->
+            settings.copy(galleryPageDisplays = settings.galleryPageDisplays.withPage(page, target))
+        }
     }
 
     internal fun saveGalleryPageDisplay(
@@ -265,28 +283,16 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         val normalizedEntry = entry.copy(custom = entry.custom?.normalized()).let {
             if (!it.useGlobal && it.custom == null) it.copy(custom = normalizedGlobal) else it
         }
-        val previous = _galleryDisplays.value
-        val next = previous.copy(
-            global = normalizedGlobal,
-            pages = previous.pages.withPage(page, normalizedEntry),
-        )
-        commitGalleryDisplays(previous, next)
-    }
-
-    private fun commitGalleryDisplays(previous: GalleryDisplayState, next: GalleryDisplayState) {
-        if (previous == next) return
-        _galleryDisplays.value = next
-        settingsStore.edit {
-            it.copy(
-                galleryDisplay = next.global,
-                galleryPageDisplays = next.pages,
+        settingsStore.edit { settings ->
+            settings.copy(
+                galleryDisplay = normalizedGlobal,
+                galleryPageDisplays = settings.galleryPageDisplays.withPage(page, normalizedEntry),
             )
         }
-        val changed = GalleryPage.entries.filter { page ->
-            val before = previous.forPage(page)
-            val after = next.forPage(page)
-            before.pageSize != after.pageSize || before.paginated != after.paginated
-        }
+    }
+
+    private fun onGalleryDisplaysChanged(previous: GalleryDisplayState, next: GalleryDisplayState) {
+        val changed = changedGalleryDisplayPages(previous, next)
         if (GalleryPage.BROWSE in changed) discovery.refresh()
         if (GalleryPage.SEARCH in changed) searchResults.refresh()
         if (previous.forPage(GalleryPage.SUBSCRIPTIONS).pageSize !=
@@ -351,7 +357,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 gateway.search(tags, page, limit, auth, isCurrent = current)
             }
         },
-        pageSize = { _galleryDisplays.value.forPage(GalleryPage.SUBSCRIPTIONS).pageSize },
+        pageSize = { galleryDisplays.value.forPage(GalleryPage.SUBSCRIPTIONS).pageSize },
         safeOnly = ::effectiveSafe,
         ready = ::preferencesReady,
         autoLoad = false,
@@ -385,7 +391,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     private fun effectiveSafe(): Boolean {
         val prefs = preferences.state.value
-        return _safeOnly.value || prefs.value.safe || !prefs.ready
+        return safeOnly.value || prefs.value.safe || !prefs.ready
     }
 
     private fun preferencesReady(): Boolean = preferences.state.value.ready
@@ -395,8 +401,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         gateway = gateway,
         site = site,
         credentials = credentials::get,
-        pageSize = { _galleryDisplays.value.forPage(page).pageSize },
-        paginated = { _galleryDisplays.value.forPage(page).paginated },
+        pageSize = { galleryDisplays.value.forPage(page).pageSize },
+        paginated = { galleryDisplays.value.forPage(page).paginated },
         session = sessionEpoch::get,
         safeOnly = ::effectiveSafe,
         ready = ::preferencesReady,
@@ -547,12 +553,11 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     fun setSafeOnly(enabled: Boolean) {
-        if (_safeOnly.value == enabled) return
+        if (safeOnly.value == enabled) return
         settingsStore.edit { settings -> settings.updateContent(site) { it.copy(safeOnly = enabled) } }
         _account.update { it.copy(avatarUrl = null) }
         comments.reset()
         popular.invalidate()
-        _safeOnly.value = enabled
         dismissSuggestions()
         refreshFeeds()
         if (_account.value.signedIn) loadFavorites(reset = true)
@@ -945,15 +950,6 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal fun refreshAfterBackup(result: BackupRestoreResult) {
         val settings = result.settings
-        if (settings != null) {
-            val applied = settingsStore.settings.value
-            _galleryDisplays.value = GalleryDisplayState(applied.galleryDisplay, applied.galleryPageDisplays)
-            val content = applied.contentFor(site)
-            _safeOnly.value = content.safeOnly
-            _tagDisplay.value = content.tagDisplay
-            _mediaPreferences.value = applied.mediaPreferences
-            _cornerRadiusScale.value = applied.cornerRadiusScale
-        }
         val restored = result.sites[site] ?: return
         val currentCredentials = credentials.get()
         val restoredCredentials = restored.credentials ?: Credentials.ANONYMOUS
@@ -1055,7 +1051,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal fun previousFavoritesPage() {
         val acc = _account.value
-        if (!_galleryDisplays.value.forPage(GalleryPage.FAVORITES).paginated || !acc.signedIn ||
+        if (!galleryDisplays.value.forPage(GalleryPage.FAVORITES).paginated || !acc.signedIn ||
             acc.favoritesLoading || acc.favoritesLoadingMore || acc.favoritesPage <= 1
         ) return
         loadFavorites(reset = false, step = -1)
@@ -1063,7 +1059,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
 
     internal fun goToFavoritesPage(target: Int) {
         val acc = _account.value
-        if (!_galleryDisplays.value.forPage(GalleryPage.FAVORITES).paginated || !acc.signedIn ||
+        if (!galleryDisplays.value.forPage(GalleryPage.FAVORITES).paginated || !acc.signedIn ||
             acc.favoritesLoading || acc.favoritesLoadingMore || target < 1 || target == acc.favoritesPage
         ) return
         loadFavorites(reset = false, targetPage = target)
@@ -1095,7 +1091,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
             targetPage != null -> targetPage
             else -> current.favoritesPage + step
         }
-        val display = _galleryDisplays.value.forPage(GalleryPage.FAVORITES)
+        val display = galleryDisplays.value.forPage(GalleryPage.FAVORITES)
         val limit = display.pageSize
         favoritesPager.load(
             reset = reset,
@@ -1236,3 +1232,12 @@ private fun Map<GalleryPage, GalleryPageDisplay>.withPage(
     entry: GalleryPageDisplay,
 ): Map<GalleryPage, GalleryPageDisplay> =
     if (entry == GalleryPageDisplay()) this - page else this + (page to entry)
+
+internal fun changedGalleryDisplayPages(
+    previous: GalleryDisplayState,
+    next: GalleryDisplayState,
+): Set<GalleryPage> = GalleryPage.entries.filterTo(mutableSetOf()) { page ->
+    val before = previous.forPage(page)
+    val after = next.forPage(page)
+    before.pageSize != after.pageSize || before.paginated != after.paginated
+}

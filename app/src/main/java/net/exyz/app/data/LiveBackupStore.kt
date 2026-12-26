@@ -43,7 +43,7 @@ internal class LiveBackupStore(context: Context) : BackupRestoreStore {
     ) {
         val repository = this.settings
         repository.restoreBackupPreferences(settings, savedSearches, includedSites)
-        if (settings != null) Downloads.updateSettings(application, repository.settings.value.downloadPreferences)
+        if (settings != null) Downloads.updateSettings(application, repository.currentSettings().downloadPreferences)
     }
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials) =

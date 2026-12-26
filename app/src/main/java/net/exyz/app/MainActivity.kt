@@ -6,7 +6,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -32,6 +32,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreResult
 import net.exyz.app.data.LiveBackupStore
+import net.exyz.app.data.SettingsLoadState
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.Site
 import net.exyz.app.ui.about.SiteConsent
@@ -62,7 +63,6 @@ class MainActivity : AppCompatActivity() {
                     session.refreshAfterBackup(result)
                     result.settings?.let {
                         if (!it.checkUpdatesOnStartup) updateModel.dismissStartupNotice()
-                        AppCompatDelegate.setDefaultNightMode(it.themeMode)
                     }
                 }
             }
@@ -70,14 +70,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val store = SettingsRepository.get(this)
+        splashScreen.setKeepOnScreenCondition { store.settingsState.value is SettingsLoadState.Loading }
         setContent {
-            val settings by store.settings.collectAsStateWithLifecycle()
+            val loadState by store.settingsState.collectAsStateWithLifecycle()
+            val settings = (loadState as? SettingsLoadState.Ready)?.settings ?: return@setContent
             val site = settings.activeSite
             var pending by rememberSaveable(site) { mutableStateOf<Site?>(null) }
-            ExyzTheme(cornerScale = settings.cornerRadiusScale, demoTheme = settings.demoTheme) {
+            ExyzTheme(
+                cornerScale = settings.cornerRadiusScale,
+                demoTheme = settings.demoTheme,
+                themeMode = settings.themeMode,
+            ) {
                 Box(Modifier.fillMaxSize()) {
                     if (settings.siteRevisions[site.origin] != site.revision) {
                         val exit = site == Site.DEFAULT

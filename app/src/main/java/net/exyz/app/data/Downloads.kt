@@ -359,7 +359,7 @@ private class AndroidDownloadStore(
         persist(AppDatabase.get(app).downloadDao(), records, removedNotes)
 
     override suspend fun loadPreferences(): DownloadPreferences =
-        SettingsRepository.get(app).settings.value.downloadPreferences
+        SettingsRepository.get(app).currentSettings().downloadPreferences
 
     override suspend fun savePreferences(preferences: DownloadPreferences) {
         SettingsRepository.get(app).edit { it.copy(downloadPreferences = preferences) }

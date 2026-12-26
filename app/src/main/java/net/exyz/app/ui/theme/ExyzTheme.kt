@@ -177,10 +177,16 @@ internal fun paletteFor(theme: DemoTheme, dark: Boolean) = when (theme) {
 internal fun ExyzTheme(
     cornerScale: Float = DEFAULT_CORNER_RADIUS_SCALE,
     demoTheme: String = "E621",
+    themeMode: Int = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val dark = isSystemInDarkTheme()
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (themeMode) {
+        androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES -> true
+        androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO -> false
+        else -> systemDark
+    }
     val normalizedCornerScale = normalizeCornerRadiusScale(cornerScale)
     val shapes = remember(normalizedCornerScale) { expressiveShapes(normalizedCornerScale) }
     val storedTheme = remember(demoTheme) {
