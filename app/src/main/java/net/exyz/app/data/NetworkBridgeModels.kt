@@ -24,7 +24,13 @@ internal val BridgeJson = Json {
 internal data class WireErrorDto(
     val code: String,
     @SerialName("http_status") val httpStatus: Int? = null,
-    @SerialName("retry_after_ms") val retryAfterMs: Long? = null,
+    @SerialName("retry_after_ms") val retryAfterMs: JsonElement? = null,
+)
+
+@Serializable
+internal data class WireEnvelopeDto(
+    val ok: JsonElement? = null,
+    @SerialName("err") val error: WireErrorDto? = null,
 )
 
 @Serializable
@@ -162,46 +168,11 @@ internal data class WireSettingsDto(
     @SerialName("show_post_statistics") val showPostStatistics: Boolean = false,
 )
 
-internal fun wireOp(op: String, arg: String = "", page: Int = 0, limit: Int = 0): String {
-    val id = arg.toLongOrNull()
-    return buildJsonObject {
-        when (op) {
-            "search" -> {
-                put("op", "search"); put("tags", arg); put("page", page.coerceAtLeast(1)); put("limit", limit.coerceAtLeast(1))
-            }
-            "favorites" -> {
-                put("op", "favorites"); put("page", page.coerceAtLeast(1)); put("limit", limit.coerceAtLeast(1)); put("safe_only", arg == "safe")
-            }
-            "popular", "popular_safe" -> {
-                val (scale, date) = arg.split(':', limit = 2).let { it.getOrElse(0) { "day" } to it.getOrElse(1) { "" } }
-                put("op", "popular"); put("scale", scale); put("date", date); put("safe_only", op == "popular_safe")
-            }
-            "account_avatar", "account_avatar_safe" -> { put("op", "account_avatar"); put("safe_only", op.endsWith("_safe")) }
-            "avatars", "avatars_safe" -> {
-                put("op", "avatar_previews"); put("ids", Json.parseToJsonElement(arg)); put("safe_only", op.endsWith("_safe"))
-            }
-            "tag_counts" -> { put("op", "tag_counts"); put("tags", Json.parseToJsonElement(arg)) }
-            "post" -> { put("op", "post"); put("id", id ?: 0) }
-            "notes" -> { put("op", "notes"); put("post_id", id ?: 0) }
-            "pool" -> { put("op", "pool"); put("id", id ?: 0) }
-            "comments" -> { put("op", "comments"); put("post_id", id ?: 0); put("page", page.coerceAtLeast(1)) }
-            "create_comment" -> { val postId = arg.substringBefore(':').toLongOrNull() ?: 0; put("op", "create_comment"); put("post_id", postId); put("body", arg.substringAfter(':', "")) }
-            "suggestions" -> { put("op", "suggestions"); put("prefix", arg) }
-            "artist_suggestions" -> { put("op", "artist_suggestions"); put("prefix", arg) }
-            "settings" -> put("op", "settings")
-            "save_settings" -> {
-                val root = Json.parseToJsonElement(arg) as JsonObject
-                put("op", "save_settings"); put("id", root["id"] ?: JsonPrimitive(0)); put("changes", root["changes"] ?: JsonObject(emptyMap()))
-            }
-            "verify", "identity" -> put("op", "verify")
-            "favorite", "unfavorite" -> { put("op", "set_favorite"); put("id", id ?: 0); put("enabled", op == "favorite") }
-            "pools" -> {
-                val root = Json.parseToJsonElement(arg) as JsonObject
-                put("op", "pools")
-                root.forEach { (key, value) -> if (key != "page" && key != "limit") put(key, value) }
-                put("page", page.coerceAtLeast(1)); put("limit", limit.coerceAtLeast(1))
-            }
-            else -> throw IllegalArgumentException("Unsupported native operation: $op")
-        }
-    }.toString()
+internal fun wireOperation(op: String, fields: JsonObject = JsonObject(emptyMap())): JsonObject = buildJsonObject {
+    put("op", JsonPrimitive(op))
+    fields.forEach { (key, value) -> put(key, value) }
+}
+
+internal fun wireFields(vararg fields: Pair<String, JsonElement>): JsonObject = buildJsonObject {
+    fields.forEach { (key, value) -> put(key, value) }
 }

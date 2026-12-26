@@ -113,15 +113,15 @@ struct Requests {
 
 enum RequestState {
     Active(CancellationToken),
-    EarlyCancel(Instant),
+    EarlyCancel,
     Completed(Instant),
 }
 
 impl RequestState {
     fn expired(&self, now: Instant) -> bool {
         match self {
-            Self::Active(_) => false,
-            Self::EarlyCancel(expires) | Self::Completed(expires) => *expires <= now,
+            Self::Active(_) | Self::EarlyCancel => false,
+            Self::Completed(expires) => *expires <= now,
         }
     }
 }
@@ -147,7 +147,7 @@ impl Requests {
         let now = Instant::now();
         self.prune(id, now);
         match self.entries.get(&id) {
-            Some(RequestState::EarlyCancel(_)) => {
+            Some(RequestState::EarlyCancel) => {
                 self.finish(id, now);
                 Err(ErrorCode::Cancelled)
             }
@@ -167,8 +167,7 @@ impl Requests {
             Some(RequestState::Active(token)) => Some(token.clone()),
             Some(_) => None,
             None => {
-                self.entries
-                    .insert(id, RequestState::EarlyCancel(now + TOMBSTONE_TTL));
+                self.entries.insert(id, RequestState::EarlyCancel);
                 None
             }
         }

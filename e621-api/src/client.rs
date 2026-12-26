@@ -16,7 +16,7 @@ use serde::de::DeserializeOwned;
 #[cfg(feature = "async")]
 use serde::Deserialize;
 
-use crate::error::Error;
+use crate::error::AsyncError;
 #[cfg(feature = "async")]
 use crate::{
     config::{validate_base_url, without_trailing_slash},
@@ -94,35 +94,55 @@ struct Destinations {
 #[cfg(feature = "async")]
 impl AsyncClient {
     /// Connect to e621 with e926 for safe popular and the e621 static media base.
-    pub fn new(user_agent: &str) -> Result<Self, Error> {
+    pub fn new(user_agent: &str) -> Result<Self, AsyncError> {
         Self::with_config(user_agent, ClientConfig::e621())
     }
 
     /// Connect to a Site with no separate safe or static media destination.
-    pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, Error> {
+    pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, AsyncError> {
         Self::with_config(user_agent, ClientConfig::new(base_url))
     }
 
     /// Validate the configured destinations and construct the client.
-    pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, Error> {
+    pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, AsyncError> {
+        Self::with_config_inner(user_agent, config, false)
+    }
+
+    #[cfg(feature = "test-loopback")]
+    #[doc(hidden)]
+    pub fn with_test_base_url(user_agent: &str, base_url: &str) -> Result<Self, AsyncError> {
+        Self::with_test_config(user_agent, ClientConfig::new(base_url))
+    }
+
+    #[cfg(feature = "test-loopback")]
+    #[doc(hidden)]
+    pub fn with_test_config(user_agent: &str, config: ClientConfig) -> Result<Self, AsyncError> {
+        Self::with_config_inner(user_agent, config, true)
+    }
+
+    fn with_config_inner(
+        user_agent: &str,
+        config: ClientConfig,
+        allow_loopback: bool,
+    ) -> Result<Self, AsyncError> {
         let user_agent = user_agent.trim();
         if user_agent.is_empty() {
-            return Err(Error::InvalidUserAgent);
+            return Err(AsyncError::InvalidUserAgent);
         }
         let header_value =
-            HeaderValue::from_bytes(user_agent.as_bytes()).map_err(|_| Error::InvalidUserAgent)?;
+            HeaderValue::from_bytes(user_agent.as_bytes()).map_err(|_| AsyncError::InvalidUserAgent)?;
 
-        let base_url = validate_base_url(&config.base_url)?;
+        let base_url = validate_base_url(&config.base_url, allow_loopback)?;
         let origin = base_url.origin().ascii_serialization();
         let safe_origin = config
             .safe_origin
             .as_deref()
-            .map(validate_base_url)
+            .map(|url| validate_base_url(url, allow_loopback))
             .transpose()?;
         let static_media_base = config
             .static_media_base
             .as_deref()
-            .map(validate_base_url)
+            .map(|url| validate_base_url(url, allow_loopback))
             .transpose()?;
 
         let mut headers = HeaderMap::new();
@@ -163,7 +183,7 @@ impl AsyncClient {
         page: u32,
         limit: u32,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         self.search_page(tags, Page::Number(page), limit, auth)
             .await
     }
@@ -174,7 +194,7 @@ impl AsyncClient {
         page: Page,
         limit: u32,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         let mut request = self
             .http
             .get(format!("{}/posts.json", self.destinations.base_url))
@@ -198,7 +218,7 @@ impl AsyncClient {
         scale: PopularScale,
         safe_only: bool,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         let base = if safe_only {
             self.destinations
                 .safe_origin
@@ -219,7 +239,7 @@ impl AsyncClient {
         Ok(posts)
     }
 
-    async fn post_list(&self, request: RequestBuilder) -> Result<Vec<Post>, Error> {
+    async fn post_list(&self, request: RequestBuilder) -> Result<Vec<Post>, AsyncError> {
         let response = self.send_checked(request).await?;
         let body = response.bytes().await.map_err(map_reqwest_error)?;
         parse_post_list(
@@ -228,7 +248,7 @@ impl AsyncClient {
         )
     }
 
-    pub async fn post(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Post, Error> {
+    pub async fn post(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Post, AsyncError> {
         let request = self
             .http
             .get(format!("{}/posts/{id}.json", self.destinations.base_url))
@@ -242,7 +262,7 @@ impl AsyncClient {
         ))
     }
 
-    pub async fn pool(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Pool, Error> {
+    pub async fn pool(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Pool, AsyncError> {
         let request = self
             .http
             .get(format!("{}/pools/{id}.json", self.destinations.base_url));
@@ -255,7 +275,7 @@ impl AsyncClient {
         &self,
         ids: &[u64],
         safe_only: bool,
-    ) -> Result<std::collections::HashMap<u64, String>, Error> {
+    ) -> Result<std::collections::HashMap<u64, String>, AsyncError> {
         use std::collections::HashMap;
         #[derive(Deserialize)]
         struct User {
@@ -266,7 +286,7 @@ impl AsyncClient {
             return Ok(HashMap::new());
         }
         if ids.len() > 100 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let user_ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
         let request = self
@@ -317,7 +337,7 @@ impl AsyncClient {
         page: u32,
         limit: u32,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Comment>, Error> {
+    ) -> Result<Vec<Comment>, AsyncError> {
         let request = self
             .http
             .get(format!("{}/comments.json", self.destinations.base_url))
@@ -342,10 +362,10 @@ impl AsyncClient {
         post_id: u64,
         body: &str,
         auth: (&str, &str),
-    ) -> Result<Comment, Error> {
+    ) -> Result<Comment, AsyncError> {
         let body = body.trim();
         if body.is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -362,7 +382,7 @@ impl AsyncClient {
             .map_err(map_reqwest_error)?;
         let comment: Comment = parse_json(&response)?;
         if comment.post_id != post_id || comment.id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         Ok(comment)
     }
@@ -372,7 +392,7 @@ impl AsyncClient {
         id: u64,
         enabled: bool,
         auth: (&str, &str),
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         let request = if enabled {
             self.http
                 .post(format!("{}/favorites.json", self.destinations.base_url))
@@ -392,12 +412,12 @@ impl AsyncClient {
     pub async fn tag_counts(
         &self,
         names: &[String],
-    ) -> Result<std::collections::HashMap<String, u64>, Error> {
+    ) -> Result<std::collections::HashMap<String, u64>, AsyncError> {
         if names.is_empty() {
             return Ok(Default::default());
         }
         if names.len() > 100 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -416,7 +436,7 @@ impl AsyncClient {
             .collect())
     }
 
-    pub async fn suggestions(&self, prefix: &str) -> Result<Vec<String>, Error> {
+    pub async fn suggestions(&self, prefix: &str) -> Result<Vec<String>, AsyncError> {
         let pattern = if prefix.contains('*') {
             prefix.to_string()
         } else {
@@ -442,7 +462,7 @@ impl AsyncClient {
         &self,
         auth: (&str, &str),
         safe_only: bool,
-    ) -> Result<Option<String>, Error> {
+    ) -> Result<Option<String>, AsyncError> {
         #[derive(Deserialize)]
         struct Profile {
             avatar_id: Option<u64>,
@@ -468,7 +488,7 @@ impl AsyncClient {
     }
 
     /// Fetch the authenticated account's app-visible settings.
-    pub async fn settings(&self, auth: (&str, &str)) -> Result<AccountSettings, Error> {
+    pub async fn settings(&self, auth: (&str, &str)) -> Result<AccountSettings, AsyncError> {
         let request = self
             .http
             .get(format!("{}/users/me.json", self.destinations.base_url));
@@ -487,7 +507,7 @@ impl AsyncClient {
         id: u64,
         changes: &serde_json::Value,
         auth: (&str, &str),
-    ) -> Result<AccountSettings, Error> {
+    ) -> Result<AccountSettings, AsyncError> {
         let form = patch_form(changes)?;
         if !form.is_empty() {
             let request = self
@@ -504,12 +524,12 @@ impl AsyncClient {
         }
         let settings = self.settings(auth).await?;
         if settings.id != id {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         Ok(settings)
     }
 
-    pub async fn verify(&self, auth: (&str, &str)) -> Result<(), Error> {
+    pub async fn verify(&self, auth: (&str, &str)) -> Result<(), AsyncError> {
         let request = self
             .http
             .get(format!("{}/users/me.json", self.destinations.base_url));
@@ -524,9 +544,9 @@ impl AsyncClient {
         page: u32,
         limit: u32,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         if user_id == Some(0) || (user_id.is_none() && auth.is_none()) {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("page", page.max(1).to_string()),
@@ -548,7 +568,7 @@ impl AsyncClient {
         &self,
         query: &TagQuery,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Tag>, Error> {
+    ) -> Result<Vec<Tag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &query.name_matches {
             if !name.trim().is_empty() {
@@ -583,7 +603,7 @@ impl AsyncClient {
         &self,
         query: &TagRelationQuery,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         self.tag_relations("/tag_aliases.json", query, auth, "tag_aliases")
             .await
     }
@@ -592,7 +612,7 @@ impl AsyncClient {
         &self,
         query: &TagRelationQuery,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         self.tag_relations("/tag_implications.json", query, auth, "tag_implications")
             .await
     }
@@ -603,7 +623,7 @@ impl AsyncClient {
         query: &TagRelationQuery,
         auth: Option<(&str, &str)>,
         envelope: &str,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &query.name_matches {
             if !value.trim().is_empty() {
@@ -622,7 +642,7 @@ impl AsyncClient {
         }
         if let Some(categories) = &query.antecedent_categories {
             if categories.is_empty() {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             let values = categories
                 .iter()
@@ -633,7 +653,7 @@ impl AsyncClient {
         }
         if let Some(categories) = &query.consequent_categories {
             if categories.is_empty() {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             let values = categories
                 .iter()
@@ -673,7 +693,7 @@ impl AsyncClient {
         &self,
         query: &NoteQuery,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Note>, Error> {
+    ) -> Result<Vec<Note>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &query.body_matches {
             if !value.trim().is_empty() {
@@ -682,7 +702,7 @@ impl AsyncClient {
         }
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("search[post_id]", post_id.to_string()));
         }
@@ -698,7 +718,7 @@ impl AsyncClient {
         }
         if let Some(creator_id) = query.creator_id {
             if creator_id == 0 {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("search[creator_id]", creator_id.to_string()));
         }
@@ -716,9 +736,9 @@ impl AsyncClient {
         post_id: u64,
         edit: &NoteEdit,
         auth: (&str, &str),
-    ) -> Result<Note, Error> {
+    ) -> Result<Note, AsyncError> {
         if post_id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut params = Self::note_form(edit)?;
         params.push(("note[post_id]".into(), post_id.to_string()));
@@ -735,9 +755,9 @@ impl AsyncClient {
         id: u64,
         edit: &NoteEdit,
         auth: (&str, &str),
-    ) -> Result<Note, Error> {
+    ) -> Result<Note, AsyncError> {
         if id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let params = Self::note_form(edit)?;
         let request = self
@@ -748,9 +768,9 @@ impl AsyncClient {
         parse_json(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn delete_note(&self, id: u64, auth: (&str, &str)) -> Result<(), Error> {
+    pub async fn delete_note(&self, id: u64, auth: (&str, &str)) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -764,9 +784,9 @@ impl AsyncClient {
         id: u64,
         version_id: u64,
         auth: (&str, &str),
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -783,15 +803,15 @@ impl AsyncClient {
         &self,
         query: &PoolQuery,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<Pool>, Error> {
+    ) -> Result<Vec<Pool>, AsyncError> {
         let params = pool_query_params(query)?;
         self.get_list("/pools.json", &params, auth, "pools").await
     }
 
-    pub async fn create_pool(&self, draft: &PoolDraft, auth: (&str, &str)) -> Result<Pool, Error> {
+    pub async fn create_pool(&self, draft: &PoolDraft, auth: (&str, &str)) -> Result<Pool, AsyncError> {
         let name = draft.name.trim();
         if name.is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("pool[name]", name.to_string()),
@@ -819,15 +839,15 @@ impl AsyncClient {
         id: u64,
         update: &PoolUpdate,
         auth: (&str, &str),
-    ) -> Result<Pool, Error> {
+    ) -> Result<Pool, AsyncError> {
         if id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &update.name {
             let name = name.trim();
             if name.is_empty() {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("pool[name]", name.to_string()));
         }
@@ -836,7 +856,7 @@ impl AsyncClient {
         }
         if let Some(post_ids) = &update.post_ids {
             if post_ids.contains(&0) {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             let post_ids = post_ids
                 .iter()
@@ -855,7 +875,7 @@ impl AsyncClient {
             params.push(("pool[category]", category.as_str().to_string()));
         }
         if params.is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -870,9 +890,9 @@ impl AsyncClient {
         id: u64,
         version_id: u64,
         auth: (&str, &str),
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -889,17 +909,17 @@ impl AsyncClient {
         &self,
         query: &PostFlagQuery,
         auth: Option<(&str, &str)>,
-    ) -> Result<Vec<PostFlag>, Error> {
+    ) -> Result<Vec<PostFlag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("search[post_id]", post_id.to_string()));
         }
         if let Some(creator_id) = query.creator_id {
             if creator_id == 0 {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("search[creator_id]", creator_id.to_string()));
         }
@@ -940,9 +960,9 @@ impl AsyncClient {
         &self,
         draft: &PostFlagDraft,
         auth: (&str, &str),
-    ) -> Result<PostFlag, Error> {
+    ) -> Result<PostFlag, AsyncError> {
         if draft.post_id == 0 || draft.reason_name.trim().is_empty() || draft.parent_id == Some(0) {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("post_flag[post_id]", draft.post_id.to_string()),
@@ -971,9 +991,9 @@ impl AsyncClient {
         score: i8,
         no_unvote: bool,
         auth: (&str, &str),
-    ) -> Result<VoteResult, Error> {
+    ) -> Result<VoteResult, AsyncError> {
         if post_id == 0 || !matches!(score, -1 | 1) {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -989,9 +1009,9 @@ impl AsyncClient {
         parse_json(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn delete_vote(&self, post_id: u64, auth: (&str, &str)) -> Result<(), Error> {
+    pub async fn delete_vote(&self, post_id: u64, auth: (&str, &str)) -> Result<(), AsyncError> {
         if post_id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self.http.delete(format!(
             "{}/posts/{post_id}/votes.json",
@@ -1007,10 +1027,10 @@ impl AsyncClient {
         draft: &UploadDraft,
         direct_url: &str,
         auth: (&str, &str),
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let direct_url = direct_url.trim();
         if direct_url.is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut fields = Self::upload_fields(draft)?;
         fields.push(("upload[direct_url]", direct_url.to_string()));
@@ -1027,7 +1047,7 @@ impl AsyncClient {
         draft: &UploadDraft,
         path: &Path,
         auth: (&str, &str),
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let fields = Self::upload_fields(draft)?;
         let mut form = Form::new();
         for (name, value) in fields {
@@ -1046,9 +1066,9 @@ impl AsyncClient {
         id: u64,
         update: &PostUpdate,
         auth: (&str, &str),
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &update.tag_string_diff {
@@ -1071,13 +1091,13 @@ impl AsyncClient {
         }
         if let Some(parent_id) = update.parent_id {
             if parent_id == 0 {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("post[parent_id]", parent_id.to_string()));
         }
         if let Some(parent_id) = update.old_parent_id {
             if parent_id == 0 {
-                return Err(Error::RequestRejected);
+                return Err(AsyncError::RequestRejected);
             }
             params.push(("post[old_parent_id]", parent_id.to_string()));
         }
@@ -1106,7 +1126,7 @@ impl AsyncClient {
             params.push(("post[edit_reason]", value.clone()));
         }
         if params.is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -1116,9 +1136,9 @@ impl AsyncClient {
         ensure_not_rejected(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn comment(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Comment, Error> {
+    pub async fn comment(&self, id: u64, auth: Option<(&str, &str)>) -> Result<Comment, AsyncError> {
         if id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -1132,9 +1152,9 @@ impl AsyncClient {
         id: u64,
         body: &str,
         auth: (&str, &str),
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         if id == 0 || body.trim().is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -1144,9 +1164,9 @@ impl AsyncClient {
         ensure_not_rejected(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn delete_comment(&self, id: u64, auth: (&str, &str)) -> Result<(), Error> {
+    pub async fn delete_comment(&self, id: u64, auth: (&str, &str)) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -1161,9 +1181,9 @@ impl AsyncClient {
         score: i8,
         no_unvote: bool,
         auth: (&str, &str),
-    ) -> Result<CommentVoteResult, Error> {
+    ) -> Result<CommentVoteResult, AsyncError> {
         if comment_id == 0 || !matches!(score, -1 | 1) {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self
             .http
@@ -1183,9 +1203,9 @@ impl AsyncClient {
         &self,
         comment_id: u64,
         auth: (&str, &str),
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         if comment_id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self.http.delete(format!(
             "{}/comments/{comment_id}/votes.json",
@@ -1195,10 +1215,10 @@ impl AsyncClient {
         ensure_not_rejected(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
-    pub async fn user(&self, id_or_name: &str, auth: Option<(&str, &str)>) -> Result<User, Error> {
+    pub async fn user(&self, id_or_name: &str, auth: Option<(&str, &str)>) -> Result<User, AsyncError> {
         let value = id_or_name.trim();
         if value.is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let request = self.http.get(format!(
             "{}/users/{}.json",
@@ -1215,7 +1235,7 @@ impl AsyncClient {
         params: &[(&'static str, String)],
         auth: Option<(&str, &str)>,
         envelope: &str,
-    ) -> Result<Vec<T>, Error> {
+    ) -> Result<Vec<T>, AsyncError> {
         let request = self
             .http
             .get(format!("{}{path}", self.destinations.base_url))
@@ -1225,7 +1245,7 @@ impl AsyncClient {
         parse_list(body.as_ref(), envelope)
     }
 
-    async fn send_raw(&self, request: RequestBuilder) -> Result<Response, Error> {
+    async fn send_raw(&self, request: RequestBuilder) -> Result<Response, AsyncError> {
         let mut request = request.build().map_err(map_reqwest_error)?;
         let origin = request.url().origin().ascii_serialization();
         if origin != self.destinations.origin {
@@ -1241,7 +1261,7 @@ impl AsyncClient {
         if matches!(status, 429 | 503) {
             if let Some(delay) = retry_after(&response) {
                 self.limiter.on_retry_after(&origin, delay);
-                return Err(Error::RateLimited {
+                return Err(AsyncError::RateLimited {
                     status,
                     retry_after: delay,
                 });
@@ -1250,39 +1270,39 @@ impl AsyncClient {
         Ok(response)
     }
 
-    async fn send_checked(&self, request: RequestBuilder) -> Result<Response, Error> {
+    async fn send_checked(&self, request: RequestBuilder) -> Result<Response, AsyncError> {
         let response = self.send_raw(request).await?;
         let status = response.status();
         if !status.is_success() {
-            return Err(Error::Status {
+            return Err(AsyncError::Status {
                 status: status.as_u16(),
             });
         }
         Ok(response)
     }
 
-    fn page_param(page: Page) -> Result<Option<String>, Error> {
+    fn page_param(page: Page) -> Result<Option<String>, AsyncError> {
         Ok(match page {
             Page::First => None,
             Page::Number(number) => Some(number.max(1).to_string()),
-            Page::Before(0) | Page::After(0) => return Err(Error::RequestRejected),
+            Page::Before(0) | Page::After(0) => return Err(AsyncError::RequestRejected),
             Page::Before(id) => Some(format!("b{id}")),
             Page::After(id) => Some(format!("a{id}")),
         })
     }
 
-    fn rating_param(value: &str) -> Result<String, Error> {
+    fn rating_param(value: &str) -> Result<String, AsyncError> {
         let rating = value.trim().to_ascii_lowercase();
         if matches!(rating.as_str(), "s" | "q" | "e") {
             Ok(rating)
         } else {
-            Err(Error::RequestRejected)
+            Err(AsyncError::RequestRejected)
         }
     }
 
-    fn note_form(edit: &NoteEdit) -> Result<Vec<(String, String)>, Error> {
+    fn note_form(edit: &NoteEdit) -> Result<Vec<(String, String)>, AsyncError> {
         if edit.width == 0 || edit.height == 0 || edit.body.trim().is_empty() {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         Ok(vec![
             ("note[x]".into(), edit.x.to_string()),
@@ -1293,9 +1313,9 @@ impl AsyncClient {
         ])
     }
 
-    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, Error> {
+    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, AsyncError> {
         if draft.tags.trim().is_empty() || draft.parent_id == Some(0) {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let mut fields = vec![
             ("upload[tag_string]", draft.tags.trim().to_string()),
@@ -1330,17 +1350,17 @@ impl AsyncClient {
         &self,
         req: RequestBuilder,
         auth: (&str, &str),
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let response = self.send_raw(with_auth(req, Some(auth))).await?;
         let status = response.status();
         if !status.is_success() && status.as_u16() != 412 {
-            return Err(Error::Status {
+            return Err(AsyncError::Status {
                 status: status.as_u16(),
             });
         }
         let body = response.bytes().await.map_err(map_reqwest_error)?;
         if body.iter().all(|byte| byte.is_ascii_whitespace()) {
-            return Err(Error::Status {
+            return Err(AsyncError::Status {
                 status: status.as_u16(),
             });
         }
@@ -1349,7 +1369,7 @@ impl AsyncClient {
             return Ok(result);
         }
         if status.is_success() || status.as_u16() == 412 {
-            return Err(Error::UploadRejected {
+            return Err(AsyncError::UploadRejected {
                 reason: result
                     .reason
                     .unwrap_or_else(|| format!("HTTP {}", status.as_u16())),
@@ -1357,7 +1377,7 @@ impl AsyncClient {
                 post_id: result.post_id,
             });
         }
-        Err(Error::Status {
+        Err(AsyncError::Status {
             status: status.as_u16(),
         })
     }
@@ -1377,7 +1397,7 @@ fn encode_path_segment(value: &str) -> String {
 }
 
 #[cfg(feature = "async")]
-pub(crate) fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, Error> {
+pub(crate) fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, AsyncError> {
     let mut params: Vec<(&'static str, String)> = Vec::new();
     if let Some(value) = &query.name_matches {
         if !value.trim().is_empty() {
@@ -1386,7 +1406,7 @@ pub(crate) fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, 
     }
     if let Some(ids) = &query.ids {
         if ids.is_empty() || ids.contains(&0) {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
         params.push(("search[id]", ids));
@@ -1403,7 +1423,7 @@ pub(crate) fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, 
     }
     if let Some(creator_id) = query.creator_id {
         if creator_id == 0 {
-            return Err(Error::RequestRejected);
+            return Err(AsyncError::RequestRejected);
         }
         params.push(("search[creator_id]", creator_id.to_string()));
     }
@@ -1448,7 +1468,7 @@ fn retry_after(response: &Response) -> Option<Duration> {
 }
 
 #[cfg(feature = "async")]
-fn map_reqwest_error(error: reqwest::Error) -> Error {
+fn map_reqwest_error(error: reqwest::Error) -> AsyncError {
     let kind = if error.is_timeout() {
         "timeout"
     } else if error.is_connect() {
@@ -1462,10 +1482,10 @@ fn map_reqwest_error(error: reqwest::Error) -> Error {
     } else {
         "request failed"
     };
-    Error::Http { kind }
+    AsyncError::Http { kind }
 }
 
-fn map_json_error(error: serde_json::Error) -> Error {
+fn map_json_error(error: serde_json::Error) -> AsyncError {
     use serde_json::error::Category;
     let kind = match error.classify() {
         Category::Io => "I/O error",
@@ -1473,10 +1493,10 @@ fn map_json_error(error: serde_json::Error) -> Error {
         Category::Data => "unexpected data shape",
         Category::Eof => "unexpected end of response",
     };
-    Error::Json { kind }
+    AsyncError::Json { kind }
 }
 
-pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, AsyncError> {
     serde_json::from_slice(bytes).map_err(map_json_error)
 }
 
@@ -1484,7 +1504,7 @@ pub(crate) fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> 
 pub(crate) fn parse_list<T: DeserializeOwned>(
     bytes: &[u8],
     envelope: &str,
-) -> Result<Vec<T>, Error> {
+) -> Result<Vec<T>, AsyncError> {
     let value: serde_json::Value = parse_json(bytes)?;
     let list = match value {
         serde_json::Value::Array(_) => value,
@@ -1497,7 +1517,7 @@ pub(crate) fn parse_list<T: DeserializeOwned>(
 }
 
 #[cfg(feature = "async")]
-fn parse_post_list(bytes: &[u8], static_media_base: Option<&str>) -> Result<Vec<Post>, Error> {
+fn parse_post_list(bytes: &[u8], static_media_base: Option<&str>) -> Result<Vec<Post>, AsyncError> {
     let raw: Vec<RawPost> = parse_list(bytes, "posts")?;
     Ok(raw
         .into_iter()
@@ -1506,7 +1526,7 @@ fn parse_post_list(bytes: &[u8], static_media_base: Option<&str>) -> Result<Vec<
 }
 
 #[cfg(feature = "async")]
-pub(crate) fn parse_suggestions(body: &[u8]) -> Result<Vec<String>, Error> {
+pub(crate) fn parse_suggestions(body: &[u8]) -> Result<Vec<String>, AsyncError> {
     let parsed: SuggestionsResponse = parse_json(body)?;
     let mut entries = match parsed {
         SuggestionsResponse::List(entries) => entries,
@@ -1521,7 +1541,7 @@ pub(crate) fn parse_suggestions(body: &[u8]) -> Result<Vec<String>, Error> {
 }
 
 #[cfg(feature = "async")]
-pub(crate) fn check_identity(body: &[u8]) -> Result<(), Error> {
+pub(crate) fn check_identity(body: &[u8]) -> Result<(), AsyncError> {
     let me: IdentityResponse = parse_json(body)?;
     let is_anonymous = me.id.is_none()
         || me
@@ -1529,20 +1549,20 @@ pub(crate) fn check_identity(body: &[u8]) -> Result<(), Error> {
             .as_deref()
             .map_or(false, |name| name.eq_ignore_ascii_case("anonymous"));
     if is_anonymous {
-        Err(Error::AuthenticationFailed)
+        Err(AsyncError::AuthenticationFailed)
     } else {
         Ok(())
     }
 }
 
 #[cfg(feature = "async")]
-pub(crate) fn ensure_not_rejected(body: &[u8]) -> Result<(), Error> {
+pub(crate) fn ensure_not_rejected(body: &[u8]) -> Result<(), AsyncError> {
     if body.iter().all(|byte| byte.is_ascii_whitespace()) {
         return Ok(());
     }
     let value: serde_json::Value = parse_json(body)?;
     if value.get("success").and_then(|v| v.as_bool()) == Some(false) {
-        return Err(Error::RequestRejected);
+        return Err(AsyncError::RequestRejected);
     }
     Ok(())
 }

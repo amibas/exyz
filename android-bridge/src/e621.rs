@@ -1,5 +1,5 @@
 use e621_api::{
-    AsyncClient, Error, NoteQuery, Page, PoolQuery, PopularScale, TagCategory, TagOrder, TagQuery,
+    AsyncClient, AsyncError, NoteQuery, Page, PoolQuery, PopularScale, TagCategory, TagOrder, TagQuery,
 };
 use std::collections::HashMap;
 
@@ -227,16 +227,16 @@ impl SiteAdapter for E621Adapter {
     }
 }
 
-impl From<Error> for BridgeError {
-    fn from(error: Error) -> Self {
+impl From<AsyncError> for BridgeError {
+    fn from(error: AsyncError) -> Self {
         if let Some(status) = error.status() {
             return Self::http(status, error.retry_after());
         }
         match error {
-            Error::InvalidBaseUrl | Error::InvalidUserAgent | Error::RequestRejected => {
+            AsyncError::InvalidBaseUrl | AsyncError::InvalidUserAgent | AsyncError::RequestRejected => {
                 ErrorCode::BadRequest
             }
-            Error::Json { .. } => ErrorCode::Decode,
+            AsyncError::Json { .. } => ErrorCode::Decode,
             _ => ErrorCode::Network,
         }
         .into()

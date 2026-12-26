@@ -26,7 +26,7 @@ pub use client::{Pool, PopularScale};
 pub use comment::Comment;
 #[cfg(feature = "async")]
 pub use config::ClientConfig;
-pub use error::Error;
+pub use error::{AsyncError, Error};
 #[cfg(feature = "async")]
 pub use limiter::AsyncRateLimiter;
 pub use post::{Post, VideoSource};

@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::AsyncError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -734,14 +734,14 @@ struct RawAccountSettings {
     show_post_statistics: Option<bool>,
 }
 
-pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, Error> {
+pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, AsyncError> {
     let raw: RawAccountSettings = serde_json::from_slice(body)?;
     let Some(id) = raw.id.filter(|id| *id > 0) else {
-        return Err(Error::AuthenticationFailed);
+        return Err(AsyncError::AuthenticationFailed);
     };
     let name = raw.name.unwrap_or_default();
     if name.trim().is_empty() || name.trim().eq_ignore_ascii_case("anonymous") {
-        return Err(Error::AuthenticationFailed);
+        return Err(AsyncError::AuthenticationFailed);
     }
     Ok(AccountSettings {
         id,
@@ -762,8 +762,8 @@ pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, Err
 /// Build form fields for changed, whitelisted preferences only.
 /// Unknown keys (including `id` and `name`) are ignored. A null or zero
 /// `avatar_id` sends `0`, which clears the avatar server-side.
-pub(crate) fn patch_form(changes: &serde_json::Value) -> Result<Vec<(String, String)>, Error> {
-    let object = changes.as_object().ok_or(Error::Invalid)?;
+pub(crate) fn patch_form(changes: &serde_json::Value) -> Result<Vec<(String, String)>, AsyncError> {
+    let object = changes.as_object().ok_or(AsyncError::Invalid)?;
     let mut form = Vec::new();
     for field in PATCH_FIELDS {
         let Some(value) = object.get(field) else {
@@ -771,28 +771,28 @@ pub(crate) fn patch_form(changes: &serde_json::Value) -> Result<Vec<(String, Str
         };
         let encoded = match field {
             "profile_about" | "profile_artinfo" | "blacklisted_tags" => {
-                value.as_str().ok_or(Error::Invalid)?.to_owned()
+                value.as_str().ok_or(AsyncError::Invalid)?.to_owned()
             }
             "blacklist_users"
             | "enable_safe_mode"
             | "hide_comments"
             | "description_collapsed_initially"
-            | "show_post_statistics" => match value.as_bool().ok_or(Error::Invalid)? {
+            | "show_post_statistics" => match value.as_bool().ok_or(AsyncError::Invalid)? {
                 true => "true".to_owned(),
                 false => "false".to_owned(),
             },
             "comment_threshold" => {
-                let threshold = value.as_i64().ok_or(Error::Invalid)?;
+                let threshold = value.as_i64().ok_or(AsyncError::Invalid)?;
                 i32::try_from(threshold)
-                    .map_err(|_| Error::Invalid)?
+                    .map_err(|_| AsyncError::Invalid)?
                     .to_string()
             }
             "avatar_id" => match value {
                 serde_json::Value::Null => "0".to_owned(),
                 serde_json::Value::Number(number) => {
-                    number.as_u64().ok_or(Error::Invalid)?.to_string()
+                    number.as_u64().ok_or(AsyncError::Invalid)?.to_string()
                 }
-                _ => return Err(Error::Invalid),
+                _ => return Err(AsyncError::Invalid),
             },
             _ => continue,
         };
@@ -909,12 +909,12 @@ mod tests {
         ] {
             assert!(matches!(
                 parse_account_settings(body),
-                Err(Error::AuthenticationFailed)
+                Err(AsyncError::AuthenticationFailed)
             ));
         }
         assert!(matches!(
             parse_account_settings(b"not json"),
-            Err(Error::Decode(_))
+            Err(AsyncError::Decode(_))
         ));
     }
 
@@ -993,7 +993,7 @@ mod tests {
             json!({"avatar_id": -1}),
             json!({"avatar_id": "123"}),
         ] {
-            assert!(matches!(patch_form(&changes), Err(Error::Invalid)));
+            assert!(matches!(patch_form(&changes), Err(AsyncError::Invalid)));
         }
     }
 }

@@ -2,6 +2,7 @@ package net.exyz.app.data
 
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.jsonPrimitive
 
 internal sealed class BridgeException(message: String, cause: Throwable? = null) : IOException(message, cause) {
     class Auth : BridgeException("auth")
@@ -9,7 +10,7 @@ internal sealed class BridgeException(message: String, cause: Throwable? = null)
     class NotFound : BridgeException("Requested Site resource was not found")
     class PageLimit : BridgeException("Site page limit reached")
     class BadRequest(message: String) : BridgeException(message)
-    class Limited(val httpStatus: Int?, val retryAfterMs: Long?) :
+    class Limited(val httpStatus: Int?, val retryAfterMs: ULong?) :
         BridgeException(if (httpStatus == null) "Site rate limit exceeded" else "Site rate limit exceeded (HTTP $httpStatus)")
     class Network(message: String = "Site request failed") : BridgeException(message)
     class Decode(message: String, cause: Throwable? = null) : BridgeException(message, cause)
@@ -22,7 +23,7 @@ internal sealed class BridgeException(message: String, cause: Throwable? = null)
             "not_found" -> NotFound()
             "page_limit" -> PageLimit()
             "bad_request" -> BadRequest("Invalid request for this Site")
-            "limited" -> Limited(error.httpStatus, error.retryAfterMs)
+            "limited" -> Limited(error.httpStatus, error.retryAfterMs?.jsonPrimitive?.content?.toULongOrNull())
             "network" -> Network()
             "decode" -> Decode("Could not decode Site response")
             "cancelled" -> throw CancellationException("Native request cancelled")

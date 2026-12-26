@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use reqwest::Url;
 
-use crate::{AsyncRateLimiter, Error};
+use crate::{AsyncRateLimiter, AsyncError};
 
 const API_BASE: &str = "https://e621.net";
 const SAFE_ORIGIN: &str = "https://e926.net";
@@ -48,21 +48,21 @@ impl Default for ClientConfig {
     }
 }
 
-pub(crate) fn validate_base_url(value: &str) -> Result<Url, Error> {
-    let (_, remainder) = value.split_once("://").ok_or(Error::InvalidBaseUrl)?;
+pub(crate) fn validate_base_url(value: &str, allow_loopback: bool) -> Result<Url, AsyncError> {
+    let (_, remainder) = value.split_once("://").ok_or(AsyncError::InvalidBaseUrl)?;
     let authority = remainder.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty()
         || authority.contains('@')
         || value.contains('\\')
         || value.chars().any(|ch| ch.is_ascii_control() || ch == ' ')
     {
-        return Err(Error::InvalidBaseUrl);
+        return Err(AsyncError::InvalidBaseUrl);
     }
-    let url = Url::parse(value).map_err(|_| Error::InvalidBaseUrl)?;
-    let allowed_scheme = url.scheme() == "https";
-    #[cfg(any(test, feature = "test-loopback"))]
-    let allowed_scheme = allowed_scheme
-        || (url.scheme() == "http" && authority.split(':').next() == Some("127.0.0.1"));
+    let url = Url::parse(value).map_err(|_| AsyncError::InvalidBaseUrl)?;
+    let allowed_scheme = url.scheme() == "https"
+        || ((cfg!(test) || allow_loopback)
+            && url.scheme() == "http"
+            && authority.split(':').next() == Some("127.0.0.1"));
     if !allowed_scheme
         || !url.has_host()
         || !url.username().is_empty()
@@ -70,7 +70,7 @@ pub(crate) fn validate_base_url(value: &str) -> Result<Url, Error> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(Error::InvalidBaseUrl);
+        return Err(AsyncError::InvalidBaseUrl);
     }
     Ok(url)
 }

@@ -5,7 +5,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -63,8 +63,9 @@ internal class PreferencesGateway(
 }
 
 private suspend fun fetchRemotePreferences(site: Site, auth: Credentials): SitePreferences =
-    BridgeJson.decodeFromString<WireSettingsDto>(NativeClient.request(site, "settings", "", 0, auth.username, auth.key))
-        .toPreferences()
+    BridgeJson.decodeFromJsonElement<WireSettingsDto>(
+        NativeClient.request(site, wireOperation("settings"), auth.username, auth.key),
+    ).toPreferences()
 
 private suspend fun saveRemotePreferences(
     site: Site,
@@ -88,12 +89,12 @@ private suspend fun saveRemotePreferences(
         }
     }
     currentCoroutineContext().ensureActive()
-    val body = buildJsonObject {
-        put("id", kotlinx.serialization.json.JsonPrimitive(before.id))
-        put("changes", changes)
-    }
-    val saved = BridgeJson.decodeFromString<WireSettingsDto>(
-        NativeClient.request(site, "save_settings", body.toString(), 0, auth.username, auth.key),
+    val op = wireOperation("save_settings", wireFields(
+        "id" to JsonPrimitive(before.id),
+        "changes" to changes,
+    ))
+    val saved = BridgeJson.decodeFromJsonElement<WireSettingsDto>(
+        NativeClient.request(site, op, auth.username, auth.key),
     ).toPreferences()
     val confirmed = encodeSitePreferences(saved)
     if (changes.keys.any { key ->

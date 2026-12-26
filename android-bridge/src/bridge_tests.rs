@@ -268,10 +268,19 @@ async fn write_response(
     let _ = stream.flush().await;
 }
 
+#[test]
+fn loopback_http_is_only_available_through_explicit_test_constructors() {
+    let origin = "http://127.0.0.1:1";
+    assert!(e621_api::AsyncClient::with_base_url(crate::USER_AGENT, origin).is_err());
+    assert!(blep_api::AsyncClient::with_base_url(crate::USER_AGENT, origin).is_err());
+    assert!(e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, origin).is_ok());
+    assert!(blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, origin).is_ok());
+}
+
 fn dead_bridge() -> Bridge {
     Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
         Duration::ZERO,
         [None, None],
     )
@@ -281,7 +290,7 @@ fn e621_client_with_safe(base_url: &str, safe_origin: &str) -> e621_api::AsyncCl
     let mut config = e621_api::ClientConfig::new(base_url);
     config.safe_origin = Some(safe_origin.to_owned());
     config.static_media_base = Some(format!("{base_url}/data"));
-    e621_api::AsyncClient::with_config(crate::USER_AGENT, config).unwrap()
+    e621_api::AsyncClient::with_test_config(crate::USER_AGENT, config).unwrap()
 }
 
 fn sample_e621_post(id: u64, rating: &str) -> Value {
@@ -504,7 +513,7 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     let blep = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
     let bridge = Bridge::with_clients(
         e621_client_with_safe(&main.base_url, &safe.base_url),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     );
@@ -705,9 +714,9 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     let null_avatar_server =
         StubServer::start(|_| Reply::ok(sample_settings(17, "Artist", None))).await;
     let null_bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &null_avatar_server.base_url)
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &null_avatar_server.base_url)
             .unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     );
@@ -726,8 +735,8 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     // Anonymous identity returned from settings must be rejected as auth.
     let anon_server = StubServer::start(|_| Reply::ok(sample_settings(0, "Anonymous", None))).await;
     let anon_bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &anon_server.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &anon_server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     );
@@ -758,8 +767,8 @@ async fn blep_adapter_filters_safe_popular_and_flattens_posts() {
     }).await;
     let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
     let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     );
@@ -858,8 +867,8 @@ async fn maps_http_statuses_and_invalid_json_to_canonical_codes() {
     let server = StubServer::queued(replies).await;
     let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
     let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     );
@@ -900,7 +909,7 @@ async fn paces_each_http_hop_and_groups_alias_while_isolating_blep() {
         StubServer::start(|_| Reply::ok(json!({"posts": [sample_blep_post(30, "s")]}))).await;
     let bridge = Arc::new(Bridge::with_clients(
         e621_client_with_safe(&main.base_url, &safe.base_url),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         spacing,
         [Some("e621"), None],
     ));
@@ -998,8 +1007,8 @@ async fn retry_after_preserves_raw_ms_applies_cooldown_and_never_retries() {
     ])
     .await;
     let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &blep_server.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep_server.base_url).unwrap(),
         Duration::from_millis(50),
         [Some("e621"), None],
     );
@@ -1078,8 +1087,8 @@ async fn cancel_while_waiting_consumes_zero_quota() {
     }).await;
     let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
     let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
         spacing,
         [Some("e621"), None],
     ));
@@ -1140,8 +1149,8 @@ async fn early_duplicate_and_active_id_races_are_safe() {
     .await;
     let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
     let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     ));
@@ -1186,8 +1195,8 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
     })
     .await;
     let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_base_url(crate::USER_AGENT, &header_server.base_url).unwrap(),
-        blep_api::AsyncClient::with_base_url(crate::USER_AGENT, &body_server.base_url).unwrap(),
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &header_server.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &body_server.base_url).unwrap(),
         Duration::ZERO,
         [Some("e621"), None],
     ));

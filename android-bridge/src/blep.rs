@@ -1,5 +1,5 @@
 use blep_api::{
-    AsyncClient, Auth, Error, NoteQuery, PoolQuery, PopularScale, Post, PostPage, TagCategory,
+    AsyncClient, AsyncError, Auth, NoteQuery, PoolQuery, PopularScale, Post, PostPage, TagCategory,
     TagOrder, TagQuery,
 };
 use std::collections::{BTreeMap, HashMap};
@@ -224,14 +224,14 @@ impl SiteAdapter for BlepAdapter {
     }
 }
 
-impl From<Error> for BridgeError {
-    fn from(error: Error) -> Self {
+impl From<AsyncError> for BridgeError {
+    fn from(error: AsyncError) -> Self {
         if let Some(status) = error.status() {
             return Self::http(status, error.retry_after());
         }
         match error {
-            Error::Invalid | Error::Rejected => ErrorCode::BadRequest,
-            Error::Decode(_) => ErrorCode::Decode,
+            AsyncError::Invalid | AsyncError::Rejected => ErrorCode::BadRequest,
+            AsyncError::Decode(_) => ErrorCode::Decode,
             _ => ErrorCode::Network,
         }
         .into()

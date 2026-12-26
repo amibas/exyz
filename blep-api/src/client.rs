@@ -5,7 +5,7 @@ use crate::model::{
     PostFlag, PostFlagDraft, PostFlagQuery, PostPage, PostUpdate, Posts, Single, Tag, TagOrder,
     TagQuery, TagRelation, TagRelationQuery, UploadDraft, UploadResult, User, VoteResult,
 };
-use crate::{AsyncRateLimiter, Auth, Error};
+use crate::{AsyncRateLimiter, Auth, AsyncError};
 use reqwest::header::RETRY_AFTER;
 use reqwest::multipart::Form;
 use reqwest::{Client as Http, RequestBuilder, Response, StatusCode, Url};
@@ -42,8 +42,8 @@ impl Default for ClientConfig {
     }
 }
 
-fn validate_base_url(value: &str) -> Result<Url, Error> {
-    let (_, rest) = value.split_once("://").ok_or(Error::Invalid)?;
+fn validate_base_url(value: &str, allow_loopback: bool) -> Result<Url, AsyncError> {
+    let (_, rest) = value.split_once("://").ok_or(AsyncError::Invalid)?;
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if authority.is_empty()
         || authority.contains('@')
@@ -52,10 +52,10 @@ fn validate_base_url(value: &str) -> Result<Url, Error> {
             .bytes()
             .any(|byte| byte.is_ascii_control() || byte == b' ')
     {
-        return Err(Error::Invalid);
+        return Err(AsyncError::Invalid);
     }
-    let url = Url::parse(value).map_err(|_| Error::Invalid)?;
-    let loopback = cfg!(any(test, feature = "test-loopback"))
+    let url = Url::parse(value).map_err(|_| AsyncError::Invalid)?;
+    let loopback = (cfg!(test) || allow_loopback)
         && url.scheme() == "http"
         && authority.split(':').next() == Some("127.0.0.1");
     if (url.scheme() != "https" && !loopback)
@@ -63,13 +63,13 @@ fn validate_base_url(value: &str) -> Result<Url, Error> {
         || url.query().is_some()
         || url.fragment().is_some()
     {
-        return Err(Error::Invalid);
+        return Err(AsyncError::Invalid);
     }
     Ok(url)
 }
 
-fn network(e: reqwest::Error) -> Error {
-    Error::Network(e.without_url())
+fn network(e: reqwest::Error) -> AsyncError {
+    AsyncError::Network(e.without_url())
 }
 
 fn retry_after(response: &Response) -> Option<Duration> {
@@ -97,19 +97,33 @@ pub struct AsyncClient {
 }
 
 impl AsyncClient {
-    pub fn new(user_agent: &str) -> Result<Self, Error> {
+    pub fn new(user_agent: &str) -> Result<Self, AsyncError> {
         Self::with_config(user_agent, ClientConfig::default())
     }
 
-    pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, Error> {
+    pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, AsyncError> {
         Self::with_config(user_agent, ClientConfig::new(base_url))
     }
 
-    pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, Error> {
+    pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, AsyncError> {
+        Self::with_config_inner(user_agent, config, false)
+    }
+
+    #[cfg(feature = "test-loopback")]
+    #[doc(hidden)]
+    pub fn with_test_base_url(user_agent: &str, base_url: &str) -> Result<Self, AsyncError> {
+        Self::with_config_inner(user_agent, ClientConfig::new(base_url), true)
+    }
+
+    fn with_config_inner(
+        user_agent: &str,
+        config: ClientConfig,
+        allow_loopback: bool,
+    ) -> Result<Self, AsyncError> {
         if user_agent.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
-        let base_url = validate_base_url(&config.base_url)?;
+        let base_url = validate_base_url(&config.base_url, allow_loopback)?;
         let http = Http::builder()
             .user_agent(user_agent)
             .https_only(base_url.scheme() == "https")
@@ -142,10 +156,10 @@ impl AsyncClient {
         mut req: RequestBuilder,
         auth: Option<Auth<'_>>,
         allowed_status: Option<StatusCode>,
-    ) -> Result<Response, Error> {
+    ) -> Result<Response, AsyncError> {
         if let Some(auth) = auth {
             if auth.username.trim().is_empty() || auth.api_key.trim().is_empty() {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             req = req.basic_auth(auth.username, Some(auth.api_key));
         }
@@ -159,15 +173,15 @@ impl AsyncClient {
         }
         if let Some(delay) = retry_after(&response) {
             self.limiter.on_retry_after(origin, delay);
-            return Err(Error::RateLimited {
+            return Err(AsyncError::RateLimited {
                 status: status.as_u16(),
                 retry_after: delay,
             });
         }
-        Err(Error::Status(status.as_u16()))
+        Err(AsyncError::Status(status.as_u16()))
     }
 
-    async fn send(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<Response, Error> {
+    async fn send(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<Response, AsyncError> {
         self.send_allowing_status(req, auth, None).await
     }
 
@@ -175,7 +189,7 @@ impl AsyncClient {
         &self,
         req: RequestBuilder,
         auth: Option<Auth<'_>>,
-    ) -> Result<T, Error> {
+    ) -> Result<T, AsyncError> {
         Ok(serde_json::from_slice(
             &self.send(req, auth).await?.bytes().await.map_err(network)?,
         )?)
@@ -186,7 +200,7 @@ impl AsyncClient {
         req: RequestBuilder,
         auth: Option<Auth<'_>>,
         envelope: &str,
-    ) -> Result<Vec<T>, Error> {
+    ) -> Result<Vec<T>, AsyncError> {
         let value: serde_json::Value = self.json(req, auth).await?;
         let list = match value {
             serde_json::Value::Array(_) => value,
@@ -198,16 +212,16 @@ impl AsyncClient {
         Ok(serde_json::from_value(list)?)
     }
 
-    async fn expect_ok(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<(), Error> {
+    async fn expect_ok(&self, req: RequestBuilder, auth: Option<Auth<'_>>) -> Result<(), AsyncError> {
         let body = self.send(req, auth).await?.bytes().await.map_err(network)?;
         ensure_not_rejected(&body)
     }
 
-    fn page_param(page: PostPage) -> Result<Option<String>, Error> {
+    fn page_param(page: PostPage) -> Result<Option<String>, AsyncError> {
         Ok(match page {
             PostPage::First => None,
             PostPage::Number(number) => Some(number.max(1).to_string()),
-            PostPage::Before(0) | PostPage::After(0) => return Err(Error::Invalid),
+            PostPage::Before(0) | PostPage::After(0) => return Err(AsyncError::Invalid),
             PostPage::Before(id) => Some(format!("b{id}")),
             PostPage::After(id) => Some(format!("a{id}")),
         })
@@ -216,32 +230,32 @@ impl AsyncClient {
     fn add_page(
         mut params: Vec<(&'static str, String)>,
         page: PostPage,
-    ) -> Result<Vec<(&'static str, String)>, Error> {
+    ) -> Result<Vec<(&'static str, String)>, AsyncError> {
         if let Some(value) = Self::page_param(page)? {
             params.push(("page", value));
         }
         Ok(params)
     }
 
-    fn validate_note_edit(edit: &NoteEdit) -> Result<(), Error> {
+    fn validate_note_edit(edit: &NoteEdit) -> Result<(), AsyncError> {
         if edit.width == 0 || edit.height == 0 || edit.body.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         Ok(())
     }
 
-    fn rating_param(value: &str) -> Result<String, Error> {
+    fn rating_param(value: &str) -> Result<String, AsyncError> {
         let rating = value.trim().to_ascii_lowercase();
         if matches!(rating.as_str(), "s" | "q" | "e") {
             Ok(rating)
         } else {
-            Err(Error::Invalid)
+            Err(AsyncError::Invalid)
         }
     }
 
-    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, Error> {
+    fn upload_fields(draft: &UploadDraft) -> Result<Vec<(&'static str, String)>, AsyncError> {
         if draft.tags.trim().is_empty() || draft.parent_id == Some(0) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let rating = Self::rating_param(&draft.rating)?;
         let mut fields = vec![
@@ -271,20 +285,20 @@ impl AsyncClient {
         &self,
         req: RequestBuilder,
         auth: Auth<'_>,
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let response = self
             .send_allowing_status(req, Some(auth), Some(StatusCode::PRECONDITION_FAILED))
             .await?;
         let status = response.status();
         let body = response.bytes().await.map_err(network)?;
         if body.is_empty() {
-            return Err(Error::Status(status.as_u16()));
+            return Err(AsyncError::Status(status.as_u16()));
         }
         let result: UploadResult = serde_json::from_slice(&body)?;
         if status.is_success() && result.success {
             return Ok(result);
         }
-        Err(Error::UploadRejected {
+        Err(AsyncError::UploadRejected {
             reason: result
                 .reason
                 .unwrap_or_else(|| format!("Blep returned HTTP {}", status.as_u16())),
@@ -309,7 +323,7 @@ impl AsyncClient {
         page: u32,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         self.search_page(tags, PostPage::Number(page), limit, auth)
             .await
     }
@@ -321,7 +335,7 @@ impl AsyncClient {
         page: PostPage,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         let req = self
             .http
             .get(format!("{}/posts.json", self.base_url))
@@ -334,7 +348,7 @@ impl AsyncClient {
         Ok(self.json::<Posts>(req, auth).await?.posts)
     }
 
-    pub async fn post(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Post, Error> {
+    pub async fn post(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Post, AsyncError> {
         Ok(self
             .json::<Single>(
                 self.http.get(format!("{}/posts/{id}.json", self.base_url)),
@@ -349,7 +363,7 @@ impl AsyncClient {
         date: &str,
         scale: PopularScale,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         let req = self
             .http
             .get(format!("{}/popular.json", self.base_url))
@@ -358,7 +372,7 @@ impl AsyncClient {
         Ok(self.json::<Posts>(req, auth).await?.posts)
     }
 
-    pub async fn suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<Tag>, Error> {
+    pub async fn suggestions(&self, prefix: &str, limit: u32) -> Result<Vec<Tag>, AsyncError> {
         let query = TagQuery {
             name_matches: Some(format!("{prefix}*")),
             order: Some(TagOrder::Count),
@@ -368,7 +382,7 @@ impl AsyncClient {
         self.tags(&query, None).await
     }
 
-    pub async fn tags(&self, query: &TagQuery, auth: Option<Auth<'_>>) -> Result<Vec<Tag>, Error> {
+    pub async fn tags(&self, query: &TagQuery, auth: Option<Auth<'_>>) -> Result<Vec<Tag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &query.name_matches {
             if !name.trim().is_empty() {
@@ -402,7 +416,7 @@ impl AsyncClient {
         &self,
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         self.tag_relations("tag_aliases", query, auth).await
     }
 
@@ -410,7 +424,7 @@ impl AsyncClient {
         &self,
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         self.tag_relations("tag_implications", query, auth).await
     }
 
@@ -419,7 +433,7 @@ impl AsyncClient {
         endpoint: &'static str,
         query: &TagRelationQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<TagRelation>, Error> {
+    ) -> Result<Vec<TagRelation>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &query.name_matches {
             if !value.trim().is_empty() {
@@ -483,9 +497,9 @@ impl AsyncClient {
         page: u32,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Comment>, Error> {
+    ) -> Result<Vec<Comment>, AsyncError> {
         if post_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -501,9 +515,9 @@ impl AsyncClient {
         post_id: u64,
         body: &str,
         auth: Auth<'_>,
-    ) -> Result<Comment, Error> {
+    ) -> Result<Comment, AsyncError> {
         if post_id == 0 || body.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -521,14 +535,14 @@ impl AsyncClient {
         let value: serde_json::Value = serde_json::from_slice(&bytes)?;
         let comment = parse_comment_value(value)?;
         if comment.post_id != post_id || comment.id == 0 {
-            return Err(Error::Rejected);
+            return Err(AsyncError::Rejected);
         }
         Ok(comment)
     }
 
-    pub async fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, Error> {
+    pub async fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -536,9 +550,9 @@ impl AsyncClient {
         self.json(req, auth).await
     }
 
-    pub async fn update_comment(&self, id: u64, body: &str, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn update_comment(&self, id: u64, body: &str, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 || body.trim().is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -547,9 +561,9 @@ impl AsyncClient {
         self.expect_ok(req, Some(auth)).await
     }
 
-    pub async fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -563,9 +577,9 @@ impl AsyncClient {
         score: i8,
         no_unvote: bool,
         auth: Auth<'_>,
-    ) -> Result<CommentVoteResult, Error> {
+    ) -> Result<CommentVoteResult, AsyncError> {
         if comment_id == 0 || !matches!(score, -1 | 1) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -580,9 +594,9 @@ impl AsyncClient {
         self.json(req, Some(auth)).await
     }
 
-    pub async fn delete_comment_vote(&self, comment_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn delete_comment_vote(&self, comment_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if comment_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self.http.delete(format!(
             "{}/comments/{comment_id}/votes.json",
@@ -591,10 +605,10 @@ impl AsyncClient {
         self.expect_ok(req, Some(auth)).await
     }
 
-    pub async fn user(&self, id_or_name: &str, auth: Option<Auth<'_>>) -> Result<User, Error> {
+    pub async fn user(&self, id_or_name: &str, auth: Option<Auth<'_>>) -> Result<User, AsyncError> {
         let value = id_or_name.trim();
         if value.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self.http.get(format!(
             "{}/users/{}.json",
@@ -605,7 +619,7 @@ impl AsyncClient {
     }
 
     /// Verify the authenticated account through the protected `/users/me.json` endpoint.
-    pub async fn verify(&self, auth: Auth<'_>) -> Result<Identity, Error> {
+    pub async fn verify(&self, auth: Auth<'_>) -> Result<Identity, AsyncError> {
         let req = self.http.get(format!("{}/users/me.json", self.base_url));
         let bytes = self
             .send(req, Some(auth))
@@ -617,7 +631,7 @@ impl AsyncClient {
     }
 
     /// Fetch the authenticated account's app-visible settings.
-    pub async fn settings(&self, auth: Auth<'_>) -> Result<AccountSettings, Error> {
+    pub async fn settings(&self, auth: Auth<'_>) -> Result<AccountSettings, AsyncError> {
         let req = self.http.get(format!("{}/users/me.json", self.base_url));
         let bytes = self
             .send(req, Some(auth))
@@ -634,9 +648,9 @@ impl AsyncClient {
         id: u64,
         changes: &serde_json::Value,
         auth: Auth<'_>,
-    ) -> Result<AccountSettings, Error> {
+    ) -> Result<AccountSettings, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let form = patch_form(changes)?;
         if !form.is_empty() {
@@ -654,7 +668,7 @@ impl AsyncClient {
         }
         let settings = self.settings(auth).await?;
         if settings.id != id {
-            return Err(Error::Rejected);
+            return Err(AsyncError::Rejected);
         }
         Ok(settings)
     }
@@ -666,9 +680,9 @@ impl AsyncClient {
         page: u32,
         limit: u32,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, Error> {
+    ) -> Result<Vec<Post>, AsyncError> {
         if user_id == Some(0) || (user_id.is_none() && auth.is_none()) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -682,12 +696,12 @@ impl AsyncClient {
     }
 
     /// Look up public post totals for one batch of exact tag names.
-    pub async fn tag_counts(&self, names: &[String]) -> Result<HashMap<String, u64>, Error> {
+    pub async fn tag_counts(&self, names: &[String]) -> Result<HashMap<String, u64>, AsyncError> {
         if names.is_empty() {
             return Ok(HashMap::new());
         }
         if names.len() > 100 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let query = names.join(",");
         let req = self
@@ -705,17 +719,17 @@ impl AsyncClient {
             .collect())
     }
 
-    pub async fn pool(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Pool, Error> {
+    pub async fn pool(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Pool, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self.http.get(format!("{}/pools/{id}.json", self.base_url));
         self.json(req, auth).await
     }
 
-    pub async fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = if enabled {
             self.http
@@ -732,7 +746,7 @@ impl AsyncClient {
         &self,
         query: &NoteQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Note>, Error> {
+    ) -> Result<Vec<Note>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &query.body_matches {
             if !value.trim().is_empty() {
@@ -741,7 +755,7 @@ impl AsyncClient {
         }
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[post_id]", post_id.to_string()));
         }
@@ -757,7 +771,7 @@ impl AsyncClient {
         }
         if let Some(creator_id) = query.creator_id {
             if creator_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[creator_id]", creator_id.to_string()));
         }
@@ -779,9 +793,9 @@ impl AsyncClient {
         post_id: u64,
         edit: &NoteEdit,
         auth: Auth<'_>,
-    ) -> Result<Note, Error> {
+    ) -> Result<Note, AsyncError> {
         if post_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         Self::validate_note_edit(edit)?;
         let params = Self::note_form(edit)
@@ -800,9 +814,9 @@ impl AsyncClient {
         id: u64,
         edit: &NoteEdit,
         auth: Auth<'_>,
-    ) -> Result<Note, Error> {
+    ) -> Result<Note, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         Self::validate_note_edit(edit)?;
         let req = self
@@ -812,9 +826,9 @@ impl AsyncClient {
         self.json(req, Some(auth)).await
     }
 
-    pub async fn delete_note(&self, id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn delete_note(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -822,9 +836,9 @@ impl AsyncClient {
         self.expect_ok(req, Some(auth)).await
     }
 
-    pub async fn revert_note(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn revert_note(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -837,7 +851,7 @@ impl AsyncClient {
         &self,
         query: &PoolQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Pool>, Error> {
+    ) -> Result<Vec<Pool>, AsyncError> {
         let params = pool_query_params(query)?;
         let req = self
             .http
@@ -846,10 +860,10 @@ impl AsyncClient {
         self.list(req, auth, "pools").await
     }
 
-    pub async fn create_pool(&self, draft: &PoolDraft, auth: Auth<'_>) -> Result<Pool, Error> {
+    pub async fn create_pool(&self, draft: &PoolDraft, auth: Auth<'_>) -> Result<Pool, AsyncError> {
         let name = draft.name.trim();
         if name.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("pool[name]", name.to_string()),
@@ -876,15 +890,15 @@ impl AsyncClient {
         id: u64,
         update: &PoolUpdate,
         auth: Auth<'_>,
-    ) -> Result<Pool, Error> {
+    ) -> Result<Pool, AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(name) = &update.name {
             let name = name.trim();
             if name.is_empty() {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("pool[name]", name.to_string()));
         }
@@ -893,7 +907,7 @@ impl AsyncClient {
         }
         if let Some(post_ids) = &update.post_ids {
             if post_ids.contains(&0) {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             let post_ids = post_ids
                 .iter()
@@ -912,7 +926,7 @@ impl AsyncClient {
             params.push(("pool[category]", category.as_str().to_string()));
         }
         if params.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -921,9 +935,9 @@ impl AsyncClient {
         self.json(req, Some(auth)).await
     }
 
-    pub async fn revert_pool(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+    pub async fn revert_pool(&self, id: u64, version_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 || version_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -938,9 +952,9 @@ impl AsyncClient {
         score: i8,
         no_unvote: bool,
         auth: Auth<'_>,
-    ) -> Result<VoteResult, Error> {
+    ) -> Result<VoteResult, AsyncError> {
         if post_id == 0 || !matches!(score, -1 | 1) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -958,10 +972,10 @@ impl AsyncClient {
         draft: &UploadDraft,
         direct_url: &str,
         auth: Auth<'_>,
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let direct_url = direct_url.trim();
         if direct_url.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut fields = Self::upload_fields(draft)?;
         fields.push(("upload[direct_url]", direct_url.to_string()));
@@ -978,7 +992,7 @@ impl AsyncClient {
         draft: &UploadDraft,
         path: &Path,
         auth: Auth<'_>,
-    ) -> Result<UploadResult, Error> {
+    ) -> Result<UploadResult, AsyncError> {
         let fields = Self::upload_fields(draft)?;
         let mut form = Form::new();
         for (name, value) in fields {
@@ -996,17 +1010,17 @@ impl AsyncClient {
         &self,
         query: &PostFlagQuery,
         auth: Option<Auth<'_>>,
-    ) -> Result<Vec<PostFlag>, Error> {
+    ) -> Result<Vec<PostFlag>, AsyncError> {
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(post_id) = query.post_id {
             if post_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[post_id]", post_id.to_string()));
         }
         if let Some(creator_id) = query.creator_id {
             if creator_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("search[creator_id]", creator_id.to_string()));
         }
@@ -1030,9 +1044,9 @@ impl AsyncClient {
         &self,
         draft: &PostFlagDraft,
         auth: Auth<'_>,
-    ) -> Result<PostFlag, Error> {
+    ) -> Result<PostFlag, AsyncError> {
         if draft.post_id == 0 || draft.reason_name.trim().is_empty() || draft.parent_id == Some(0) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = vec![
             ("post_flag[post_id]", draft.post_id.to_string()),
@@ -1056,9 +1070,9 @@ impl AsyncClient {
         id: u64,
         update: &PostUpdate,
         auth: Auth<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), AsyncError> {
         if id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let mut params: Vec<(&'static str, String)> = Vec::new();
         if let Some(value) = &update.tag_string_diff {
@@ -1081,13 +1095,13 @@ impl AsyncClient {
         }
         if let Some(parent_id) = update.parent_id {
             if parent_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("post[parent_id]", parent_id.to_string()));
         }
         if let Some(parent_id) = update.old_parent_id {
             if parent_id == 0 {
-                return Err(Error::Invalid);
+                return Err(AsyncError::Invalid);
             }
             params.push(("post[old_parent_id]", parent_id.to_string()));
         }
@@ -1116,7 +1130,7 @@ impl AsyncClient {
             params.push(("post[edit_reason]", value.clone()));
         }
         if params.is_empty() {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let req = self
             .http
@@ -1134,18 +1148,18 @@ struct TagCountEntry {
     post_count: Option<i64>,
 }
 
-fn ensure_not_rejected(body: &[u8]) -> Result<(), Error> {
+fn ensure_not_rejected(body: &[u8]) -> Result<(), AsyncError> {
     if body.is_empty() {
         return Ok(());
     }
     let value: serde_json::Value = serde_json::from_slice(body)?;
     if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
-        return Err(Error::Rejected);
+        return Err(AsyncError::Rejected);
     }
     Ok(())
 }
 
-fn parse_identity(body: &[u8]) -> Result<Identity, Error> {
+fn parse_identity(body: &[u8]) -> Result<Identity, AsyncError> {
     let value: serde_json::Value = serde_json::from_slice(body)?;
     let id = value
         .get("id")
@@ -1161,13 +1175,13 @@ fn parse_identity(body: &[u8]) -> Result<Identity, Error> {
             id,
             name: name.to_owned(),
         }),
-        _ => Err(Error::AuthenticationFailed),
+        _ => Err(AsyncError::AuthenticationFailed),
     }
 }
 
-fn parse_comment_value(value: serde_json::Value) -> Result<Comment, Error> {
+fn parse_comment_value(value: serde_json::Value) -> Result<Comment, AsyncError> {
     if value.get("success").and_then(serde_json::Value::as_bool) == Some(false) {
-        return Err(Error::Rejected);
+        return Err(AsyncError::Rejected);
     }
     let target = match value.get("comment") {
         Some(inner) if !inner.is_null() => inner.clone(),
@@ -1176,7 +1190,7 @@ fn parse_comment_value(value: serde_json::Value) -> Result<Comment, Error> {
     Ok(serde_json::from_value(target)?)
 }
 
-fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, Error> {
+fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, AsyncError> {
     let mut params: Vec<(&'static str, String)> = Vec::new();
     if let Some(value) = &query.name_matches {
         if !value.trim().is_empty() {
@@ -1185,7 +1199,7 @@ fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, E
     }
     if let Some(ids) = &query.ids {
         if ids.is_empty() || ids.contains(&0) {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         let ids = ids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
         params.push(("search[id]", ids));
@@ -1202,7 +1216,7 @@ fn pool_query_params(query: &PoolQuery) -> Result<Vec<(&'static str, String)>, E
     }
     if let Some(creator_id) = query.creator_id {
         if creator_id == 0 {
-            return Err(Error::Invalid);
+            return Err(AsyncError::Invalid);
         }
         params.push(("search[creator_id]", creator_id.to_string()));
     }
@@ -1238,7 +1252,7 @@ fn encode_path_segment(value: &str) -> String {
 mod tests {
     use super::*;
     #[cfg(feature = "blocking")]
-    use crate::Client;
+    use crate::{Client, Error};
 
     #[test]
     fn base_url_rejects_insecure_or_ambiguous_origins() {
@@ -1255,7 +1269,7 @@ mod tests {
             "https://blep.art#",
         ] {
             assert!(
-                matches!(AsyncClient::with_base_url("test", url), Err(Error::Invalid)),
+                matches!(AsyncClient::with_base_url("test", url), Err(AsyncError::Invalid)),
                 "accepted {url}"
             );
         }
@@ -1277,10 +1291,10 @@ mod tests {
         ] {
             assert!(matches!(
                 parse_identity(body),
-                Err(Error::AuthenticationFailed)
+                Err(AsyncError::AuthenticationFailed)
             ));
         }
-        assert!(matches!(parse_identity(b"not json"), Err(Error::Decode(_))));
+        assert!(matches!(parse_identity(b"not json"), Err(AsyncError::Decode(_))));
     }
 
     #[test]
@@ -1295,7 +1309,7 @@ mod tests {
             serde_json::from_str(r#"{"success": false, "reason": "nope"}"#).unwrap();
         assert!(matches!(
             parse_comment_value(rejected),
-            Err(Error::Rejected)
+            Err(AsyncError::Rejected)
         ));
     }
 
@@ -1310,9 +1324,9 @@ mod tests {
 
     #[test]
     fn authentication_error_reports_401() {
-        assert_eq!(Error::AuthenticationFailed.status(), Some(401));
-        assert_eq!(Error::Status(503).status(), Some(503));
-        assert_eq!(Error::Invalid.status(), None);
+        assert_eq!(AsyncError::AuthenticationFailed.status(), Some(401));
+        assert_eq!(AsyncError::Status(503).status(), Some(503));
+        assert_eq!(AsyncError::Invalid.status(), None);
     }
 
     #[cfg(feature = "blocking")]
@@ -1371,7 +1385,7 @@ mod tests {
                     page,
                     ..Default::default()
                 }),
-                Err(Error::Invalid)
+                Err(AsyncError::Invalid)
             ));
         }
     }

@@ -28,7 +28,7 @@ macro_rules! blocking_endpoints {
             $(
                 $(#[$doc])*
                 pub fn $name(&self, $($arg: $ty),+) -> $output {
-                    runtime()?.block_on(self.0.$name($($arg),+))
+                    runtime()?.block_on(self.0.$name($($arg),+)).map_err(Error::from)
                 }
             )+
         }
@@ -37,15 +37,15 @@ macro_rules! blocking_endpoints {
 
 impl Client {
     pub fn new(user_agent: &str) -> Result<Self, Error> {
-        AsyncClient::new(user_agent).map(Self)
+        AsyncClient::new(user_agent).map(Self).map_err(Error::from)
     }
 
     pub fn with_base_url(user_agent: &str, base_url: &str) -> Result<Self, Error> {
-        AsyncClient::with_base_url(user_agent, base_url).map(Self)
+        AsyncClient::with_base_url(user_agent, base_url).map(Self).map_err(Error::from)
     }
 
     pub fn with_config(user_agent: &str, config: ClientConfig) -> Result<Self, Error> {
-        AsyncClient::with_config(user_agent, config).map(Self)
+        AsyncClient::with_config(user_agent, config).map(Self).map_err(Error::from)
     }
 }
 

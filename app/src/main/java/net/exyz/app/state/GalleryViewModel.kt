@@ -177,6 +177,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     )
 
     private var suggestionsJob: Job? = null
+    private val favoriteMutationJobs = mutableSetOf<Job>()
     private val artistSuggestionController = ArtistSuggestionController(
         scope = viewModelScope,
         load = { prefix, current ->
@@ -976,6 +977,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
     }
 
     private fun activateAccount(auth: Credentials, restoredSearches: List<String> = emptyList()) {
+        favoriteMutationJobs.toList().forEach { it.cancel() }
+        favoriteMutationJobs.clear()
         accountSession.switchAccount(auth, preferences) {
             dismissSuggestions()
             clearArtistSuggestions()
@@ -1007,7 +1010,7 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
         val target = !post.favorited
         val session = sessionEpoch.get()
         _account.update { it.copy(pendingFavoriteIds = it.pendingFavoriteIds + id, error = null) }
-        viewModelScope.launch {
+        val mutation = viewModelScope.launch {
             try {
                 val sent = gateway.setFavorite(id, target, creds) { session == sessionEpoch.get() }
                 if (sent && session == sessionEpoch.get()) applyFavorite(post, target)
@@ -1023,6 +1026,8 @@ class GalleryViewModel(application: Application, val site: Site) : AndroidViewMo
                 }
             }
         }
+        favoriteMutationJobs += mutation
+        mutation.invokeOnCompletion { favoriteMutationJobs -= mutation }
     }
 
     internal fun setFavoriteFilter(next: FavoriteFilter) {

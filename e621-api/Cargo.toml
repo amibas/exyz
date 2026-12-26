@@ -9,7 +9,7 @@ license = "Apache-2.0"
 default = ["blocking"]
 async = ["dep:tokio"]
 blocking = ["async", "tokio/rt"]
-# Allows HTTP on 127.0.0.1 for downstream loopback tests.
+# Exposes explicit loopback-only constructors for dependent crate tests.
 test-loopback = []
 
 [dependencies]

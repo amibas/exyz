@@ -6,12 +6,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.serialization.json.decodeFromJsonElement
-import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.decodeFromString
 import net.exyz.app.data.BridgeException
 import net.exyz.app.data.BridgeJson
-import net.exyz.app.data.WireErrorDto
-import net.exyz.app.data.wireOp
+import net.exyz.app.data.WireEnvelopeDto
 import net.exyz.app.model.Site
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -45,24 +45,14 @@ internal object NativeClient {
 
     suspend fun request(
         site: Site,
-        action: String,
-        arg: String,
-        page: Int,
+        op: JsonObject,
         username: String,
         key: String,
-        limit: Int = 0,
         isCurrent: () -> Boolean = { true },
-    ): String {
+    ): JsonElement {
         if (!isCurrent()) throw CancellationException()
         val requestId = requestIds.incrementAndGet()
         val state = AtomicInteger(PENDING)
-        val opJson = try {
-            wireOp(action, arg, page, limit)
-        } catch (error: IllegalArgumentException) {
-            throw BridgeException.BadRequest(error.message ?: "Invalid request")
-        } catch (error: Exception) {
-            throw BridgeException.BadRequest(error.message ?: "Invalid request")
-        }
         return suspendCancellableCoroutine { continuation ->
             continuation.invokeOnCancellation {
                 when {
@@ -73,7 +63,7 @@ internal object NativeClient {
             executor.execute {
                 if (!state.compareAndSet(PENDING, IN_NATIVE)) return@execute
                 try {
-                    val envelope = transport.request(requestId, site.id, opJson, username, key)
+                    val envelope = transport.request(requestId, site.id, op.toString(), username, key)
                     val result = decodeEnvelope(envelope)
                     if (!isCurrent()) throw CancellationException()
                     if (state.compareAndSet(IN_NATIVE, DONE)) {
@@ -86,20 +76,16 @@ internal object NativeClient {
         }
     }
 
-    private fun decodeEnvelope(raw: String): String {
-        val root = try {
-            BridgeJson.parseToJsonElement(raw).jsonObject
+    private fun decodeEnvelope(raw: String): JsonElement {
+        val envelope = try {
+            BridgeJson.decodeFromString<WireEnvelopeDto>(raw)
         } catch (error: Exception) {
             throw BridgeException.Decode("Malformed native bridge response", error)
         }
-        val hasOk = "ok" in root
-        val hasError = "err" in root
-        if (hasOk == hasError) throw BridgeException.Decode("Native bridge response must contain one result")
-        if (hasError) {
-            val failure = try { BridgeJson.decodeFromJsonElement<WireErrorDto>(root.getValue("err")) }
-            catch (error: Exception) { throw BridgeException.Decode("Malformed native bridge error", error) }
-            throw BridgeException.from(failure)
+        if ((envelope.ok != null) == (envelope.error != null)) {
+            throw BridgeException.Decode("Native bridge response must contain one result")
         }
-        return root.getValue("ok").toString()
+        envelope.error?.let { throw BridgeException.from(it) }
+        return requireNotNull(envelope.ok)
     }
 }

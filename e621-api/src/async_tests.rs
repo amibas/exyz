@@ -10,7 +10,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
-use crate::{AsyncClient, AsyncRateLimiter, ClientConfig, Error, PopularScale, UploadDraft};
+use crate::{AsyncClient, AsyncRateLimiter, ClientConfig, AsyncError, Error, PopularScale, UploadDraft};
 
 const USER_AGENT: &str = "e621-api-tests/1.0 (loopback)";
 
@@ -208,6 +208,18 @@ async fn synchronous_client_uses_the_same_configured_endpoint() {
     assert!(server.await.unwrap()[0].starts_with("GET /posts/42.json?mode=extended&v2=true "));
 }
 
+#[cfg(feature = "blocking")]
+#[tokio::test]
+async fn synchronous_rate_limit_remains_a_legacy_status_error() {
+    let (origin, server) = serve(vec![("429 Too Many Requests\r\nRetry-After: 30", "")]).await;
+    let client = crate::Client::with_base_url(USER_AGENT, &origin).unwrap();
+    let result = tokio::task::spawn_blocking(move || client.post(1, None))
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(Error::Status { status: 429 })));
+    assert!(server.await.unwrap()[0].starts_with("GET /posts/1.json?mode=extended&v2=true "));
+}
+
 #[tokio::test]
 async fn retry_after_http_date_preserves_a_future_delay() {
     let deadline = SystemTime::UNIX_EPOCH
@@ -253,7 +265,7 @@ fn rejects_unsafe_base_urls_and_explicit_destinations() {
         assert!(
             matches!(
                 AsyncClient::with_base_url(USER_AGENT, value),
-                Err(Error::InvalidBaseUrl)
+                Err(AsyncError::InvalidBaseUrl)
             ),
             "{value}"
         );
@@ -270,7 +282,7 @@ fn rejects_unsafe_base_urls_and_explicit_destinations() {
     ] {
         assert!(matches!(
             AsyncClient::with_config(USER_AGENT, config),
-            Err(Error::InvalidBaseUrl)
+            Err(AsyncError::InvalidBaseUrl)
         ));
     }
 }

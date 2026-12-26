@@ -15,7 +15,7 @@ mod model;
 pub use blocking::Client;
 #[cfg(feature = "async")]
 pub use client::{AsyncClient, ClientConfig};
-pub use error::Error;
+pub use error::{AsyncError, Error};
 #[cfg(feature = "async")]
 pub use limiter::AsyncRateLimiter;
 

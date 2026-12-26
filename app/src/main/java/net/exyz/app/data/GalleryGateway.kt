@@ -11,12 +11,13 @@ import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
-import kotlinx.serialization.decodeFromString
-import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
-import kotlinx.serialization.json.put
 
 internal data class ArtworkPool(
     val name: String,
@@ -36,17 +37,14 @@ internal class GalleryGateway(private val site: Site) {
         credentials: Credentials,
         isCurrent: () -> Boolean = { true },
     ): List<Post> = withContext(Dispatchers.IO) {
-        val raw = NativeClient.request(
-            site,
-            ACTION_SEARCH,
-            tags,
-            page,
-            credentials.username,
-            credentials.key,
-            limit,
-            isCurrent = isCurrent,
-        )
-        BridgeJson.decodeFromString<List<WirePostDto>>(raw).map { it.toDomain(site) }
+        val op = wireOperation("search", wireFields(
+            "tags" to JsonPrimitive(tags),
+            "page" to JsonPrimitive(page.coerceAtLeast(1)),
+            "limit" to JsonPrimitive(limit.coerceAtLeast(1)),
+        ))
+        BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
+            NativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+        ).map { it.toDomain(site) }
     }
 
     suspend fun favorites(
@@ -55,30 +53,31 @@ internal class GalleryGateway(private val site: Site) {
         credentials: Credentials,
         safeOnly: Boolean,
     ): List<Post> = withContext(Dispatchers.IO) {
-        val raw = NativeClient.request(
-            site,
-            ACTION_FAVORITES,
-            if (safeOnly) "safe" else "",
-            page,
-            credentials.username,
-            credentials.key,
-            limit,
-        )
-        BridgeJson.decodeFromString<List<WirePostDto>>(raw).map { it.toDomain(site) }
+        val op = wireOperation("favorites", wireFields(
+            "page" to JsonPrimitive(page.coerceAtLeast(1)),
+            "limit" to JsonPrimitive(limit.coerceAtLeast(1)),
+            "safe_only" to JsonPrimitive(safeOnly),
+        ))
+        BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
+            NativeClient.request(site, op, credentials.username, credentials.key),
+        ).map { it.toDomain(site) }
     }
 
     suspend fun popular(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
-            val action = if (safeOnly) "popular_safe" else "popular"
-            val arg = "${period.scale.name.lowercase()}:${period.date}"
-            BridgeJson.decodeFromString<List<WirePostDto>>(
-                NativeClient.request(site, action, arg, 0, credentials.username, credentials.key),
+            val op = wireOperation("popular", wireFields(
+                "scale" to JsonPrimitive(period.scale.name.lowercase()),
+                "date" to JsonPrimitive(period.date.toString()),
+                "safe_only" to JsonPrimitive(safeOnly),
+            ))
+            BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
+                NativeClient.request(site, op, credentials.username, credentials.key),
             ).map { it.toDomain(site) }
         }
 
     suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
-        BridgeJson.decodeFromString<WirePostDto>(
-            NativeClient.request(site, "post", id.toString(), 0, auth.username, auth.key),
+        BridgeJson.decodeFromJsonElement<WirePostDto>(
+            NativeClient.request(site, wireOperation("post", wireFields("id" to JsonPrimitive(id))), auth.username, auth.key),
         ).toDomain(site)
     }
 
@@ -87,9 +86,10 @@ internal class GalleryGateway(private val site: Site) {
         credentials: Credentials,
         isCurrent: () -> Boolean = { true },
     ): List<Note> = withContext(Dispatchers.IO) {
-        val raw = NativeClient.request(site, "notes", postId.toString(), 0, credentials.username, credentials.key,
-            isCurrent = isCurrent)
-        BridgeJson.decodeFromString<List<WireNoteDto>>(raw).map { note ->
+        val op = wireOperation("notes", wireFields("post_id" to JsonPrimitive(postId)))
+        BridgeJson.decodeFromJsonElement<List<WireNoteDto>>(
+            NativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+        ).map { note ->
             Note(note.id, note.postId.takeIf { it > 0 } ?: postId, note.x, note.y, note.width, note.height,
                 note.isActive, note.body, note.creatorName)
         }
@@ -100,8 +100,10 @@ internal class GalleryGateway(private val site: Site) {
         auth: Credentials,
         isCurrent: () -> Boolean = { true },
     ): PoolSummary = withContext(Dispatchers.IO) {
-        val raw = NativeClient.request(site, "pool", id.toString(), 0, auth.username, auth.key, isCurrent = isCurrent)
-        BridgeJson.decodeFromString<WirePoolDto>(raw).toDomain()
+        val op = wireOperation("pool", wireFields("id" to JsonPrimitive(id)))
+        BridgeJson.decodeFromJsonElement<WirePoolDto>(
+            NativeClient.request(site, op, auth.username, auth.key, isCurrent),
+        ).toDomain()
     }
 
     suspend fun pools(
@@ -128,21 +130,20 @@ internal class GalleryGateway(private val site: Site) {
             put("page", kotlinx.serialization.json.JsonPrimitive(page))
             put("limit", kotlinx.serialization.json.JsonPrimitive(limit))
         }
-        BridgeJson.decodeFromString<List<WirePoolDto>>(
-            NativeClient.request(site, "pools", payload.toString(), page, credentials.username, credentials.key,
-                limit, isCurrent = isCurrent),
+        BridgeJson.decodeFromJsonElement<List<WirePoolDto>>(
+            NativeClient.request(site, wireOperation("pools", payload), credentials.username, credentials.key, isCurrent),
         ).map { it.toDomain() }
     }
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> = withContext(Dispatchers.IO) {
-        val raw = NativeClient.request(site, "tag_counts", kotlinx.serialization.json.Json.encodeToString(tags), 0, "", "")
-        BridgeJson.parseToJsonElement(raw).jsonObject.mapValues { (_, value) -> value.jsonPrimitive.long }
+        val op = wireOperation("tag_counts", wireFields("tags" to JsonArray(tags.map(::JsonPrimitive))))
+        NativeClient.request(site, op, "", "").jsonObject.mapValues { (_, value) -> value.jsonPrimitive.long }
     }
 
     suspend fun suggestions(prefix: String): List<String> =
         withContext(Dispatchers.IO) {
-            val raw = NativeClient.request(site, ACTION_SUGGESTIONS, prefix, 0, "", "")
-            BridgeJson.decodeFromString<List<String>>(raw)
+            val op = wireOperation("suggestions", wireFields("prefix" to JsonPrimitive(prefix)))
+            BridgeJson.decodeFromJsonElement<List<String>>(NativeClient.request(site, op, "", ""))
         }
 
     suspend fun artistSuggestions(
@@ -152,33 +153,27 @@ internal class GalleryGateway(private val site: Site) {
     ): List<String> {
         if (prefix.isBlank()) return emptyList()
         return withContext(Dispatchers.IO) {
-            val raw = NativeClient.request(
-                site,
-                ACTION_ARTIST_SUGGESTIONS,
-                prefix,
-                0,
-                credentials.username,
-                credentials.key,
-                isCurrent = isCurrent,
+            val op = wireOperation("artist_suggestions", wireFields("prefix" to JsonPrimitive(prefix)))
+            BridgeJson.decodeFromJsonElement<List<String>>(
+                NativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
             )
-            BridgeJson.decodeFromString<List<String>>(raw)
         }
     }
 
     suspend fun accountAvatar(credentials: Credentials, safeOnly: Boolean): String? {
         if (!site.capabilities.avatars) return null
         return withContext(Dispatchers.IO) {
-            val action = if (safeOnly) "account_avatar_safe" else "account_avatar"
-            NativeClient.request(site, action, "", 0, credentials.username, credentials.key)
-                .takeUnless { it == "null" || it.isBlank() }
-                ?.let { BridgeJson.decodeFromString<String>(it) }
+            val op = wireOperation("account_avatar", wireFields("safe_only" to JsonPrimitive(safeOnly)))
+            NativeClient.request(site, op, credentials.username, credentials.key)
+                .takeUnless { it == JsonNull }
+                ?.jsonPrimitive?.content
         }
     }
 
     suspend fun verify(username: String, key: String): AccountIdentity =
         withContext(Dispatchers.IO) {
-            val identity = BridgeJson.decodeFromString<WireIdentityDto>(
-                NativeClient.request(site, ACTION_VERIFY, "", 0, username, key),
+            val identity = BridgeJson.decodeFromJsonElement<WireIdentityDto>(
+                NativeClient.request(site, wireOperation("verify"), username, key),
             )
             AccountIdentity(id = identity.id, name = identity.name.trim())
         }
@@ -190,8 +185,11 @@ internal class GalleryGateway(private val site: Site) {
         isCurrent: () -> Boolean,
     ): Boolean = withContext(Dispatchers.IO) {
         if (!isCurrent()) return@withContext false
-        val action = if (favorite) ACTION_FAVORITE else ACTION_UNFAVORITE
-        NativeClient.request(site, action, postId.toString(), 0, credentials.username, credentials.key, isCurrent = isCurrent)
+        val op = wireOperation("set_favorite", wireFields(
+            "id" to JsonPrimitive(postId),
+            "enabled" to JsonPrimitive(favorite),
+        ))
+        NativeClient.request(site, op, credentials.username, credentials.key, isCurrent = isCurrent)
         true
     }
 
@@ -211,13 +209,6 @@ internal fun WirePoolDto.toDomain() = PoolSummary(
     creatorName = creatorName,
 )
 
-private const val ACTION_SEARCH = "search"
-private const val ACTION_FAVORITES = "favorites"
-private const val ACTION_SUGGESTIONS = "suggestions"
-private const val ACTION_ARTIST_SUGGESTIONS = "artist_suggestions"
-private const val ACTION_VERIFY = "verify"
-private const val ACTION_FAVORITE = "favorite"
-private const val ACTION_UNFAVORITE = "unfavorite"
 
 
 private const val ARG_SAFE = "safe"

@@ -1,4 +1,4 @@
-use crate::{AsyncClient, AsyncRateLimiter, Auth, ClientConfig, Error, UploadDraft};
+use crate::{AsyncClient, AsyncRateLimiter, Auth, ClientConfig, AsyncError, UploadDraft};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -194,8 +194,24 @@ async fn authenticated_redirect_returns_its_status_without_contacting_the_target
         timeout(DEADLINE, client.verify(AUTH)),
     );
     assert!(request.contains("\r\nauthorization: Basic "));
-    assert!(matches!(result.unwrap(), Err(Error::Status(302))));
+    assert!(matches!(result.unwrap(), Err(AsyncError::Status(302))));
     assert!(timeout(Duration::ZERO, target.0.accept()).await.is_err());
+}
+
+#[cfg(feature = "blocking")]
+#[tokio::test]
+async fn blocking_rate_limit_remains_a_legacy_status_error() {
+    let stub = Stub::bind().await;
+    let origin = stub.origin();
+    let verify = tokio::task::spawn_blocking(move || {
+        crate::Client::with_base_url("blep-api test", &origin)
+            .unwrap()
+            .verify(AUTH)
+    });
+    let request = stub.respond(429, &[("Retry-After", "30")], "").await;
+    assert!(request.starts_with("GET /users/me.json "));
+    let result = timeout(DEADLINE, verify).await.unwrap().unwrap();
+    assert!(matches!(result, Err(crate::Error::Status(429))));
 }
 
 #[cfg(feature = "blocking")]
@@ -247,7 +263,7 @@ async fn retry_after_keeps_http_status_and_rfc_delay() {
             Some(range) => assert!(range.contains(&error.retry_after().unwrap().as_secs())),
             None => {
                 assert_eq!(error.retry_after(), None);
-                assert!(matches!(error, Error::Status(code) if code == status));
+                assert!(matches!(error, AsyncError::Status(code) if code == status));
             }
         }
     }

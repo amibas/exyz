@@ -265,6 +265,24 @@ fn validates_metadata_and_write_parameters_before_sending() {
 }
 
 #[test]
+fn synchronous_error_enum_remains_exhaustive() {
+    let error = match Client::new("") {
+        Err(error) => error,
+        Ok(_) => panic!("empty user agent was accepted"),
+    };
+    match error {
+        Error::Invalid
+        | Error::Status(_)
+        | Error::AuthenticationFailed
+        | Error::Rejected
+        | Error::Decode(_)
+        | Error::Network(_)
+        | Error::Io(_)
+        | Error::UploadRejected { .. } => {}
+    }
+}
+
+#[test]
 #[ignore = "requires live access to blep.art"]
 fn public_endpoints() -> Result<(), Error> {
     let client = Client::new("Exyz/0.4.0 (public API integration check)")?;

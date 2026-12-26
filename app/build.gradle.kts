@@ -141,7 +141,11 @@ if (selectedTargets.size != targets.size || rustProfile != "release") {
 
         val requestedRelease = gradle.startParameter.taskNames.any { request ->
             val separator = request.lastIndexOf(':')
-            val requestedProject = if (separator >= 0) request.substring(0, separator).ifEmpty { ":" } else null
+            val requestedProject = if (separator >= 0) {
+                request.substring(0, separator).ifEmpty { ":" }.let { path -> if (path.startsWith(":")) path else ":$path" }
+            } else {
+                null
+            }
             val requestedName = request.substring(separator + 1)
             val aggregateReleaseTasks = setOf("assemble", "build", "bundle", "check", "test", "connectedCheck", "install")
             allTasks.any { candidate ->
