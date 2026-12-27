@@ -112,6 +112,9 @@ private val LAST_UPDATE_CHECK_AT_MILLIS = longPreferencesKey("last_update_check_
 private val LAST_UPDATE_ETAG = stringPreferencesKey("last_update_etag")
 private val CACHED_UPDATE_RELEASE_JSON = stringPreferencesKey("cached_update_release_json")
 private val UPDATE_RATE_LIMIT_RESET_AT_MILLIS = longPreferencesKey("update_rate_limit_reset_at_millis")
+private val PENDING_UPDATE_INSTALL_TAG = stringPreferencesKey("pending_update_install_tag")
+private val PENDING_UPDATE_APK_PATH = stringPreferencesKey("pending_update_apk_path")
+private val PENDING_UPDATE_AWAITING_PERMISSION = booleanPreferencesKey("pending_update_awaiting_permission")
 
 private const val RECENT_SEARCHES_SCOPE = "recent_searches"
 private const val SAVED_SEARCHES_SCOPE = "saved_searches"
@@ -530,6 +533,9 @@ internal data class UpdateCheckState(
     val lastUpdateEtag: String? = null,
     val cachedUpdateReleaseJson: String? = null,
     val updateRateLimitResetAtMillis: Long? = null,
+    val pendingInstallTag: String? = null,
+    val pendingInstallApkPath: String? = null,
+    val pendingInstallAwaitingPermission: Boolean = false,
 )
 
 private fun Preferences.readUpdateCheckState(): UpdateCheckState = UpdateCheckState(
@@ -538,6 +544,9 @@ private fun Preferences.readUpdateCheckState(): UpdateCheckState = UpdateCheckSt
     lastUpdateEtag = this[LAST_UPDATE_ETAG],
     cachedUpdateReleaseJson = this[CACHED_UPDATE_RELEASE_JSON],
     updateRateLimitResetAtMillis = this[UPDATE_RATE_LIMIT_RESET_AT_MILLIS],
+    pendingInstallTag = this[PENDING_UPDATE_INSTALL_TAG],
+    pendingInstallApkPath = this[PENDING_UPDATE_APK_PATH],
+    pendingInstallAwaitingPermission = this[PENDING_UPDATE_AWAITING_PERMISSION] ?: false,
 )
 
 private fun MutablePreferences.writeUpdateCheckState(state: UpdateCheckState) {
@@ -546,6 +555,9 @@ private fun MutablePreferences.writeUpdateCheckState(state: UpdateCheckState) {
     if (state.lastUpdateEtag == null) remove(LAST_UPDATE_ETAG) else this[LAST_UPDATE_ETAG] = state.lastUpdateEtag
     if (state.cachedUpdateReleaseJson == null) remove(CACHED_UPDATE_RELEASE_JSON) else this[CACHED_UPDATE_RELEASE_JSON] = state.cachedUpdateReleaseJson
     if (state.updateRateLimitResetAtMillis == null) remove(UPDATE_RATE_LIMIT_RESET_AT_MILLIS) else this[UPDATE_RATE_LIMIT_RESET_AT_MILLIS] = state.updateRateLimitResetAtMillis
+    if (state.pendingInstallTag == null) remove(PENDING_UPDATE_INSTALL_TAG) else this[PENDING_UPDATE_INSTALL_TAG] = state.pendingInstallTag
+    if (state.pendingInstallApkPath == null) remove(PENDING_UPDATE_APK_PATH) else this[PENDING_UPDATE_APK_PATH] = state.pendingInstallApkPath
+    if (!state.pendingInstallAwaitingPermission) remove(PENDING_UPDATE_AWAITING_PERMISSION) else this[PENDING_UPDATE_AWAITING_PERMISSION] = true
 }
 
 internal sealed interface SettingsLoadState {

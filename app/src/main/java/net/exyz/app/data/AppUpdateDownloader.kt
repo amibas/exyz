@@ -115,6 +115,7 @@ internal class AppUpdateDownloader(
         expectedBytes: Long,
         expectedSha256: String,
         tagName: String,
+        onVerifying: () -> Unit = {},
     ): UpdateDownloadResult = withContext(Dispatchers.IO) {
         if (!inFlight.compareAndSet(false, true)) {
             return@withContext UpdateDownloadResult.AlreadyRunning
@@ -229,6 +230,7 @@ internal class AppUpdateDownloader(
                     if (written != expectedBytes) {
                         return@withContext UpdateDownloadResult.IntegrityFailed("Downloaded size mismatch")
                     }
+                    onVerifying()
                     val actualSha256 = digest.digest().toHexLower()
                     if (!constantTimeEquals(actualSha256, normalizedExpectedSha256)) {
                         return@withContext UpdateDownloadResult.IntegrityFailed("SHA-256 mismatch")
