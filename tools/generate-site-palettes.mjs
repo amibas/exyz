@@ -2,7 +2,7 @@
 import { Hct, TonalPalette, argbFromHex, hexFromArgb } from '@material/material-color-utilities@0.4.0';
 import { writeFileSync } from 'node:fs';
 
-// CSS roles from https://e621.net/static/theme and https://blep.art/static/theme.
+// CSS roles from https://e621.net/static/theme, https://blep.art/static/theme, and Floofgens _theme_minty.scss.
 // Keep the dark sites' distinctive surfaces and foregrounds, not a tinted gray approximation.
 const sites = {
   E621: {
@@ -21,6 +21,15 @@ const sites = {
       surface: '#000000', surfaceContainerLowest: '#000000', surfaceContainerLow: '#171717',
       surfaceContainer: '#222222', surfaceContainerHigh: '#262626', surfaceContainerHighest: '#333333',
       surfaceBright: '#404040',
+    },
+  },
+  Floofgens: {
+    primary: '#98d8bd', secondary: '#ebd06b', tertiary: '#a6d6dc', muted: '#93b3a6',
+    section: '#1b382d',
+    dark: {
+      primary: '#98d8bd', secondary: '#ebd06b', onPrimaryContainer: '#eef6f2',
+      surface: '#0b1914', surfaceContainer: '#12251e', surfaceContainerHigh: '#142c23',
+      surfaceContainerHighest: '#1b382d',
     },
   },
 };
