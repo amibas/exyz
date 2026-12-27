@@ -140,12 +140,11 @@ internal suspend fun resolveQuickRead(
     val requestSession = siteSession.epoch.get()
     val auth = siteSession.credentials.get()
     val pool = try {
-        siteSession.galleryGateway.poolSummary(bookmark.poolId, auth) {
-            requestSession == siteSession.epoch.get()
-        }.also { siteSession.poolCache.put(it) }
+        siteSession.loadPool(bookmark.poolId, requestSession)
     } catch (_: Exception) {
         siteSession.poolCache.get(bookmark.poolId)
     }
+    if (requestSession != siteSession.epoch.get()) return null
     if (pool != null) session.libraries.poolBookmarks.refresh(pool, null, null, updateCover = false)
     val downloaded = downloadedPoolRecords(downloads.records.value.values, bookmark.site, bookmark.poolId)
     val progress = session.libraries.readingProgress.progress.value.firstOrNull { it.poolId == bookmark.poolId }
@@ -156,6 +155,7 @@ internal suspend fun resolveQuickRead(
             }
         }, retry = true).getOrThrow()
     }
+    if (requestSession != siteSession.epoch.get()) return null
     if (start != null && pool != null) cache.pools.prime(pool.id, pool.toArtworkPool())
     return start
 }

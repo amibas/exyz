@@ -120,6 +120,7 @@
     <string name="advanced_order_comment">Recent comments</string>
     <string name="advanced_order_mpixels">Resolution</string>
     <string name="advanced_order_filesize">File size</string>
+    <string name="advanced_order_ratio">Aspect ratio</string>
     <string name="advanced_order_landscape">Landscape ratio</string>
     <string name="advanced_order_portrait">Portrait ratio</string>
     <string name="advanced_order_change">Change sequence</string>

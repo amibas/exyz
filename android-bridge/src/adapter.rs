@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::wire::{
-    BridgeError, ErrorCode, PoolSearch, Scale, WireAccountSettings, WireComment, WireIdentity,
-    WireNote, WirePool, WirePost,
+    BridgeError, ErrorCode, PoolSearch, Scale, WireAccountSettings, WireComment, WireFavorites,
+    WireIdentity, WireNote, WirePool, WirePost,
 };
 
 pub(crate) type Auth<'a> = (&'a str, &'a str);
@@ -85,6 +85,6 @@ pub(crate) trait SiteAdapter {
         limit: u32,
         safe_only: bool,
         auth: Auth<'_>,
-    ) -> SiteResult<Vec<WirePost>>;
+    ) -> SiteResult<WireFavorites>;
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> SiteResult<()>;
 }

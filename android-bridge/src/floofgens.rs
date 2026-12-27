@@ -2,20 +2,17 @@ use std::collections::HashMap;
 
 use floofgens_api::{
     AsyncClient, AsyncError, Auth, Comment, ImageMedia, Note, Pool, PoolQuery, PopularScale, Post,
-    PostPage, PostTags, VideoMedia, VideoRendition,
+    PostPage, PostTags,
 };
 use serde_json::Value;
 
 use crate::adapter::{
     Auth as Credentials, SiteAdapter, SiteResult, COMMENT_LIMIT, SUGGESTION_LIMIT,
 };
-use crate::blep::{
-    clamp_i64, clamp_u32, clamp_u64, is_video_ext, non_empty, sample_dimension, sample_height,
-    video_source,
-};
+use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost,
 };
 
 pub(crate) struct FloofgensAdapter(pub AsyncClient);
@@ -201,15 +198,15 @@ impl SiteAdapter for FloofgensAdapter {
         limit: u32,
         safe_only: bool,
         auth: Credentials<'_>,
-    ) -> SiteResult<Vec<WirePost>> {
-        Ok(self
-            .0
-            .favorites(page, limit, floofgens_auth(auth))
-            .await?
+    ) -> SiteResult<WireFavorites> {
+        let page = self.0.favorites(page, limit, floofgens_auth(auth)).await?;
+        let raw_count = page.len();
+        let posts = page
             .into_iter()
             .filter(|post| !safe_only || post.rating == "s")
             .map(Into::into)
-            .collect())
+            .collect();
+        Ok(WireFavorites { posts, raw_count })
     }
 
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {
@@ -324,118 +321,14 @@ fn media_url(media: &ImageMedia) -> String {
         .to_owned()
 }
 
-fn video_url(video: Option<&VideoMedia>, original_url: &str, ext: &str) -> String {
-    if let Some(video) = video {
-        if let Some(url) = video
-            .variants
-            .get("mp4")
-            .and_then(|variant| non_empty(variant.url.as_deref()))
-        {
-            return url.to_owned();
-        }
-        for key in ["720p", "480p"] {
-            if let Some(url) = video
-                .samples
-                .get(key)
-                .and_then(|sample| non_empty(sample.url.as_deref()))
-            {
-                return url.to_owned();
-            }
-        }
-        if let Some(url) = video
-            .original
-            .as_ref()
-            .and_then(|original| non_empty(original.url.as_deref()))
-        {
-            return url.to_owned();
-        }
+fn rendition(value: &floofgens_api::VideoRendition) -> Rendition<'_> {
+    Rendition {
+        url: value.url.as_deref(),
+        width: value.width,
+        height: value.height,
+        codec: value.codec.as_deref(),
+        size: value.size,
     }
-    if is_video_ext(ext) && !original_url.is_empty() {
-        return original_url.to_owned();
-    }
-    String::new()
-}
-
-fn video_sources(
-    video: Option<&VideoMedia>,
-    original_url: &str,
-    ext: &str,
-    original_width: u32,
-    original_height: u32,
-    original_size: Option<u64>,
-) -> Vec<WireVideoSource> {
-    let original_variant: Option<&VideoRendition> = video.and_then(|video| video.original.as_ref());
-    let mut result = Vec::new();
-    if is_video_ext(ext) || original_variant.is_some() {
-        let url = original_variant
-            .and_then(|variant| non_empty(variant.url.as_deref()))
-            .map(str::to_owned)
-            .or_else(|| non_empty(Some(original_url)).map(str::to_owned));
-        if let Some(url) = url.as_deref() {
-            let width = original_variant
-                .and_then(|variant| variant.width)
-                .unwrap_or(original_width);
-            let height = original_variant
-                .and_then(|variant| variant.height)
-                .unwrap_or(original_height);
-            let codec = original_variant
-                .and_then(|variant| variant.codec.as_deref())
-                .or_else(|| (!ext.is_empty()).then_some(ext));
-            let size = original_variant
-                .and_then(|variant| variant.size)
-                .or(original_size);
-            result.push(video_source(
-                "original",
-                url,
-                Some(width),
-                Some(height),
-                codec,
-                size,
-            ));
-        }
-    }
-    let Some(video) = video else {
-        return result;
-    };
-    for (kind, variant) in &video.variants {
-        let Some(url) = non_empty(variant.url.as_deref()) else {
-            continue;
-        };
-        result.push(video_source(
-            kind,
-            url,
-            variant.width,
-            variant.height,
-            variant.codec.as_deref(),
-            variant.size,
-        ));
-    }
-    let mut samples: Vec<_> = video.samples.iter().collect();
-    samples.sort_by(|(a_key, a), (b_key, b)| {
-        let a_height = a
-            .height
-            .map(u64::from)
-            .unwrap_or_else(|| sample_height(a_key));
-        let b_height = b
-            .height
-            .map(u64::from)
-            .unwrap_or_else(|| sample_height(b_key));
-        b_height.cmp(&a_height).then_with(|| a_key.cmp(b_key))
-    });
-    for (kind, sample) in samples {
-        let Some(url) = non_empty(sample.url.as_deref()) else {
-            continue;
-        };
-        result.push(video_source(
-            kind,
-            url,
-            sample.width.or_else(|| sample_dimension(kind)),
-            sample.height.or_else(|| sample_dimension(kind)),
-            sample.codec.as_deref(),
-            sample.size,
-        ));
-    }
-    result
 }
 
 fn flatten_tags(tags: &PostTags) -> (Vec<String>, Vec<(String, usize)>) {
@@ -464,6 +357,7 @@ impl From<Post> for WirePost {
             pools,
             rating,
             description,
+            sources,
             tags,
             ..
         } = post;
@@ -475,15 +369,43 @@ impl From<Post> for WirePost {
         // Floofgens always populates `sample` (falling back to the original URL when
         // `has_sample` is false), so it can be used as-is.
         let sample_url = media_url(&files.sample);
-        let video = video_url(files.video.as_ref(), &original_url, &ext);
-        let video_sources = video_sources(
-            files.video.as_ref(),
-            &original_url,
-            &ext,
-            files.original.width,
-            files.original.height,
-            files.meta.size,
+        let (video, video_sources) = video_media(
+            Rendition {
+                url: Some(&original_url),
+                width: Some(files.original.width),
+                height: Some(files.original.height),
+                codec: non_empty(Some(&ext)),
+                size: files.meta.size,
+            },
+            files
+                .video
+                .as_ref()
+                .and_then(|v| v.original.as_ref())
+                .map(rendition),
+            files
+                .video
+                .iter()
+                .flat_map(|video| &video.variants)
+                .map(|(key, value)| (key.as_str(), rendition(value))),
+            files
+                .video
+                .iter()
+                .flat_map(|video| &video.samples)
+                .map(|(key, value)| (key.as_str(), rendition(value))),
         );
+        // The detail and offline views render HTTP(S) links in rich descriptions.
+        let mut description = description.unwrap_or_default();
+        for source in sources {
+            let url = source.trim();
+            if (url.starts_with("https://") || url.starts_with("http://"))
+                && !url.contains(char::is_whitespace)
+            {
+                if !description.is_empty() {
+                    description.push('\n');
+                }
+                description.push_str(url);
+            }
+        }
         let artists = tags
             .artist
             .iter()
@@ -509,7 +431,7 @@ impl From<Post> for WirePost {
             artists,
             tags,
             tag_groups,
-            description: description.unwrap_or_default(),
+            description,
             favorited: stats.is_favorited,
             pool_ids: pools,
             parent_id: relationships.parent_id,

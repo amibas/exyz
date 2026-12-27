@@ -210,6 +210,7 @@ private fun orderLabel(value: String): String {
         "comment" -> stringResource(R.string.advanced_order_comment)
         "mpixels" -> stringResource(R.string.advanced_order_mpixels)
         "filesize" -> stringResource(R.string.advanced_order_filesize)
+        "ratio" -> stringResource(R.string.advanced_order_ratio)
         "landscape" -> stringResource(R.string.advanced_order_landscape)
         "portrait" -> stringResource(R.string.advanced_order_portrait)
         "change" -> stringResource(R.string.advanced_order_change)

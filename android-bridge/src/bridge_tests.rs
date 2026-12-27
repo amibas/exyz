@@ -279,14 +279,23 @@ fn loopback_http_is_only_available_through_explicit_test_constructors() {
     assert!(floofgens_api::AsyncClient::with_test_base_url(crate::USER_AGENT, origin).is_ok());
 }
 
-fn dead_bridge() -> Bridge {
+const UNUSED_ORIGIN: &str = "http://127.0.0.1:1";
+
+fn e621_client(base_url: &str) -> e621_api::AsyncClient {
+    e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, base_url).unwrap()
+}
+
+fn test_bridge(e621: e621_api::AsyncClient, blep_url: &str, spacing: Duration) -> Bridge {
     Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
-        dead_floofgens(),
-        Duration::ZERO,
-        [None, None, None],
+        e621,
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, blep_url).unwrap(),
+        floofgens_client(UNUSED_ORIGIN),
+        spacing,
     )
+}
+
+fn dead_bridge() -> Bridge {
+    test_bridge(e621_client(UNUSED_ORIGIN), UNUSED_ORIGIN, Duration::ZERO)
 }
 
 fn e621_client_with_safe(base_url: &str, safe_origin: &str) -> e621_api::AsyncClient {
@@ -513,13 +522,11 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
         }
     })
     .await;
-    let blep = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
-    let bridge = Bridge::with_clients(
+
+    let bridge = test_bridge(
         e621_client_with_safe(&main.base_url, &safe.base_url),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
-        dead_floofgens(),
+        UNUSED_ORIGIN,
         Duration::ZERO,
-        [Some("e621"), None, None],
     );
     let auth = ("Artist", "secret");
 
@@ -666,7 +673,7 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
             r#"{"op":"favorites","page":1,"limit":10,"safe_only":true}"#,
             auth
         )
-        .await["ok"][0]["id"],
+        .await["ok"]["posts"][0]["id"],
         12
     );
     assert_eq!(
@@ -717,13 +724,10 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     // Null account avatar must serialize as {"ok": null}, not an error.
     let null_avatar_server =
         StubServer::start(|_| Reply::ok(sample_settings(17, "Artist", None))).await;
-    let null_bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &null_avatar_server.base_url)
-            .unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
-        dead_floofgens(),
+    let null_bridge = test_bridge(
+        e621_client(&null_avatar_server.base_url),
+        UNUSED_ORIGIN,
         Duration::ZERO,
-        [Some("e621"), None, None],
     );
     assert_eq!(
         request(
@@ -739,13 +743,10 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
 
     // Anonymous identity returned from settings must be rejected as auth.
     let anon_server = StubServer::start(|_| Reply::ok(sample_settings(0, "Anonymous", None))).await;
-    let anon_bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &anon_server.base_url)
-            .unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
-        dead_floofgens(),
+    let anon_bridge = test_bridge(
+        e621_client(&anon_server.base_url),
+        UNUSED_ORIGIN,
         Duration::ZERO,
-        [Some("e621"), None, None],
     );
     assert_eq!(
         request(&anon_bridge, 20, "e621", r#"{"op":"verify"}"#, auth).await,
@@ -772,14 +773,8 @@ async fn blep_adapter_filters_safe_popular_and_flattens_posts() {
             Reply::status(404, Vec::new(), "not found")
         }
     }).await;
-    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
-    let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
-        dead_floofgens(),
-        Duration::ZERO,
-        [Some("e621"), None, None],
-    );
+
+    let bridge = test_bridge(e621_client(UNUSED_ORIGIN), &blep.base_url, Duration::ZERO);
     let auth = ("BlepUser", "key");
 
     let searched = request(
@@ -824,7 +819,7 @@ async fn blep_adapter_filters_safe_popular_and_flattens_posts() {
         auth,
     )
     .await;
-    assert_eq!(favs["ok"][0]["rating"], "e");
+    assert_eq!(favs["ok"]["posts"][0]["rating"], "e");
     assert_eq!(
         request(&bridge, 4, "blep", r#"{"op":"verify"}"#, auth).await,
         json!({"ok": {"id": 9, "name": "BlepUser"}})
@@ -873,14 +868,8 @@ async fn maps_http_statuses_and_invalid_json_to_canonical_codes() {
         .collect();
     replies.push(Reply::status(200, Vec::new(), "{not-json"));
     let server = StubServer::queued(replies).await;
-    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
-    let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
-        dead_floofgens(),
-        Duration::ZERO,
-        [Some("e621"), None, None],
-    );
+
+    let bridge = test_bridge(e621_client(&server.base_url), UNUSED_ORIGIN, Duration::ZERO);
     for (idx, (status, code)) in cases.iter().enumerate() {
         assert_eq!(
             request(
@@ -916,12 +905,10 @@ async fn paces_each_http_hop_and_groups_alias_while_isolating_blep() {
         StubServer::start(|_| Reply::ok(json!({"posts": [sample_e621_post(20, "s")]}))).await;
     let blep =
         StubServer::start(|_| Reply::ok(json!({"posts": [sample_blep_post(30, "s")]}))).await;
-    let bridge = Arc::new(Bridge::with_clients(
+    let bridge = Arc::new(test_bridge(
         e621_client_with_safe(&main.base_url, &safe.base_url),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
-        dead_floofgens(),
+        &blep.base_url,
         spacing,
-        [Some("e621"), None, None],
     ));
 
     // Multi-hop pacing: avatar_previews performs 2 HTTP hops (/users.json then /posts.json).
@@ -1016,13 +1003,10 @@ async fn retry_after_preserves_raw_ms_applies_cooldown_and_never_retries() {
         Reply::ok(json!({"posts": []})),
     ])
     .await;
-    let bridge = Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep_server.base_url)
-            .unwrap(),
-        dead_floofgens(),
+    let bridge = test_bridge(
+        e621_client(&server.base_url),
+        &blep_server.base_url,
         Duration::from_millis(50),
-        [Some("e621"), None, None],
     );
 
     // 429 on non-idempotent create_comment: zero auto-retry, raw retry_after_ms=120000 preserved.
@@ -1097,13 +1081,11 @@ async fn cancel_while_waiting_consumes_zero_quota() {
     let server = StubServer::start(|req| {
         Reply::ok(json!({"posts": [sample_e621_post(if req.target.contains("tags=r1") { 1 } else if req.target.contains("tags=r2") { 2 } else { 3 }, "s")]}))
     }).await;
-    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
-    let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
-        dead_floofgens(),
+
+    let bridge = Arc::new(test_bridge(
+        e621_client(&server.base_url),
+        UNUSED_ORIGIN,
         spacing,
-        [Some("e621"), None, None],
     ));
 
     let r1 = request(
@@ -1160,13 +1142,11 @@ async fn early_duplicate_and_active_id_races_are_safe() {
         seen: Arc::clone(&seen_clone),
     })
     .await;
-    let unused = StubServer::start(|_| Reply::status(500, Vec::new(), "unused")).await;
-    let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
-        dead_floofgens(),
+
+    let bridge = Arc::new(test_bridge(
+        e621_client(&server.base_url),
+        UNUSED_ORIGIN,
         Duration::ZERO,
-        [Some("e621"), None, None],
     ));
 
     // Early cancel (and duplicate) before execute starts.
@@ -1208,14 +1188,10 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
         prefix: "{\"posts\":[".into(),
     })
     .await;
-    let bridge = Arc::new(Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &header_server.base_url)
-            .unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &body_server.base_url)
-            .unwrap(),
-        dead_floofgens(),
+    let bridge = Arc::new(test_bridge(
+        e621_client(&header_server.base_url),
+        &body_server.base_url,
         Duration::ZERO,
-        [Some("e621"), None, None],
     ));
 
     let b1 = Arc::clone(&bridge);
@@ -1263,21 +1239,16 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
     assert!(start.elapsed() < Duration::from_millis(500));
 }
 
-fn dead_floofgens() -> floofgens_api::AsyncClient {
-    floofgens_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap()
-}
-
 fn floofgens_client(base_url: &str) -> floofgens_api::AsyncClient {
     floofgens_api::AsyncClient::with_test_base_url(crate::USER_AGENT, base_url).unwrap()
 }
 
 fn floofgens_bridge(base_url: &str, spacing: Duration) -> Bridge {
     Bridge::with_clients(
-        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
-        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        e621_client(UNUSED_ORIGIN),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, UNUSED_ORIGIN).unwrap(),
         floofgens_client(base_url),
         spacing,
-        [Some("e621"), None, Some("floofgens")],
     )
 }
 
@@ -1331,9 +1302,28 @@ fn sample_floofgens_video(id: u64) -> Value {
             }
         },
         "stats": { "score": { "total": -2 }, "fav_count": 1 },
+        "sources": ["https://artist.example/work/2", "https://gallery.example/2"],
         "rating": "q",
         "tags": {}
     })
+}
+
+#[tokio::test]
+async fn floofgens_safe_favorites_preserve_full_hidden_page_count() {
+    let server = StubServer::start(|_| {
+        Reply::ok(json!({"posts": [sample_floofgens_image(5, "e"), sample_floofgens_video(6)]}))
+    })
+    .await;
+    let bridge = floofgens_bridge(&server.base_url, Duration::ZERO);
+    let page = request(
+        &bridge,
+        1,
+        "floofgens",
+        r#"{"op":"favorites","page":1,"limit":2,"safe_only":true}"#,
+        ("u", "k"),
+    )
+    .await;
+    assert_eq!(page["ok"], json!({"posts": [], "raw_count": 2}));
 }
 
 #[tokio::test]
@@ -1397,6 +1387,10 @@ async fn floofgens_adapter_routes_endpoints_maps_media_and_filters_safe() {
     );
     let video = &posts["ok"][1];
     assert_eq!(video["preview"], "https://floof.example/2_prev.webp");
+    assert_eq!(
+        video["description"],
+        "https://artist.example/work/2\nhttps://gallery.example/2"
+    );
     assert_eq!(video["sample"], "");
     assert_eq!(video["video"], "https://floof.example/2.mp4");
     let kinds: Vec<_> = video["video_sources"]
@@ -1414,6 +1408,7 @@ async fn floofgens_adapter_routes_endpoints_maps_media_and_filters_safe() {
             (json!("480p"), json!("https://floof.example/2_480p.mp4")),
         ]
     );
+    assert_eq!(video["video_sources"][2]["width"], 0);
     assert_eq!(video["video_sources"][2]["height"], 720);
     assert_eq!(video["video_sources"][0]["codec"], "vp9");
 
@@ -1441,7 +1436,8 @@ async fn floofgens_adapter_routes_endpoints_maps_media_and_filters_safe() {
         ("u", "k"),
     )
     .await;
-    let ids: Vec<_> = favorites["ok"]
+    assert_eq!(favorites["ok"]["raw_count"], 2);
+    let ids: Vec<_> = favorites["ok"]["posts"]
         .as_array()
         .unwrap()
         .iter()
@@ -1456,7 +1452,7 @@ async fn floofgens_adapter_routes_endpoints_maps_media_and_filters_safe() {
         ("u", "k"),
     )
     .await;
-    assert_eq!(unfiltered["ok"].as_array().unwrap().len(), 2);
+    assert_eq!(unfiltered["ok"]["posts"].as_array().unwrap().len(), 2);
 
     let comments = request(
         &bridge,
@@ -1635,7 +1631,6 @@ async fn floofgens_limiter_is_isolated_and_cancelled_waiters_consume_no_quota() 
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
         floofgens_client(&floof.base_url),
         spacing,
-        [Some("e621"), None, Some("floofgens")],
     ));
     let search = |tags: &str| format!(r#"{{"op":"search","tags":"{tags}","page":1,"limit":1}}"#);
 

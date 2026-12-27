@@ -72,9 +72,9 @@ internal class PostDetailViewModel(
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
-                    baseState.value = baseState.value.copy(notes = emptyList(), notesLoading = false)
+                    baseState.value = PostDetailUiState()
                     comments?.reset()
-                    comments?.open(postId)
+                    hydrate(forceRemote = true)
                 }
         }
     }
@@ -93,16 +93,15 @@ internal class PostDetailViewModel(
         vmScope.launch {
             if (!forceRemote) {
                 val local = localPostLookup(postId)
-                if (local != null && requestSession == siteSession.epoch.get()) {
-                    siteSession.postCache.put(local)
+                if (local != null) {
+                    siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(local) }
                     onPostResolved(local)
                     return@launch
                 }
             }
             try {
                 val remote = gateway.post(postId, auth)
-                if (requestSession != siteSession.epoch.get()) return@launch
-                siteSession.postCache.put(remote)
+                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(remote) }
                 onPostResolved(remote)
             } catch (ce: CancellationException) {
                 throw ce
@@ -142,6 +141,7 @@ internal class PostDetailViewModel(
         val auth = siteSession.credentials.get()
         vmScope.launch {
             try {
+                if (requestSession != siteSession.epoch.get()) return@launch
                 val resolved = siteSession.notesCache.get(post) {
                     if (offlineNotesResolver != null) {
                         offlineNotesResolver.loadLive(post) {

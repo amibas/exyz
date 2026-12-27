@@ -1,6 +1,7 @@
 package net.exyz.app.ui.account
 
 import android.app.Application
+import android.icu.text.ListFormatter
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
@@ -231,7 +232,9 @@ class BackupRestoreSettingsTest {
         openGeneral(TestDocuments(backup), store)
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)
-        compose.onNodeWithText(context.getString(R.string.backup_sites_omitted, Site.E621.title)).assertIsDisplayed()
+        val omitted = ListFormatter.getInstance(context.resources.configuration.locales[0])
+            .format(listOf(Site.E621.title, Site.FLOOFGENS.title))
+        compose.onNodeWithText(context.getString(R.string.backup_sites_omitted, omitted)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.backup_sites_skipped, "future-site")).assertIsDisplayed()
         node(R.string.backup_replace).performScrollTo().performClick()
         node(R.string.backup_restore_action).performClick()

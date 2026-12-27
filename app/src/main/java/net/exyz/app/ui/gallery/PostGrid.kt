@@ -234,8 +234,9 @@ internal fun PostGrid(
                 }
                 Box(surface, contentAlignment = Alignment.Center) {
                     when {
-                        loading && !refreshRequested -> LoadingGallery(display)
-                        error != null && (previousPage == null || page == 0) -> GridMessage(error, retry)
+                        (loading || pageChanging) && !refreshRequested -> LoadingGallery(display)
+                        error != null && (previousPage == null || page == 0) ->
+                            GridMessage(error, if (page > 0 && infiniteMore) more else retry)
                         filtered && infiniteMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(stringResource(R.string.filtered_page))
                             TextButton(more) { Text(stringResource(R.string.filtered_more)) }

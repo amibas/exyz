@@ -62,8 +62,10 @@ val host = when {
 }
 val ndkDir = androidComponents.sdkComponents.ndkDirectory
 val buildRust = tasks.register("buildRust") {
-    inputs.files(rootProject.fileTree("e621-api/src"), rootProject.fileTree("blep-api/src"), rootProject.fileTree("android-bridge/src"))
-    inputs.files(listOf("Cargo.toml", "Cargo.lock", "e621-api/Cargo.toml", "blep-api/Cargo.toml", "android-bridge/Cargo.toml").map(rootProject::file))
+    inputs.files(rootProject.file("Cargo.toml"), rootProject.file("Cargo.lock"))
+    for (crate in listOf("e621-api", "blep-api", "floofgens-api", "android-bridge")) {
+        inputs.files(rootProject.fileTree("$crate/src"), rootProject.file("$crate/Cargo.toml"))
+    }
     inputs.property("userAgent", appUserAgent)
     inputs.property("rustAbis", selectedTargets.keys.toList())
     inputs.property("rustProfile", rustProfile)

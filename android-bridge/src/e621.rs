@@ -11,7 +11,7 @@ use crate::adapter::{
 };
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource,
 };
 
 pub(crate) struct E621Adapter(pub AsyncClient);
@@ -215,12 +215,14 @@ impl SiteAdapter for E621Adapter {
         limit: u32,
         safe_only: bool,
         auth: Credentials<'_>,
-    ) -> SiteResult<Vec<WirePost>> {
+    ) -> SiteResult<WireFavorites> {
         let mut tags = format!("fav:{}", auth.0);
         if safe_only {
             tags.push_str(" rating:s");
         }
-        self.search(&tags, page, limit, Some(auth)).await
+        self.search(&tags, page, limit, Some(auth))
+            .await
+            .map(WireFavorites::new)
     }
 
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {

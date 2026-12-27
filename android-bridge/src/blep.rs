@@ -9,9 +9,10 @@ use serde_json::Value;
 use crate::adapter::{
     Auth as Credentials, SiteAdapter, SiteResult, COMMENT_LIMIT, NOTE_LIMIT, SUGGESTION_LIMIT,
 };
+use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost,
 };
 
 pub(crate) struct BlepAdapter(pub AsyncClient);
@@ -209,14 +210,14 @@ impl SiteAdapter for BlepAdapter {
         limit: u32,
         _safe_only: bool,
         auth: Credentials<'_>,
-    ) -> SiteResult<Vec<WirePost>> {
-        Ok(self
+    ) -> SiteResult<WireFavorites> {
+        let posts = self
             .0
             .favorites(None, page, limit, Some(blep_auth(auth)))
-            .await?
-            .into_iter()
-            .map(Into::into)
-            .collect())
+            .await?;
+        Ok(WireFavorites::new(
+            posts.into_iter().map(Into::into).collect(),
+        ))
     }
 
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {
@@ -310,40 +311,6 @@ const TAG_ORDER: [&str; 9] = [
     "lore",
 ];
 
-pub(crate) fn non_empty(value: Option<&str>) -> Option<&str> {
-    value.filter(|text| !text.is_empty())
-}
-
-pub(crate) fn clamp_u32(value: u32) -> i32 {
-    value.min(i32::MAX as u32) as i32
-}
-
-pub(crate) fn clamp_i64(value: i64) -> i32 {
-    value.clamp(i32::MIN as i64, i32::MAX as i64) as i32
-}
-
-pub(crate) fn clamp_u64(value: u64) -> i32 {
-    value.min(i32::MAX as u64) as i32
-}
-
-pub(crate) fn is_video_ext(ext: &str) -> bool {
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "webm" | "mp4" | "mov" | "mkv" | "m4v"
-    )
-}
-
-pub(crate) fn sample_height(key: &str) -> u64 {
-    key.trim_end_matches(|c: char| !c.is_ascii_digit())
-        .parse::<u64>()
-        .ok()
-        .unwrap_or(0)
-}
-
-pub(crate) fn sample_dimension(key: &str) -> Option<u32> {
-    u32::try_from(sample_height(key)).ok()
-}
-
 fn media_url(media: Option<&blep_api::Media>) -> String {
     media
         .and_then(|media| {
@@ -353,144 +320,22 @@ fn media_url(media: Option<&blep_api::Media>) -> String {
         .to_owned()
 }
 
-pub(crate) fn video_source(
-    kind: &str,
-    url: &str,
-    width: Option<u32>,
-    height: Option<u32>,
-    codec: Option<&str>,
-    size: Option<u64>,
-) -> WireVideoSource {
-    WireVideoSource {
-        kind: kind.to_owned(),
-        url: url.to_owned(),
-        width: width.map(clamp_u32).unwrap_or(0),
-        height: height.map(clamp_u32).unwrap_or(0),
-        codec: codec.unwrap_or_default().to_owned(),
-        size: size.unwrap_or(0),
+fn rendition(value: &blep_api::VideoRendition) -> Rendition<'_> {
+    Rendition {
+        url: value.url.as_deref(),
+        width: value.width,
+        height: value.height,
+        codec: value.codec.as_deref(),
+        size: value.size,
     }
 }
 
-fn blep_video_url(original_url: &str, ext: &str, sample: Option<&blep_api::Media>) -> String {
-    if let Some(alternates) = sample.and_then(|sample| sample.alternates.as_ref()) {
-        if let Some(url) = alternates
-            .variants
-            .as_ref()
-            .and_then(|variants| variants.get("mp4"))
-            .and_then(|variant| variant.as_ref())
-            .and_then(|variant| non_empty(variant.url.as_deref()))
-        {
-            return url.to_owned();
-        }
-        for key in ["720p", "480p"] {
-            if let Some(url) = alternates
-                .samples
-                .as_ref()
-                .and_then(|samples| samples.get(key))
-                .and_then(|sample| sample.as_ref())
-                .and_then(|sample| non_empty(sample.url.as_deref()))
-            {
-                return url.to_owned();
-            }
-        }
-        if let Some(url) = alternates
-            .original
-            .as_ref()
-            .and_then(|original| non_empty(original.url.as_deref()))
-        {
-            return url.to_owned();
-        }
-    }
-    if is_video_ext(ext) && !original_url.is_empty() {
-        return original_url.to_owned();
-    }
-    String::new()
-}
-
-fn blep_video_sources(
-    file: Option<&blep_api::File>,
-    sample: Option<&blep_api::Media>,
-    original_url: &str,
-    ext: &str,
-) -> Vec<WireVideoSource> {
-    let alternates = sample.and_then(|sample| sample.alternates.as_ref());
-    let original_variant = alternates.and_then(|alternates| alternates.original.as_ref());
-    let mut result = Vec::new();
-    if is_video_ext(ext) || original_variant.is_some() {
-        let url = original_variant
-            .and_then(|variant| non_empty(variant.url.as_deref()))
-            .map(str::to_owned)
-            .or_else(|| non_empty(Some(original_url)).map(str::to_owned));
-        if let Some(url) = url.as_deref() {
-            let width = original_variant
-                .and_then(|variant| variant.width)
-                .or_else(|| file.map(|file| file.width));
-            let height = original_variant
-                .and_then(|variant| variant.height)
-                .or_else(|| file.map(|file| file.height));
-            let codec = original_variant
-                .and_then(|variant| variant.codec.as_deref())
-                .or_else(|| (!ext.is_empty()).then_some(ext));
-            let size = original_variant
-                .and_then(|variant| variant.size)
-                .or_else(|| file.and_then(|file| file.size));
-            result.push(video_source("original", url, width, height, codec, size));
-        }
-    }
-    let Some(alternates) = alternates else {
-        return result;
-    };
-    if let Some(variants) = &alternates.variants {
-        for (kind, variant) in variants {
-            let Some(variant) = variant.as_ref() else {
-                continue;
-            };
-            let Some(url) = non_empty(variant.url.as_deref()) else {
-                continue;
-            };
-            result.push(video_source(
-                kind,
-                url,
-                variant.width,
-                variant.height,
-                variant.codec.as_deref(),
-                variant.size,
-            ));
-        }
-    }
-    if let Some(samples) = &alternates.samples {
-        let mut samples: Vec<_> = samples.iter().collect();
-        samples.sort_by(|(a_key, a), (b_key, b)| {
-            let a_height = a
-                .as_ref()
-                .and_then(|sample| sample.height)
-                .map(u64::from)
-                .unwrap_or_else(|| sample_height(a_key));
-            let b_height = b
-                .as_ref()
-                .and_then(|sample| sample.height)
-                .map(u64::from)
-                .unwrap_or_else(|| sample_height(b_key));
-            b_height.cmp(&a_height).then_with(|| a_key.cmp(b_key))
-        });
-        for (kind, sample) in samples {
-            let Some(sample) = sample.as_ref() else {
-                continue;
-            };
-            let Some(url) = non_empty(sample.url.as_deref()) else {
-                continue;
-            };
-            result.push(video_source(
-                kind,
-                url,
-                sample.width.or_else(|| sample_dimension(kind)),
-                sample.height.or_else(|| sample_dimension(kind)),
-                sample.codec.as_deref(),
-                sample.size,
-            ));
-        }
-    }
-    result
+fn renditions(
+    map: Option<&BTreeMap<String, Option<blep_api::VideoRendition>>>,
+) -> impl Iterator<Item = (&str, Rendition<'_>)> {
+    map.into_iter()
+        .flatten()
+        .filter_map(|(key, item)| Some((key.as_str(), rendition(item.as_ref()?))))
 }
 
 fn flatten_tags(tags: BTreeMap<String, Vec<String>>) -> (Vec<String>, Vec<(String, usize)>) {
@@ -552,8 +397,19 @@ impl From<Post> for WirePost {
                 .to_owned(),
             _ => String::new(),
         };
-        let video = blep_video_url(&original_url, ext, sample.as_ref());
-        let video_sources = blep_video_sources(file.as_ref(), sample.as_ref(), &original_url, ext);
+        let alternates = sample.as_ref().and_then(|media| media.alternates.as_ref());
+        let (video, video_sources) = video_media(
+            Rendition {
+                url: Some(&original_url),
+                width: file.as_ref().map(|file| file.width),
+                height: file.as_ref().map(|file| file.height),
+                codec: non_empty(Some(ext)),
+                size: file.as_ref().and_then(|file| file.size),
+            },
+            alternates.and_then(|a| a.original.as_ref()).map(rendition),
+            renditions(alternates.and_then(|a| a.variants.as_ref())),
+            renditions(alternates.and_then(|a| a.samples.as_ref())),
+        );
         let artists = tags
             .get("artist")
             .map(|list| list.iter().filter(|tag| !tag.is_empty()).cloned().collect())

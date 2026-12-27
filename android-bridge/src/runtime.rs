@@ -30,13 +30,7 @@ pub(crate) static BRIDGE: LazyLock<Result<Bridge, BridgeError>> = LazyLock::new(
     let e621 = e621_api::AsyncClient::new(USER_AGENT).map_err(|_| ErrorCode::Network)?;
     let blep = blep_api::AsyncClient::new(USER_AGENT).map_err(|_| ErrorCode::Network)?;
     let floofgens = floofgens_api::AsyncClient::new(USER_AGENT).map_err(|_| ErrorCode::Network)?;
-    Ok(Bridge::with_clients(
-        e621,
-        blep,
-        floofgens,
-        DEFAULT_SPACING,
-        [Some("e621"), None, Some("floofgens")],
-    ))
+    Ok(Bridge::with_clients(e621, blep, floofgens, DEFAULT_SPACING))
 });
 
 pub(crate) struct Bridge {
@@ -52,15 +46,15 @@ impl Bridge {
         blep: blep_api::AsyncClient,
         floofgens: floofgens_api::AsyncClient,
         spacing: Duration,
-        [e621_key, blep_key, floofgens_key]: [Option<&str>; 3],
     ) -> Self {
         let buckets = Arc::new(Buckets::new(spacing));
-        let e621 =
-            e621.with_rate_limiter(Arc::new(SiteLimiter::new(Arc::clone(&buckets), e621_key)));
-        let blep =
-            blep.with_rate_limiter(Arc::new(SiteLimiter::new(Arc::clone(&buckets), blep_key)));
+        let e621 = e621.with_rate_limiter(Arc::new(SiteLimiter::new(
+            Arc::clone(&buckets),
+            Some("e621"),
+        )));
+        let blep = blep.with_rate_limiter(Arc::new(SiteLimiter::new(Arc::clone(&buckets), None)));
         let floofgens =
-            floofgens.with_rate_limiter(Arc::new(SiteLimiter::new(buckets, floofgens_key)));
+            floofgens.with_rate_limiter(Arc::new(SiteLimiter::new(buckets, Some("floofgens"))));
         Self {
             e621: E621Adapter(e621),
             blep: BlepAdapter(blep),

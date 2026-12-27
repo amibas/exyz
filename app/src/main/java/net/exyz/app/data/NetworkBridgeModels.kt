@@ -44,6 +44,12 @@ internal data class WireVideoSourceDto(
 )
 
 @Serializable
+internal data class WireFavoritesDto(
+    val posts: List<WirePostDto>,
+    @SerialName("raw_count") val rawCount: Int,
+)
+
+@Serializable
 internal data class WirePostDto(
     val id: Long,
     @SerialName("uploader_id") val uploaderId: Long = 0,

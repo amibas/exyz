@@ -83,7 +83,12 @@ internal class SubscriptionsViewModel(
     private val suggestionController = ArtistSuggestionController(
         scope = vmScope,
         subscribed = { subscribedArtistTags.value },
-        load = { prefix, _ -> gateway.suggestions(prefix) },
+        load = { prefix, isCurrent ->
+            val epoch = siteSession.epoch.get()
+            gateway.artistSuggestions(prefix, siteSession.credentials.get()) {
+                isCurrent() && epoch == siteSession.epoch.get()
+            }
+        },
     )
 
     val artistSuggestions: StateFlow<List<String>> = suggestionController.suggestions
@@ -99,6 +104,10 @@ internal class SubscriptionsViewModel(
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
+                    suggestionController.clear()
+                    _observedPosts.value = emptyMap()
+                    _sessionSeenPosts.value = emptySet()
+                    feed.reset()
                     if (siteSession.isPreferencesReady()) feed.refresh(keepContent = false)
                 }
         }
@@ -196,7 +205,6 @@ internal class SubscriptionsViewModel(
     fun clearArtistSuggestions() = suggestionController.clear()
 
     private fun onPageLoaded(posts: List<Post>) {
-        siteSession.postCache.putAll(posts)
         val feedState = feed.state.value
         val byId = posts.associateBy { it.id }
         _observedPosts.update { current ->

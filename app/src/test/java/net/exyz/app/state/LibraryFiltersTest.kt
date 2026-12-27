@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.Page
 import net.exyz.app.model.Site
 import org.junit.Assert.*
 import org.junit.Test
@@ -53,8 +54,8 @@ class LibraryFiltersTest {
         val old = CompletableDeferred<List<Long>>()
         val results = mutableListOf<List<Long>>()
         fun load(reset: Boolean, fetch: suspend () -> List<Long>) = pages.load(
-            reset = reset, pageSize = 2, isCurrent = { true }, onStart = {}, fetch = fetch,
-            onSuccess = { posts, _, _ -> results.add(posts) }, onFailure = { throw it },
+            reset = reset, pageSize = 2, isCurrent = { true }, onStart = {}, fetch = { Page(fetch()) },
+            onSuccess = { posts, _, _ -> results.add(posts.items) }, onFailure = { throw it },
         )
         load(false) { withContext(NonCancellable) { old.await() } }
         yield()
