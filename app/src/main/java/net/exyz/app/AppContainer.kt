@@ -115,7 +115,7 @@ internal class DefaultAppContainer(
     }
 
     override val releaseGateway: ReleaseGateway by lazy {
-        ReleaseGateway()
+        ReleaseGateway(httpClient)
     }
 
     override fun createSiteSession(site: Site): SiteSessionContainer {
