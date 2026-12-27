@@ -22,14 +22,19 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.app.Activity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import net.exyz.app.data.SettingsLoadState
+import net.exyz.app.data.UpdateLaunchResult
 import net.exyz.app.model.Site
 import net.exyz.app.ui.about.SiteConsent
 import net.exyz.app.state.AppUpdateViewModel
+import net.exyz.app.state.UpdateInstallHost
+import java.io.File
+import java.lang.ref.WeakReference
 import net.exyz.app.ui.GalleryApp
 import net.exyz.app.ui.account.BackupRestoreFeedback
 import net.exyz.app.ui.account.BackupRestoreHost
@@ -58,7 +63,28 @@ class MainActivity : AppCompatActivity() {
         val appContainer = container
         viewModelFactory {
             initializer {
-                AppUpdateViewModel(appContainer.settingsRepository, appContainer.releaseGateway)
+                AppUpdateViewModel(
+                    store = appContainer.settingsRepository,
+                    releaseGateway = appContainer.releaseGateway,
+                    downloader = appContainer.appUpdateDownloader,
+                    inspector = appContainer.apkInspector,
+                    installer = appContainer.updateInstaller,
+                )
+            }
+        }
+    }
+
+    private val updateInstallHost: UpdateInstallHost by lazy {
+        val activityRef = WeakReference<Activity>(this)
+        val installer = container.updateInstaller
+        object : UpdateInstallHost {
+            override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                val activity = activityRef.get() ?: return UpdateLaunchResult.Unavailable
+                return installer.openUnknownAppSourcesSettings(activity)
+            }
+            override fun launchInstaller(apkFile: File): UpdateLaunchResult {
+                val activity = activityRef.get() ?: return UpdateLaunchResult.Unavailable
+                return installer.launchInstaller(activity, apkFile)
             }
         }
     }
@@ -169,6 +195,17 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updates.attachInstallHost(updateInstallHost)
+        updates.onHostResumed()
+    }
+
+    override fun onPause() {
+        updates.detachInstallHost(updateInstallHost)
+        super.onPause()
     }
 }
 

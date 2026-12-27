@@ -35,6 +35,33 @@ import java.io.IOException
 
 class SettingsRepositoryTest {
     @Test
+    fun updateStateSurvivesRepositoryRecreationAndPortableSettingsRestore() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = InMemoryPreferencesDataStore()
+            val repo = SettingsRepository(store, scope)
+            assertFalse(repo.currentSettings().checkUpdatesOnStartup)
+            val local = UpdateCheckState(
+                skippedUpdateVersion = "v1.0.0",
+                lastUpdateCheckAtMillis = 1_800_000_000_000L,
+                lastUpdateEtag = "W/\"release\"",
+                cachedUpdateReleaseJson = "{\"tag\":\"v1.0.0\"}",
+                updateRateLimitResetAtMillis = 1_800_000_060_000L,
+            )
+            repo.editUpdateCheckState { local }
+            val reopened = SettingsRepository(store, scope)
+            reopened.restoreBackupPreferences(
+                repo.readBackupSettings().copy(checkUpdatesOnStartup = true), emptyMap(), Site.entries.toSet(),
+            )
+            assertTrue(reopened.readBackupSettings().checkUpdatesOnStartup)
+            assertEquals(local, reopened.readUpdateCheckState())
+            reopened.editUpdateCheckState { it.copy(skippedUpdateVersion = null) }
+            assertEquals(local.copy(skippedUpdateVersion = null), repo.readUpdateCheckState())
+        } finally {
+            scope.cancel()
+        }
+    }
+    @Test
     fun sameAccountKeepsIndependentSavedSearchesAcrossSites() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {

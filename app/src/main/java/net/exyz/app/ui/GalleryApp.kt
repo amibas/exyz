@@ -56,7 +56,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -137,7 +136,10 @@ import net.exyz.app.state.adjacentPosts
 import net.exyz.app.state.verifiedCredentials
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.about.AboutScreen
+import net.exyz.app.ui.about.StartupUpdateSheet
+import net.exyz.app.ui.about.isActiveUpdateTransfer
 import net.exyz.app.ui.about.openWeb
+import net.exyz.app.ui.about.isStartupSheetDismissedForSkip
 import net.exyz.app.ui.account.AccountScreen
 import net.exyz.app.ui.account.SettingsSection
 import net.exyz.app.ui.components.GalleryDisplaySettingsForm
@@ -281,6 +283,10 @@ internal fun GalleryApp(
     )
 
     val startupNotice by updates.startupNotice.collectAsStateWithLifecycle()
+    val updateStatus by updates.status.collectAsStateWithLifecycle()
+    val updateLastCheckedAtMillis by updates.lastCheckedAtMillis.collectAsStateWithLifecycle()
+    val updateRateLimitResetAtMillis by updates.rateLimitResetAtMillis.collectAsStateWithLifecycle()
+    val updatePermissionDenied by updates.permissionDenied.collectAsStateWithLifecycle()
     val appSettings by settingsStore.settings.collectAsStateWithLifecycle()
     val feed by browseVm.state.collectAsStateWithLifecycle()
     val safeOnly = appSettings.contentFor(site).safeOnly
@@ -520,21 +526,11 @@ internal fun GalleryApp(
     )
     val bottomBarHeight = appBottomBarHeight(appSettings.bottomBarShowLabels)
     val bottomBarBlur = appSettings.bottomBarBlur && backdropBlurSupported
-    val updateMessage = startupNotice?.let { stringResource(R.string.update_available, it.tag) }
-    val downloadLabel = stringResource(R.string.update_download)
     val isAbout = currentRoute == AppRoute.About
-    LaunchedEffect(startupNotice, isAbout, updateMessage, downloadLabel) {
-        val release = startupNotice ?: return@LaunchedEffect
-        if (!isAbout && updateMessage != null) {
-            val action = snacks.showSnackbar(
-                updateMessage,
-                downloadLabel,
-                withDismissAction = true,
-                duration = SnackbarDuration.Long,
-            )
-            if (action == SnackbarResult.ActionPerformed) context.openWeb(release.pageUrl)
+    LaunchedEffect(startupNotice, isAbout) {
+        if (startupNotice != null && isAbout) {
+            updates.dismissStartupNotice()
         }
-        updates.dismissStartupNotice()
     }
     val showAccount = currentRoute == AppRoute.Login ||
         currentRoute == AppRoute.Account ||
@@ -1527,6 +1523,40 @@ internal fun GalleryApp(
             onDismiss = {
                 manageSubscriptions = false
                 subscriptionsVm.clearArtistSuggestions()
+            },
+        )
+    }
+    val activeStartupRelease = startupNotice
+    if (activeStartupRelease != null && !isAbout) {
+        val downloadContinuesHint = stringResource(R.string.update_download_continues_in_about)
+        StartupUpdateSheet(
+            status = updateStatus,
+            lastCheckedAtMillis = updateLastCheckedAtMillis,
+            rateLimitResetAtMillis = updateRateLimitResetAtMillis,
+            permissionDenied = updatePermissionDenied,
+            onCheck = updates::checkNow,
+            onDownload = updates::startDownload,
+            onCancelDownload = updates::cancelDownload,
+            onInstallReady = updates::installReady,
+            onOpenPermissionSettings = updates::openInstallPermissionSettings,
+            onRetry = updates::retry,
+            onOpenBrowser = context::openWeb,
+            onSkipVersion = { tag ->
+                updates.skipVersion(tag)
+                if (isStartupSheetDismissedForSkip(startupNotice?.tag, tag)) updates.dismissStartupNotice()
+            },
+            onLater = updates::dismissStartupNotice,
+            onDismiss = {
+                val keepTransferHint = isActiveUpdateTransfer(updateStatus)
+                updates.dismissStartupNotice()
+                if (keepTransferHint) {
+                    scope.launch {
+                        snacks.showSnackbar(
+                            message = downloadContinuesHint,
+                            duration = SnackbarDuration.Short,
+                        )
+                    }
+                }
             },
         )
     }

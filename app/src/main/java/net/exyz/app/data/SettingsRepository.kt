@@ -15,6 +15,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
@@ -106,6 +107,14 @@ private val PLAYBACK_LAST_VOLUME = floatPreferencesKey("playback_last_volume")
 private val LEGACY_MIGRATED = booleanPreferencesKey("legacy_settings_migrated")
 private val ACTIVE_SITE = stringPreferencesKey("active_site")
 private val SCOPED_SETTINGS_MIGRATED = booleanPreferencesKey("scoped_settings_migrated_v1")
+private val SKIPPED_UPDATE_VERSION = stringPreferencesKey("skipped_update_version")
+private val LAST_UPDATE_CHECK_AT_MILLIS = longPreferencesKey("last_update_check_at_millis")
+private val LAST_UPDATE_ETAG = stringPreferencesKey("last_update_etag")
+private val CACHED_UPDATE_RELEASE_JSON = stringPreferencesKey("cached_update_release_json")
+private val UPDATE_RATE_LIMIT_RESET_AT_MILLIS = longPreferencesKey("update_rate_limit_reset_at_millis")
+private val PENDING_UPDATE_INSTALL_TAG = stringPreferencesKey("pending_update_install_tag")
+private val PENDING_UPDATE_APK_PATH = stringPreferencesKey("pending_update_apk_path")
+private val PENDING_UPDATE_AWAITING_PERMISSION = booleanPreferencesKey("pending_update_awaiting_permission")
 
 private const val RECENT_SEARCHES_SCOPE = "recent_searches"
 private const val SAVED_SEARCHES_SCOPE = "saved_searches"
@@ -517,6 +526,40 @@ private fun encodeGalleryPageDisplays(pages: Map<GalleryPage, GalleryPageDisplay
     return root.toString()
 }
 
+/** Device-local update check metadata excluded from Backup export and restore. */
+internal data class UpdateCheckState(
+    val skippedUpdateVersion: String? = null,
+    val lastUpdateCheckAtMillis: Long? = null,
+    val lastUpdateEtag: String? = null,
+    val cachedUpdateReleaseJson: String? = null,
+    val updateRateLimitResetAtMillis: Long? = null,
+    val pendingInstallTag: String? = null,
+    val pendingInstallApkPath: String? = null,
+    val pendingInstallAwaitingPermission: Boolean = false,
+)
+
+private fun Preferences.readUpdateCheckState(): UpdateCheckState = UpdateCheckState(
+    skippedUpdateVersion = this[SKIPPED_UPDATE_VERSION],
+    lastUpdateCheckAtMillis = this[LAST_UPDATE_CHECK_AT_MILLIS],
+    lastUpdateEtag = this[LAST_UPDATE_ETAG],
+    cachedUpdateReleaseJson = this[CACHED_UPDATE_RELEASE_JSON],
+    updateRateLimitResetAtMillis = this[UPDATE_RATE_LIMIT_RESET_AT_MILLIS],
+    pendingInstallTag = this[PENDING_UPDATE_INSTALL_TAG],
+    pendingInstallApkPath = this[PENDING_UPDATE_APK_PATH],
+    pendingInstallAwaitingPermission = this[PENDING_UPDATE_AWAITING_PERMISSION] ?: false,
+)
+
+private fun MutablePreferences.writeUpdateCheckState(state: UpdateCheckState) {
+    if (state.skippedUpdateVersion == null) remove(SKIPPED_UPDATE_VERSION) else this[SKIPPED_UPDATE_VERSION] = state.skippedUpdateVersion
+    if (state.lastUpdateCheckAtMillis == null) remove(LAST_UPDATE_CHECK_AT_MILLIS) else this[LAST_UPDATE_CHECK_AT_MILLIS] = state.lastUpdateCheckAtMillis
+    if (state.lastUpdateEtag == null) remove(LAST_UPDATE_ETAG) else this[LAST_UPDATE_ETAG] = state.lastUpdateEtag
+    if (state.cachedUpdateReleaseJson == null) remove(CACHED_UPDATE_RELEASE_JSON) else this[CACHED_UPDATE_RELEASE_JSON] = state.cachedUpdateReleaseJson
+    if (state.updateRateLimitResetAtMillis == null) remove(UPDATE_RATE_LIMIT_RESET_AT_MILLIS) else this[UPDATE_RATE_LIMIT_RESET_AT_MILLIS] = state.updateRateLimitResetAtMillis
+    if (state.pendingInstallTag == null) remove(PENDING_UPDATE_INSTALL_TAG) else this[PENDING_UPDATE_INSTALL_TAG] = state.pendingInstallTag
+    if (state.pendingInstallApkPath == null) remove(PENDING_UPDATE_APK_PATH) else this[PENDING_UPDATE_APK_PATH] = state.pendingInstallApkPath
+    if (!state.pendingInstallAwaitingPermission) remove(PENDING_UPDATE_AWAITING_PERMISSION) else this[PENDING_UPDATE_AWAITING_PERMISSION] = true
+}
+
 internal sealed interface SettingsLoadState {
     data object Loading : SettingsLoadState
     data class Ready(val settings: AppSettings) : SettingsLoadState
@@ -631,6 +674,18 @@ internal class SettingsRepository internal constructor(
             .flatMap { parseStringList(it.value as? String) }
             .distinct()
             .toList()
+    }
+
+    suspend fun readUpdateCheckState(): UpdateCheckState =
+        readablePreferences.first().readUpdateCheckState()
+
+    suspend fun editUpdateCheckState(transform: (UpdateCheckState) -> UpdateCheckState): UpdateCheckState {
+        var updated = UpdateCheckState()
+        dataStore.edit { preferences ->
+            updated = transform(preferences.readUpdateCheckState())
+            preferences.writeUpdateCheckState(updated)
+        }
+        return updated
     }
 
     // The UI StateFlow can lag a completed backup transaction.

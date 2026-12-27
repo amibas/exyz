@@ -7,7 +7,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -16,9 +15,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.BuildConfig
@@ -26,9 +22,6 @@ import net.exyz.app.R
 import net.exyz.app.data.PROJECT_URL
 import net.exyz.app.model.Site
 import net.exyz.app.state.AppUpdateViewModel
-import net.exyz.app.state.UpdateStatus
-import net.exyz.app.ui.components.ExpressiveLoadingIndicator
-import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.navigation.PageTitle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -41,6 +34,9 @@ internal fun AboutScreen(
 ) {
     val context = LocalContext.current
     val updateStatus by updates.status.collectAsStateWithLifecycle()
+    val lastCheckedAtMillis by updates.lastCheckedAtMillis.collectAsStateWithLifecycle()
+    val rateLimitResetAtMillis by updates.rateLimitResetAtMillis.collectAsStateWithLifecycle()
+    val permissionDenied by updates.permissionDenied.collectAsStateWithLifecycle()
     var pendingSite by rememberSaveable { mutableStateOf<Site?>(null) }
     val siteToConfirm = pendingSite
     if (siteToConfirm != null) {
@@ -71,7 +67,19 @@ internal fun AboutScreen(
                 Text(stringResource(R.string.app_version, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE),
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 Text(stringResource(R.string.about_summary), Modifier.padding(20.dp))
-                UpdateActions(updateStatus, check = updates::checkNow, openRelease = context::openWeb)
+                UpdateStatusSection(
+                    status = updateStatus,
+                    lastCheckedAtMillis = lastCheckedAtMillis,
+                    rateLimitResetAtMillis = rateLimitResetAtMillis,
+                    permissionDenied = permissionDenied,
+                    onCheck = updates::checkNow,
+                    onDownload = updates::startDownload,
+                    onCancelDownload = updates::cancelDownload,
+                    onInstallReady = updates::installReady,
+                    onOpenPermissionSettings = updates::openInstallPermissionSettings,
+                    onRetry = updates::retry,
+                    onOpenBrowser = context::openWeb,
+                )
                 HorizontalDivider(Modifier.padding(top = 20.dp))
                 ListItem(content = { Text(stringResource(R.string.source_code)) },
                     supportingContent = { Text(PROJECT_URL) }, modifier = Modifier.clickable { context.openWeb(PROJECT_URL) })
@@ -95,31 +103,3 @@ internal fun AboutScreen(
     }
 }
 
-@Composable
-private fun UpdateActions(status: UpdateStatus, check: () -> Unit, openRelease: (String) -> Unit) {
-    val announcement = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
-        .semantics { liveRegion = LiveRegionMode.Polite }
-    if (status is UpdateStatus.Available) {
-        Text(stringResource(R.string.update_available, status.release.tag), announcement,
-            style = MaterialTheme.typography.titleMedium)
-        Button({ openRelease(status.release.pageUrl) }, shape = appFullShape()) { Text(stringResource(R.string.update_download)) }
-        TextButton(check) { Text(stringResource(R.string.update_check)) }
-        return
-    }
-    val checking = status == UpdateStatus.Checking
-    FilledTonalButton(check, enabled = !checking, shape = appFullShape()) {
-        if (checking) ExpressiveLoadingIndicator(Modifier.size(18.dp), color = LocalContentColor.current)
-        else Icon(Icons.Default.Refresh, null)
-        Spacer(Modifier.width(8.dp))
-        Text(stringResource(if (checking) R.string.update_checking else R.string.update_check))
-    }
-    val message = when (status) {
-        UpdateStatus.Current -> R.string.update_current
-        UpdateStatus.NoRelease -> R.string.update_no_release
-        UpdateStatus.Failed -> R.string.update_failed
-        else -> null
-    }
-    if (message != null) Text(stringResource(message), announcement,
-        color = if (status == UpdateStatus.Failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodyMedium)
-}

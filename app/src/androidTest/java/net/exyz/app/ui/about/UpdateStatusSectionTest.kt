@@ -1,0 +1,423 @@
+package net.exyz.app.ui.about
+
+import android.text.format.Formatter
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import net.exyz.app.R
+import net.exyz.app.data.PROJECT_URL
+import net.exyz.app.data.ReleaseCheckResult
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.state.AppUpdateViewModel
+import net.exyz.app.state.UpdateFailureReason
+import net.exyz.app.state.UpdateStatus
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+
+class UpdateStatusSectionTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    private val isPoliteLiveRegion =
+        SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+    private val hasAnyLiveRegion =
+        SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
+
+    @Test
+    fun aboutScreenShowsUpdateSectionAndChecksForUpdates() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val release = sampleRelease(tag = "v9.0.0", name = "Major Update")
+        var checkCalls = 0
+        val store = SettingsRepository(TestPreferencesDataStore(), scope)
+        val viewModel = AppUpdateViewModel(
+            store = store,
+            gateway = { _, _ ->
+                checkCalls++
+                ReleaseCheckResult.Fetched(
+                    release = release,
+                    etag = "etag-9",
+                    cachedReleaseJson = cachedReleaseJson(release),
+                )
+            },
+            installedVersion = "1.0.0",
+            coroutineScope = scope,
+        )
+        try {
+            composeRule.setContent {
+                MaterialTheme {
+                    AboutScreen(
+                        updates = viewModel,
+                        back = {},
+                    )
+                }
+            }
+
+            composeRule.onNodeWithText(context.getString(R.string.update_check))
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
+
+            composeRule.runOnIdle { assertEquals(1, checkCalls) }
+            composeRule.onNodeWithText(context.getString(R.string.update_available, "v9.0.0"))
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.update_download_and_install))
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertIsEnabled()
+            composeRule.onNodeWithText(context.getString(R.string.update_open_in_browser))
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertIsEnabled()
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun updateStatusSectionCoversAllTenStatesAndBrowserFallback() {
+        val release = sampleRelease()
+        val apkFile = File(context.cacheDir, "updates/Exyz-v2.0.0.apk")
+        val browserUrls = mutableListOf<String>()
+        val latestUrl = "$PROJECT_URL/releases/latest"
+        val futureResetAt = System.currentTimeMillis() + 3_600_000L
+        val lastChecked = 1_766_000_000_000L
+
+        var currentStatus by mutableStateOf<UpdateStatus>(UpdateStatus.Idle)
+
+        composeRule.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    UpdateStatusSection(
+                        status = currentStatus,
+                        lastCheckedAtMillis = lastChecked,
+                        rateLimitResetAtMillis = null,
+                        permissionDenied = false,
+                        onCheck = {},
+                        onDownload = {},
+                        onCancelDownload = {},
+                        onInstallReady = {},
+                        onOpenPermissionSettings = {},
+                        onRetry = {},
+                        onOpenBrowser = { browserUrls += it },
+                    )
+                }
+            }
+        }
+
+        val cases: List<Triple<UpdateStatus, String, String>> = listOf(
+            Triple(
+                UpdateStatus.Idle,
+                context.getString(R.string.update_check),
+                latestUrl,
+            ),
+            Triple(
+                UpdateStatus.Checking,
+                context.getString(R.string.update_checking),
+                latestUrl,
+            ),
+            Triple(
+                UpdateStatus.Current,
+                context.getString(R.string.update_current),
+                latestUrl,
+            ),
+            Triple(
+                UpdateStatus.NoRelease,
+                context.getString(R.string.update_no_release),
+                latestUrl,
+            ),
+            Triple(
+                UpdateStatus.Available(release),
+                context.getString(R.string.update_download_and_install),
+                release.pageUrl,
+            ),
+            Triple(
+                UpdateStatus.Downloading(release, bytesRead = 500_000L, totalBytes = 1_000_000L),
+                context.getString(R.string.cancel),
+                release.pageUrl,
+            ),
+            Triple(
+                UpdateStatus.Verifying(release),
+                context.getString(R.string.update_verifying),
+                release.pageUrl,
+            ),
+            Triple(
+                UpdateStatus.PermissionRequired(release, apkFile),
+                context.getString(R.string.update_open_settings),
+                release.pageUrl,
+            ),
+            Triple(
+                UpdateStatus.ReadyToInstall(release, apkFile),
+                context.getString(R.string.update_install_now),
+                release.pageUrl,
+            ),
+            Triple(
+                UpdateStatus.Failed(UpdateFailureReason.RateLimited(futureResetAt)),
+                context.getString(R.string.update_error_rate_limited, formatTime(futureResetAt)),
+                latestUrl,
+            ),
+        )
+
+        val openInBrowserText = context.getString(R.string.update_open_in_browser)
+        val checkingText = context.getString(R.string.update_checking)
+        for ((state, expectedText, expectedUrl) in cases) {
+            composeRule.runOnIdle { currentStatus = state }
+            if (state == UpdateStatus.Checking) {
+                composeRule.onNode(hasText(checkingText) and hasClickAction())
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                composeRule.onNode(hasText(checkingText) and !hasClickAction())
+                    .assertIsDisplayed()
+            } else {
+                composeRule.onNode(hasText(expectedText))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+            }
+            if (state is UpdateStatus.PermissionRequired || state is UpdateStatus.ReadyToInstall) {
+                composeRule.onNodeWithText(context.getString(R.string.update_check))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                    .assertIsEnabled()
+            }
+            composeRule.onNodeWithText(openInBrowserText)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .assertIsEnabled()
+                .performClick()
+            composeRule.runOnIdle {
+                assertEquals("Browser URL mismatch for $state", expectedUrl, browserUrls.last())
+            }
+        }
+        composeRule.runOnIdle { assertEquals(10, browserUrls.size) }
+    }
+
+    @Test
+    fun classifiedErrorsExposeExpectedActionsAndDisableBlockedControls() {
+        val release = sampleRelease()
+        val apkFile = File(context.cacheDir, "updates/Exyz-v2.0.0.apk")
+        val futureResetAt = System.currentTimeMillis() + 3_600_000L
+        val requiredBytes = 44_000_000L
+        val availableBytes = 10_000_000L
+
+        var currentStatus by mutableStateOf<UpdateStatus>(UpdateStatus.Failed(UpdateFailureReason.Network))
+        var rateLimitResetAt by mutableStateOf<Long?>(null)
+        val browserUrls = mutableListOf<String>()
+        var checkCalls = 0
+        var retryCalls = 0
+        var installCalls = 0
+        var settingsCalls = 0
+
+        composeRule.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    UpdateStatusSection(
+                        status = currentStatus,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = rateLimitResetAt,
+                        permissionDenied = false,
+                        onCheck = { checkCalls++ },
+                        onDownload = {},
+                        onCancelDownload = {},
+                        onInstallReady = { installCalls++ },
+                        onOpenPermissionSettings = { settingsCalls++ },
+                        onRetry = { retryCalls++ },
+                        onOpenBrowser = { browserUrls += it },
+                    )
+                }
+            }
+        }
+
+        val checkText = context.getString(R.string.update_check)
+        val retryText = context.getString(R.string.retry)
+        val downloadText = context.getString(R.string.update_download_and_install)
+        val installNowText = context.getString(R.string.update_install_now)
+        val openSettingsText = context.getString(R.string.update_open_settings)
+        val browserText = context.getString(R.string.update_open_in_browser)
+
+        // 1. Network
+        composeRule.onNodeWithText(context.getString(R.string.update_error_network)).assertIsDisplayed()
+        composeRule.onNodeWithText(retryText).assertIsEnabled().performClick()
+        composeRule.onNodeWithText(browserText).assertIsEnabled()
+        composeRule.runOnIdle { assertEquals(1, retryCalls) }
+
+        // 2. RateLimited: check button disabled during active backoff
+        composeRule.runOnIdle {
+            rateLimitResetAt = futureResetAt
+            currentStatus = UpdateStatus.Failed(UpdateFailureReason.RateLimited(futureResetAt))
+        }
+        composeRule.onNodeWithText(context.getString(R.string.update_error_rate_limited, formatTime(futureResetAt)))
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(checkText).assertIsNotEnabled()
+        composeRule.onNodeWithText(browserText).assertIsEnabled()
+
+        // 3. InvalidRelease: download disabled, browser falls back to the latest release page
+        composeRule.runOnIdle {
+            rateLimitResetAt = null
+            currentStatus = UpdateStatus.Failed(UpdateFailureReason.InvalidRelease)
+        }
+        composeRule.onNodeWithText(context.getString(R.string.update_error_invalid_release)).assertIsDisplayed()
+        composeRule.onNodeWithText(downloadText).assertIsNotEnabled()
+        composeRule.onNodeWithText(checkText).assertIsEnabled().performClick()
+        composeRule.onNodeWithText(browserText).assertIsEnabled().performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, checkCalls)
+            assertEquals("$PROJECT_URL/releases/latest", browserUrls.last())
+        }
+
+        // 4. InsufficientStorage
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Failed(
+                reason = UpdateFailureReason.InsufficientStorage(requiredBytes, availableBytes),
+                release = release,
+            )
+        }
+        composeRule.onNodeWithText(
+            context.getString(
+                R.string.update_error_storage,
+                Formatter.formatFileSize(context, requiredBytes),
+                Formatter.formatFileSize(context, availableBytes),
+            ),
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(retryText).assertIsEnabled()
+        composeRule.onNodeWithText(browserText).assertIsEnabled()
+
+        // 5. IntegrityMismatch: retry only, no install/bypass action
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Failed(
+                reason = UpdateFailureReason.IntegrityMismatch,
+                release = release,
+            )
+        }
+        composeRule.onNodeWithText(context.getString(R.string.update_error_integrity)).assertIsDisplayed()
+        composeRule.onNodeWithText(retryText).assertIsEnabled()
+        composeRule.onNodeWithText(installNowText).assertDoesNotExist()
+        composeRule.onNodeWithText(downloadText).assertDoesNotExist()
+        composeRule.onNodeWithText(browserText).assertIsEnabled()
+
+        // 6. InstallPermissionUnavailable
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Failed(
+                reason = UpdateFailureReason.InstallPermissionUnavailable,
+                release = release,
+                apkFile = apkFile,
+            )
+        }
+        composeRule.onNodeWithText(context.getString(R.string.update_error_permission)).assertIsDisplayed()
+        composeRule.onNodeWithText(openSettingsText).assertIsEnabled().performClick()
+        composeRule.onNodeWithText(browserText).assertIsEnabled()
+        composeRule.runOnIdle { assertEquals(1, settingsCalls) }
+
+        // 7. InstallerLaunchFailed with verified APK kept ready
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Failed(
+                reason = UpdateFailureReason.InstallerLaunchFailed,
+                release = release,
+                apkFile = apkFile,
+            )
+        }
+        composeRule.onNodeWithText(context.getString(R.string.update_error_installer)).assertIsDisplayed()
+        composeRule.onNodeWithText(installNowText).assertIsEnabled().performClick()
+        composeRule.onNodeWithText(browserText).assertIsEnabled()
+        composeRule.runOnIdle {
+            assertEquals(1, installCalls)
+            assertTrue(browserUrls.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun phaseAnnouncementsUsePoliteLiveRegionWithoutByteProgressSpam() {
+        val release = sampleRelease()
+        val apkFile = File(context.cacheDir, "updates/Exyz-v2.0.0.apk")
+        var currentStatus by mutableStateOf<UpdateStatus>(UpdateStatus.Idle)
+
+        composeRule.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    UpdateStatusSection(
+                        status = currentStatus,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = null,
+                        permissionDenied = false,
+                        onCheck = {},
+                        onDownload = {},
+                        onCancelDownload = {},
+                        onInstallReady = {},
+                        onOpenPermissionSettings = {},
+                        onRetry = {},
+                        onOpenBrowser = {},
+                    )
+                }
+            }
+        }
+
+        // Idle should not emit a live region announcement.
+        composeRule.onAllNodes(hasAnyLiveRegion).assertCountEquals(0)
+
+        // Checking uses a polite live region.
+        composeRule.runOnIdle { currentStatus = UpdateStatus.Checking }
+        composeRule.onAllNodes(isPoliteLiveRegion).assertCountEquals(1)
+
+        // Available announces version politely.
+        composeRule.runOnIdle { currentStatus = UpdateStatus.Available(release) }
+        composeRule.onNode(
+            hasText(context.getString(R.string.update_available, release.tag)) and isPoliteLiveRegion,
+        ).assertIsDisplayed()
+
+        // Downloading announces phase politely while byte progress has NO live region.
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Downloading(release, bytesRead = 500_000L, totalBytes = 1_000_000L)
+        }
+        composeRule.onNode(
+            hasText(context.getString(R.string.update_downloading)) and isPoliteLiveRegion,
+        ).assertIsDisplayed()
+        composeRule.onNode(hasText("50%", substring = true))
+            .assertIsDisplayed()
+            .assert(!hasAnyLiveRegion)
+
+        // Verifying, PermissionRequired, ReadyToInstall, and Failed all announce politely.
+        val phaseChecks = listOf(
+            UpdateStatus.Verifying(release) to context.getString(R.string.update_verifying),
+            UpdateStatus.PermissionRequired(release, apkFile) to context.getString(R.string.update_permission_required_title),
+            UpdateStatus.ReadyToInstall(release, apkFile) to context.getString(R.string.update_ready_to_install),
+            UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, release) to context.getString(R.string.update_error_integrity),
+        )
+        for ((state, announcement) in phaseChecks) {
+            composeRule.runOnIdle { currentStatus = state }
+            composeRule.onNode(hasText(announcement) and isPoliteLiveRegion).assertIsDisplayed()
+        }
+    }
+
+    private fun formatTime(epochMillis: Long): String =
+        DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(epochMillis))
+}
