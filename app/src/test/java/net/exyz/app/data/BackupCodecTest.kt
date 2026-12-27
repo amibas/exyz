@@ -37,6 +37,38 @@ import java.util.Base64
 
 class BackupCodecTest {
     @Test
+    fun twoSiteReaderSkipsFloofgensAcrossEveryV1Field() {
+        val known = setOf(Site.E621, Site.BLEP)
+        val sites = Site.entries.associateWith { BackupSiteSnapshot(it, savedSearches = listOf(it.id)) }
+        val accounts = Site.entries.associateWith { BackupAccount(it, it.id, "key") }
+        val settings = BackupSettings.fromAppSettings(
+            AppSettings(activeSite = Site.FLOOFGENS, siteContent = Site.entries.associateWith { SiteContentSettings(safeOnly = false) }),
+            Site.entries.associateWith { SitePreferences(blocked = it.id) },
+        )
+        val password = "test phrase".toCharArray()
+        try {
+            val raw = encodeBackup(BackupPayload(123, BackupSnapshot(sites = sites, settings = settings, accounts = accounts)), password)
+            val decoded = decodeBackup(raw, password, known)
+            assertEquals(1, decoded.schemaVersion)
+            assertEquals(sites.filterKeys { it in known }, decoded.snapshot.sites)
+            assertEquals(accounts.filterKeys { it in known }, decoded.snapshot.accounts)
+            val restored = checkNotNull(decoded.snapshot.settings)
+            assertEquals(settings.siteContent.filterKeys { it in known }, restored.siteContent)
+            assertEquals(settings.guestPreferences.filterKeys { it in known }, restored.guestPreferences)
+            assertNull(restored.activeSite)
+            assertEquals(setOf("floofgens"), summarizeBackup(decoded).skippedSiteIds)
+        } finally {
+            password.fill('\u0000')
+        }
+        val plaintext = plaintextBackup(backupObject(
+            "sites" to BackupJsonObject(sites.mapKeys { it.key.id }.mapValues { encodeSiteSnapshot(it.value.site, it.value) }),
+            "accounts" to backupObject("floofgens" to backupObject("username" to "reader", "key" to "key", "accountId" to null)),
+            "settings" to settings.toBackupJson(),
+        ))
+        assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { decodeBackup(plaintext, knownSites = known) }
+    }
+
+    @Test
     fun decodedAndAppliedSettingsUseTheSameBoundsForGlobalAndPageDisplays() {
         val original = AppSettings(recentSearches = listOf("keep local search"))
         val settings = BackupSettings.fromAppSettings(original.copy(
@@ -88,10 +120,11 @@ class BackupCodecTest {
     }
 
     @Test
-    fun plaintextRoundTripPreservesBothSitesAndExportMetadata() {
+    fun plaintextRoundTripPreservesAllSitesAndExportMetadata() {
         val snapshot = BackupSnapshot(sites = mapOf(
             Site.E621 to BackupSiteSnapshot(Site.E621, savedSearches = listOf("green \"eyes\"\n雪")),
             Site.BLEP to BackupSiteSnapshot(Site.BLEP, savedSearches = listOf("cat \\ dog 🐾")),
+            Site.FLOOFGENS to BackupSiteSnapshot(Site.FLOOFGENS, savedSearches = listOf("fox")),
         ))
         val payload = BackupPayload(exportedAt = 1_800_000_000_123L, snapshot = snapshot)
         val raw = encodeBackup(payload)
@@ -157,7 +190,7 @@ class BackupCodecTest {
         assertEquals(skipped, decoded.skippedSiteIds)
         val summary = summarizeBackup(decoded)
         assertEquals(skipped, summary.skippedSiteIds)
-        assertEquals(setOf(Site.BLEP), summary.omittedSites)
+        assertEquals(setOf(Site.BLEP, Site.FLOOFGENS), summary.omittedSites)
         assertEquals(mapOf(known to BackupItemCounts(savedSearches = 1, accounts = 1)), summary.perSite)
     }
 
@@ -182,7 +215,7 @@ class BackupCodecTest {
     }
 
     @Test
-    fun backupTransfersPortableSettingsAndBothLibrariesWithoutLocalCaches() {
+    fun backupTransfersPortableSettingsAndAllLibrariesWithoutLocalCaches() {
         val settings = AppSettings(
             activeSite = Site.BLEP, themeMode = 1, demoTheme = "BLEP", cornerRadiusScale = 0.75f,
             bottomBarBlur = true, bottomBarShowLabels = false, showBottomBar = false, showNotes = false,
@@ -200,6 +233,7 @@ class BackupCodecTest {
             siteContent = mapOf(
                 Site.E621 to SiteContentSettings(false, TagDisplay(false, true, false, true, false)),
                 Site.BLEP to SiteContentSettings(true, TagDisplay(true, false, true, false, true)),
+                Site.FLOOFGENS to SiteContentSettings(safeOnly = false),
             ),
             recentSearches = listOf("recent-secret"), savedSearches = listOf("legacy-saved-secret"),
             guestPreferences = "legacy-guest-secret", siteRevisions = mapOf(Site.E621.origin to "local-consent"),
@@ -369,6 +403,7 @@ class BackupCodecTest {
                     readingProgress = listOf(ReadingProgress(Site.BLEP, 1, null, 5, 6, true, 5)),
                     browsingHistory = emptyList(),
                 ),
+                Site.FLOOFGENS to BackupSiteSnapshot(Site.FLOOFGENS, browsingHistory = emptyList()),
             ),
             settings = BackupSettings.fromAppSettings(AppSettings()),
             accounts = mapOf(Site.BLEP to account),
@@ -382,6 +417,7 @@ class BackupCodecTest {
                 Site.E621 to BackupItemCounts(postBookmarks = 1, artistSubscriptions = 1, browsingHistory = 1, savedSearches = 1),
                 Site.BLEP to BackupItemCounts(postBookmarks = 1, bookmarkFolders = 1, poolBookmarks = 1,
                     readingProgress = 1, savedSearches = 2, accounts = 1),
+                Site.FLOOFGENS to BackupItemCounts(),
             ),
             totals = BackupItemCounts(2, 1, 1, 1, 1, 1, 3, 1),
             omittedSites = emptySet(), skippedSiteIds = emptySet(),

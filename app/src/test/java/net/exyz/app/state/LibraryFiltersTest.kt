@@ -38,6 +38,8 @@ class LibraryFiltersTest {
         assertEquals("fav:amy fox -forest type:png rating:q order:score", filter.searchTags(Site.E621, "amy", "824", false))
         assertEquals("fav:!824 fox -forest type:png rating:s order:score", filter.searchTags(Site.BLEP, "am y", "824", true))
         assertNull(filter.searchTags(Site.BLEP, "am y", null, true))
+        assertEquals("fav:!824 fox -forest type:png rating:s order:score", filter.searchTags(Site.FLOOFGENS, "amy", "824", true))
+        assertEquals("fav:amy id:123", FavoriteFilter("123").searchTags(Site.FLOOFGENS, "amy", null, false))
         for (id in listOf("123", "#123", "id:123")) {
             assertEquals("fav:amy id:123", FavoriteFilter(id).searchTags(Site.BLEP, "amy", null, false))
         }

@@ -20,16 +20,13 @@ internal class BackupJsonObject(val entries: Map<String, Any?>) {
         ?.takeIf(Float::isFinite) ?: malformedBackup()
 }
 
-internal fun String.resolveBackupSite(skippedSiteIds: MutableSet<String>): Site? =
-    Site.fromId(this).also { if (it == null) skippedSiteIds.add(this) }
-
 internal inline fun <T> BackupJsonObject.readSiteValues(
-    skippedSiteIds: MutableSet<String>,
+    resolveSite: (String) -> Site?,
     decode: (Site, BackupJsonObject) -> T,
 ): Map<Site, T> = buildMap {
     for ((id, raw) in this@readSiteValues.entries) {
         val value = raw.asBackupObject()
-        val site = id.resolveBackupSite(skippedSiteIds) ?: continue
+        val site = resolveSite(id) ?: continue
         put(site, decode(site, value))
     }
 }

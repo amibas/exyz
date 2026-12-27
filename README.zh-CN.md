@@ -6,11 +6,11 @@
 
 **简体中文** · [English](README.md)
 
-Exyz 是一款非官方的 e621 和 Blep Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，采用 Material 3 设计并默认使用 e621 Hexagon 深色方案；Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
+Exyz 是一款非官方的 e621、Blep 和 Floofgens Android 客户端。界面由 Kotlin 和 Jetpack Compose 原生绘制，采用 Material 3 设计并默认使用 e621 Hexagon 深色方案；Rust 负责访问站点 API。无需登录就能浏览作品、按标签搜索和保存本地书签。
 
-**切换站点：** 打开侧栏，在顶部选择 **e621** 或 **Blep**。两站的登录、书签、下载和过滤规则互相独立。登录 Blep 后，支持的账号偏好会从 Blep 读取并保存回网站；访客设置仍保存在本机。
+**切换站点：** 打开侧栏，在顶部选择 **e621**、**Blep** 或 **Floofgens**。三站的登录、书签、下载和过滤规则互相独立。登录后，支持的账号偏好会与当前站点同步；访客设置仍保存在本机。
 
-**网络访问声明：** Exyz 不提供 VPN、代理或任何其他形式的网络限制绕过服务或功能。访问 e621 和 Blep 取决于用户自己的网络连接。
+**网络访问声明：** Exyz 不提供 VPN、代理或任何其他形式的网络限制绕过服务或功能。访问 e621、Blep 和 Floofgens 取决于用户自己的网络连接。
 
 ## 界面截图
 
@@ -53,13 +53,13 @@ Exyz 是一款非官方的 e621 和 Blep Android 客户端。界面由 Kotlin �
 
 - **作品书签**保存在本机，爱心 **收藏** 同步至当前站点。单击星标直接存入「未分类」不弹窗，长按星标可归入按站点隔离的 **书签夹**。书签页顶部提供 **作品 / 作品集** 切换：作品页支持 `全部 / 未分类 / <书签夹>` 筛选条、书签夹增删改（删夹自动将内部书签归回未分类）及单条/批量移动；作品集页由 Room 快照离线渲染 **作品集书签**，显示阅读进度与一键继续/开始阅读。
 - 使用对应站点的用户名和 API Key 登录后，可同步支持的个人资料、黑名单、安全模式和评论偏好，访客设置保存在本机；在线收藏页支持按标签、画师或作品 ID（如 `#12345`）搜索与筛选。
-- 「设置 → 通用 → 备份与恢复」支持通过 Android 系统文件选择器（SAF，无需额外存储权限）导出与恢复覆盖双站点（e621 与 Blep）的单一版本化 JSON **备份**（包含设置、已保存搜索、访客偏好与黑名单、作品书签、书签夹、作品集书签、阅读进度、画师订阅、可选浏览历史与可选已登录账号；自动排除下载媒体、下载记录、临时搜索与离线注释）。包含账号时强制校验口令并使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 整包加密；导入端先验证口令再展示预览摘要，支持 **合并（默认）** 与 **替换**、将凭据重封进 `AndroidKeyStore`，并在恢复后立即刷新实时状态。
+- 「设置 → 通用 → 备份与恢复」支持通过 Android 系统文件选择器（SAF，无需额外存储权限）导出与恢复覆盖三个站点（e621、Blep 和 Floofgens）的单一版本化 JSON **备份**（包含设置、已保存搜索、访客偏好与黑名单、作品书签、书签夹、作品集书签、阅读进度、画师订阅、可选浏览历史与可选已登录账号；自动排除下载媒体、下载记录、临时搜索与离线注释）。包含账号时强制校验口令并使用 PBKDF2-HMAC-SHA256 + AES-256-GCM 整包加密；导入端先验证口令再展示预览摘要，支持 **合并（默认）** 与 **替换**、将凭据重封进 `AndroidKeyStore`，并在恢复后立即刷新实时状态。
 - 设置存入 Preferences DataStore，作品书签、书签夹、作品集书签、阅读进度、画师订阅、浏览历史、下载记录与离线注释存入 Room 3，升级时自动无损迁移；登录凭据由 `AndroidKeyStore` 单独加密保存。
 
 ### 外观与更新
 
 - 支持中英文、跟随系统或手动选择浅色与深色主题、切换配色、调节全局圆角比例，以及设置卡片快捷操作和标签布局。Android 12+ 支持底栏背景模糊。
-- 在「设置 → 外观 → 主题配色方案」选择 e621 Hexagon（蓝金色）或 Blep Bloodlust（黑金色）。两款配色都支持深色和浅色，切换站点不会改变选择。
+- 在「设置 → 外观 → 主题配色方案」选择 e621 Hexagon（蓝金色）、Blep Bloodlust（黑金色）或 Floofgens Minty（薄荷绿和金色）。三款配色都支持深色和浅色，切换站点不会改变选择。
 - 可设置图片和视频的默认清晰度，以及全屏默认方向。
 - 可在「关于」手动检查更新，或在设置中开启启动时检查。发现新版本后可打开对应的 GitHub Release 下载页。
 
@@ -73,12 +73,13 @@ Exyz 是一款非官方的 e621 和 Blep Android 客户端。界面由 Kotlin �
 | [android-bridge](android-bridge/) | 通过 [jni-rs](https://github.com/jni-rs/jni-rs) 将 Android 请求交给 Rust，返回 JSON。 |
 | [e621-api](e621-api/) | 独立 Rust 库，封装 [e621 API](https://e621.net/help/api) 的作品、上传、编辑、投票、举报、作品集、备注、标签与关系、评论、收藏、用户和账号设置。 |
 | [blep-api](blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品与详情、日历榜单、标签与关系、备注、作品集、上传、举报、评论、用户和收藏。 |
+| [floofgens-api](floofgens-api/) | 异步 Rust 库，适配 [Floofgens API](https://floofgens.net/help/api) 的作品、标签、作品集、注释、评论、收藏和账号偏好。 |
 
-两个 Rust 库都使用 [reqwest](https://github.com/seanmonstar/reqwest) 和 [rustls](https://github.com/rustls/rustls) 发送 HTTPS 请求，用 [Serde](https://serde.rs/) 解析 JSON，用 [thiserror](https://github.com/dtolnay/thiserror) 定义错误。两者均为阻塞客户端，请在后台线程调用。
+三个 Rust 库都使用 [reqwest](https://github.com/seanmonstar/reqwest) 和 [rustls](https://github.com/rustls/rustls) 发送 HTTPS 请求，用 [Serde](https://serde.rs/) 解析 JSON，用 [thiserror](https://github.com/dtolnay/thiserror) 定义错误。e621-api 和 blep-api 提供阻塞客户端，请在后台线程调用。floofgens-api 仅支持异步调用。
 
 ## 本地构建
 
-站点配色已预生成，普通构建不需要 Bun。修改站点种子色或色阶后，运行 `bun tools/generate-site-palettes.mjs`，用 Material Color Utilities 同步生成两站的深浅色方案。
+站点配色已预生成，普通构建不需要 Bun。修改站点种子色或色阶后，运行 `bun tools/generate-site-palettes.mjs`，用 Material Color Utilities 同步生成三站的深浅色方案。
 
 需要 JDK 17（或 21）、Android SDK Platform 37.1、Build Tools 36.0.0、NDK 27.2.12479018、Rust stable 和 rustup。项目使用 Gradle 9.9.4、Android Gradle Plugin 9.5.3 与内置 Kotlin 支持，目标 SDK 为 37（`compileSdk 37.1`）。设置 `JAVA_HOME` 和 `ANDROID_HOME`，确保 Cargo 位于 PATH。支持 Android 8.0+，目标架构为 ARM64 和 x86_64。
 
@@ -94,7 +95,7 @@ Windows 使用 `./gradlew.bat` 替代 `./gradlew`。Gradle 自动编译 Rust 动
 第二条命令会访问 Blep 的公开接口，不会修改账号。仅使用 Rust 库时无需 Android SDK。
 
 ```sh
-cargo test --locked -p e621-api -p blep-api
+cargo test --locked -p e621-api -p blep-api -p floofgens-api
 cargo test --locked -p blep-api --test client -- --ignored
 ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug
 ```
@@ -124,12 +125,12 @@ cargo test --locked -p blep-api --test client -- --ignored
 Exyz 按模块授权，不是整个项目任选一种许可证。
 
 - Android 客户端（`app/`）、JNI 桥接层（`android-bridge/`）及仓库中未另行标明的项目原创文件采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。
-- 两个独立的 Rust 库 [e621-api](e621-api/LICENSE) 和 [blep-api](blep-api/LICENSE) 均采用 Apache License 2.0（`Apache-2.0`）。单独使用这些库无需遵循客户端的 GPL 条款。
+- 三个独立的 Rust 库 [e621-api](e621-api/LICENSE)、[blep-api](blep-api/LICENSE) 和 [floofgens-api](floofgens-api/LICENSE) 均采用 Apache License 2.0（`Apache-2.0`）。单独使用这些库无需遵循客户端的 GPL 条款。
 
 第三方依赖和工具保留各自的许可证。上述许可不涵盖站点上的作品。
 
 ## 致谢
 
-感谢 [e621](https://e621.net/) 和 [Blep](https://blep.art/) 的维护者与社区。两个项目提供的公开 API 和文档，让我们能够开发独立的 Rust 客户端库。也感谢创作者分享作品，以及为作品补充标签和来源的贡献者。
+感谢 [e621](https://e621.net/)、[Blep](https://blep.art/) 和 [Floofgens](https://floofgens.net/) 的维护者与社区。三个项目提供的公开 API 和文档，让我们能够开发独立的 Rust 客户端库。也感谢创作者分享作品，以及为作品补充标签和来源的贡献者。
 
-Exyz 是独立开发的非官方项目，不代表 e621 或 Blep。作品的版权归各自的权利人所有。
+Exyz 是独立开发的非官方项目，不代表 e621、Blep 或 Floofgens。作品的版权归各自的权利人所有。

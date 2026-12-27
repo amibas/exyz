@@ -19,11 +19,15 @@ import java.io.IOException
 
 class SubscriptionsFeedTest {
     @Test
-    fun singleSubscribedArtistBuildsBareQueryWithSafeAndBlepModifiers() {
+    fun singleSubscribedArtistBuildsBareQueryWithSafeAndNewestModifiers() {
+        for (site in listOf(Site.BLEP, Site.FLOOFGENS)) checkSingleArtistQuery(site)
+    }
+
+    private fun checkSingleArtistQuery(site: Site) {
         val queries = mutableListOf<String>()
         val feed = SubscriptionsFeed(
             scope = CoroutineScope(Dispatchers.Unconfined),
-            site = Site.BLEP,
+            site = site,
             searchPosts = { tags, _, _ ->
                 queries += tags
                 emptyList()

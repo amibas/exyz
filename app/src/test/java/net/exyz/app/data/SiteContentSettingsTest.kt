@@ -32,11 +32,13 @@ class SiteContentSettingsTest {
             assertTrue(SiteContentMigration.shouldMigrate(legacy))
             val migrated = SiteContentMigration.migrate(legacy)
             val owner = previous ?: Site.E621
-            val other = if (owner == Site.E621) Site.BLEP else Site.E621
+            val others = Site.entries - owner
             val settings = migrated.readSiteContent()
             assertEquals(SiteContentSettings(false, TagDisplay(false, true, false, true, false)), settings[owner])
-            assertTrue(settings.getValue(other).safeOnly)
-            assertTrue(settings.getValue(other).tagDisplay.grouped)
+            for (other in others) {
+                assertTrue(settings.getValue(other).safeOnly)
+                assertTrue(settings.getValue(other).tagDisplay.grouped)
+            }
             assertEquals("account filters", migrated[localKey])
             assertFalse(SiteContentMigration.shouldMigrate(migrated))
         }
@@ -55,6 +57,7 @@ class SiteContentSettingsTest {
         val restored = switched.copy(siteContent = storage.toPreferences().readSiteContent())
         assertEquals(SiteContentSettings(false, e621Tags), restored.contentFor(Site.E621))
         assertEquals(SiteContentSettings(true, blepTags), restored.contentFor(Site.BLEP))
+        assertEquals(SiteContentSettings(), restored.contentFor(Site.FLOOFGENS))
         assertEquals("BLEP", restored.demoTheme)
     }
 
@@ -77,7 +80,8 @@ class SiteContentSettingsTest {
 
         assertEquals(Site.BLEP, restored.activeSite)
         assertFalse(restored.showNotes)
-        assertEquals(mapOf(Site.E621 to e621Content, Site.BLEP to keptContent), restored.siteContent)
+        assertEquals(mapOf(Site.E621 to e621Content, Site.BLEP to keptContent,
+            Site.FLOOFGENS to SiteContentSettings()), restored.siteContent)
         assertEquals(restored.siteContent, storage.readSiteContent())
         assertNull(storage[e621Guest])
         assertEquals("keep guest", storage[blepGuest])

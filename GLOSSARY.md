@@ -7,7 +7,7 @@ An Android client for browsing, viewing, and downloading media from supported ar
 ### Media & Browsing
 
 **Site**:
-A supported artwork source platform (such as e621 or Blep) that scopes **Posts**, **Pools**, **Notes**, accounts, and downloads.
+A supported artwork source platform (such as e621, Blep, or Floofgens) that scopes **Posts**, **Pools**, **Notes**, accounts, and downloads.
 _Avoid_: Source, server, backend
 
 **Post**:

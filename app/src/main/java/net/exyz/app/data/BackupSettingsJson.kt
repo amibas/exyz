@@ -6,6 +6,7 @@ import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MediaPreferences
+import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.TagDisplay
@@ -36,8 +37,8 @@ internal fun BackupSettings.toBackupJson() = backupObject(
     "guestPreferences" to BackupJsonObject(guestPreferences.entries.associate { (site, guest) -> site.id to guest.toBackupJson() }),
 )
 
-internal fun BackupJsonObject.toBackupSettings(skippedSiteIds: MutableSet<String>) = BackupSettings(
-    activeSite = string("activeSite").resolveBackupSite(skippedSiteIds),
+internal fun BackupJsonObject.toBackupSettings(resolveSite: (String) -> Site?) = BackupSettings(
+    activeSite = resolveSite(string("activeSite")),
     themeMode = int("themeMode"),
     demoTheme = string("demoTheme"),
     cornerRadiusScale = float("cornerRadiusScale"),
@@ -53,8 +54,8 @@ internal fun BackupJsonObject.toBackupSettings(skippedSiteIds: MutableSet<String
     playbackLoop = boolean("playbackLoop"),
     playbackVolume = float("playbackVolume"),
     playbackLastVolume = float("playbackLastVolume"),
-    siteContent = objectField("siteContent").readSiteValues(skippedSiteIds) { _, content -> content.toSiteContentSettings() },
-    guestPreferences = objectField("guestPreferences").readSiteValues(skippedSiteIds) { _, guest -> guest.toSitePreferences() },
+    siteContent = objectField("siteContent").readSiteValues(resolveSite) { _, content -> content.toSiteContentSettings() },
+    guestPreferences = objectField("guestPreferences").readSiteValues(resolveSite) { _, guest -> guest.toSitePreferences() },
 ).normalized()
 
 private fun BackupJsonObject.toGalleryDisplayState() = GalleryDisplayState(

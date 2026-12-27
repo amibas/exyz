@@ -8,6 +8,30 @@ import org.junit.Test
 
 class SearchQueryTest {
     @Test
+    fun floofgensOffersDocumentedSearchTerms() {
+        val site = Site.FLOOFGENS
+        assertEquals(listOf("jpg", "png", "gif", "mp4", "webm"), metatagValues("type", site = site))
+        assertEquals(listOf("active", "pending", "deleted", "flagged", "modqueue", "any"), metatagValues("status", site = site))
+        assertEquals(listOf("true", "false"), metatagValues("inpool", site = site))
+        assertEquals(
+            listOf("date:yesterday", "date:yesterweek", "date:yestermonth", "date:yesteryear"),
+            metatagSuggestions("date:yester", false, site),
+        )
+        assertEquals(listOf("order:ratio", "order:ratio_asc"), metatagSuggestions("order:rat", false, site))
+        assertEquals(listOf("order:artist_tags", "order:artist_tags_asc"), metatagSuggestions("order:art", false, site))
+        for (prefix in listOf("approved", "deleted", "flagged", "pending")) {
+            assertTrue(metatagSuggestions("order:$prefix", false, site).isEmpty())
+        }
+        for (key in listOf("filetype", "fav", "favoritedby", "ratinglocked", "notelocked", "ischild", "isparent",
+            "approver", "commenter", "noter", "noteupdater", "deletedby", "delreason", "voted", "votedup", "upvote",
+            "voteddown", "downvote", "pending_replacements")) {
+            assertTrue(key, isMetatagPrefix("$key:", site))
+        }
+        assertEquals("fox type:webp rating:s order:id_desc",
+            buildSearchTags("fox type:webp", true, SortMode.NEWEST, RankingPeriod.DAY, site = site))
+    }
+
+    @Test
     fun completionUsesTheActiveSitesDialectAndSafeRating() {
         assertEquals(listOf("type:swf"), metatagSuggestions("type:sw", false, Site.E621))
         assertTrue(metatagSuggestions("type:sw", false, Site.BLEP).isEmpty())

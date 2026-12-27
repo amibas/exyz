@@ -31,6 +31,18 @@ enum class Site(
             IdentityMode.SERVER_CANONICAL_WITH_ID,
             FavoriteOwnerSyntax.BANG_ACCOUNT_ID_OR_USERNAME,
         ),
+    ),
+    FLOOFGENS(
+        id = "floofgens",
+        title = "Floofgens",
+        origin = "https://floofgens.net",
+        revision = "2026-11-20",
+        capabilities = SiteCapabilities(avatars = false, remotePreferences = true),
+        searchDialect = FLOOFGENS_SEARCH_DIALECT,
+        identityPolicy = IdentityPolicy(
+            IdentityMode.SERVER_CANONICAL_WITH_ID,
+            FavoriteOwnerSyntax.BANG_ACCOUNT_ID_OR_USERNAME,
+        ),
     );
 
     val host: String get() = origin.removePrefix("https://")

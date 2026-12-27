@@ -18,6 +18,13 @@ import java.io.IOException
 
 class GalleryAccountSessionTest {
     @Test
+    fun floofgensUsesCanonicalAccountIdentity() {
+        val credentials = Site.FLOOFGENS.verifiedCredentials("entered", "key", AccountIdentity(42, "Canonical"))
+        assertEquals("Canonical", credentials.username)
+        assertEquals("42", credentials.accountId)
+    }
+
+    @Test
     fun verifiedE621LoginKeepsTheExistingUsernameSearchScope() {
         val identity = AccountIdentity(42, "ServerName")
         val credentials = Site.E621.verifiedCredentials("EnteredName", "key", identity)

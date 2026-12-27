@@ -25,6 +25,14 @@ class SiteIsolationTest {
     @Test
     fun builtInSitesUseTheirOwnOriginsForHelpPoliciesAndPosts() {
         assertEquals(Site.E621, Site.DEFAULT)
+        assertEquals(listOf("e621", "blep", "floofgens"), Site.entries.map { it.id })
+        val floofgens = requireNotNull(Site.fromId("floofgens"))
+        assertEquals("Floofgens", floofgens.title)
+        assertEquals("2026-11-20", floofgens.revision)
+        assertEquals("https://floofgens.net/help/api#basics", floofgens.apiKeyHelp)
+        assertEquals("https://floofgens.net/terms_of_use", floofgens.termsUrl)
+        assertEquals("https://floofgens.net/static/privacy", floofgens.privacyUrl)
+        assertEquals("https://floofgens.net/posts/42", floofgens.postUrl(42))
         assertEquals("https://e621.net/terms_of_use", Site.DEFAULT.termsUrl)
         assertEquals("https://blep.art/static/privacy", Site.BLEP.privacyUrl)
         assertEquals("https://blep.art/help/api#basics", Site.BLEP.apiKeyHelp)
@@ -70,7 +78,10 @@ class SiteIsolationTest {
         val first = DownloadRecord(site = "e621", postId = 25, poolId = 7, filename = "one.jpg",
             mime = "image/jpeg", sourceUrl = "", tags = listOf("forest"), rating = "s")
         val second = first.copy(site = "blep", filename = "two.jpg", rating = "q")
-        val records = listOf(first, second).associateBy { it.key }
+        val third = first.copy(site = "floofgens", filename = "three.jpg")
+        val records = listOf(first, second, third).associateBy { it.key }
+        assertEquals("three.jpg", records.getValue(third.key).filename)
+        assertEquals(3, records.values.map { it.poolKey }.toSet().size)
         assertEquals("one.jpg", records.getValue(first.key).filename)
         assertEquals("two.jpg", records.getValue(second.key).filename)
         assertNotEquals(first.poolKey, second.poolKey)
@@ -84,7 +95,7 @@ class SiteIsolationTest {
     fun accountsAndSitesUseIndependentCacheAndPreferenceKeys() {
         val url = "https://media.example.org/same.jpg"
         val original = MediaCacheScope(Site.E621, "alice")
-        assertNotEquals(original.key(url), MediaCacheScope(Site.BLEP, "alice").key(url))
+        assertEquals(3, Site.entries.map { MediaCacheScope(it, "alice").key(url) }.toSet().size)
         assertNotEquals(original.key(url), MediaCacheScope(Site.E621, "bob").key(url))
         assertEquals(Credentials("alice", accountId = "9").scopeId(), Credentials("renamed", accountId = "9").scopeId())
         assertNotEquals(Credentials("alice", accountId = "9").scopeId(), Credentials("alice", accountId = "11").scopeId())
