@@ -10,6 +10,8 @@ class SitePaletteTest {
 
     @Test fun bloodlustHasReadableLightAndDarkVariants() = checkPalette(DemoTheme.BLEP)
 
+    @Test fun mintyHasReadableLightAndDarkVariants() = checkPalette(DemoTheme.FLOOFGENS)
+
     private fun checkPalette(theme: DemoTheme) {
         for (dark in listOf(false, true)) with(paletteFor(theme, dark)) {
             assertTrue("$theme surface brightness does not match dark=$dark", (surface.luminance() < 0.5f) == dark)

@@ -37,6 +37,7 @@ internal enum class DemoTheme(@param:StringRes val label: Int) {
     PEACH(R.string.demo_theme_peach),
     E621(R.string.demo_theme_e621),
     BLEP(R.string.demo_theme_blep),
+    FLOOFGENS(R.string.demo_theme_floofgens),
 }
 
 internal val LocalCornerScale = staticCompositionLocalOf { DEFAULT_CORNER_RADIUS_SCALE }
@@ -171,6 +172,7 @@ internal fun paletteFor(theme: DemoTheme, dark: Boolean) = when (theme) {
     DemoTheme.PEACH -> if (dark) PeachDark else PeachLight
     DemoTheme.E621 -> if (dark) E621Dark else E621Light
     DemoTheme.BLEP -> if (dark) BlepDark else BlepLight
+    DemoTheme.FLOOFGENS -> if (dark) FloofgensDark else FloofgensLight
 }
 
 @Composable
