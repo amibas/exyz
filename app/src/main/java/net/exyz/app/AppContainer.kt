@@ -11,7 +11,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import net.exyz.app.data.AndroidUpdateInstaller
+import net.exyz.app.data.ApkInspector
 import net.exyz.app.data.AppDatabase
+import net.exyz.app.data.AppUpdateDownloader
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.Credentials
@@ -28,6 +31,7 @@ import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.data.UpdateInstaller
 import net.exyz.app.model.Site
 import net.exyz.app.state.GalleryAccountSession
 import net.exyz.app.state.SiteSession
@@ -44,6 +48,9 @@ internal interface AppContainer {
     val downloadCoordinator: DownloadCoordinator
     val backupCoordinator: BackupRestoreCoordinator
     val releaseGateway: ReleaseGateway
+    val apkInspector: ApkInspector
+    val appUpdateDownloader: AppUpdateDownloader
+    val updateInstaller: UpdateInstaller
 
     fun siteLibraries(site: Site): SiteLibraryRepositories
     fun createSiteSession(site: Site): SiteSessionContainer
@@ -116,6 +123,22 @@ internal class DefaultAppContainer(
 
     override val releaseGateway: ReleaseGateway by lazy {
         ReleaseGateway(httpClient)
+    }
+
+    override val apkInspector: ApkInspector by lazy {
+        ApkInspector(application.packageManager)
+    }
+
+    override val appUpdateDownloader: AppUpdateDownloader by lazy {
+        AppUpdateDownloader(
+            httpClient = httpClient,
+            cacheDir = application.cacheDir,
+            inspector = apkInspector,
+        )
+    }
+
+    override val updateInstaller: UpdateInstaller by lazy {
+        AndroidUpdateInstaller(application)
     }
 
     override fun createSiteSession(site: Site): SiteSessionContainer {
