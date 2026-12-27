@@ -280,7 +280,7 @@ async fn popular_calls_canonical_endpoint_with_safe_mode_and_extended_mode() {
         assert!(query.contains(token), "{query}");
         assert!(query.contains("mode=extended"), "{query}");
         assert!(!query.contains("safe_mode="), "{query}");
-        assert!(!request.has_header("authorization:"));
+        assert!(!request.has_header_name("authorization"));
         assert!(result.unwrap().unwrap().is_empty());
     }
 
@@ -487,7 +487,7 @@ async fn settings_decode_whitelisted_fields_and_reject_anonymous() {
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
     let body = r#"{
         "id": 42,
-        "name": "tester",
+        "name": " tester ",
         "avatar_id": 123,
         "profile_about": "about",
         "profile_artinfo": "art",
@@ -593,8 +593,7 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
     let form = patch.body();
     assert_eq!(
         form,
-        "user%5Bavatar_id%5D=123\
-         &user%5Bprofile_about%5D=hello\
+        "user%5Bprofile_about%5D=hello\
          &user%5Bprofile_artinfo%5D=art\
          &user%5Bblacklisted_tags%5D=bad_tag+another\
          &user%5Bblacklist_users%5D=true\
@@ -623,20 +622,19 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
     assert_eq!(get.path(), "/users/me.json");
     assert_eq!(result.unwrap().unwrap().id, 42);
 
-    // avatar_id null or 0 clears avatar server-side.
-    for avatar in [serde_json::Value::Null, serde_json::json!(0)] {
+    // Avatar-only changes must never issue a PATCH, even for avatar removal.
+    for avatar in [
+        serde_json::Value::Null,
+        serde_json::json!(0),
+        serde_json::json!(123),
+    ] {
         let changes = serde_json::json!({"avatar_id": avatar});
-        let update = tokio::spawn({
-            let client = client.clone();
-            async move { client.update_settings(42, &changes, AUTH).await }
-        });
-        let patch = stub.respond(204, &[], "").await;
-        assert_eq!(patch.body(), "user%5Bavatar_id%5D=0");
-        let (_, result) = tokio::join!(
+        let (request, result) = tokio::join!(
             stub.respond(200, &[], updated_body),
-            timeout(DEADLINE, update),
+            timeout(DEADLINE, client.update_settings(42, &changes, AUTH)),
         );
-        assert_eq!(result.unwrap().unwrap().unwrap().id, 42);
+        assert_eq!(request.request_line(), "GET /users/me.json HTTP/1.1");
+        assert_eq!(result.unwrap().unwrap().id, 42);
     }
 
     // PATCH body success=false is rejected without refetching.
@@ -693,8 +691,6 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
         serde_json::json!({"comment_threshold": "3"}),
         serde_json::json!({"comment_threshold": 3_000_000_000_i64}),
         serde_json::json!({"blacklist_users": 1}),
-        serde_json::json!({"avatar_id": -1}),
-        serde_json::json!({"avatar_id": "123"}),
     ] {
         assert!(matches!(
             client.update_settings(42, &changes, AUTH).await,
@@ -1246,7 +1242,21 @@ async fn search_requests_extended_v2_and_decodes_post_blueprint() {
 
     // Categorized 9-group tags in canonical Floofgens order
     let categories: Vec<&str> = post.tags.iter().map(|(category, _)| category).collect();
-    assert_eq!(categories, TAG_CATEGORIES.to_vec());
+    assert_eq!(
+        categories,
+        [
+            "general",
+            "artist",
+            "contributor",
+            "copyright",
+            "character",
+            "species",
+            "invalid",
+            "meta",
+            "lore"
+        ]
+    );
+    assert_eq!(categories, TAG_CATEGORIES);
     assert_eq!(post.tags.general, vec!["one", "two"]);
     assert_eq!(post.tags.artist, vec!["kbi"]);
     assert_eq!(post.tags.contributor, vec!["helper"]);
@@ -1373,7 +1383,7 @@ async fn post_requests_mode_extended_and_accepts_enveloped_or_direct_objects() {
         timeout(DEADLINE, client.post(201700, None)),
     );
     assert_eq!(request.path(), "/posts/201700.json");
-    assert!(!request.has_header("authorization:"));
+    assert!(!request.has_header_name("authorization"));
     assert_eq!(result.unwrap().unwrap().id, 201700);
 }
 

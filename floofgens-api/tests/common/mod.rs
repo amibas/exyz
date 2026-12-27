@@ -109,10 +109,23 @@ impl RecordedRequest {
         self.target().split_once('?').map(|(_, query)| query)
     }
 
-    pub fn has_header(&self, expected: &str) -> bool {
+    fn headers(&self) -> impl Iterator<Item = (&str, &str)> {
         self.0
             .lines()
-            .any(|line| line.eq_ignore_ascii_case(expected))
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.split_once(':'))
+    }
+
+    pub fn has_header_name(&self, name: &str) -> bool {
+        self.headers()
+            .any(|(key, _)| key.eq_ignore_ascii_case(name))
+    }
+
+    pub fn has_header(&self, expected: &str) -> bool {
+        let (name, value) = expected.split_once(':').unwrap();
+        self.headers()
+            .any(|(key, actual)| key.eq_ignore_ascii_case(name) && actual.trim() == value.trim())
     }
 
     pub fn body(&self) -> &str {

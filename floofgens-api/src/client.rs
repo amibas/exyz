@@ -203,25 +203,18 @@ impl AsyncClient {
         &self,
         req: RequestBuilder,
         auth: Option<Auth<'_>>,
-        envelope: &str,
+        envelopes: &[&str],
     ) -> Result<Vec<T>, AsyncError> {
         let value: serde_json::Value = self.json(req, auth).await?;
         let list = match value {
             serde_json::Value::Array(_) => value,
-            serde_json::Value::Object(mut object) => {
-                object.remove(envelope).unwrap_or(serde_json::Value::Null)
-            }
+            serde_json::Value::Object(mut object) => envelopes
+                .iter()
+                .find_map(|key| object.remove(*key))
+                .unwrap_or(serde_json::Value::Null),
             _ => serde_json::Value::Null,
         };
         Ok(serde_json::from_value(list)?)
-    }
-
-    async fn post_list(
-        &self,
-        req: RequestBuilder,
-        auth: Option<Auth<'_>>,
-    ) -> Result<Vec<Post>, AsyncError> {
-        self.list(req, auth, "posts").await
     }
 
     fn page_param(page: PostPage) -> Result<Option<String>, AsyncError> {
@@ -273,7 +266,7 @@ impl AsyncClient {
             .http
             .get(format!("{}/posts.json", self.base_url))
             .query(&params);
-        self.post_list(req, auth).await
+        self.list(req, auth, &["posts"]).await
     }
 
     /// The site's calendar leaderboard (`GET /popular.json?mode=extended`).
@@ -300,7 +293,7 @@ impl AsyncClient {
             .http
             .get(format!("{}/popular.json", self.base_url))
             .query(&params);
-        self.post_list(req, auth).await
+        self.list(req, auth, &["posts"]).await
     }
 
     /// List pools (series and collections) with Floofgens search filters.
@@ -314,7 +307,7 @@ impl AsyncClient {
             .http
             .get(format!("{}/pools.json", self.base_url))
             .query(&params);
-        self.list(req, auth, "pools").await
+        self.list(req, auth, &["pools"]).await
     }
 
     /// Fetch one pool by ID.
@@ -344,7 +337,7 @@ impl AsyncClient {
                 ("search[is_active]", "true".to_owned()),
                 ("limit", "320".to_owned()),
             ]);
-        self.list(req, auth, "notes").await
+        self.list(req, auth, &["notes"]).await
     }
 
     /// List the authenticated account's favorites with `?mode=extended`.
@@ -362,16 +355,7 @@ impl AsyncClient {
                 ("limit", limit.clamp(1, MAX_SEARCH_LIMIT).to_string()),
                 ("mode", "extended".to_owned()),
             ]);
-        let value: serde_json::Value = self.json(req, Some(auth)).await?;
-        let list = match value {
-            serde_json::Value::Array(_) => value,
-            serde_json::Value::Object(mut object) => object
-                .remove("posts")
-                .or_else(|| object.remove("favorites"))
-                .unwrap_or(serde_json::Value::Null),
-            _ => serde_json::Value::Null,
-        };
-        Ok(serde_json::from_value(list)?)
+        self.list(req, Some(auth), &["posts", "favorites"]).await
     }
 
     /// Add or remove a favorite (`POST /favorites.json` / `DELETE /favorites/{id}.json`).
@@ -404,14 +388,8 @@ impl AsyncClient {
     /// Verify the authenticated account through `/users/me.json`.
     /// Anonymous or zero-ID responses are rejected as authentication failures.
     pub async fn verify(&self, auth: Auth<'_>) -> Result<Identity, AsyncError> {
-        let req = self.http.get(format!("{}/users/me.json", self.base_url));
-        let bytes = self
-            .send(req, Some(auth))
-            .await?
-            .bytes()
-            .await
-            .map_err(network)?;
-        parse_identity(&bytes)
+        let AccountSettings { id, name, .. } = self.settings(auth).await?;
+        Ok(Identity { id, name })
     }
 
     /// Fetch the authenticated account's app-visible settings from `/users/me.json`.
@@ -482,7 +460,7 @@ impl AsyncClient {
                 ("page", page.max(1).to_string()),
                 ("limit", limit.clamp(1, 100).to_string()),
             ]);
-        self.list(req, auth, "comments").await
+        self.list(req, auth, &["comments"]).await
     }
 
     /// Create a comment on a post (`POST /comments.json`).
@@ -550,7 +528,7 @@ impl AsyncClient {
             .http
             .get(format!("{}/tags.json", self.base_url))
             .query(&params);
-        self.list(req, auth, "tags").await
+        self.list(req, auth, &["tags"]).await
     }
 
     /// Tag suggestions through `/tags.json` (works for short prefixes; caps at 20 items).
@@ -560,14 +538,7 @@ impl AsyncClient {
         limit: u32,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<Tag>, AsyncError> {
-        let query = TagQuery {
-            name_matches: Some(format!("{prefix}*")),
-            order: Some(TagOrder::Count),
-            hide_empty: Some(true),
-            limit: Some(limit.clamp(1, 20)),
-            ..Default::default()
-        };
-        self.tags(&query, auth).await
+        self.suggest(prefix, limit, auth, None).await
     }
 
     /// Artist suggestions through `/tags.json` with `search[category]=1`.
@@ -577,9 +548,20 @@ impl AsyncClient {
         limit: u32,
         auth: Option<Auth<'_>>,
     ) -> Result<Vec<Tag>, AsyncError> {
+        self.suggest(prefix, limit, auth, Some(TagCategory::Artist))
+            .await
+    }
+
+    async fn suggest(
+        &self,
+        prefix: &str,
+        limit: u32,
+        auth: Option<Auth<'_>>,
+        category: Option<TagCategory>,
+    ) -> Result<Vec<Tag>, AsyncError> {
         let query = TagQuery {
             name_matches: Some(format!("{prefix}*")),
-            category: Some(TagCategory::Artist),
+            category,
             order: Some(TagOrder::Count),
             hide_empty: Some(true),
             limit: Some(limit.clamp(1, 20)),
@@ -601,7 +583,7 @@ impl AsyncClient {
             .http
             .get(format!("{}/tags.json", self.base_url))
             .query(&[("search[name]", query.as_str()), ("limit", "100")]);
-        let entries: Vec<TagCountEntry> = self.list(req, None, "tags").await?;
+        let entries: Vec<TagCountEntry> = self.list(req, None, &["tags"]).await?;
         Ok(entries
             .into_iter()
             .filter_map(|entry| {
@@ -635,26 +617,6 @@ fn ensure_not_rejected(body: &[u8]) -> Result<(), AsyncError> {
         return Err(AsyncError::Rejected);
     }
     Ok(())
-}
-
-fn parse_identity(body: &[u8]) -> Result<Identity, AsyncError> {
-    let value: serde_json::Value = serde_json::from_slice(body)?;
-    let id = value
-        .get("id")
-        .and_then(serde_json::Value::as_u64)
-        .filter(|id| *id > 0);
-    let name = value
-        .get("name")
-        .and_then(serde_json::Value::as_str)
-        .map(str::trim)
-        .unwrap_or("");
-    match id {
-        Some(id) if !name.is_empty() && !name.eq_ignore_ascii_case("anonymous") => Ok(Identity {
-            id,
-            name: name.to_owned(),
-        }),
-        _ => Err(AsyncError::AuthenticationFailed),
-    }
 }
 
 fn unwrap_envelope(mut value: serde_json::Value, field: &str) -> serde_json::Value {

@@ -57,18 +57,9 @@ impl PostTags {
 
     /// Iterate categories in Floofgens's canonical 9-group order.
     pub fn iter(&self) -> impl Iterator<Item = (&'static str, &[String])> {
-        [
-            ("general", self.general.as_slice()),
-            ("artist", self.artist.as_slice()),
-            ("contributor", self.contributor.as_slice()),
-            ("copyright", self.copyright.as_slice()),
-            ("character", self.character.as_slice()),
-            ("species", self.species.as_slice()),
-            ("invalid", self.invalid.as_slice()),
-            ("meta", self.meta.as_slice()),
-            ("lore", self.lore.as_slice()),
-        ]
-        .into_iter()
+        TAG_CATEGORIES
+            .into_iter()
+            .map(|category| (category, self.get(category)))
     }
 }
 
@@ -243,31 +234,22 @@ pub struct PoolQuery {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
 pub enum TagCategory {
-    General,
-    Artist,
-    Contributor,
-    Copyright,
-    Character,
-    Species,
-    Invalid,
-    Meta,
-    Lore,
+    General = 0,
+    Artist = 1,
+    Contributor = 2,
+    Copyright = 3,
+    Character = 4,
+    Species = 5,
+    Invalid = 6,
+    Meta = 7,
+    Lore = 8,
 }
 
 impl TagCategory {
     pub fn value(self) -> u32 {
-        match self {
-            Self::General => 0,
-            Self::Artist => 1,
-            Self::Contributor => 2,
-            Self::Copyright => 3,
-            Self::Character => 4,
-            Self::Species => 5,
-            Self::Invalid => 6,
-            Self::Meta => 7,
-            Self::Lore => 8,
-        }
+        self as u32
     }
 }
 
@@ -378,8 +360,7 @@ pub struct AccountSettings {
 
 /// Preference fields that may be sent to `PATCH /users/{id}.json`.
 /// `id` and `name` are intentionally absent and can never be updated.
-const PATCH_FIELDS: [&str; 10] = [
-    "avatar_id",
+const PATCH_FIELDS: [&str; 9] = [
     "profile_about",
     "profile_artinfo",
     "blacklisted_tags",
@@ -424,8 +405,11 @@ pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, Asy
     let Some(id) = raw.id.filter(|id| *id > 0) else {
         return Err(AsyncError::AuthenticationFailed);
     };
-    let name = raw.name.unwrap_or_default();
-    if name.trim().is_empty() || name.trim().eq_ignore_ascii_case("anonymous") {
+    let mut name = raw.name.unwrap_or_default();
+    if name.len() != name.trim().len() {
+        name = name.trim().to_owned();
+    }
+    if name.is_empty() || name.eq_ignore_ascii_case("anonymous") {
         return Err(AsyncError::AuthenticationFailed);
     }
     Ok(AccountSettings {
@@ -445,8 +429,7 @@ pub(crate) fn parse_account_settings(body: &[u8]) -> Result<AccountSettings, Asy
 }
 
 /// Build form fields for changed, whitelisted preferences only.
-/// Unknown keys (including `id` and `name`) are ignored. A null or zero
-/// `avatar_id` sends `0`, which clears the avatar server-side.
+/// Unknown keys and unsupported changes such as `avatar_id` are ignored.
 pub(crate) fn patch_form(changes: &serde_json::Value) -> Result<Vec<(String, String)>, AsyncError> {
     let object = changes.as_object().ok_or(AsyncError::Invalid)?;
     let mut form = Vec::new();
@@ -472,13 +455,7 @@ pub(crate) fn patch_form(changes: &serde_json::Value) -> Result<Vec<(String, Str
                     .map_err(|_| AsyncError::Invalid)?
                     .to_string()
             }
-            "avatar_id" => match value {
-                serde_json::Value::Null => "0".to_owned(),
-                serde_json::Value::Number(number) => {
-                    number.as_u64().ok_or(AsyncError::Invalid)?.to_string()
-                }
-                _ => return Err(AsyncError::Invalid),
-            },
+
             _ => continue,
         };
         form.push((format!("user[{field}]"), encoded));
