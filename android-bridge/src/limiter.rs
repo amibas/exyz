@@ -128,6 +128,16 @@ impl e621_api::AsyncRateLimiter for SiteLimiter {
     }
 }
 
+impl floofgens_api::AsyncRateLimiter for SiteLimiter {
+    fn acquire<'a>(&'a self, origin: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(Self::acquire(self, origin))
+    }
+
+    fn on_retry_after(&self, origin: &str, delay: Duration) {
+        Self::on_retry_after(self, origin, delay);
+    }
+}
+
 impl blep_api::AsyncRateLimiter for SiteLimiter {
     fn acquire<'a>(&'a self, origin: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(Self::acquire(self, origin))

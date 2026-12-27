@@ -310,37 +310,37 @@ const TAG_ORDER: [&str; 9] = [
     "lore",
 ];
 
-fn non_empty(value: Option<&str>) -> Option<&str> {
+pub(crate) fn non_empty(value: Option<&str>) -> Option<&str> {
     value.filter(|text| !text.is_empty())
 }
 
-fn clamp_u32(value: u32) -> i32 {
+pub(crate) fn clamp_u32(value: u32) -> i32 {
     value.min(i32::MAX as u32) as i32
 }
 
-fn clamp_i64(value: i64) -> i32 {
+pub(crate) fn clamp_i64(value: i64) -> i32 {
     value.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
-fn clamp_u64(value: u64) -> i32 {
+pub(crate) fn clamp_u64(value: u64) -> i32 {
     value.min(i32::MAX as u64) as i32
 }
 
-fn is_video_ext(ext: &str) -> bool {
+pub(crate) fn is_video_ext(ext: &str) -> bool {
     matches!(
         ext.to_ascii_lowercase().as_str(),
         "webm" | "mp4" | "mov" | "mkv" | "m4v"
     )
 }
 
-fn sample_height(key: &str) -> u64 {
+pub(crate) fn sample_height(key: &str) -> u64 {
     key.trim_end_matches(|c: char| !c.is_ascii_digit())
         .parse::<u64>()
         .ok()
         .unwrap_or(0)
 }
 
-fn sample_dimension(key: &str) -> Option<u32> {
+pub(crate) fn sample_dimension(key: &str) -> Option<u32> {
     u32::try_from(sample_height(key)).ok()
 }
 
@@ -353,7 +353,7 @@ fn media_url(media: Option<&blep_api::Media>) -> String {
         .to_owned()
 }
 
-fn video_source(
+pub(crate) fn video_source(
     kind: &str,
     url: &str,
     width: Option<u32>,

@@ -10,6 +10,7 @@ use crate::adapter::Auth;
 use crate::blep::BlepAdapter;
 use crate::dispatch::{dispatch, Operation};
 use crate::e621::E621Adapter;
+use crate::floofgens::FloofgensAdapter;
 use crate::limiter::{Buckets, SiteLimiter, REQUEST_CANCEL};
 use crate::wire::{BridgeError, ErrorCode, WireEnvelope};
 use crate::USER_AGENT;
@@ -28,17 +29,20 @@ pub(crate) static RUNTIME: LazyLock<Runtime> = LazyLock::new(|| {
 pub(crate) static BRIDGE: LazyLock<Result<Bridge, BridgeError>> = LazyLock::new(|| {
     let e621 = e621_api::AsyncClient::new(USER_AGENT).map_err(|_| ErrorCode::Network)?;
     let blep = blep_api::AsyncClient::new(USER_AGENT).map_err(|_| ErrorCode::Network)?;
+    let floofgens = floofgens_api::AsyncClient::new(USER_AGENT).map_err(|_| ErrorCode::Network)?;
     Ok(Bridge::with_clients(
         e621,
         blep,
+        floofgens,
         DEFAULT_SPACING,
-        [Some("e621"), None],
+        [Some("e621"), None, Some("floofgens")],
     ))
 });
 
 pub(crate) struct Bridge {
     e621: E621Adapter,
     blep: BlepAdapter,
+    floofgens: FloofgensAdapter,
     requests: Mutex<Requests>,
 }
 
@@ -46,16 +50,21 @@ impl Bridge {
     pub fn with_clients(
         e621: e621_api::AsyncClient,
         blep: blep_api::AsyncClient,
+        floofgens: floofgens_api::AsyncClient,
         spacing: Duration,
-        [e621_key, blep_key]: [Option<&str>; 2],
+        [e621_key, blep_key, floofgens_key]: [Option<&str>; 3],
     ) -> Self {
         let buckets = Arc::new(Buckets::new(spacing));
         let e621 =
             e621.with_rate_limiter(Arc::new(SiteLimiter::new(Arc::clone(&buckets), e621_key)));
-        let blep = blep.with_rate_limiter(Arc::new(SiteLimiter::new(buckets, blep_key)));
+        let blep =
+            blep.with_rate_limiter(Arc::new(SiteLimiter::new(Arc::clone(&buckets), blep_key)));
+        let floofgens =
+            floofgens.with_rate_limiter(Arc::new(SiteLimiter::new(buckets, floofgens_key)));
         Self {
             e621: E621Adapter(e621),
             blep: BlepAdapter(blep),
+            floofgens: FloofgensAdapter(floofgens),
             requests: Mutex::default(),
         }
     }
@@ -88,6 +97,7 @@ impl Bridge {
                         match site {
                             "e621" => dispatch(&self.e621, op, auth).await,
                             "blep" => dispatch(&self.blep, op, auth).await,
+                            "floofgens" => dispatch(&self.floofgens, op, auth).await,
                             _ => WireEnvelope::Err(ErrorCode::BadRequest.into()),
                         }
                     } => result,

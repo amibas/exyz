@@ -273,16 +273,19 @@ fn loopback_http_is_only_available_through_explicit_test_constructors() {
     let origin = "http://127.0.0.1:1";
     assert!(e621_api::AsyncClient::with_base_url(crate::USER_AGENT, origin).is_err());
     assert!(blep_api::AsyncClient::with_base_url(crate::USER_AGENT, origin).is_err());
+    assert!(floofgens_api::AsyncClient::with_base_url(crate::USER_AGENT, origin).is_err());
     assert!(e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, origin).is_ok());
     assert!(blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, origin).is_ok());
+    assert!(floofgens_api::AsyncClient::with_test_base_url(crate::USER_AGENT, origin).is_ok());
 }
 
 fn dead_bridge() -> Bridge {
     Bridge::with_clients(
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [None, None],
+        [None, None, None],
     )
 }
 
@@ -514,8 +517,9 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     let bridge = Bridge::with_clients(
         e621_client_with_safe(&main.base_url, &safe.base_url),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     );
     let auth = ("Artist", "secret");
 
@@ -717,8 +721,9 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &null_avatar_server.base_url)
             .unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     );
     assert_eq!(
         request(
@@ -738,8 +743,9 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &anon_server.base_url)
             .unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     );
     assert_eq!(
         request(&anon_bridge, 20, "e621", r#"{"op":"verify"}"#, auth).await,
@@ -770,8 +776,9 @@ async fn blep_adapter_filters_safe_popular_and_flattens_posts() {
     let bridge = Bridge::with_clients(
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     );
     let auth = ("BlepUser", "key");
 
@@ -870,8 +877,9 @@ async fn maps_http_statuses_and_invalid_json_to_canonical_codes() {
     let bridge = Bridge::with_clients(
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     );
     for (idx, (status, code)) in cases.iter().enumerate() {
         assert_eq!(
@@ -911,8 +919,9 @@ async fn paces_each_http_hop_and_groups_alias_while_isolating_blep() {
     let bridge = Arc::new(Bridge::with_clients(
         e621_client_with_safe(&main.base_url, &safe.base_url),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        dead_floofgens(),
         spacing,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     ));
 
     // Multi-hop pacing: avatar_previews performs 2 HTTP hops (/users.json then /posts.json).
@@ -1011,8 +1020,9 @@ async fn retry_after_preserves_raw_ms_applies_cooldown_and_never_retries() {
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep_server.base_url)
             .unwrap(),
+        dead_floofgens(),
         Duration::from_millis(50),
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     );
 
     // 429 on non-idempotent create_comment: zero auto-retry, raw retry_after_ms=120000 preserved.
@@ -1091,8 +1101,9 @@ async fn cancel_while_waiting_consumes_zero_quota() {
     let bridge = Arc::new(Bridge::with_clients(
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        dead_floofgens(),
         spacing,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     ));
 
     let r1 = request(
@@ -1153,8 +1164,9 @@ async fn early_duplicate_and_active_id_races_are_safe() {
     let bridge = Arc::new(Bridge::with_clients(
         e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &unused.base_url).unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     ));
 
     // Early cancel (and duplicate) before execute starts.
@@ -1201,8 +1213,9 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
             .unwrap(),
         blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &body_server.base_url)
             .unwrap(),
+        dead_floofgens(),
         Duration::ZERO,
-        [Some("e621"), None],
+        [Some("e621"), None, None],
     ));
 
     let b1 = Arc::clone(&bridge);
@@ -1248,4 +1261,419 @@ async fn cancel_in_flight_aborts_stalled_headers_and_body_immediately() {
         error("cancelled", None, None)
     );
     assert!(start.elapsed() < Duration::from_millis(500));
+}
+
+fn dead_floofgens() -> floofgens_api::AsyncClient {
+    floofgens_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap()
+}
+
+fn floofgens_client(base_url: &str) -> floofgens_api::AsyncClient {
+    floofgens_api::AsyncClient::with_test_base_url(crate::USER_AGENT, base_url).unwrap()
+}
+
+fn floofgens_bridge(base_url: &str, spacing: Duration) -> Bridge {
+    Bridge::with_clients(
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, "http://127.0.0.1:1").unwrap(),
+        floofgens_client(base_url),
+        spacing,
+        [Some("e621"), None, Some("floofgens")],
+    )
+}
+
+fn decoded(target: &str) -> String {
+    target
+        .replace("%5B", "[")
+        .replace("%5D", "]")
+        .replace("%2A", "*")
+}
+
+fn sample_floofgens_image(id: u64, rating: &str) -> Value {
+    json!({
+        "id": id,
+        "created_at": "2026-01-01T00:00:00Z",
+        "uploader_id": 3,
+        "uploader_name": "floof_up",
+        "files": {
+            "meta": { "ext": "png", "size": 1200, "has_sample": true },
+            "original": { "width": 900, "height": 700, "url": format!("https://floof.example/{id}.png") },
+            "preview": { "width": 150, "height": 116, "jpg": format!("https://floof.example/{id}_prev.jpg"), "webp": "" },
+            "sample": { "width": 850, "height": 661, "jpg": format!("https://floof.example/{id}_sample.jpg"), "webp": format!("https://floof.example/{id}_sample.webp") },
+            "video": null
+        },
+        "stats": { "score": { "up": 5, "down": 1, "total": 4 }, "fav_count": 6, "is_favorited": true },
+        "has": { "notes": true },
+        "relationships": { "parent_id": 2, "children": [8] },
+        "pools": [11],
+        "rating": rating,
+        "description": "floof desc",
+        "tags": { "general": ["fluffy", ""], "artist": ["floof_artist"], "lore": ["canon"] }
+    })
+}
+
+fn sample_floofgens_video(id: u64) -> Value {
+    json!({
+        "id": id,
+        "created_at": "2026-01-01T00:00:00Z",
+        "files": {
+            "meta": { "ext": "webm", "size": 9001, "has_sample": true },
+            "original": { "width": 1280, "height": 720, "url": format!("https://floof.example/{id}.webm") },
+            "preview": { "jpg": format!("https://floof.example/{id}_prev.jpg"), "webp": format!("https://floof.example/{id}_prev.webp") },
+            "sample": { "jpg": "", "webp": "" },
+            "video": {
+                "has": true,
+                "original": { "url": format!("https://floof.example/{id}.webm"), "codec": "vp9", "size": 9001, "width": 1280, "height": 720 },
+                "variants": { "mp4": { "url": format!("https://floof.example/{id}.mp4"), "codec": "h264", "size": 4500, "width": 1280, "height": 720 } },
+                "samples": {
+                    "480p": { "url": format!("https://floof.example/{id}_480p.mp4"), "codec": "h264", "size": 2000, "width": 854, "height": 480 },
+                    "720p": { "url": format!("https://floof.example/{id}_720p.mp4"), "codec": "h264", "size": 3000 }
+                }
+            }
+        },
+        "stats": { "score": { "total": -2 }, "fav_count": 1 },
+        "rating": "q",
+        "tags": {}
+    })
+}
+
+#[tokio::test]
+async fn floofgens_adapter_routes_endpoints_maps_media_and_filters_safe() {
+    let server = StubServer::start(|req| {
+        let target = decoded(&req.target);
+        if target.starts_with("/posts.json") {
+            Reply::ok(json!({"posts": [sample_floofgens_image(1, "e"), sample_floofgens_video(2)]}))
+        } else if target.starts_with("/popular.json") {
+            Reply::ok(json!({"posts": [sample_floofgens_image(3, "s"), sample_floofgens_image(4, "q")]}))
+        } else if target.starts_with("/favorites.json") {
+            Reply::ok(json!({"posts": [sample_floofgens_image(5, "e"), sample_floofgens_image(6, "s")]}))
+        } else if target.starts_with("/comments.json") {
+            Reply::ok(json!([{ "id": 70, "post_id": 7, "creator_id": 1, "creator_name": "c", "created_at": "t", "score": 2, "body": "hi" }]))
+        } else if target.starts_with("/tags.json") {
+            Reply::ok(json!([{ "id": 1, "name": "fox", "category": 0, "post_count": 9 }]))
+        } else if target.starts_with("/users/me.json") {
+            Reply::ok(json!({"id": null, "name": "Anonymous"}))
+        } else {
+            Reply::status(500, Vec::new(), "unexpected")
+        }
+    })
+    .await;
+    let bridge = floofgens_bridge(&server.base_url, Duration::ZERO);
+
+    let posts = request(
+        &bridge,
+        1,
+        "floofgens",
+        r#"{"op":"search","tags":"fox","page":1,"limit":2}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(
+        posts["ok"][0],
+        json!({
+            "id": 1,
+            "uploader_id": 3,
+            "uploader_name": "floof_up",
+            "preview": "https://floof.example/1_prev.jpg",
+            "sample": "https://floof.example/1_sample.webp",
+            "original": "https://floof.example/1.png",
+            "video": "",
+            "video_sources": [],
+            "ext": "png",
+            "width": 900,
+            "height": 700,
+            "score": 4,
+            "favorites": 6,
+            "rating": "e",
+            "artists": ["floof_artist"],
+            "tags": ["fluffy", "floof_artist", "canon"],
+            "tag_groups": [["general", 1], ["artist", 1], ["lore", 1]],
+            "description": "floof desc",
+            "favorited": true,
+            "pool_ids": [11],
+            "parent_id": 2,
+            "child_ids": [8],
+            "has_notes": true
+        })
+    );
+    let video = &posts["ok"][1];
+    assert_eq!(video["preview"], "https://floof.example/2_prev.webp");
+    assert_eq!(video["sample"], "");
+    assert_eq!(video["video"], "https://floof.example/2.mp4");
+    let kinds: Vec<_> = video["video_sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|source| (source["kind"].clone(), source["url"].clone()))
+        .collect();
+    assert_eq!(
+        kinds,
+        vec![
+            (json!("original"), json!("https://floof.example/2.webm")),
+            (json!("mp4"), json!("https://floof.example/2.mp4")),
+            (json!("720p"), json!("https://floof.example/2_720p.mp4")),
+            (json!("480p"), json!("https://floof.example/2_480p.mp4")),
+        ]
+    );
+    assert_eq!(video["video_sources"][2]["height"], 720);
+    assert_eq!(video["video_sources"][0]["codec"], "vp9");
+
+    let popular = request(
+        &bridge,
+        2,
+        "floofgens",
+        r#"{"op":"popular","scale":"day","date":"2026-12-01","safe_only":true}"#,
+        ("", ""),
+    )
+    .await;
+    let ids: Vec<_> = popular["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].clone())
+        .collect();
+    assert_eq!(ids, vec![json!(3)]);
+
+    let favorites = request(
+        &bridge,
+        3,
+        "floofgens",
+        r#"{"op":"favorites","page":1,"limit":5,"safe_only":true}"#,
+        ("u", "k"),
+    )
+    .await;
+    let ids: Vec<_> = favorites["ok"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].clone())
+        .collect();
+    assert_eq!(ids, vec![json!(6)]);
+    let unfiltered = request(
+        &bridge,
+        4,
+        "floofgens",
+        r#"{"op":"favorites","page":1,"limit":5,"safe_only":false}"#,
+        ("u", "k"),
+    )
+    .await;
+    assert_eq!(unfiltered["ok"].as_array().unwrap().len(), 2);
+
+    let comments = request(
+        &bridge,
+        5,
+        "floofgens",
+        r#"{"op":"comments","post_id":7,"page":2}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(comments["ok"][0]["id"], 70);
+    assert_eq!(comments["ok"][0]["body"], "hi");
+
+    let tags = request(
+        &bridge,
+        6,
+        "floofgens",
+        r#"{"op":"suggestions","prefix":"fo"}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(tags, json!({"ok": ["fox"]}));
+    let artists = request(
+        &bridge,
+        7,
+        "floofgens",
+        r#"{"op":"artist_suggestions","prefix":"Fo"}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(artists, json!({"ok": ["fox"]}));
+
+    let verify = request(&bridge, 8, "floofgens", r#"{"op":"verify"}"#, ("u", "k")).await;
+    assert_eq!(verify["err"]["code"], "auth");
+
+    let avatar = request(
+        &bridge,
+        9,
+        "floofgens",
+        r#"{"op":"account_avatar","safe_only":false}"#,
+        ("u", "k"),
+    )
+    .await;
+    assert_eq!(avatar, error("unsupported", None, None));
+    let previews = request(
+        &bridge,
+        10,
+        "floofgens",
+        r#"{"op":"avatar_previews","ids":[1],"safe_only":false}"#,
+        ("", ""),
+    )
+    .await;
+    assert_eq!(previews, error("unsupported", None, None));
+
+    let targets: Vec<_> = server
+        .requests()
+        .iter()
+        .map(|r| decoded(&r.target))
+        .collect();
+    assert_eq!(
+        targets.len(),
+        8,
+        "unsupported ops must not reach the network: {targets:?}"
+    );
+    assert!(targets[1].starts_with("/popular.json?") && targets[1].contains("safe_mode=true"));
+    assert!(targets[1].contains("date=2026-12-01") && targets[1].contains("scale=day"));
+    assert!(targets[2].starts_with("/favorites.json?"));
+    assert!(server.requests()[2].authorization.is_some());
+    let comments = &targets[4];
+    assert!(comments.starts_with("/comments.json?"));
+    for part in [
+        "group_by=comment",
+        "search[post_id]=7",
+        "page=2",
+        "limit=10",
+    ] {
+        assert!(comments.contains(part), "{comments} missing {part}");
+    }
+    for (target, prefix) in [(&targets[5], "fo"), (&targets[6], "fo")] {
+        assert!(target.starts_with("/tags.json?"), "{target}");
+        for part in [
+            format!("search[name_matches]={prefix}*"),
+            "search[order]=count".to_owned(),
+            "search[hide_empty]=true".to_owned(),
+            "limit=20".to_owned(),
+        ] {
+            assert!(target.contains(&part), "{target} missing {part}");
+        }
+    }
+    assert!(!targets[5].contains("search[category]"));
+    assert!(targets[6].contains("search[category]=1"));
+    assert!(targets[7].starts_with("/users/me.json"));
+}
+
+#[tokio::test]
+async fn floofgens_verify_rejects_zero_id_and_anonymous_names() {
+    let server = StubServer::queued(vec![
+        Reply::ok(json!({"id": 0, "name": "someone"})),
+        Reply::ok(json!({"id": 5, "name": "ANONYMOUS"})),
+        Reply::ok(json!({"id": 5, "name": "floof"})),
+    ])
+    .await;
+    let bridge = floofgens_bridge(&server.base_url, Duration::ZERO);
+    for id in 1..=2 {
+        let err = request(&bridge, id, "floofgens", r#"{"op":"verify"}"#, ("u", "k")).await;
+        assert_eq!(err["err"]["code"], "auth");
+    }
+    let ok = request(&bridge, 3, "floofgens", r#"{"op":"verify"}"#, ("u", "k")).await;
+    assert_eq!(ok, json!({"ok": {"id": 5, "name": "floof"}}));
+}
+
+#[tokio::test]
+async fn floofgens_maps_http_statuses_to_canonical_codes() {
+    let cases: Vec<(u16, Vec<(&'static str, String)>, Value)> = vec![
+        (401, Vec::new(), error("auth", Some(401), None)),
+        (403, Vec::new(), error("denied", Some(403), None)),
+        (404, Vec::new(), error("not_found", Some(404), None)),
+        (410, Vec::new(), error("page_limit", Some(410), None)),
+        (400, Vec::new(), error("bad_request", Some(400), None)),
+        (412, Vec::new(), error("bad_request", Some(412), None)),
+        (422, Vec::new(), error("bad_request", Some(422), None)),
+        (
+            503,
+            vec![("Retry-After", "0".into())],
+            error("limited", Some(503), Some(0)),
+        ),
+        (503, Vec::new(), error("limited", Some(503), None)),
+        (
+            429,
+            vec![("Retry-After", "120".into())],
+            error("limited", Some(429), Some(60_000)),
+        ),
+    ];
+    let server = StubServer::queued(
+        cases
+            .iter()
+            .map(|(status, headers, _)| Reply::status(*status, headers.clone(), "nope"))
+            .collect(),
+    )
+    .await;
+    let bridge = floofgens_bridge(&server.base_url, Duration::ZERO);
+    for (index, (_, _, expected)) in cases.iter().enumerate() {
+        let got = request(
+            &bridge,
+            index as i64 + 1,
+            "floofgens",
+            r#"{"op":"post","id":1}"#,
+            ("", ""),
+        )
+        .await;
+        assert_eq!(&got, expected, "case {index}");
+    }
+    assert_eq!(
+        server.requests().len(),
+        cases.len(),
+        "429 must never be retried"
+    );
+}
+
+#[tokio::test]
+async fn floofgens_limiter_is_isolated_and_cancelled_waiters_consume_no_quota() {
+    let spacing = Duration::from_millis(300);
+    let floof = StubServer::start(|req| {
+        let id = req
+            .target
+            .split("tags=r")
+            .nth(1)
+            .and_then(|rest| rest[..1].parse::<u64>().ok())
+            .unwrap_or(9);
+        Reply::ok(json!({"posts": [sample_floofgens_image(id, "s")]}))
+    })
+    .await;
+    let e621 = StubServer::start(|_| Reply::ok(json!({"posts": [sample_e621_post(1, "s")]}))).await;
+    let blep = StubServer::start(|_| Reply::ok(json!({"posts": []}))).await;
+    let bridge = Arc::new(Bridge::with_clients(
+        e621_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &e621.base_url).unwrap(),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        floofgens_client(&floof.base_url),
+        spacing,
+        [Some("e621"), None, Some("floofgens")],
+    ));
+    let search = |tags: &str| format!(r#"{{"op":"search","tags":"{tags}","page":1,"limit":1}}"#);
+
+    let r1 = request(&bridge, 1, "floofgens", &search("r1"), ("", "")).await;
+    assert_eq!(r1["ok"][0]["id"], 1);
+
+    // Other sites are not held behind the floofgens bucket.
+    let started = Instant::now();
+    let e = request(&bridge, 2, "e621", &search("x"), ("", "")).await;
+    assert_eq!(e["ok"][0]["id"], 1);
+    let b = request(&bridge, 3, "blep", &search("x"), ("", "")).await;
+    assert_eq!(b, json!({"ok": []}));
+    assert!(
+        started.elapsed() < spacing,
+        "e621/blep waited on floofgens: {:?}",
+        started.elapsed()
+    );
+
+    // A queued floofgens request cancelled while waiting never reaches the server.
+    let b2 = Arc::clone(&bridge);
+    let queued =
+        tokio::spawn(async move { request(&b2, 4, "floofgens", &search("r2"), ("", "")).await });
+    sleep(Duration::from_millis(40)).await;
+    bridge.cancel(4);
+    assert_eq!(queued.await.unwrap(), error("cancelled", None, None));
+
+    let r3 = request(&bridge, 5, "floofgens", &search("r3"), ("", "")).await;
+    assert_eq!(r3["ok"][0]["id"], 3);
+
+    let reqs = floof.requests();
+    assert_eq!(reqs.len(), 2, "cancelled waiter must never hit the server");
+    let gap = reqs[1].at.duration_since(reqs[0].at);
+    assert!(
+        gap >= spacing - Duration::from_millis(20),
+        "floofgens spacing not applied: {gap:?}"
+    );
+    assert!(
+        gap < spacing + Duration::from_millis(180),
+        "cancelled waiter consumed quota: {gap:?}"
+    );
 }
