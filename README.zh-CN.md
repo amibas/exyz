@@ -71,9 +71,9 @@ Exyz 是一款非官方的 e621、Blep 和 Floofgens Android 客户端。界面�
 | --- | --- |
 | [app](app/) | [Kotlin](https://kotlinlang.org/)、[Jetpack Compose](https://developer.android.com/compose) 与 [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3)（1.5）构建界面；[Coil](https://coil-kt.github.io/coil/) 加载图片和 GIF，[Media3](https://developer.android.com/media/media3) 播放视频。 |
 | [android-bridge](android-bridge/) | 通过 [jni-rs](https://github.com/jni-rs/jni-rs) 将 Android 请求交给 Rust，返回 JSON。 |
-| [e621-api](e621-api/) | 独立 Rust 库，封装 [e621 API](https://e621.net/help/api) 的作品、上传、编辑、投票、举报、作品集、备注、标签与关系、评论、收藏、用户和账号设置。 |
-| [blep-api](blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品与详情、日历榜单、标签与关系、备注、作品集、上传、举报、评论、用户和收藏。 |
-| [floofgens-api](floofgens-api/) | 异步 Rust 库，适配 [Floofgens API](https://floofgens.net/help/api) 的作品、标签、作品集、注释、评论、收藏和账号偏好。 |
+| [e621-api](apis/e621-api/) | 独立 Rust 库，封装 [e621 API](https://e621.net/help/api) 的作品、上传、编辑、投票、举报、作品集、备注、标签与关系、评论、收藏、用户和账号设置。 |
+| [blep-api](apis/blep-api/) | 独立 Rust 库，适配 [Blep API](https://blep.art/help/api) 的作品与详情、日历榜单、标签与关系、备注、作品集、上传、举报、评论、用户和收藏。 |
+| [floofgens-api](apis/floofgens-api/) | 异步 Rust 库，适配 [Floofgens API](https://floofgens.net/help/api) 的作品、标签、作品集、注释、评论、收藏和账号偏好。 |
 
 三个 Rust 库都使用 [reqwest](https://github.com/seanmonstar/reqwest) 和 [rustls](https://github.com/rustls/rustls) 发送 HTTPS 请求，用 [Serde](https://serde.rs/) 解析 JSON，用 [thiserror](https://github.com/dtolnay/thiserror) 定义错误。e621-api 和 blep-api 提供阻塞客户端，请在后台线程调用。floofgens-api 仅支持异步调用。
 
@@ -125,7 +125,7 @@ cargo test --locked -p blep-api --test client -- --ignored
 Exyz 按模块授权，不是整个项目任选一种许可证。
 
 - Android 客户端（`app/`）、JNI 桥接层（`android-bridge/`）及仓库中未另行标明的项目原创文件采用 [GNU GPL 第 3 版](LICENSE)（`GPL-3.0-only`）。
-- 三个独立的 Rust 库 [e621-api](e621-api/LICENSE)、[blep-api](blep-api/LICENSE) 和 [floofgens-api](floofgens-api/LICENSE) 均采用 Apache License 2.0（`Apache-2.0`）。单独使用这些库无需遵循客户端的 GPL 条款。
+- 三个独立的 Rust 库 [e621-api](apis/e621-api/LICENSE)、[blep-api](apis/blep-api/LICENSE) 和 [floofgens-api](apis/floofgens-api/LICENSE) 均采用 Apache License 2.0（`Apache-2.0`）。单独使用这些库无需遵循客户端的 GPL 条款。
 
 第三方依赖和工具保留各自的许可证。上述许可不涵盖站点上的作品。
 

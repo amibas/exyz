@@ -71,9 +71,9 @@ Tag display and the local safe-mode switch in Content preferences are saved sepa
 | --- | --- |
 | [app](app/) | Native UI using [Kotlin](https://kotlinlang.org/), [Jetpack Compose](https://developer.android.com/compose) and [Material 3](https://developer.android.com/develop/ui/compose/designsystems/material3) (1.5). [Coil](https://coil-kt.github.io/coil/) loads images and GIFs; [Media3](https://developer.android.com/media/media3) plays videos. |
 | [android-bridge](android-bridge/) | Uses [jni-rs](https://github.com/jni-rs/jni-rs) to pass Android requests to Rust and return JSON. |
-| [e621-api](e621-api/) | Standalone Rust client for [e621](https://e621.net/help/api) posts, uploads, edits, votes, flags, pools, notes, tags and relationships, comments, favorites, users and account settings. |
-| [blep-api](blep-api/) | Standalone Rust client for [Blep](https://blep.art/help/api) posts and details, calendar charts, tags and relationships, notes, pools, uploads, flags, comments, users and favorites. |
-| [floofgens-api](floofgens-api/) | Async Rust client for [Floofgens](https://floofgens.net/help/api) posts, tags, pools, notes, comments, favorites and account preferences. |
+| [e621-api](apis/e621-api/) | Standalone Rust client for [e621](https://e621.net/help/api) posts, uploads, edits, votes, flags, pools, notes, tags and relationships, comments, favorites, users and account settings. |
+| [blep-api](apis/blep-api/) | Standalone Rust client for [Blep](https://blep.art/help/api) posts and details, calendar charts, tags and relationships, notes, pools, uploads, flags, comments, users and favorites. |
+| [floofgens-api](apis/floofgens-api/) | Async Rust client for [Floofgens](https://floofgens.net/help/api) posts, tags, pools, notes, comments, favorites and account preferences. |
 
 All three clients use [reqwest](https://github.com/seanmonstar/reqwest) and [rustls](https://github.com/rustls/rustls) for HTTPS, [Serde](https://serde.rs/) for JSON and [thiserror](https://github.com/dtolnay/thiserror) for errors. Run the blocking e621-api and blep-api clients on a worker thread. Floofgens-api supports asynchronous requests only.
 
@@ -125,7 +125,7 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 Licenses apply by module. They are not alternatives for the entire project.
 
 - The Android client (`app/`), JNI bridge (`android-bridge/`) and other original project files without a separate license are licensed under [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`).
-- The standalone Rust libraries [e621-api](e621-api/LICENSE), [blep-api](blep-api/LICENSE), and [floofgens-api](floofgens-api/LICENSE) are each licensed under Apache License 2.0 (`Apache-2.0`). Using any library independently does not subject your project to the app’s GPL terms.
+- The standalone Rust libraries [e621-api](apis/e621-api/LICENSE), [blep-api](apis/blep-api/LICENSE), and [floofgens-api](apis/floofgens-api/LICENSE) are each licensed under Apache License 2.0 (`Apache-2.0`). Using any library independently does not subject your project to the app’s GPL terms.
 
 Third-party dependencies and tools retain their own licenses. These licenses do not cover artwork hosted on the sites.
 

@@ -9,9 +9,9 @@ license = "GPL-3.0-only"
 crate-type = ["cdylib"]
 
 [dependencies]
-blep-api = { path = "../blep-api", default-features = false, features = ["async"] }
-e621-api = { path = "../e621-api", default-features = false, features = ["async"] }
-floofgens-api = { path = "../floofgens-api" }
+blep-api = { path = "../apis/blep-api", default-features = false, features = ["async"] }
+e621-api = { path = "../apis/e621-api", default-features = false, features = ["async"] }
+floofgens-api = { path = "../apis/floofgens-api" }
 jni = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -19,8 +19,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"
 tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
-blep-api = { path = "../blep-api", default-features = false, features = ["test-loopback"] }
-e621-api = { path = "../e621-api", default-features = false, features = ["test-loopback"] }
-floofgens-api = { path = "../floofgens-api", features = ["test-loopback"] }
+blep-api = { path = "../apis/blep-api", default-features = false, features = ["test-loopback"] }
+e621-api = { path = "../apis/e621-api", default-features = false, features = ["test-loopback"] }
+floofgens-api = { path = "../apis/floofgens-api", features = ["test-loopback"] }
 httpdate = "1"
 tokio = { version = "1", features = ["io-util", "net", "test-util"] }
