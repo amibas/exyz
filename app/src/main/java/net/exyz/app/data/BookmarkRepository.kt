@@ -119,6 +119,13 @@ internal class BookmarkRepository(
         }
     }
 
+    suspend fun findBookmark(postId: Long): Post? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoadedLocked()
+            _bookmarks.value.firstOrNull { it.id == postId }
+        }
+    }
+
     fun toggleBookmark(post: Post) {
         require(post.site == site)
         // Keep the write queued even if the originating screen closes.

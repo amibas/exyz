@@ -221,6 +221,10 @@ internal class DownloadCoordinator(
 
     suspend fun initialize() = engine.initialize()
 
+    suspend fun loadRecord(postId: Long, site: Site): DownloadRecord? = withContext(Dispatchers.IO) {
+        engine.loadRecord(postId, site)
+    }
+
     suspend fun sync(activeOnly: Boolean = false) = engine.sync(activeOnly)
 
     suspend fun hasPendingWork(): Boolean = engine.hasPendingWork()

@@ -87,6 +87,13 @@ internal class PoolBookmarkRepository(
         mutex.withLock { reloadLocked() }
     }
 
+    suspend fun findBookmark(poolId: Long): PoolBookmark? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            ensureLoadedLocked()
+            _bookmarks.value.firstOrNull { it.poolId == poolId }
+        }
+    }
+
     suspend fun isBookmarked(poolId: Long): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             ensureLoadedLocked()

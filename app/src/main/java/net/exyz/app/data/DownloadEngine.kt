@@ -95,6 +95,11 @@ internal class DownloadEngine(
     private var loaded = false
     private var preferences = DownloadPreferences()
 
+    suspend fun loadRecord(postId: Long, site: Site): DownloadRecord? = mutex.withLock {
+        ensureLoaded()
+        record(postId, site)
+    }
+
     fun record(postId: Long, site: Site): DownloadRecord? =
         _records.value[DownloadKey(site.id, postId)]
 

@@ -43,6 +43,15 @@ class DownloadEngineTest {
     }
 
     @Test
+    fun coldDetailLookupReadsPersistedDownloadBeforeInitialization() = runBlocking {
+        val saved = record(119, "saved.jpg", null, DownloadState.DONE, "file:///saved.jpg", listOf("artist"))
+        val engine = DownloadEngine(MemoryStore(listOf(saved)), storage, FakeTransfer())
+
+        assertEquals(saved, engine.loadRecord(119, Site.E621))
+        assertNull(engine.loadRecord(119, Site.BLEP))
+    }
+
+    @Test
     fun exportingASingleCopiesItToPublicStorageAndKeepsThePrivateDownload() = runBlocking {
         val source = file(DownloadLocation.PRIVATE, "singles/e621_119_artist.jpg", "private single")
         val record = record(

@@ -96,7 +96,6 @@ internal class PoolDetailViewModel(
     fun hydrate(forceRemote: Boolean = false) {
         if (!forceRemote) {
             val cached = siteSession.poolCache.get(poolId)
-                ?: poolBookmarkRepository?.bookmarks?.value?.firstOrNull { it.poolId == poolId }?.toPoolSummary()
             if (cached != null) {
                 poolError.value = null
                 loadingPool.value = false
@@ -110,11 +109,13 @@ internal class PoolDetailViewModel(
         val auth = siteSession.credentials.get()
         vmScope.launch {
             try {
-                val loaded = gateway.poolSummary(poolId, auth) {
+                val bookmark = if (forceRemote) null else poolBookmarkRepository?.findBookmark(poolId)
+                if (requestSession != siteSession.epoch.get()) return@launch
+                val loaded = bookmark?.toPoolSummary() ?: gateway.poolSummary(poolId, auth) {
                     requestSession == siteSession.epoch.get()
                 }
                 if (requestSession != siteSession.epoch.get()) return@launch
-                siteSession.cacheIfCurrent(requestSession) { siteSession.poolCache.put(loaded) }
+                if (bookmark == null) siteSession.cacheIfCurrent(requestSession) { siteSession.poolCache.put(loaded) }
                 loadingPool.value = false
                 poolError.value = null
                 controller.open(loaded, siteSession.site)
