@@ -12,8 +12,9 @@
     <string name="update_no_release">No stable release is available on GitHub yet.</string>
     <string name="update_failed">Couldn’t check for updates on GitHub. Try again.</string>
     <string name="update_available">Version %1$s is available.</string>
-    <string name="update_download">Download update</string>
+    <string name="update_now">Update now</string>
     <string name="update_download_and_install">Download and install</string>
+    <string name="update_download_continues_in_about">Download continues in the background. Open About to view progress or cancel.</string>
     <string name="update_downloading">Downloading update…</string>
     <string name="update_download_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="update_verifying">Verifying update…</string>
@@ -29,7 +30,9 @@
     <string name="update_notes_title">Release notes</string>
     <string name="update_notes_empty">No release notes provided.</string>
     <string name="update_release_meta">%1$s · %2$s</string>
+    <string name="update_release_meta_with_tag">%1$s · %2$s · %3$s</string>
     <string name="update_download_size">APK size: %1$s</string>
+    <string name="update_download_size_with_tag">%1$s · APK size: %2$s</string>
     <string name="update_error_network">Couldn’t reach GitHub or the download timed out. Check your connection and try again.</string>
     <string name="update_error_rate_limited">GitHub rate limit reached. Try again after %1$s.</string>
     <string name="update_error_invalid_release">This release is missing a valid APK or SHA-256 checksum, so in-app download is disabled.</string>
