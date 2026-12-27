@@ -1283,8 +1283,8 @@ internal fun GalleryApp(
                                                 commentGateway = session.commentGateway,
                                                 offlineNotesResolver = offlineNotesResolver,
                                                 localPostLookup = { id ->
-                                                    session.libraries.bookmarks.bookmarks.value.firstOrNull { it.id == id }
-                                                        ?: downloads.record(id, site)?.toLocalPost()
+                                                    session.libraries.bookmarks.findBookmark(id)
+                                                        ?: downloads.loadRecord(id, site)?.toLocalPost()
                                                 },
                                             )
                                         }

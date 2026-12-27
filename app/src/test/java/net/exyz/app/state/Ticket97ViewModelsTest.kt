@@ -281,6 +281,33 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun coldDetailsFindSavedBookmarksBeforeLibraryStartupWhileOffline(): Unit = runBlocking {
+        val (session, _) = newSession(fakeTransport { throw IOException("offline") })
+        val site = session.site
+        val post = samplePost(42L)
+        val postStore = FakeBookmarkStore().apply {
+            bookmarks += BookmarkEntity(site.id, post.id, 0, "saved")
+        }
+        val postRepo = BookmarkRepository(postStore, site, codec = object : BookmarkCodec {
+            override fun encode(post: Post) = "saved"
+            override fun decode(payload: String, site: Site) = post
+        })
+        val poolStore = FakePoolBookmarkStore().apply {
+            items += PoolBookmarkEntity(site.id, 7L, "Saved pool", "Description", "series", 3L, null, 1L, 1L)
+        }
+        val postVm = PostDetailViewModel(session, post.id, localPostLookup = postRepo::findBookmark, coroutineScope = scope)
+        val poolVm = PoolDetailViewModel(session, 7L, PoolBookmarkRepository(poolStore, site), coroutineScope = scope)
+
+        withTimeout(2_000) {
+            val detail = postVm.state.first { it.post != null || it.error != null }
+            assertEquals(post, detail.post)
+            val pool = poolVm.state.first { it.pool != null || it.error != null }.pool
+            assertEquals("Saved pool", pool?.name)
+            assertEquals(3L, pool?.postCount)
+        }
+    }
+
+    @Test
     fun poolDetailViewModelUsesHotCacheAndFallsBackToColdIdReloadWithRetry(): Unit = runBlocking {
         val poolCalls = AtomicInteger(0)
         val (session, _) = newSession(fakeTransport { op ->

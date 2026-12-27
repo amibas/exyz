@@ -91,18 +91,13 @@ internal class PostDetailViewModel(
         val requestSession = siteSession.epoch.get()
         val auth = siteSession.credentials.get()
         vmScope.launch {
-            if (!forceRemote) {
-                val local = localPostLookup(postId)
-                if (local != null) {
-                    siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(local) }
-                    onPostResolved(local)
-                    return@launch
-                }
-            }
             try {
-                val remote = gateway.post(postId, auth)
-                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(remote) }
-                onPostResolved(remote)
+                val local = if (forceRemote) null else localPostLookup(postId)
+                if (requestSession != siteSession.epoch.get()) return@launch
+                val post = local ?: gateway.post(postId, auth)
+                if (requestSession != siteSession.epoch.get()) return@launch
+                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(post) }
+                onPostResolved(post)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (error: Exception) {
