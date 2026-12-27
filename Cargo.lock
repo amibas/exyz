@@ -137,6 +137,7 @@ version = "0.1.0"
 dependencies = [
  "blep-api",
  "e621-api",
+ "floofgens-api",
  "httpdate",
  "jni",
  "serde",
