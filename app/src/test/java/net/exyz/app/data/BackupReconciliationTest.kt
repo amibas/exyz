@@ -117,7 +117,7 @@ class BackupReconciliationTest {
         val empty = BackupPayload(1, BackupSnapshot(sites = Site.entries.associateWith { BackupSiteSnapshot(it, browsingHistory = emptyList()) }))
         assertEquals(localSites, reconcileBackup(local, empty).snapshot.sites)
         val replaced = reconcileBackup(local, empty, RestoreOptions(RestoreMode.REPLACE)).snapshot.sites
-        assertEquals(listOf(emptyList<BrowsingHistoryEntry>(), emptyList()), Site.entries.map { replaced.getValue(it).browsingHistory })
+        for (site in Site.entries) assertEquals(emptyList<BrowsingHistoryEntry>(), replaced.getValue(site).browsingHistory)
     }
 
     @Test

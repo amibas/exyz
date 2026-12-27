@@ -35,7 +35,11 @@ internal fun encodeBackup(payload: BackupPayload, passphrase: CharArray? = null)
 internal fun inspectBackup(rawJson: String): BackupFileInfo = readBackupJson(rawJson).fileInfo()
 
 /** The caller owns the passphrase array and clears it after use. */
-internal fun decodeBackup(rawJson: String, passphrase: CharArray? = null): BackupPayload {
+internal fun decodeBackup(
+    rawJson: String,
+    passphrase: CharArray? = null,
+    knownSites: Collection<Site> = Site.entries,
+): BackupPayload {
     val file = readBackupJson(rawJson)
     val info = file.fileInfo()
     val body = if (info.encrypted) {
@@ -49,10 +53,12 @@ internal fun decodeBackup(rawJson: String, passphrase: CharArray? = null): Backu
         throw BackupException.PassphraseRequiredForAccounts()
     }
     val skippedSiteIds = mutableSetOf<String>()
+    fun resolveSite(id: String): Site? = knownSites.firstOrNull { it.id == id }
+        .also { if (it == null) skippedSiteIds.add(id) }
     val snapshot = BackupSnapshot(
-        sites = body.objectField("sites").readSiteValues(skippedSiteIds, ::decodeSiteSnapshot),
-        accounts = accounts?.readSiteValues(skippedSiteIds, ::decodeAccount),
-        settings = body.optionalObject("settings")?.toBackupSettings(skippedSiteIds),
+        sites = body.objectField("sites").readSiteValues(::resolveSite, ::decodeSiteSnapshot),
+        accounts = accounts?.readSiteValues(::resolveSite, ::decodeAccount),
+        settings = body.optionalObject("settings")?.toBackupSettings(::resolveSite),
     )
     if (snapshot.sites.isEmpty() && snapshot.settings == null) malformedBackup()
     return BackupPayload(info.exportedAt, snapshot, info.schemaVersion, info.encrypted, skippedSiteIds)

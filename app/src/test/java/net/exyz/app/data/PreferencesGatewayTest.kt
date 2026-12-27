@@ -38,9 +38,13 @@ class PreferencesGatewayTest {
 
     @Test
     fun unsupportedAvatarIsExcludedFromRemoteChangesAndReturnedPreferences() = runBlocking {
+        for (site in listOf(Site.BLEP, Site.FLOOFGENS)) checkRemotePreferences(site)
+    }
+
+    private suspend fun checkRemotePreferences(site: Site) {
         val remote = SitePreferences(id = 42, avatar = 8, blocked = "old_tag")
         val gateway = PreferencesGateway(
-            site = Site.BLEP,
+            site = site,
             readLocal = { error("Unexpected local preference read") },
             writeLocal = { _, _ -> error("Unexpected local preference write") },
             fetchRemote = { _, _ -> remote },

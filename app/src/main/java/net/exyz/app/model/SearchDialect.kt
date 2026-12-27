@@ -77,3 +77,42 @@ internal val BLEP_SEARCH_DIALECT = SearchDialect(
     ),
     explicitNewestOrder = "order:id_desc",
 )
+
+// Canonical names from floof:cheatsheet, with descending order implicit unless specified.
+internal val FLOOFGENS_SEARCH_DIALECT = SearchDialect(
+    metatagValues = mapOf(
+        "order" to listOf(
+            "id", "id_desc", "id_asc", "hot", "random", "landscape", "portrait",
+            "score", "score_asc", "favcount", "favcount_asc", "duration", "duration_asc",
+            "mpixels", "mpixels_asc", "filesize", "filesize_asc", "ratio", "ratio_asc",
+            "tagcount", "tagcount_asc", "note", "note_asc", "change", "change_asc", "md5", "md5_asc",
+            "created", "created_asc", "updated", "updated_asc", "comment", "comment_asc",
+            "comment_bumped", "comment_bumped_asc", "comment_count", "comment_count_asc",
+            "general_tags", "general_tags_asc", "artist_tags", "artist_tags_asc",
+            "contributor_tags", "contributor_tags_asc", "copyright_tags", "copyright_tags_asc",
+            "character_tags", "character_tags_asc", "species_tags", "species_tags_asc",
+            "invalid_tags", "invalid_tags_asc", "meta_tags", "meta_tags_asc", "lore_tags", "lore_tags_asc",
+        ),
+        "rating" to listOf("s", "q", "e"),
+        "type" to listOf("jpg", "png", "gif", "mp4", "webm"),
+        "status" to listOf("active", "pending", "deleted", "flagged", "modqueue", "any"),
+        "date" to listOf("today", "yesterday", "day", "week", "month", "year", "decade", "yesterweek", "yestermonth", "yesteryear"),
+        "hasdescription" to BOOLEAN_VALUES,
+        "hassource" to BOOLEAN_VALUES,
+        "inpool" to BOOLEAN_VALUES,
+        "ratinglocked" to BOOLEAN_VALUES,
+        "notelocked" to BOOLEAN_VALUES,
+        "ischild" to BOOLEAN_VALUES,
+        "isparent" to BOOLEAN_VALUES,
+        "pending_replacements" to BOOLEAN_VALUES,
+        "parent" to listOf("none"),
+        "source" to listOf("none"),
+    ),
+    extraMetatagPrefixes = listOf(
+        "filetype:", "age:", "score:", "favcount:", "comment_count:", "tagcount:", "id:", "width:", "height:", "ratio:",
+        "mpixels:", "filesize:", "duration:", "user:", "user_id:", "approver:", "commenter:", "noter:", "noteupdater:",
+        "deletedby:", "delreason:", "fav:", "favoritedby:", "pool:", "set:", "description:", "note:", "randseed:",
+        "voted:", "votedup:", "upvote:", "voteddown:", "downvote:",
+    ),
+    explicitNewestOrder = "order:id_desc",
+)
