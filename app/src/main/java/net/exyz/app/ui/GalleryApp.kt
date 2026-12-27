@@ -139,7 +139,7 @@ import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.StartupUpdateSheet
 import net.exyz.app.ui.about.isActiveUpdateTransfer
 import net.exyz.app.ui.about.openWeb
-import net.exyz.app.ui.about.startupUpdateSheetStatus
+import net.exyz.app.ui.about.isStartupSheetDismissedForSkip
 import net.exyz.app.ui.account.AccountScreen
 import net.exyz.app.ui.account.SettingsSection
 import net.exyz.app.ui.components.GalleryDisplaySettingsForm
@@ -1528,10 +1528,9 @@ internal fun GalleryApp(
     }
     val activeStartupRelease = startupNotice
     if (activeStartupRelease != null && !isAbout) {
-        val sheetStatus = startupUpdateSheetStatus(updateStatus, activeStartupRelease)
         val downloadContinuesHint = stringResource(R.string.update_download_continues_in_about)
         StartupUpdateSheet(
-            status = sheetStatus,
+            status = updateStatus,
             lastCheckedAtMillis = updateLastCheckedAtMillis,
             rateLimitResetAtMillis = updateRateLimitResetAtMillis,
             permissionDenied = updatePermissionDenied,
@@ -1542,10 +1541,13 @@ internal fun GalleryApp(
             onOpenPermissionSettings = updates::openInstallPermissionSettings,
             onRetry = updates::retry,
             onOpenBrowser = context::openWeb,
-            onSkipVersion = updates::skipVersion,
+            onSkipVersion = { tag ->
+                updates.skipVersion(tag)
+                if (isStartupSheetDismissedForSkip(startupNotice?.tag, tag)) updates.dismissStartupNotice()
+            },
             onLater = updates::dismissStartupNotice,
             onDismiss = {
-                val keepTransferHint = isActiveUpdateTransfer(sheetStatus)
+                val keepTransferHint = isActiveUpdateTransfer(updateStatus)
                 updates.dismissStartupNotice()
                 if (keepTransferHint) {
                     scope.launch {

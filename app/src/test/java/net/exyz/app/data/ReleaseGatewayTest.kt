@@ -13,7 +13,6 @@ import org.junit.Before
 import org.junit.Test
 import java.io.BufferedOutputStream
 import java.io.BufferedReader
-import java.io.IOException
 import java.io.InputStreamReader
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -33,6 +32,15 @@ class ReleaseGatewayTest {
     fun setUp() {
         server = LoopbackHttpServer()
         client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder().header("Authorization", "private").build())
+            }
+            .addNetworkInterceptor { chain ->
+                chain.proceed(chain.request().newBuilder()
+                    .header("Proxy-Authorization", "private")
+                    .header("Cookie", "private")
+                    .build())
+            }
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
@@ -123,6 +131,7 @@ class ReleaseGatewayTest {
         assertEquals("application/vnd.github+json", seenHeaders[0]["accept"])
         assertEquals(EXYZ_USER_AGENT, seenHeaders[0]["user-agent"])
         assertNull(seenHeaders[0]["authorization"])
+        assertNull(seenHeaders[0]["proxy-authorization"])
         assertNull(seenHeaders[0]["cookie"])
         assertEquals("W/\"etag-v15\"", fetched.etag)
         assertEquals("v0.15.0", fetched.release.tag)
@@ -224,6 +233,9 @@ class ReleaseGatewayTest {
         val badPayloads = listOf(
             releaseJson(draft = true),
             releaseJson(prerelease = true),
+            releaseJson().replace("\"draft\":false,", ""),
+            releaseJson().replace("\"prerelease\":false,", ""),
+            releaseJson(assets = listOf(apkAssetJson(url = "https://"))),
             releaseJson(tag = "0.15.0"),
             releaseJson(tag = "v0.15.0-rc.1"),
             releaseJson(tag = "v0.15"),
@@ -363,19 +375,23 @@ class ReleaseGatewayTest {
     }
 
     @Test
-    fun returnsNoReleaseOn404AndKeepsLatestCompatibility() = runBlocking {
+    fun returnsNoReleaseOn404AndNetworkFailureOn500() = runBlocking {
         server.handler = { _, out -> out.send(404, "Not Found", body = ByteArray(0)) }
         assertEquals(ReleaseCheckResult.NoRelease, gateway().fetchLatest())
-        assertNull(gateway().latest())
 
         server.handler = { _, out -> out.send(500, "Server Error", body = ByteArray(0)) }
-        var threw = false
-        try {
-            gateway().latest()
-        } catch (_: IOException) {
-            threw = true
+        val failure = gateway().fetchLatest() as ReleaseCheckResult.Failed
+        assertTrue(failure.failure is ReleaseFailure.Network)
+    }
+
+    @Test
+    fun rejectsMalformedAndNonLoopbackCleartextEndpointsBeforeConnecting() = runBlocking {
+        for (url in listOf("https://", "http://example.com/")) {
+            val result = ReleaseGateway(client, url, allowCleartextForTesting = true).fetchLatest()
+            assertTrue((result as ReleaseCheckResult.Failed).failure is ReleaseFailure.InvalidRelease)
         }
-        assertTrue(threw)
+        val result = gateway(allowCleartextForTesting = false).fetchLatest()
+        assertTrue((result as ReleaseCheckResult.Failed).failure is ReleaseFailure.InvalidRelease)
     }
 
     private class LoopbackHttpServer : AutoCloseable {

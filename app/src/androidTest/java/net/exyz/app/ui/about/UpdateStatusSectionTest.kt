@@ -17,6 +17,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -66,7 +67,7 @@ class UpdateStatusSectionTest {
                 ReleaseCheckResult.Fetched(
                     release = release,
                     etag = "etag-9",
-                    cachedReleaseJson = """{"tag":"v9.0.0","htmlUrl":"${release.pageUrl}","asset":{"name":"${release.asset.name}","downloadUrl":"${release.asset.downloadUrl}","sizeBytes":${release.asset.sizeBytes},"sha256":"${release.asset.sha256}","digestSource":"NATIVE_DIGEST"}}""",
+                    cachedReleaseJson = cachedReleaseJson(release),
                 )
             },
             installedVersion = "1.0.0",
@@ -189,11 +190,26 @@ class UpdateStatusSectionTest {
         )
 
         val openInBrowserText = context.getString(R.string.update_open_in_browser)
+        val checkingText = context.getString(R.string.update_checking)
         for ((state, expectedText, expectedUrl) in cases) {
             composeRule.runOnIdle { currentStatus = state }
-            composeRule.onNode(hasText(expectedText))
-                .performScrollTo()
-                .assertIsDisplayed()
+            if (state == UpdateStatus.Checking) {
+                composeRule.onNode(hasText(checkingText) and hasClickAction())
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                composeRule.onNode(hasText(checkingText) and !hasClickAction())
+                    .assertIsDisplayed()
+            } else {
+                composeRule.onNode(hasText(expectedText))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+            }
+            if (state is UpdateStatus.PermissionRequired || state is UpdateStatus.ReadyToInstall) {
+                composeRule.onNodeWithText(context.getString(R.string.update_check))
+                    .performScrollTo()
+                    .assertIsDisplayed()
+                    .assertIsEnabled()
+            }
             composeRule.onNodeWithText(openInBrowserText)
                 .performScrollTo()
                 .assertIsDisplayed()
@@ -211,7 +227,6 @@ class UpdateStatusSectionTest {
         val release = sampleRelease()
         val apkFile = File(context.cacheDir, "updates/Exyz-v2.0.0.apk")
         val futureResetAt = System.currentTimeMillis() + 3_600_000L
-        val invalidFallbackUrl = "https://github.com/amibas/exyz/releases/tag/v2.0.1"
         val requiredBytes = 44_000_000L
         val availableBytes = 10_000_000L
 
@@ -266,13 +281,10 @@ class UpdateStatusSectionTest {
         composeRule.onNodeWithText(checkText).assertIsNotEnabled()
         composeRule.onNodeWithText(browserText).assertIsEnabled()
 
-        // 3. InvalidRelease: download disabled, fallback URL comes from reason.releasePageUrl
+        // 3. InvalidRelease: download disabled, browser falls back to the latest release page
         composeRule.runOnIdle {
             rateLimitResetAt = null
-            currentStatus = UpdateStatus.Failed(
-                reason = UpdateFailureReason.InvalidRelease(releasePageUrl = invalidFallbackUrl),
-                release = null,
-            )
+            currentStatus = UpdateStatus.Failed(UpdateFailureReason.InvalidRelease)
         }
         composeRule.onNodeWithText(context.getString(R.string.update_error_invalid_release)).assertIsDisplayed()
         composeRule.onNodeWithText(downloadText).assertIsNotEnabled()
@@ -280,7 +292,7 @@ class UpdateStatusSectionTest {
         composeRule.onNodeWithText(browserText).assertIsEnabled().performClick()
         composeRule.runOnIdle {
             assertEquals(1, checkCalls)
-            assertEquals(invalidFallbackUrl, browserUrls.last())
+            assertEquals("$PROJECT_URL/releases/latest", browserUrls.last())
         }
 
         // 4. InsufficientStorage

@@ -4,6 +4,7 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -71,9 +72,14 @@ class AppUpdateDownloaderTest {
         assertArrayEquals(payload, apk.readBytes())
         assertFalse(directory.listFiles().orEmpty().any { it.extension == "part" })
         assertTrue(progress.any { it in 1 until payload.size.toLong() })
-        assertTrue(progress.size <= 4)
-        assertEquals(1_000_000L, progress.last())
-        assertEquals(1_000_000L, downloader.progress.value.totalBytes)
+        assertEquals(1, progress.count { it in 1 until payload.size.toLong() })
+        assertEquals(UpdateDownloadProgress(), downloader.progress.value)
+
+        downloader.cleanupStaleFiles("v1.2.0")
+        assertTrue(apk.isFile)
+        downloader.releaseFinalizedFile(apk)
+        downloader.cleanupStaleFiles("v1.2.0")
+        assertFalse(apk.exists())
     }
 
     @Test
@@ -157,11 +163,10 @@ class AppUpdateDownloaderTest {
             }
             withTimeout(5_000L) {
                 wrotePrefix1.await()
-                while (!partFile.isFile || partFile.length() == 0L) {
-                    Thread.yield()
-                }
+                downloader.progress.first { it.bytesRead > 0L }
             }
-            job.cancelAndJoin()
+            withTimeout(2_000L) { job.cancelAndJoin() }
+            assertEquals(UpdateDownloadProgress(), downloader.progress.value)
             release1.complete(Unit)
             assertFalse(partFile.exists())
             assertFalse(File(directory, "Exyz-v1.1.0.apk").exists())
@@ -177,18 +182,69 @@ class AppUpdateDownloaderTest {
             }
             withTimeout(5_000L) {
                 wrotePrefix2.await()
-                while (!partFile.isFile || partFile.length() == 0L) {
-                    Thread.yield()
-                }
+                downloader.progress.first { it.bytesRead > 0L }
             }
             downloader.cancel()
-            withTimeout(5_000L) { deferredResult.join() }
+            withTimeout(2_000L) { deferredResult.join() }
+            assertEquals(UpdateDownloadProgress(), downloader.progress.value)
             assertFalse(partFile.exists())
         } finally {
             release1.complete(Unit)
             release2.complete(Unit)
             executor.shutdownNow()
         }
+    }
+
+    @Test
+    fun cachedApkRequiresExactSizeDigestAndPackageEvenWhenTheSignerStillMatches() = runBlocking {
+        val downloader = downloader()
+        val apk = temp.newFile("Exyz-v1.1.0.apk")
+        suspend fun verify() = downloader.verifyCachedApk(apk, payload.size.toLong(), digest, "v1.1.0")
+        apk.writeBytes(payload)
+        assertTrue(verify())
+        apk.appendText("x")
+        assertFalse(verify())
+        assertFalse(apk.exists())
+        apk.writeBytes(payload.copyOf().apply { this[lastIndex] = 0 })
+        assertFalse(verify())
+        assertFalse(apk.exists())
+        apk.writeBytes(payload)
+        candidate = candidate.copy(signers = setOf("other"))
+        assertFalse(verify())
+        assertFalse(apk.exists())
+    }
+
+    @Test
+    fun malformedOrInsecureUrlsFailBeforeCreatingTheCache() = runBlocking {
+        val downloader = downloader()
+        for (badUrl in listOf("https://", "http://example.com/file.apk")) {
+            assertTrue(downloader.download(badUrl, payload.size.toLong(), digest, "v1.1.0") is UpdateDownloadResult.Failed)
+            assertFalse(directory.exists())
+        }
+    }
+
+    @Test
+    fun directoryOutputAndFinalizationFailuresAreStorageErrors() = runBlocking {
+        val downloader = downloader()
+        suspend fun download() = downloader.download(url, payload.size.toLong(), digest, "v1.1.0")
+        directory.writeText("blocked")
+        assertTrue(download() is UpdateDownloadResult.InsufficientStorage)
+        assertTrue(directory.delete())
+        server.createContext("/update") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        val part = File(directory, "Exyz-v1.1.0.apk.part")
+        part.mkdirs()
+        File(part, "blocked").createNewFile()
+        assertTrue(download() is UpdateDownloadResult.InsufficientStorage)
+        part.deleteRecursively()
+        val target = File(directory, "Exyz-v1.1.0.apk")
+        target.mkdirs()
+        File(target, "blocked").createNewFile()
+        assertTrue(download() is UpdateDownloadResult.InsufficientStorage)
+        assertFalse(part.exists())
     }
 
     @Test
@@ -241,6 +297,7 @@ class AppUpdateDownloaderTest {
 
         val badHash = downloader.download(url, payload.size.toLong(), "0".repeat(64), "v1.1.0")
         assertTrue(badHash is UpdateDownloadResult.IntegrityFailed)
+        assertEquals(UpdateDownloadProgress(), downloader.progress.value)
         assertFalse(apkFile.exists())
         assertFalse(partFile.exists())
 

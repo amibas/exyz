@@ -113,10 +113,7 @@ private fun UpdateStatus.fallbackBrowserUrl(): String = when (this) {
     is UpdateStatus.Verifying -> release.pageUrl
     is UpdateStatus.PermissionRequired -> release.pageUrl
     is UpdateStatus.ReadyToInstall -> release.pageUrl
-    is UpdateStatus.Failed -> when (val r = reason) {
-        is UpdateFailureReason.InvalidRelease -> release?.pageUrl ?: r.releasePageUrl ?: RELEASES_LATEST_PAGE_URL
-        else -> release?.pageUrl ?: RELEASES_LATEST_PAGE_URL
-    }
+    is UpdateStatus.Failed -> release?.pageUrl ?: RELEASES_LATEST_PAGE_URL
     else -> RELEASES_LATEST_PAGE_URL
 }
 
@@ -264,11 +261,13 @@ internal fun UpdateStatusSection(
                 UpdateActionRow {
                     Button(
                         onClick = onOpenPermissionSettings,
+                        enabled = activeBackoffUntil == null,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
                         Text(stringResource(R.string.update_open_settings))
                     }
+                    CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
                     if (onLater != null) {
                         TextButton(
                             onClick = onLater,
@@ -292,11 +291,13 @@ internal fun UpdateStatusSection(
                 UpdateActionRow {
                     Button(
                         onClick = onInstallReady,
+                        enabled = activeBackoffUntil == null,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
                         Text(stringResource(R.string.update_install_now))
                     }
+                    CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
                     if (onLater != null) {
                         TextButton(
                             onClick = onLater,

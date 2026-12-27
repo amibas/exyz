@@ -1,20 +1,18 @@
 package net.exyz.app.data
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import net.exyz.app.EXYZ_USER_AGENT
-import okhttp3.Authenticator
 import okhttp3.Call
-import okhttp3.CookieJar
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
+import kotlin.coroutines.resume
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -27,7 +25,6 @@ internal const val UPDATE_STORAGE_HEADROOM_BYTES: Long = 16L * 1024L * 1024L
 internal const val UPDATE_CACHE_DIR_NAME: String = "updates"
 private const val DEFAULT_PROGRESS_THROTTLE_MS: Long = 150L
 private const val DOWNLOAD_BUFFER_BYTES: Int = 16 * 1024
-private val SHA256_HEX_PATTERN = Regex("[0-9a-fA-F]{64}")
 
 internal data class UpdateDownloadProgress(
     val bytesRead: Long = 0L,
@@ -54,50 +51,35 @@ internal class AppUpdateDownloader(
 ) {
     private val updatesDir = File(cacheDir, UPDATE_CACHE_DIR_NAME)
 
-    private val client: OkHttpClient = httpClient.newBuilder()
-        .followSslRedirects(false)
-        .cookieJar(CookieJar.NO_COOKIES)
-        .authenticator(Authenticator.NONE)
-        .proxyAuthenticator(Authenticator.NONE)
-        .apply {
-            interceptors().clear()
-            networkInterceptors().clear()
-        }
-        .addNetworkInterceptor { chain ->
-            val sanitized = chain.request().newBuilder()
-                .removeHeader("Authorization")
-                .removeHeader("Proxy-Authorization")
-                .removeHeader("Cookie")
-                .header("User-Agent", EXYZ_USER_AGENT)
-                .build()
-            chain.proceed(sanitized)
-        }
-        .build()
-
-    private val _progress = MutableStateFlow(UpdateDownloadProgress())
+    private val client = httpClient.forUpdates()
+    private val idleProgress = UpdateDownloadProgress()
+    private val _progress = MutableStateFlow(idleProgress)
     val progress: StateFlow<UpdateDownloadProgress> = _progress.asStateFlow()
 
     private val inFlight = AtomicBoolean(false)
     private val cancelRequested = AtomicBoolean(false)
     private val activeCall = AtomicReference<Call?>(null)
     private val activePartFile = AtomicReference<File?>(null)
+    private val finalizedFile = AtomicReference<File?>(null)
+
+    /** Keep the renamed file out of stale cleanup until its pending record is written. */
+    fun releaseFinalizedFile(file: File) {
+        finalizedFile.compareAndSet(file, null)
+    }
 
     fun cancel() {
         cancelRequested.set(true)
         activeCall.get()?.cancel()
+        _progress.value = idleProgress
     }
 
     /** Removes leftover `.part` files and APKs that are not strictly newer or do not match [targetTagName]. */
+    @Synchronized
     fun cleanupStaleFiles(targetTagName: String? = null) {
         val entries = updatesDir.listFiles() ?: return
         val expectedName = targetTagName?.let(::apkFileName)
-        val activePart = activePartFile.get()
         for (entry in entries) {
-            if (!entry.isFile) continue
-            if (entry.name.endsWith(".part")) {
-                if (entry != activePart) entry.delete()
-                continue
-            }
+            if (entry == activePartFile.get() || entry == finalizedFile.get() || !entry.isFile) continue
             if (!entry.name.endsWith(".apk")) {
                 entry.delete()
                 continue
@@ -108,6 +90,41 @@ internal class AppUpdateDownloader(
             }
             inspector.verify(entry, targetTagName)
         }
+    }
+
+    suspend fun verifyCachedApk(
+        apkFile: File,
+        expectedBytes: Long,
+        expectedSha256: String,
+        tagName: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val valid = try {
+            apkFile.isFile && expectedBytes > 0 && apkFile.length() == expectedBytes &&
+                HEX_SHA256_PATTERN.matches(expectedSha256) && apkFile.inputStream().use { input ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                    var total = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > expectedBytes) return@use false
+                        digest.update(buffer, 0, count)
+                    }
+                    total == expectedBytes && digest.matchesSha256(expectedSha256)
+                }
+        } catch (_: IOException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!valid) {
+            apkFile.delete()
+            return@withContext false
+        }
+        // ApkInspector also deletes a file that fails its package or signing checks.
+        inspector.verify(apkFile, tagName)
     }
 
     suspend fun download(
@@ -121,166 +138,128 @@ internal class AppUpdateDownloader(
             return@withContext UpdateDownloadResult.AlreadyRunning
         }
         cancelRequested.set(false)
-        var partFile: File? = null
-        var deletePart = false
+        _progress.value = idleProgress
         try {
-            val url = downloadUrl.trim()
-            val schemeAllowed = url.startsWith("https://", ignoreCase = true) ||
-                (allowCleartextForTesting && url.startsWith("http://", ignoreCase = true))
-            if (!schemeAllowed) {
-                return@withContext UpdateDownloadResult.Failed("Unsupported update URL scheme")
-            }
-            val fileName = apkFileName(tagName)
-                ?: return@withContext UpdateDownloadResult.IntegrityFailed("Invalid release tag")
-            if (expectedBytes <= 0L || !SHA256_HEX_PATTERN.matches(expectedSha256.trim())) {
+            val url = releaseUrl(downloadUrl.trim(), allowCleartextForTesting)
+                ?: return@withContext UpdateDownloadResult.Failed("Invalid update URL")
+            if (ReleaseVersion.parseStrictTag(tagName) == null || !HEX_SHA256_PATTERN.matches(expectedSha256) ||
+                expectedBytes <= 0L || expectedBytes > Long.MAX_VALUE - UPDATE_STORAGE_HEADROOM_BYTES
+            ) {
                 return@withContext UpdateDownloadResult.IntegrityFailed("Invalid update integrity metadata")
             }
-            val normalizedExpectedSha256 = expectedSha256.trim().lowercase(Locale.ROOT)
-
+            val requiredBytes = expectedBytes + UPDATE_STORAGE_HEADROOM_BYTES
             if (!updatesDir.isDirectory && !updatesDir.mkdirs() && !updatesDir.isDirectory) {
-                return@withContext UpdateDownloadResult.Failed("Cannot create update cache directory")
-            }
-
-            val requiredBytes = try {
-                Math.addExact(expectedBytes, UPDATE_STORAGE_HEADROOM_BYTES)
-            } catch (_: ArithmeticException) {
-                return@withContext UpdateDownloadResult.IntegrityFailed("Invalid expected update size")
+                return@withContext storageFailure(requiredBytes)
             }
             val availableBytes = freeSpaceBytes(updatesDir)
             if (availableBytes < requiredBytes) {
                 return@withContext UpdateDownloadResult.InsufficientStorage(requiredBytes, availableBytes)
             }
 
-            val targetFile = File(updatesDir, fileName)
-            val tempPart = File(updatesDir, "$fileName.part")
-            partFile = tempPart
-            activePartFile.set(tempPart)
-            tempPart.delete()
-            deletePart = true
-
-            _progress.value = UpdateDownloadProgress(bytesRead = 0L, totalBytes = expectedBytes)
-
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", EXYZ_USER_AGENT)
-                .build()
-            val call = client.newCall(request)
+            val target = File(updatesDir, apkFileName(tagName))
+            val part = File(updatesDir, "${target.name}.part")
+            activePartFile.set(part)
+            _progress.value = UpdateDownloadProgress(totalBytes = expectedBytes)
+            val call = client.newCall(Request.Builder().url(url).build())
             activeCall.set(call)
-            val job = currentCoroutineContext()[Job]
-            val cancelHandle = job?.invokeOnCompletion { cause ->
-                if (cause != null) {
-                    cancelRequested.set(true)
-                    call.cancel()
-                }
+            if (cancelRequested.get()) return@withContext UpdateDownloadResult.Cancelled
+
+            val digest = MessageDigest.getInstance("SHA-256")
+            val failure = call.executeCancellable { response ->
+                streamApk(response, part, expectedBytes, digest, call)
             }
-
-            try {
-                if (cancelRequested.get()) {
-                    call.cancel()
-                    return@withContext UpdateDownloadResult.Cancelled
-                }
-                call.execute().use { response ->
-                    currentCoroutineContext().ensureActive()
-                    if (!response.isSuccessful) {
-                        return@withContext UpdateDownloadResult.Failed(
-                            message = "HTTP ${response.code}",
-                            httpCode = response.code,
-                        )
-                    }
-                    val body = response.body
-                        ?: return@withContext UpdateDownloadResult.Failed("Empty response body")
-                    val contentLength = body.contentLength()
-                    if (contentLength > 0L && contentLength != expectedBytes) {
-                        return@withContext UpdateDownloadResult.IntegrityFailed("Content length mismatch")
-                    }
-
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-                    var written = 0L
-                    var emittedIntermediate = false
-                    var lastEmitAt = clock()
-
-                    FileOutputStream(tempPart, false).use { output ->
-                        body.byteStream().use { input ->
-                            while (true) {
-                                currentCoroutineContext().ensureActive()
-                                if (cancelRequested.get()) {
-                                    return@withContext UpdateDownloadResult.Cancelled
-                                }
-                                val read = input.read(buffer)
-                                if (read < 0) break
-                                if (read == 0) continue
-                                written += read
-                                if (written > expectedBytes) {
-                                    return@withContext UpdateDownloadResult.IntegrityFailed("Downloaded size exceeds expected size")
-                                }
-                                digest.update(buffer, 0, read)
-                                output.write(buffer, 0, read)
-                                val now = clock()
-                                if (written < expectedBytes && (!emittedIntermediate || now - lastEmitAt >= progressThrottleMs)) {
-                                    emittedIntermediate = true
-                                    lastEmitAt = now
-                                    _progress.value = UpdateDownloadProgress(bytesRead = written, totalBytes = expectedBytes)
-                                }
-                            }
-                        }
-                        output.flush()
-                    }
-
-                    if (written != expectedBytes) {
-                        return@withContext UpdateDownloadResult.IntegrityFailed("Downloaded size mismatch")
-                    }
-                    onVerifying()
-                    val actualSha256 = digest.digest().toHexLower()
-                    if (!constantTimeEquals(actualSha256, normalizedExpectedSha256)) {
-                        return@withContext UpdateDownloadResult.IntegrityFailed("SHA-256 mismatch")
-                    }
-
-                    if (targetFile.exists() && !targetFile.delete()) {
-                        return@withContext UpdateDownloadResult.Failed("Cannot replace existing update file")
-                    }
-                    if (!tempPart.renameTo(targetFile)) {
-                        return@withContext UpdateDownloadResult.Failed("Cannot finalize update file")
-                    }
-                    deletePart = false
-
-                    if (!inspector.verify(targetFile, tagName)) {
-                        return@withContext UpdateDownloadResult.IntegrityFailed("Package verification failed")
-                    }
-
-                    _progress.value = UpdateDownloadProgress(bytesRead = written, totalBytes = expectedBytes)
-                    UpdateDownloadResult.Ready(targetFile)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (io: IOException) {
-                if (cancelRequested.get()) {
-                    currentCoroutineContext().ensureActive()
-                    return@withContext UpdateDownloadResult.Cancelled
-                }
-                currentCoroutineContext().ensureActive()
-                return@withContext UpdateDownloadResult.Failed(io.message ?: "Network error")
-            } finally {
-                cancelHandle?.dispose()
-                activeCall.compareAndSet(call, null)
+            if (cancelRequested.get()) return@withContext UpdateDownloadResult.Cancelled
+            if (failure != null) return@withContext failure
+            onVerifying()
+            if (!digest.matchesSha256(expectedSha256)) {
+                return@withContext UpdateDownloadResult.IntegrityFailed("SHA-256 mismatch")
             }
+            currentCoroutineContext().ensureActive()
+            if (!finalizeFile(part, target)) return@withContext storageFailure(requiredBytes)
+            if (!inspector.verify(target, tagName)) {
+                releaseFinalizedFile(target)
+                return@withContext UpdateDownloadResult.IntegrityFailed("Package verification failed")
+            }
+            UpdateDownloadResult.Ready(target)
+        } catch (io: IOException) {
+            currentCoroutineContext().ensureActive()
+            if (cancelRequested.get()) UpdateDownloadResult.Cancelled
+            else UpdateDownloadResult.Failed(io.message ?: "Network error")
         } finally {
-            if (deletePart) {
-                partFile?.delete()
-            }
-            activePartFile.set(null)
+            activeCall.set(null)
+            activePartFile.getAndSet(null)?.delete()
+            _progress.value = idleProgress
             inFlight.set(false)
         }
     }
 
-    private fun apkFileName(tagName: String): String? {
-        val trimmed = tagName.trim()
-        if (trimmed.isEmpty() || trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains("..")) {
-            return null
+    @Synchronized
+    private fun finalizeFile(part: File, target: File): Boolean {
+        if (target.exists() && !target.delete()) return false
+        if (!part.renameTo(target)) return false
+        finalizedFile.set(target)
+        activePartFile.set(null)
+        return true
+    }
+
+    private fun storageFailure(requiredBytes: Long) =
+        UpdateDownloadResult.InsufficientStorage(requiredBytes, freeSpaceBytes(updatesDir))
+
+    /** Returns a failure, or null after the expected number of bytes has been written. */
+    private fun streamApk(
+        response: Response,
+        part: File,
+        expectedBytes: Long,
+        digest: MessageDigest,
+        call: Call,
+    ): UpdateDownloadResult? {
+        if (!response.isSuccessful) return UpdateDownloadResult.Failed("HTTP ${response.code}", response.code)
+        val body = response.body ?: return UpdateDownloadResult.Failed("Empty response body")
+        val contentLength = body.contentLength()
+        if (contentLength >= 0L && contentLength != expectedBytes) {
+            return UpdateDownloadResult.IntegrityFailed("Content length mismatch")
         }
-        return "Exyz-$trimmed.apk"
+        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+        var written = 0L
+        var lastEmitAt: Long? = null
+        val input = body.byteStream()
+        try {
+            FileOutputStream(part).use { output ->
+                while (true) {
+                    if (call.isCanceled()) return UpdateDownloadResult.Cancelled
+                    val read = try {
+                        input.read(buffer)
+                    } catch (io: IOException) {
+                        return UpdateDownloadResult.Failed(io.message ?: "Network error")
+                    }
+                    if (read < 0) break
+                    written += read
+                    if (written > expectedBytes) {
+                        return UpdateDownloadResult.IntegrityFailed("Downloaded size exceeds expected size")
+                    }
+                    digest.update(buffer, 0, read)
+                    output.write(buffer, 0, read)
+                    val now = clock()
+                    if (written < expectedBytes && (lastEmitAt == null || now - lastEmitAt >= progressThrottleMs)) {
+                        lastEmitAt = now
+                        _progress.value = UpdateDownloadProgress(written, expectedBytes)
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            return storageFailure(expectedBytes + UPDATE_STORAGE_HEADROOM_BYTES)
+        }
+        if (written != expectedBytes) return UpdateDownloadResult.IntegrityFailed("Downloaded size mismatch")
+        return null
     }
 }
+
+// The cancellation handler must stay registered during both execute() and blocking body reads.
+private suspend inline fun <T> Call.executeCancellable(crossinline consume: (Response) -> T): T =
+    suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation { cancel() }
+        continuation.resume(execute().use { consume(it) })
+    }
 
 private fun ByteArray.toHexLower(): String {
     val chars = CharArray(size * 2)
@@ -293,5 +272,7 @@ private fun ByteArray.toHexLower(): String {
     return String(chars)
 }
 
-private fun constantTimeEquals(a: String, b: String): Boolean =
-    MessageDigest.isEqual(a.toByteArray(Charsets.US_ASCII), b.toByteArray(Charsets.US_ASCII))
+private fun MessageDigest.matchesSha256(expected: String): Boolean = MessageDigest.isEqual(
+    digest().toHexLower().toByteArray(Charsets.US_ASCII),
+    expected.lowercase(Locale.ROOT).toByteArray(Charsets.US_ASCII),
+)

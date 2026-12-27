@@ -20,7 +20,7 @@ class ApkInspectorTest {
     }
 
     @Test
-    fun keepsOnlyReadableArchivesForThisPackageReleaseAndHigherBuild() {
+    fun keepsOnlyReadableArchivesForThisPackageReleaseAndHigherVersionCode() {
         checkArchive(update, true)
         checkArchive(update.copy(versionCode = 1L shl 32), true)
         checkArchive(null, false)

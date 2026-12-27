@@ -2,7 +2,9 @@ package net.exyz.app.ui.about
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.preferencesOf
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -36,6 +38,13 @@ internal fun sampleRelease(
         sha256 = TEST_RELEASE_SHA256,
         digestSource = ReleaseDigestSource.NATIVE_DIGEST,
     ),
+)
+
+internal fun cachedReleaseJson(release: AppRelease): String =
+    """{"tag":"${release.tag}","htmlUrl":"${release.htmlUrl}","asset":{"name":"${release.asset.name}","downloadUrl":"${release.asset.downloadUrl}","sizeBytes":${release.asset.sizeBytes},"sha256":"${release.asset.sha256}","digestSource":"NATIVE_DIGEST"}}"""
+
+internal fun startupUpdatesPreferences() = preferencesOf(
+    booleanPreferencesKey("check_updates_on_startup") to true,
 )
 
 internal class TestPreferencesDataStore(

@@ -14,24 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
-import net.exyz.app.data.AppRelease
 import net.exyz.app.state.UpdateStatus
 
 internal fun isActiveUpdateTransfer(status: UpdateStatus): Boolean =
     status is UpdateStatus.Downloading || status is UpdateStatus.Verifying
 
-internal fun startupUpdateSheetStatus(
-    status: UpdateStatus,
-    startupRelease: AppRelease,
-): UpdateStatus = when (status) {
-    is UpdateStatus.Available,
-    is UpdateStatus.Downloading,
-    is UpdateStatus.Verifying,
-    is UpdateStatus.PermissionRequired,
-    is UpdateStatus.ReadyToInstall,
-    is UpdateStatus.Failed -> status
-    else -> UpdateStatus.Available(startupRelease)
-}
+internal fun isStartupSheetDismissedForSkip(startupNoticeTag: String?, skippedTag: String): Boolean =
+    startupNoticeTag == skippedTag
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

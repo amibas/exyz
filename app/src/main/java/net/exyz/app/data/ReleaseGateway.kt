@@ -7,6 +7,9 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import net.exyz.app.EXYZ_USER_AGENT
+import okhttp3.Authenticator
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,8 +28,10 @@ private const val MAX_SIDECAR_BYTES = 4_096L
 
 private val VERSION_PATTERN = Regex("([0-9]+)\\.([0-9]+)\\.([0-9]+)")
 private val STRICT_TAG_PATTERN = Regex("v([0-9]+)\\.([0-9]+)\\.([0-9]+)")
-private val NATIVE_DIGEST_PATTERN = Regex("sha256:([0-9a-fA-F]{64})")
-private val HEX_SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
+internal val HEX_SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
+private val NATIVE_DIGEST_PATTERN = Regex("sha256:(${HEX_SHA256_PATTERN.pattern})")
+
+internal fun apkFileName(tag: String): String = "Exyz-$tag.apk"
 
 private val releaseJsonCodec = Json {
     ignoreUnknownKeys = true
@@ -132,8 +137,8 @@ private data class GitHubReleaseDto(
     val body: String? = null,
     @SerialName("published_at") val publishedAt: String? = null,
     @SerialName("html_url") val htmlUrl: String? = null,
-    val draft: Boolean = false,
-    val prerelease: Boolean = false,
+    val draft: Boolean,
+    val prerelease: Boolean,
     val assets: List<GitHubAssetDto> = emptyList(),
 )
 
@@ -236,9 +241,9 @@ private fun parseSidecarSha256(raw: String, expectedApkName: String): String? {
         raw.endsWith("\n") -> raw.dropLast(1)
         else -> raw
     }
-    val pattern = Regex("^([0-9a-fA-F]{64})  ${Regex.escape(expectedApkName)}$")
-    val match = pattern.matchEntire(stripped) ?: return null
-    return match.groupValues[1].lowercase(Locale.ROOT)
+    val suffix = "  $expectedApkName"
+    if (!stripped.endsWith(suffix)) return null
+    return stripped.removeSuffix(suffix).takeIf(HEX_SHA256_PATTERN::matches)?.lowercase(Locale.ROOT)
 }
 
 internal fun decodeCachedRelease(
@@ -254,12 +259,11 @@ internal fun decodeCachedRelease(
         return null
     }
     val version = ReleaseVersion.parseStrictTag(snapshot.tag) ?: return null
-    val expectedApkName = "Exyz-${snapshot.tag}.apk"
-    if (snapshot.asset.name != expectedApkName) return null
+    if (snapshot.asset.name != apkFileName(snapshot.tag)) return null
     if (snapshot.asset.sizeBytes <= 0L) return null
-    if (!isAllowedReleaseUrl(snapshot.asset.downloadUrl, allowCleartextForTesting)) return null
+    if (releaseUrl(snapshot.asset.downloadUrl, allowCleartextForTesting) == null) return null
     if (!HEX_SHA256_PATTERN.matches(snapshot.asset.sha256)) return null
-    val safeHtmlUrl = if (isAllowedReleaseUrl(snapshot.htmlUrl, allowCleartextForTesting = false)) {
+    val safeHtmlUrl = if (releaseUrl(snapshot.htmlUrl) != null) {
         snapshot.htmlUrl
     } else {
         "$PROJECT_URL/releases/tag/${snapshot.tag}"
@@ -287,20 +291,37 @@ private fun encodeCachedRelease(release: AppRelease): String =
         ),
     )
 
-private fun isAllowedReleaseUrl(url: String, allowCleartextForTesting: Boolean): Boolean {
-    val parsed = url.toHttpUrlOrNull() ?: return false
-    return when {
-        parsed.scheme == "https" -> true
-        allowCleartextForTesting && parsed.scheme == "http" &&
-            (parsed.host == "127.0.0.1" || parsed.host == "localhost") -> true
-        else -> false
-    }
+internal fun releaseUrl(url: String, allowCleartextForTesting: Boolean = false): HttpUrl? {
+    val parsed = url.toHttpUrlOrNull() ?: return null
+    if (parsed.encodedUsername.isNotEmpty() || parsed.encodedPassword.isNotEmpty()) return null
+    if (parsed.isHttps && url.startsWith("https://", ignoreCase = true)) return parsed
+    if (!allowCleartextForTesting || !url.startsWith("http://", ignoreCase = true)) return null
+    return parsed.takeIf { it.host == "127.0.0.1" || it.host == "localhost" || it.host == "::1" }
 }
+
+internal fun OkHttpClient.forUpdates(): OkHttpClient = newBuilder()
+    .followSslRedirects(false)
+    .cookieJar(CookieJar.NO_COOKIES)
+    .authenticator(Authenticator.NONE)
+    .proxyAuthenticator(Authenticator.NONE)
+    .apply {
+        interceptors().clear()
+        networkInterceptors().clear()
+    }
+    .addNetworkInterceptor { chain ->
+        val request = chain.request().newBuilder()
+            .removeHeader("Authorization")
+            .removeHeader("Proxy-Authorization")
+            .removeHeader("Cookie")
+            .header("User-Agent", EXYZ_USER_AGENT)
+            .build()
+        chain.proceed(request)
+    }
+    .build()
 
 private fun defaultReleaseHttpClient(): OkHttpClient = OkHttpClient.Builder()
     .connectTimeout(10, TimeUnit.SECONDS)
     .readTimeout(10, TimeUnit.SECONDS)
-    .followSslRedirects(false)
     .build()
 
 internal class ReleaseGateway(
@@ -309,28 +330,18 @@ internal class ReleaseGateway(
     private val clock: () -> Long = System::currentTimeMillis,
     private val allowCleartextForTesting: Boolean = false,
 ) {
-    private val client: OkHttpClient = httpClient.newBuilder()
-        .followSslRedirects(false)
-        .build()
-
-    suspend fun latest(): AppRelease? = when (val result = fetchLatest()) {
-        is ReleaseCheckResult.Fetched -> result.release
-        is ReleaseCheckResult.NotModified -> result.release
-        ReleaseCheckResult.NoRelease -> null
-        is ReleaseCheckResult.Failed -> throw IOException(result.failure.safeMessage)
-    }
+    private val client = httpClient.forUpdates()
 
     suspend fun fetchLatest(
         cachedEtag: String? = null,
         cachedReleaseJson: String? = null,
     ): ReleaseCheckResult = withContext(Dispatchers.IO) {
         val canRevalidate = !cachedEtag.isNullOrBlank() && !cachedReleaseJson.isNullOrBlank()
+        val url = releaseUrl(latestReleaseUrl, allowCleartextForTesting)
+            ?: return@withContext ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Invalid release URL"))
         val requestBuilder = Request.Builder()
-            .url(latestReleaseUrl)
+            .url(url)
             .header("Accept", GITHUB_ACCEPT_HEADER)
-            .header("User-Agent", EXYZ_USER_AGENT)
-            .removeHeader("Authorization")
-            .removeHeader("Cookie")
         if (canRevalidate) {
             requestBuilder.header("If-None-Match", cachedEtag)
         }
@@ -418,7 +429,7 @@ internal class ReleaseGateway(
         val version = ReleaseVersion.parseStrictTag(dto.tagName)
             ?: return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Unsupported release tag"))
 
-        val expectedApkName = "Exyz-${dto.tagName}.apk"
+        val expectedApkName = apkFileName(dto.tagName)
         val apkMatches = dto.assets.filter { it.name == expectedApkName && it.state == "uploaded" }
         if (apkMatches.size != 1) {
             return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Expected exactly one uploaded APK asset"))
@@ -427,7 +438,7 @@ internal class ReleaseGateway(
         if (apk.size <= 0L) {
             return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("APK asset size must be positive"))
         }
-        if (!isAllowedReleaseUrl(apk.browserDownloadUrl, allowCleartextForTesting)) {
+        if (releaseUrl(apk.browserDownloadUrl, allowCleartextForTesting) == null) {
             return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("APK asset URL must use HTTPS"))
         }
 
@@ -443,10 +454,9 @@ internal class ReleaseGateway(
             if (sidecar.size <= 0L || sidecar.size > MAX_SIDECAR_BYTES) {
                 return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Invalid SHA-256 sidecar size"))
             }
-            if (!isAllowedReleaseUrl(sidecar.browserDownloadUrl, allowCleartextForTesting)) {
-                return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Sidecar URL must use HTTPS"))
-            }
-            when (val fetched = fetchSidecar(sidecar.browserDownloadUrl)) {
+            val url = releaseUrl(sidecar.browserDownloadUrl, allowCleartextForTesting)
+                ?: return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Sidecar URL must use HTTPS"))
+            when (val fetched = fetchSidecar(url)) {
                 is SidecarFetch.Content -> parseExpectedSha256(
                     nativeDigest = null,
                     sidecarContent = fetched.text,
@@ -464,7 +474,7 @@ internal class ReleaseGateway(
         }
 
         val safeHtmlUrl = dto.htmlUrl
-            ?.takeIf { isAllowedReleaseUrl(it, allowCleartextForTesting = false) }
+            ?.takeIf { releaseUrl(it) != null }
             ?: "$PROJECT_URL/releases/tag/${dto.tagName}"
         val release = AppRelease(
             tag = dto.tagName,
@@ -494,13 +504,8 @@ internal class ReleaseGateway(
         data class Failure(val failure: ReleaseFailure) : SidecarFetch
     }
 
-    private fun fetchSidecar(url: String): SidecarFetch {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", EXYZ_USER_AGENT)
-            .removeHeader("Authorization")
-            .removeHeader("Cookie")
-            .build()
+    private fun fetchSidecar(url: HttpUrl): SidecarFetch {
+        val request = Request.Builder().url(url).build()
         val response = try {
             client.newCall(request).execute()
         } catch (error: IOException) {

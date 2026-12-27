@@ -27,17 +27,17 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.data.ReleaseCheckResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.UpdateDownloadResult
-import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.UpdateStatus
+import net.exyz.app.state.AppUpdateViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -197,7 +197,7 @@ class StartupUpdateSheetTest {
                 ReleaseCheckResult.Fetched(
                     release = release,
                     etag = "etag-23",
-                    cachedReleaseJson = """{"tag":"v2.3.0","htmlUrl":"${release.pageUrl}","asset":{"name":"${release.asset.name}","downloadUrl":"${release.asset.downloadUrl}","sizeBytes":${release.asset.sizeBytes},"sha256":"${release.asset.sha256}","digestSource":"NATIVE_DIGEST"}}""",
+                    cachedReleaseJson = cachedReleaseJson(release),
                 )
             },
             downloadApk = { _, _, _ -> downloadGate.await() },
@@ -270,6 +270,63 @@ class StartupUpdateSheetTest {
     }
 
     @Test
+    fun sheetTracksRetryReleaseReplacementAndClosesWhenCurrent() {
+        val first = sampleRelease(tag = "v2.0.0", name = "Second Release")
+        val next = sampleRelease(tag = "v3.0.0", name = "Third Release")
+        val installed = sampleRelease(tag = "v1.0.0", name = "Installed")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val store = SettingsRepository(TestPreferencesDataStore(startupUpdatesPreferences()), scope)
+        var result = ReleaseCheckResult.Fetched(first, "etag-2", cachedReleaseJson(first))
+        val viewModel = AppUpdateViewModel(
+            store = store,
+            gateway = { _, _ -> result },
+            installedVersion = "1.0.0",
+            coroutineScope = scope,
+        )
+        try {
+            composeRule.setContent {
+                MaterialTheme {
+                    val status by viewModel.status.collectAsState()
+                    val notice by viewModel.startupNotice.collectAsState()
+                    if (notice != null) {
+                        StartupUpdateSheetContent(
+                            status = status,
+                            lastCheckedAtMillis = null,
+                            rateLimitResetAtMillis = null,
+                            permissionDenied = false,
+                            onCheck = viewModel::checkNow,
+                            onDownload = {},
+                            onCancelDownload = {},
+                            onInstallReady = {},
+                            onOpenPermissionSettings = {},
+                            onRetry = {},
+                            onOpenBrowser = {},
+                            onSkipVersion = {},
+                            onLater = {},
+                        )
+                    }
+                }
+            }
+
+            composeRule.onNodeWithText("Second Release").assertIsDisplayed()
+            result = ReleaseCheckResult.Fetched(next, "etag-3", cachedReleaseJson(next))
+            composeRule.runOnIdle { viewModel.checkNow() }
+            composeRule.onNodeWithText("Third Release").assertIsDisplayed()
+            composeRule.onNodeWithText("Second Release").assertDoesNotExist()
+
+            result = ReleaseCheckResult.Fetched(installed, "etag-1", cachedReleaseJson(installed))
+            composeRule.runOnIdle { viewModel.checkNow() }
+            composeRule.onNodeWithText("Third Release").assertDoesNotExist()
+            composeRule.runOnIdle {
+                assertEquals(UpdateStatus.Current, viewModel.status.value)
+                assertNull(viewModel.startupNotice.value)
+            }
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun laterAndDismissBeforeDownloadDoNotPersistSkipOrShowDownloadHint() {
         val release = sampleRelease(tag = "v2.5.0")
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
@@ -280,7 +337,7 @@ class StartupUpdateSheetTest {
                 ReleaseCheckResult.Fetched(
                     release = release,
                     etag = "etag-25",
-                    cachedReleaseJson = """{"tag":"v2.5.0","htmlUrl":"${release.pageUrl}","asset":{"name":"${release.asset.name}","downloadUrl":"${release.asset.downloadUrl}","sizeBytes":${release.asset.sizeBytes},"sha256":"${release.asset.sha256}","digestSource":"NATIVE_DIGEST"}}""",
+                    cachedReleaseJson = cachedReleaseJson(release),
                 )
             },
             installedVersion = "1.0.0",

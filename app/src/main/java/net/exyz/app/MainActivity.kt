@@ -24,12 +24,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import android.app.Activity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import net.exyz.app.data.SettingsLoadState
 import net.exyz.app.data.UpdateLaunchResult
 import net.exyz.app.model.Site
@@ -81,7 +78,6 @@ class MainActivity : AppCompatActivity() {
         val activityRef = WeakReference<Activity>(this)
         val installer = container.updateInstaller
         object : UpdateInstallHost {
-            override fun canRequestPackageInstalls(): Boolean = installer.canRequestPackageInstalls()
             override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
                 val activity = activityRef.get() ?: return UpdateLaunchResult.Unavailable
                 return installer.openUnknownAppSourcesSettings(activity)
@@ -127,10 +123,6 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         val appContainer = container
         val store = appContainer.settingsRepository
-        lifecycleScope.launch(Dispatchers.IO) {
-            val targetTag = store.readUpdateCheckState().pendingInstallTag
-            appContainer.appUpdateDownloader.cleanupStaleFiles(targetTagName = targetTag)
-        }
         splashScreen.setKeepOnScreenCondition { store.settingsState.value is SettingsLoadState.Loading }
         setContent {
             val loadState by store.settingsState.collectAsStateWithLifecycle()

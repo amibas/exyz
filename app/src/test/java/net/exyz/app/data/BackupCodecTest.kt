@@ -273,7 +273,9 @@ class BackupCodecTest {
             "skippedUpdateVersion", "lastUpdateCheckAtMillis", "lastUpdateEtag",
             "cachedUpdateReleaseJson", "updateRateLimitResetAtMillis",
             "skipped_update_version", "last_update_check_at_millis", "last_update_etag",
-            "cached_update_release_json", "update_rate_limit_reset_at_millis")) {
+            "cached_update_release_json", "update_rate_limit_reset_at_millis",
+            "pendingInstallTag", "pendingInstallApkPath", "pendingInstallAwaitingPermission",
+            "pending_install_tag", "pending_install_apk_path", "pending_install_awaiting_permission")) {
             assertFalse("Unexpected portable field or value: $excluded", raw.contains("\"$excluded\""))
         }
         assertFalse(AppSettings().checkUpdatesOnStartup)

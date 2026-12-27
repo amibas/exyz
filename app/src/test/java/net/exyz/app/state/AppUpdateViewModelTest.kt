@@ -1,9 +1,17 @@
 package net.exyz.app.state
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
 import net.exyz.app.data.AppRelease
 import net.exyz.app.data.ReleaseCheckResult
@@ -54,6 +62,7 @@ class AppUpdateViewModelTest {
     }
     private var cancelCalls = 0
     private var verifyResult: (File, String) -> Boolean = { file, _ -> file.isFile }
+    private var verifyGate: CompletableDeferred<Unit>? = null
     private var verifyCalls = 0
 
     private var canInstall = true
@@ -63,7 +72,6 @@ class AppUpdateViewModelTest {
     private var installerLaunchCount = 0
 
     private val fakeHost = object : UpdateInstallHost {
-        override fun canRequestPackageInstalls(): Boolean = canInstall
         override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
             settingsLaunchCount++
             return settingsLaunchResult
@@ -77,8 +85,9 @@ class AppUpdateViewModelTest {
     private fun model(
         installedVersion: String = "1.0.0",
         host: UpdateInstallHost? = fakeHost,
+        storeOverride: SettingsRepository? = null,
     ) = AppUpdateViewModel(
-        store = store,
+        store = storeOverride ?: store,
         gateway = { etag, cached ->
             requests += etag to cached
             response()
@@ -87,12 +96,14 @@ class AppUpdateViewModelTest {
             downloader(release, onProgress, onVerifying)
         },
         cancelActiveDownload = { cancelCalls++ },
-        verifyApk = { file, tag ->
+        verifyCachedApk = { file, _, _, tag ->
             verifyCalls++
+            verifyGate?.await()
             val ok = verifyResult(file, tag)
             if (!ok) file.delete()
             ok
         },
+        canRequestPackageInstalls = { canInstall },
         installHost = host,
         clock = { now },
         installedVersion = installedVersion,
@@ -210,6 +221,20 @@ class AppUpdateViewModelTest {
     }
 
     @Test
+    fun skippingActiveStartupReleaseDismissesItsNotice() {
+        val vm = model()
+        vm.setCheckOnStartup(true)
+        response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+        val shown = model()
+        assertEquals(releaseV2, shown.startupNotice.value)
+
+        shown.skipVersion("v2.0.0")
+        assertNull(shown.startupNotice.value)
+        val persisted = kotlinx.coroutines.runBlocking { store.readUpdateCheckState() }
+        assertEquals("v2.0.0", persisted.skippedUpdateVersion)
+    }
+
+    @Test
     fun downloadProgressVerifyingSingleFlightAndCancel() {
         val vm = model()
         vm.checkNow()
@@ -266,7 +291,7 @@ class AppUpdateViewModelTest {
         // 2. Invalid release metadata
         response = { ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("missing digest")) }
         vm.checkNow()
-        assertEquals(UpdateStatus.Failed(UpdateFailureReason.InvalidRelease()), vm.status.value)
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.InvalidRelease), vm.status.value)
 
         // Fetch valid release for download error checks
         response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
@@ -320,6 +345,175 @@ class AppUpdateViewModelTest {
         vm.retry()
         assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
         assertEquals(2, installerLaunchCount)
+    }
+
+    @Test
+    fun cancelThenRestartIgnoresOldDownloadCompletionsAndStaleProgress() {
+        val vm = model(host = null)
+        vm.checkNow()
+        val oldGate = CompletableDeferred<UpdateDownloadResult>()
+        val newGate = CompletableDeferred<UpdateDownloadResult>()
+        var oldProgress: (Long, Long) -> Unit = { _, _ -> }
+        var downloadCalls = 0
+        downloader = { _, onProgress, _ ->
+            downloadCalls++
+            if (downloadCalls == 1) {
+                oldProgress = onProgress
+                withContext(NonCancellable) { oldGate.await() }
+            } else {
+                newGate.await()
+            }
+        }
+        vm.startDownload()
+        vm.cancelDownload()
+        vm.startDownload()
+        assertEquals(1, downloadCalls)
+
+        val oldApk = createApkFile("old.apk")
+        oldGate.complete(UpdateDownloadResult.Ready(oldApk))
+        assertEquals(2, downloadCalls)
+        assertEquals(UpdateStatus.Downloading(releaseV2, 0L, 1000L), vm.status.value)
+        oldProgress(999L, 1000L)
+        assertEquals(UpdateStatus.Downloading(releaseV2, 0L, 1000L), vm.status.value)
+
+        val newApk = createApkFile("Exyz-v2.0.0.apk")
+        newGate.complete(UpdateDownloadResult.Ready(newApk))
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, newApk), vm.status.value)
+        assertEquals(0, installerLaunchCount)
+    }
+
+    @Test
+    fun duplicateInstallTapsShareOneInFlightVerification() {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        val vm = model()
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.installReady()
+        vm.installReady()
+        gate.complete(Unit)
+        assertEquals(2, installerLaunchCount) // one launch from download completion, one from the coalesced taps
+    }
+
+    @Test
+    fun apkCdn429DoesNotCreateGitHubApiQuotaCooldown() {
+        val vm = model()
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Failed("HTTP 429", httpCode = 429) }
+        vm.startDownload()
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.Network, releaseV2), vm.status.value)
+        assertNull(vm.rateLimitResetAtMillis.value)
+        val persisted = kotlinx.coroutines.runBlocking { store.readUpdateCheckState() }
+        assertNull(persisted.updateRateLimitResetAtMillis)
+
+        response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+        vm.checkNow()
+        assertEquals(UpdateStatus.Available(releaseV2), vm.status.value)
+    }
+
+    @Test
+    fun datastoreWriteFailureDoesNotCrashUpdateActions() {
+        val brokenStore = SettingsRepository(FailingWritePreferencesDataStore(), scope)
+        val vm = model(storeOverride = brokenStore)
+        response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+        vm.checkNow()
+        assertEquals(UpdateStatus.Available(releaseV2), vm.status.value)
+        vm.skipVersion("v2.0.0")
+
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        vm.onHostResumed()
+        assertTrue(apk.isFile)
+    }
+
+    private class FailingWritePreferencesDataStore : DataStore<Preferences> {
+        private val state = MutableStateFlow(emptyPreferences())
+        override val data: Flow<Preferences> = state
+        override suspend fun updateData(
+            transform: suspend (t: Preferences) -> Preferences,
+        ): Preferences = throw IOException("disk full")
+    }
+
+    @Test
+    fun backgroundDownloadFinishesInReadyToInstallWhenHostIsPaused() {
+        val vm = model(host = null)
+        vm.checkNow()
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertEquals(0, installerLaunchCount)
+        val persisted = kotlinx.coroutines.runBlocking { store.readUpdateCheckState() }
+        assertEquals("v2.0.0", persisted.pendingInstallTag)
+        assertEquals(apk.absolutePath, persisted.pendingInstallApkPath)
+        assertFalse(persisted.pendingInstallAwaitingPermission)
+    }
+
+    @Test
+    fun overlappingResumeCallbacksLaunchInstallerAtMostOnce() {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        val first = model()
+        first.checkNow()
+        canInstall = false
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        first.startDownload()
+        first.openInstallPermissionSettings()
+
+        canInstall = true
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        val recreated = model()
+        recreated.onHostResumed()
+        recreated.onHostResumed()
+        gate.complete(Unit)
+
+        assertEquals(1, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), recreated.status.value)
+    }
+
+    @Test
+    fun startupFailureStartsCooldownAndExpiredCooldownChecksPastPendingApk() {
+        val first = model()
+        first.setCheckOnStartup(true)
+        response = { ReleaseCheckResult.Failed(ReleaseFailure.Network("timeout")) }
+        val failing = model()
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.Network), failing.status.value)
+        val failedCheckCount = requests.size
+        assertEquals(now, failing.lastCheckedAtMillis.value)
+
+        now += 86_399_999L
+        model()
+        assertEquals(failedCheckCount, requests.size)
+
+        now += 1L
+        response = { ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3) }
+        val expired = model()
+        assertEquals(failedCheckCount + 1, requests.size)
+        assertEquals(UpdateStatus.Available(releaseV3), expired.status.value)
+    }
+
+    @Test
+    fun expiredCooldownChecksAndUpgradesPendingApk() {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        val first = model()
+        first.setCheckOnStartup(true)
+        canInstall = true
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        first.checkNow()
+        first.startDownload()
+        val ready = model()
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), ready.status.value)
+
+        now += 86_400_000L
+        response = { ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3) }
+        val upgraded = model()
+        assertEquals(UpdateStatus.Available(releaseV3), upgraded.status.value)
+        assertEquals(releaseV3, upgraded.startupNotice.value)
     }
 
     @Test
