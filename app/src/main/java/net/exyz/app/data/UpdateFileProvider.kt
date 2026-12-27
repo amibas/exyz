@@ -1,0 +1,5 @@
+package net.exyz.app.data
+
+import androidx.core.content.FileProvider
+
+class UpdateFileProvider : FileProvider()
