@@ -547,6 +547,41 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun subscriptionsViewModelHydratesPersistedSubscriptionsWithoutManualLoad() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val (session, settings) = newSession(
+                transport = object : NativeBridgeTransport {
+                    override fun request(
+                        requestId: Long,
+                        siteId: String,
+                        opJson: String,
+                        username: String,
+                        apiKey: String,
+                    ): String = when {
+                        opJson.contains("\"op\":\"preferences\"") ->
+                            """{"ok":{"id":1,"name":"guest","safe":false,"blocked":""}}"""
+                        else -> """{"ok":{}}"""
+                    }
+
+                    override fun cancel(requestId: Long) {}
+                },
+                customScope = workerScope,
+            )
+            val store = FakeSubscriptionStore(
+                listOf(ArtistSubscription(site = Site.E621, artistTag = "artist_a", createdAt = 1L, lastSeenPostId = 0L)),
+            )
+            val repository = ArtistSubscriptionRepository(store, Site.E621)
+            val vm = SubscriptionsViewModel(session, settings, repository, coroutineScope = workerScope)
+
+            val hydrated = withTimeout(2_000) { vm.subscriptions.first { it.isNotEmpty() } }
+            assertEquals(listOf("artist_a"), hydrated.map { it.artistTag })
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
     fun postDetailViewModelDiscardsStaleTagCountsAndResetsNotesOnEpochChange() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {

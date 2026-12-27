@@ -95,6 +95,7 @@ internal class SubscriptionsViewModel(
     val artistSuggestionsLoading: StateFlow<Boolean> = suggestionController.loading
 
     init {
+        vmScope.launch { subscriptionRepository.load() }
         vmScope.launch {
             subscriptions.collect { items ->
                 feed.onSubscriptionsChanged(items.map { it.artistTag })
