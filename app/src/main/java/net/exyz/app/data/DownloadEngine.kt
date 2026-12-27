@@ -194,15 +194,22 @@ internal class DownloadEngine(
         shouldScheduleWifi?.let(scheduler::schedule)
     }
 
-    suspend fun updateSettings(preferences: DownloadPreferences) {
+    suspend fun updateSettings(preferences: DownloadPreferences) = applySettings {
+        val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
+        store.savePreferences(normalized)
+        normalized
+    }
+
+    suspend fun reloadSettings() = applySettings { store.loadPreferences() }
+
+    private suspend fun applySettings(load: suspend () -> DownloadPreferences) {
         var scheduleWifi: Boolean? = null
         var reschedule = false
         mutex.withLock {
             ensureLoaded()
-            val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
-            val wifiChanged = this.preferences.wifiOnly != normalized.wifiOnly
-            store.savePreferences(normalized)
-            this.preferences = normalized
+            val normalized = load()
+            val wifiChanged = preferences.wifiOnly != normalized.wifiOnly
+            preferences = normalized
             val hasWork = _records.value.values.any {
                 it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING
             }

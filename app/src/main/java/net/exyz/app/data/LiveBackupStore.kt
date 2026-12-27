@@ -45,7 +45,7 @@ internal class LiveBackupStore(
     ) {
         settingsRepository.restoreBackupPreferences(settings, savedSearches, includedSites)
         if (settings != null) {
-            downloadCoordinator.updateSettings(settingsRepository.currentSettings().downloadPreferences)
+            downloadCoordinator.reloadSettings()
         }
     }
 
