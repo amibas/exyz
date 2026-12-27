@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.Page
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 
@@ -20,7 +21,7 @@ internal class GalleryFeed(
     private val session: () -> Long,
     private val safeOnly: () -> Boolean,
     private val ready: () -> Boolean,
-    private val onLoaded: (List<Post>) -> Unit,
+    private val onLoaded: (Long, List<Post>) -> Unit,
     private val queryRequired: Boolean,
 ) {
     private val pager = Paginator<Post>(scope) { it.id }
@@ -120,12 +121,12 @@ internal class GalleryFeed(
             },
             fetch = {
                 if (requestSession != session() || !ready()) throw CancellationException()
-                gateway.search(tags, page, limit, auth)
+                Page(gateway.search(tags, page, limit, auth))
             },
             onSuccess = { loaded, endReached, wasReset ->
-                val visible = if (safe) loaded.filter { it.rating == "s" } else loaded
+                val visible = if (safe) loaded.items.filter { it.rating == "s" } else loaded.items
                 current.update {
-                    if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.isEmpty()) {
+                    if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {
                         it.copy(endReached = true, loadingMore = false)
                     } else {
                         it.copy(
@@ -137,7 +138,7 @@ internal class GalleryFeed(
                         )
                     }
                 }
-                onLoaded(visible)
+                onLoaded(requestSession, visible)
             },
             onFailure = { error ->
                 current.update { it.copy(loading = false, loadingMore = false, error = userMessage(error)) }

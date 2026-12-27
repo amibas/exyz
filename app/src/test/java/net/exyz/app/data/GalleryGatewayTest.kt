@@ -29,11 +29,13 @@ class GalleryGatewayTest {
     fun sitesWithoutAvatarsSkipAccountAndCommentAvatarRequests() = runBlocking {
         val auth = Credentials("reader", "key", "42")
         val client = unusedClient()
-        val gallery = GalleryGateway(Site.BLEP, client)
-        val comments = CommentGateway(Site.BLEP, client)
-        for (safeOnly in listOf(false, true)) {
-            assertNull(gallery.accountAvatar(auth, safeOnly))
-            assertTrue(comments.avatars(setOf(42L), safeOnly).isEmpty())
+        for (site in listOf(Site.BLEP, Site.FLOOFGENS)) {
+            val gallery = GalleryGateway(site, client)
+            val comments = CommentGateway(site, client)
+            for (safeOnly in listOf(false, true)) {
+                assertNull(gallery.accountAvatar(auth, safeOnly))
+                assertTrue(comments.avatars(setOf(42L), safeOnly).isEmpty())
+            }
         }
     }
 

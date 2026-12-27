@@ -53,13 +53,17 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.compose.material3.Player as Media3Player
 import androidx.media3.ui.compose.material3.PlayerDefaults
 import androidx.media3.ui.compose.material3.buttons.PlaybackSpeedToggleButton
 import androidx.media3.ui.compose.material3.buttons.SeekBackButton
 import androidx.media3.ui.compose.material3.buttons.SeekForwardButton
 import androidx.media3.ui.compose.material3.indicator.ProgressSlider
+import net.exyz.app.EXYZ_USER_AGENT
 import kotlinx.coroutines.delay
 import net.exyz.app.R
 
@@ -75,7 +79,9 @@ internal fun rememberVideoPlayer(
     val context = LocalContext.current.applicationContext
     var position by rememberSaveable(key) { mutableLongStateOf(0L) }
     val player = remember(key) {
-        ExoPlayer.Builder(context).build().apply {
+        val http = DefaultHttpDataSource.Factory().setUserAgent(EXYZ_USER_AGENT)
+        val sources = DefaultMediaSourceFactory(DefaultDataSource.Factory(context, http))
+        ExoPlayer.Builder(context).setMediaSourceFactory(sources).build().apply {
             volume = initialVolume.coerceIn(0f, 1f)
             repeatMode = if (initialLoop) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
             setMediaItem(MediaItem.fromUri(url), position)

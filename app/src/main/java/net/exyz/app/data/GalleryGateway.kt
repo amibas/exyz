@@ -29,6 +29,8 @@ internal fun PoolSummary.toArtworkPool() = ArtworkPool(name, postIds, this)
 
 internal data class AccountIdentity(val id: Long, val name: String)
 
+internal data class Page<T>(val items: List<T>, val rawCount: Int = items.size)
+
 internal class GalleryGateway(
     private val site: Site,
     private val nativeClient: NativeClient,
@@ -55,15 +57,16 @@ internal class GalleryGateway(
         limit: Int,
         credentials: Credentials,
         safeOnly: Boolean,
-    ): List<Post> = withContext(Dispatchers.IO) {
+    ): Page<Post> = withContext(Dispatchers.IO) {
         val op = wireOperation("favorites", wireFields(
             "page" to JsonPrimitive(page.coerceAtLeast(1)),
             "limit" to JsonPrimitive(limit.coerceAtLeast(1)),
             "safe_only" to JsonPrimitive(safeOnly),
         ))
-        BridgeJson.decodeFromJsonElement<List<WirePostDto>>(
+        val result = BridgeJson.decodeFromJsonElement<WireFavoritesDto>(
             nativeClient.request(site, op, credentials.username, credentials.key),
-        ).map { it.toDomain(site) }
+        )
+        Page(result.posts.map { it.toDomain(site) }, result.rawCount)
     }
 
     suspend fun popular(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials): List<Post> =

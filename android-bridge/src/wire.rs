@@ -123,6 +123,7 @@ impl From<Result<WireValue, BridgeError>> for WireEnvelope {
 #[serde(untagged)]
 pub(crate) enum WireValue {
     Posts(Vec<WirePost>),
+    Favorites(WireFavorites),
     Post(WirePost),
     Avatar(Option<String>),
     AvatarPreviews(HashMap<u64, String>),
@@ -136,6 +137,21 @@ pub(crate) enum WireValue {
     Settings(WireAccountSettings),
     Identity(WireIdentity),
     Empty {},
+}
+
+#[derive(Serialize)]
+pub(crate) struct WireFavorites {
+    pub posts: Vec<WirePost>,
+    pub raw_count: usize,
+}
+
+impl WireFavorites {
+    pub fn new(posts: Vec<WirePost>) -> Self {
+        Self {
+            raw_count: posts.len(),
+            posts,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]

@@ -535,7 +535,7 @@ internal class SettingsRepository internal constructor(
         onReadError = { error -> Log.w("SettingsRepository", "Failed to read settings; falling back to defaults", error) },
     )
 
-    val settingsState: StateFlow<SettingsLoadState> = dataStore.data
+    private val readablePreferences = dataStore.data
         .catch { error ->
             if (error is IOException) {
                 onReadError(error)
@@ -544,6 +544,8 @@ internal class SettingsRepository internal constructor(
                 throw error
             }
         }
+
+    val settingsState: StateFlow<SettingsLoadState> = readablePreferences
         .map<Preferences, SettingsLoadState> { SettingsLoadState.Ready(it.toAppSettings()) }
         .stateIn(scope, SharingStarted.Eagerly, SettingsLoadState.Loading)
 
@@ -629,6 +631,16 @@ internal class SettingsRepository internal constructor(
             .flatMap { parseStringList(it.value as? String) }
             .distinct()
             .toList()
+    }
+
+    // The UI StateFlow can lag a completed backup transaction.
+    suspend fun readDownloadPreferences(): DownloadPreferences =
+        readablePreferences.first().toAppSettings().downloadPreferences
+
+    suspend fun saveDownloadPreferences(download: DownloadPreferences) {
+        dataStore.edit { preferences ->
+            preferences.writeAppSettings(preferences.toAppSettings().copy(downloadPreferences = download))
+        }
     }
 
     suspend fun readBackupSettings(): BackupSettings {

@@ -7,6 +7,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.Page
 import net.exyz.app.model.Site
 import org.junit.Assert.*
 import org.junit.Test
@@ -38,6 +39,8 @@ class LibraryFiltersTest {
         assertEquals("fav:amy fox -forest type:png rating:q order:score", filter.searchTags(Site.E621, "amy", "824", false))
         assertEquals("fav:!824 fox -forest type:png rating:s order:score", filter.searchTags(Site.BLEP, "am y", "824", true))
         assertNull(filter.searchTags(Site.BLEP, "am y", null, true))
+        assertEquals("fav:!824 fox -forest type:png rating:s order:score", filter.searchTags(Site.FLOOFGENS, "amy", "824", true))
+        assertEquals("fav:amy id:123", FavoriteFilter("123").searchTags(Site.FLOOFGENS, "amy", null, false))
         for (id in listOf("123", "#123", "id:123")) {
             assertEquals("fav:amy id:123", FavoriteFilter(id).searchTags(Site.BLEP, "amy", null, false))
         }
@@ -51,8 +54,8 @@ class LibraryFiltersTest {
         val old = CompletableDeferred<List<Long>>()
         val results = mutableListOf<List<Long>>()
         fun load(reset: Boolean, fetch: suspend () -> List<Long>) = pages.load(
-            reset = reset, pageSize = 2, isCurrent = { true }, onStart = {}, fetch = fetch,
-            onSuccess = { posts, _, _ -> results.add(posts) }, onFailure = { throw it },
+            reset = reset, pageSize = 2, isCurrent = { true }, onStart = {}, fetch = { Page(fetch()) },
+            onSuccess = { posts, _, _ -> results.add(posts.items) }, onFailure = { throw it },
         )
         load(false) { withContext(NonCancellable) { old.await() } }
         yield()

@@ -29,11 +29,7 @@ data class AccountUiState(
     val signedIn: Boolean = false,
     val busy: Boolean = false,
     val error: Int? = null,
-    val favorites: List<Post> = emptyList(),
-    val favoritesLoading: Boolean = false,
-    val favoritesLoadingMore: Boolean = false,
-    val favoritesPage: Int = 0,
-    val favoritesEndReached: Boolean = false,
+
     val pendingFavoriteIds: Set<Long> = emptySet(),
 )
 

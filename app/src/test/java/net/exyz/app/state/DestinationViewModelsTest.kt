@@ -77,14 +77,15 @@ class DestinationViewModelsTest {
     private fun newSession(
         transport: NativeBridgeTransport,
         customScope: CoroutineScope = scope,
+        site: Site = Site.E621,
     ): Pair<SiteSession, SettingsRepository> {
         val native = NativeClient(transport = transport)
         val settings = SettingsRepository(InMemoryPreferencesDataStore(emptyPreferences()), customScope)
         val session = SiteSession(
-            site = Site.E621,
+            site = site,
             scope = customScope,
-            galleryGateway = GalleryGateway(Site.E621, native),
-            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+            galleryGateway = GalleryGateway(site, native),
+            preferencesGateway = PreferencesGateway(site, settings, native),
         )
         session.preferences.restoreGuest(SitePreferences(id = 1, name = "guest", safe = false, blocked = ""))
         return session to settings
@@ -247,6 +248,48 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun safeFavoritesContinueThroughFullyAndPartlyHiddenPages() = assertSafePages(paginated = false)
+
+    @Test
+    fun paginatedSafeFavoritesCanAdvancePastAnEntirelyHiddenMiddlePage() = assertSafePages(paginated = true)
+
+    private fun assertSafePages(paginated: Boolean) = runBlocking {
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = when {
+                !opJson.contains("\"op\":\"favorites\"") -> """{"ok":{}}"""
+                opJson.contains("\"page\":1") -> """{"ok":{"posts":[],"raw_count":40}}"""
+                opJson.contains("\"page\":2") -> """{"ok":{"posts":[${postJson(2)}],"raw_count":40}}"""
+                opJson.contains("\"page\":3") -> """{"ok":{"posts":[],"raw_count":40}}"""
+                else -> """{"ok":{"posts":[${postJson(3)}],"raw_count":1}}"""
+            }
+
+            override fun cancel(requestId: Long) {}
+        }, site = Site.FLOOFGENS)
+        if (paginated) {
+            settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 40, paginated = true)) }
+            withTimeout(2_000) { settings.settings.first { it.galleryDisplay.paginated } }
+        }
+        session.switchAccount(Credentials("alice", "key"))
+        session.preferences.restoreGuest(SitePreferences(id = 1, name = "alice", safe = true, blocked = ""))
+        val vm = FavoritesViewModel(session, settings, coroutineScope = scope)
+        suspend fun page(number: Int) = withTimeout(2_000) {
+            vm.state.first { it.page == number || it.error != null }.also { assertEquals(number, it.page) }
+        }
+        val hidden = page(1)
+        assertTrue(hidden.posts.isEmpty() && !hidden.endReached)
+        vm.loadMore()
+        assertTrue(!page(2).endReached)
+        vm.loadMore()
+        val middle = page(3)
+        assertTrue(!middle.endReached)
+        assertEquals(paginated, middle.posts.isEmpty())
+        vm.loadMore()
+        val last = page(4)
+        assertTrue(last.endReached)
+        assertEquals(if (paginated) listOf(3L) else listOf(2L, 3L), last.posts.map { it.id })
+    }
+
+    @Test
     fun favoritesViewModelLoadsFiltersRemovesOnOverrideAndRefreshesOnPaginationChange() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -262,7 +305,7 @@ class DestinationViewModelsTest {
                     ): String = when {
                         opJson.contains("\"op\":\"favorites\"") -> {
                             favoriteCalls.incrementAndGet()
-                            """{"ok":[${postJson(30L, favorited = true)},${postJson(31L, favorited = true)}]}"""
+                            """{"ok":{"posts":[${postJson(30L, favorited = true)},${postJson(31L, favorited = true)}],"raw_count":2}}"""
                         }
                         opJson.contains("\"op\":\"search\"") -> """{"ok":[${postJson(30L, favorited = true)}]}"""
                         opJson.contains("\"op\":\"preferences\"") ->
@@ -305,6 +348,25 @@ class DestinationViewModelsTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun subscriptionPickerShowsArtistMatchesForCurrentAccount() = runBlocking {
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = when {
+                opJson.contains("artist_suggestions") && username == "alice" && apiKey == "key" -> """{"ok":["fox_artist"]}"""
+                opJson.contains("suggestions") -> """{"ok":["fox"]}"""
+                else -> """{"ok":{}}"""
+            }
+
+            override fun cancel(requestId: Long) {}
+        }, site = Site.FLOOFGENS)
+        session.switchAccount(Credentials("alice", "key"))
+        val repository = ArtistSubscriptionRepository(FakeSubscriptionStore(emptyList()), Site.FLOOFGENS)
+        val vm = SubscriptionsViewModel(session, settings, repository, coroutineScope = scope)
+        vm.suggestArtists("f")
+        withTimeout(2_000) { vm.artistSuggestionsLoading.first { !it } }
+        assertEquals(listOf("fox_artist"), vm.artistSuggestions.value)
     }
 
     @Test
@@ -449,6 +511,7 @@ class DestinationViewModelsTest {
                             events += "search"
                             """{"ok":[${postJson(50L, favorited = true)}]}"""
                         }
+                        opJson.contains("\"op\":\"favorites\"") -> """{"ok":{"posts":[],"raw_count":0}}"""
                         opJson.contains("\"op\":\"preferences\"") ->
                             """{"ok":{"id":1,"name":"alice","safe":false,"blocked":""}}"""
                         else -> """{"ok":[]}"""
@@ -503,9 +566,10 @@ class DestinationViewModelsTest {
                         opJson.contains("\"op\":\"notes\"") ->
                             """{"ok":[{"id":1,"post_id":90,"x":10,"y":10,"width":20,"height":20,"is_active":true,"body":"hi"}]}"""
                         opJson.contains("\"op\":\"tag_counts\"") -> {
-                            tagCountStarted.complete(Unit)
-                            runBlocking { releaseTagCounts.await() }
-                            """{"ok":{"tag_90":999}}"""
+                            if (tagCountStarted.complete(Unit)) {
+                                runBlocking { releaseTagCounts.await() }
+                                """{"ok":{"tag_90":999}}"""
+                            } else """{"ok":{"tag_90":42}}"""
                         }
                         opJson.contains("\"op\":\"preferences\"") ->
                             """{"ok":{"id":2,"name":"bob","safe":false,"blocked":""}}"""
@@ -526,11 +590,9 @@ class DestinationViewModelsTest {
 
             // Switch account while tag_counts is still in flight.
             session.switchAccount(Credentials("bob", "secret"))
-            withTimeout(2_000) { vm.state.first { it.notes.isEmpty() } }
-
+            withTimeout(2_000) { vm.state.first { it.tagCounts["tag_90"] == 42L } }
             releaseTagCounts.complete(Unit)
-            kotlinx.coroutines.delay(100)
-            assertTrue(vm.state.value.tagCounts.isEmpty())
+            assertEquals(42L, vm.state.value.tagCounts["tag_90"])
         } finally {
             workerScope.cancel()
         }
@@ -586,7 +648,7 @@ class DestinationViewModelsTest {
                         username: String,
                         apiKey: String,
                     ): String = when {
-                        opJson.contains("\"op\":\"favorites\"") -> """{"ok":[${postJson(82L, favorited = true)}]}"""
+                        opJson.contains("\"op\":\"favorites\"") -> """{"ok":{"posts":[${postJson(82L, favorited = true)}],"raw_count":1}}"""
                         else -> """{"ok":{}}"""
                     }
 

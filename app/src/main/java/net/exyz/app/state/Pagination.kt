@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import net.exyz.app.data.Page
 
 internal class Paginator<T>(
     private val scope: CoroutineScope,
@@ -23,8 +24,8 @@ internal class Paginator<T>(
         pageSize: Int,
         isCurrent: () -> Boolean,
         onStart: () -> Unit,
-        fetch: suspend () -> List<T>,
-        onSuccess: (loaded: List<T>, endReached: Boolean, reset: Boolean) -> Unit,
+        fetch: suspend () -> Page<T>,
+        onSuccess: (loaded: Page<T>, endReached: Boolean, reset: Boolean) -> Unit,
         onFailure: (Throwable) -> Unit,
     ) {
         if (reset) {
@@ -37,7 +38,7 @@ internal class Paginator<T>(
             try {
                 val loaded = fetch()
                 if (currentGeneration != generation || !isCurrent()) return@launch
-                onSuccess(loaded, loaded.size < pageSize, reset)
+                onSuccess(loaded, loaded.rawCount < pageSize, reset)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {

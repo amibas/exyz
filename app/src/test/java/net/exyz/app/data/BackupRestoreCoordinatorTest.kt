@@ -37,7 +37,7 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
-    fun exportReadsBothSitesAndOnlyReadsOptedInHistoryAndAccounts() = runBlocking {
+    fun exportReadsAllSitesAndOnlyReadsOptedInHistoryAndAccounts() = runBlocking {
         val store = FakeBackupStore()
         val coordinator = BackupRestoreCoordinator(store, now = { 123L })
         assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) {
@@ -54,7 +54,9 @@ class BackupRestoreCoordinatorTest {
         assertTrue(omitted.snapshot.sites.values.all { it.browsingHistory == null })
         assertEquals(listOf("e621-search"), omitted.snapshot.sites.getValue(Site.E621).savedSearches)
         assertEquals(listOf("blep-search"), omitted.snapshot.sites.getValue(Site.BLEP).savedSearches)
-        assertEquals(listOf("library:e621:false", "search:e621", "library:blep:false", "search:blep", "settings"), store.reads)
+        assertEquals(listOf("floofgens-search"), omitted.snapshot.sites.getValue(Site.FLOOFGENS).savedSearches)
+        assertEquals(listOf("library:e621:false", "search:e621", "library:blep:false", "search:blep",
+            "library:floofgens:false", "search:floofgens", "settings"), store.reads)
 
         val passphrase = "test phrase".toCharArray()
         try {
@@ -67,9 +69,11 @@ class BackupRestoreCoordinatorTest {
             val included = decodeBackup(encrypted, passphrase)
             assertTrue(included.encrypted)
             assertEquals("test-blep-key", included.snapshot.accounts?.get(Site.BLEP)?.key)
+            assertEquals("test-floofgens-key", included.snapshot.accounts?.get(Site.FLOOFGENS)?.key)
             assertEquals("test-e621-key", included.snapshot.accounts?.get(Site.E621)?.key)
             assertEquals(
-                setOf("library:e621:true", "library:blep:true", "search:e621", "search:blep", "account:e621", "account:blep", "settings"),
+                setOf("library:e621:true", "library:blep:true", "library:floofgens:true", "search:e621", "search:blep",
+                    "search:floofgens", "account:e621", "account:blep", "account:floofgens", "settings"),
                 store.reads.toSet(),
             )
             assertEquals(listOf(2L), included.snapshot.sites.getValue(Site.BLEP).browsingHistory?.map { it.post.id })
@@ -114,7 +118,7 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
-    fun mergeRestoresBothSitesAndResealsOnlyAccountsThatWereSignedOut() = runBlocking {
+    fun mergeRestoresAllSitesAndResealsOnlyAccountsThatWereSignedOut() = runBlocking {
         val store = FakeBackupStore().apply {
             accounts.remove(Site.BLEP)
             Site.entries.forEach { libraries[it] = library(it, 10) }
@@ -220,18 +224,21 @@ class BackupRestoreCoordinatorTest {
     @Test
     fun partialEncryptedBackupLeavesOmittedSiteUntouchedEvenWhenApplyingSettings() = runBlocking {
         val archived = Site.E621
-        val omitted = Site.BLEP
+        val omitted = Site.FLOOFGENS
         val keptContent = SiteContentSettings(safeOnly = false)
         val keptGuest = SitePreferences(blocked = "keep filters")
         val restoredGuest = SitePreferences(blocked = "restore filters")
         val restoredContent = SiteContentSettings(safeOnly = false)
         val archivedSettings = BackupSettings.fromAppSettings(
-            AppSettings(showNotes = false, siteContent = mapOf(archived to restoredContent, omitted to SiteContentSettings())),
+            AppSettings(showNotes = false, siteContent = mapOf(archived to restoredContent, Site.BLEP to SiteContentSettings())),
             mapOf(archived to restoredGuest),
         )
         val body = backupObject(
-            "sites" to backupObject(archived.id to encodeSiteSnapshot(archived, library(archived, 20L))),
-            "accounts" to backupObject(omitted.id to backupObject("username" to "other", "key" to "other-key", "accountId" to null)),
+            "sites" to backupObject(
+                archived.id to encodeSiteSnapshot(archived, library(archived, 20L)),
+                Site.BLEP.id to encodeSiteSnapshot(Site.BLEP, library(Site.BLEP, 20L)),
+            ),
+            "accounts" to backupObject(),
             "settings" to archivedSettings.toBackupJson(),
         )
         val passphrase = "restore phrase".toCharArray()
@@ -241,7 +248,7 @@ class BackupRestoreCoordinatorTest {
                 val keptLibrary = library(omitted, 10L)
                 val store = FakeBackupStore().apply {
                     libraries[omitted] = keptLibrary
-                    savedSearches[omitted to "blep"] = listOf("keep searches")
+                    savedSearches[omitted to "floofgens"] = listOf("keep searches")
                     settings = BackupSettings.fromAppSettings(
                         AppSettings(siteContent = mapOf(omitted to keptContent)), mapOf(omitted to keptGuest),
                     )
@@ -249,7 +256,7 @@ class BackupRestoreCoordinatorTest {
                 val coordinator = BackupRestoreCoordinator(store)
                 val prepared = coordinator.preview(coordinator.inspect(raw), passphrase)
                 assertEquals(setOf(omitted), prepared.summary.omittedSites)
-                assertEquals(setOf(archived), prepared.summary.perSite.keys)
+                assertEquals(setOf(archived, Site.BLEP), prepared.summary.perSite.keys)
                 assertEquals(0, prepared.summary.totals.accounts)
 
                 coordinator.restore(prepared, RestoreOptions(mode, applySettings = true)) { result ->
@@ -257,14 +264,14 @@ class BackupRestoreCoordinatorTest {
                 }
 
                 assertEquals(keptLibrary, store.libraries[omitted])
-                assertEquals(listOf("keep searches"), store.savedSearches[omitted to "blep"])
-                assertEquals("test-blep-key", store.accounts[omitted]?.key)
+                assertEquals(listOf("keep searches"), store.savedSearches[omitted to "floofgens"])
+                assertEquals("test-floofgens-key", store.accounts[omitted]?.key)
                 assertEquals(keptContent, store.settings.siteContent[omitted])
                 assertEquals(keptGuest, store.settings.guestPreferences[omitted])
                 assertEquals(restoredContent, store.settings.siteContent[archived])
                 assertEquals(restoredGuest, store.settings.guestPreferences[archived])
                 assertFalse(store.settings.showNotes)
-                assertEquals(listOf("library:e621", "preferences"), store.writes)
+                assertEquals(listOf("library:e621", "library:blep", "preferences"), store.writes)
             }
         } finally {
             passphrase.fill('\u0000')

@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.Page
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
@@ -188,16 +189,16 @@ internal class FavoritesViewModel(
                 if (activeFilter.active) {
                     val tags = activeFilter.searchTags(siteSession.site, creds.username, creds.accountId, safeOnly)
                         ?: throw java.io.IOException("bad_request")
-                    gateway.search(tags, page, limit, creds)
+                    Page(gateway.search(tags, page, limit, creds))
                 } else {
                     gateway.favorites(page, limit, creds, safeOnly)
                 }
             },
             onSuccess = { loaded, endReached, wasReset ->
-                val visible = if (safeOnly) loaded.filter { it.rating == "s" } else loaded
-                siteSession.postCache.putAll(visible)
+                val visible = if (safeOnly) loaded.items.filter { it.rating == "s" } else loaded.items
+                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(visible) }
                 current.update {
-                    if (display.paginated && !wasReset && targetPage == null && step > 0 && loaded.isEmpty()) {
+                    if (display.paginated && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {
                         it.copy(endReached = true, loadingMore = false)
                     } else {
                         it.copy(

@@ -2,7 +2,9 @@ mod adapter;
 mod blep;
 mod dispatch;
 mod e621;
+mod floofgens;
 mod limiter;
+mod media;
 mod runtime;
 mod wire;
 

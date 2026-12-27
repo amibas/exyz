@@ -18,6 +18,7 @@ import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SessionLruCache
 import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import java.io.IOException
@@ -86,10 +87,14 @@ internal class SiteSession(
 
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
 
+    @Synchronized
     fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) {
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
-        accountSession.switchAccount(auth, preferences, onReset)
+        accountSession.switchAccount(auth, preferences) {
+            clearCaches()
+            onReset()
+        }
         _sessionEpoch.value = accountSession.epoch.get()
     }
 
@@ -165,13 +170,27 @@ internal class SiteSession(
         }
     }
 
+    // Keep the epoch check and cache write atomic with respect to account changes.
+    @Synchronized
+    fun cacheIfCurrent(requestSession: Long, write: () -> Unit) {
+        if (requestSession != epoch.get()) throw CancellationException()
+        write()
+    }
+
+    suspend fun loadPool(id: Long, requestSession: Long = epoch.get()): PoolSummary {
+        val pool = galleryGateway.poolSummary(id, credentials.get()) { requestSession == epoch.get() }
+        cacheIfCurrent(requestSession) { poolCache.put(pool) }
+        return pool
+    }
+
     suspend fun tagCounts(tags: List<String>): Map<String, Long> {
+        val requestSession = epoch.get()
         val missing = tagCountCache.read { cache -> tags.filter { cache[it] == null } }
         if (missing.isNotEmpty()) {
             try {
                 val loaded = galleryGateway.tagCounts(missing)
-                tagCountCache.mutate { cache ->
-                    loaded.forEach { (tag, count) -> cache[tag] = count }
+                cacheIfCurrent(requestSession) {
+                    tagCountCache.mutate { cache -> cache.putAll(loaded) }
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -197,9 +216,15 @@ internal class SiteSession(
         toCancel.forEach { it.cancel() }
     }
 
+    @Synchronized
     fun release() {
+        epoch.incrementAndGet()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
+        clearCaches()
+    }
+
+    private fun clearCaches() {
         tagCountCache.clear()
         postCache.clear()
         poolCache.clear()

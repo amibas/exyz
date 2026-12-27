@@ -232,6 +232,8 @@ internal class DownloadCoordinator(
 
     suspend fun updateSettings(preferences: DownloadPreferences) = engine.updateSettings(preferences)
 
+    suspend fun reloadSettings() = engine.reloadSettings()
+
     suspend fun updatePostMetadata(key: DownloadKey, metadata: PostNoteMetadata): Boolean =
         engine.updatePostMetadata(key, metadata)
 
@@ -376,11 +378,10 @@ private class AndroidDownloadStore(
     override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean =
         persist(database.downloadDao(), records, removedNotes)
 
-    override suspend fun loadPreferences(): DownloadPreferences =
-        settingsRepository.currentSettings().downloadPreferences
+    override suspend fun loadPreferences(): DownloadPreferences = settingsRepository.readDownloadPreferences()
 
     override suspend fun savePreferences(preferences: DownloadPreferences) {
-        settingsRepository.edit { it.copy(downloadPreferences = preferences) }
+        settingsRepository.saveDownloadPreferences(preferences)
     }
 
     private suspend fun persist(

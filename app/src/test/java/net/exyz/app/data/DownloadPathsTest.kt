@@ -7,6 +7,13 @@ import org.junit.Test
 
 class DownloadPathsTest {
     @Test
+    fun floofgensUsesSiteScopedSingleAndPoolPaths() {
+        assertEquals("singles/floofgens_119.jpg", DownloadPaths.singlePlan("floofgens", 119, null, "jpg").relativePath)
+        val pool = DownloadPaths.poolPlan("floofgens", 119, null, "jpg", 48, "Forest", 1, 3)
+        assertEquals("pools/floofgens_48_Forest/001_floofgens_119.jpg", pool.relativePath)
+    }
+
+    @Test
     fun singlesUseTheSinglesFolderWithoutTheLegacyPrefix() {
         val withArtist = DownloadPaths.singlePlan("e621", 119, "Artist Name", "jpg")
         assertEquals("e621_119_artist_name.jpg", withArtist.filename)

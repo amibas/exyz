@@ -137,6 +137,7 @@ version = "0.1.0"
 dependencies = [
  "blep-api",
  "e621-api",
+ "floofgens-api",
  "httpdate",
  "jni",
  "serde",
@@ -150,6 +151,18 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "floofgens-api"
+version = "0.1.0"
+dependencies = [
+ "httpdate",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 1.0.69",
+ "tokio",
+]
 
 [[package]]
 name = "form_urlencoded"

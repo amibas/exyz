@@ -35,6 +35,17 @@ import java.io.IOException
 
 class SettingsRepositoryTest {
     @Test
+    fun sameAccountKeepsIndependentSavedSearchesAcrossSites() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+            for (site in Site.entries) repo.setSavedSearches(site, "id:42", listOf(site.id))
+            for (site in Site.entries) assertEquals(listOf(site.id), repo.savedSearches(site, "id:42"))
+        } finally {
+            scope.cancel()
+        }
+    }
+    @Test
     fun startsLoadingThenTransitionsToReadyAndCurrentSettingsSuspends() = runBlocking {
         val gate = CompletableDeferred<Preferences>()
         val initial = emptyPreferences().toMutablePreferences().apply {

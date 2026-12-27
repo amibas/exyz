@@ -1,6 +1,7 @@
 package net.exyz.app.ui.account
 
 import android.app.Application
+import android.icu.text.ListFormatter
 import android.net.Uri
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
@@ -155,7 +156,7 @@ class BackupRestoreSettingsTest {
         val backup = try {
             encodeBackup(
                 BackupPayload(1_800_000_000_000L, BackupSnapshot(
-                    sites = mapOf(Site.E621 to restored, Site.BLEP to BackupSiteSnapshot(Site.BLEP)),
+                    sites = Site.entries.associateWith { BackupSiteSnapshot(it) } + (Site.E621 to restored),
                     settings = BackupSettings.fromAppSettings(AppSettings(
                         activeSite = Site.BLEP,
                         galleryDisplay = GalleryDisplaySettings(columns = -1, imageHeightPercent = 0),
@@ -231,7 +232,9 @@ class BackupRestoreSettingsTest {
         openGeneral(TestDocuments(backup), store)
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)
-        compose.onNodeWithText(context.getString(R.string.backup_sites_omitted, Site.E621.title)).assertIsDisplayed()
+        val omitted = ListFormatter.getInstance(context.resources.configuration.locales[0])
+            .format(listOf(Site.E621.title, Site.FLOOFGENS.title))
+        compose.onNodeWithText(context.getString(R.string.backup_sites_omitted, omitted)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.backup_sites_skipped, "future-site")).assertIsDisplayed()
         node(R.string.backup_replace).performScrollTo().performClick()
         node(R.string.backup_restore_action).performClick()
@@ -266,7 +269,7 @@ class BackupRestoreSettingsTest {
             }
         }
         runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(730L)) }
-        val imported = BackupSnapshot(sites = mapOf(Site.E621 to library(731L), Site.BLEP to BackupSiteSnapshot(Site.BLEP)))
+        val imported = BackupSnapshot(sites = Site.entries.associateWith { BackupSiteSnapshot(it) } + (Site.E621 to library(731L)))
         openGeneral(TestDocuments(encodeBackup(BackupPayload(123, imported))), failingStore, observeLibrary = true)
         waitForLibrary("730|folder-730|folder-730|pool-730|730|730|artist_730|")
         node(R.string.backup_import).performScrollTo().performClick()
