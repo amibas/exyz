@@ -310,6 +310,7 @@ internal fun GalleryApp(
     val artistSuggestions by subscriptionsVm.artistSuggestions.collectAsStateWithLifecycle()
     val artistSuggestionsLoading by subscriptionsVm.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by siteSession.account.collectAsStateWithLifecycle()
+    val sessionEpoch by siteSession.sessionEpoch.collectAsStateWithLifecycle()
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
     val favoritesState by favoritesVm.state.collectAsStateWithLifecycle()
@@ -319,7 +320,7 @@ internal fun GalleryApp(
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
     val waiting = !prefState.ready
     val safe = safeOnly || prefs.safe || waiting
-    val knownFavorites = remember(account.favorites) { account.favorites.mapTo(HashSet()) { it.id } }
+    val knownFavorites = remember(favoritesState.posts) { favoritesState.posts.mapTo(HashSet()) { it.id } }
     val historyPosts = remember(browsingHistory, safe, rules, waiting, knownFavorites, historyFavoriteChanges) {
         if (waiting) emptyList() else visibleHistoryPosts(browsingHistory, safe, rules).map { post ->
             if (historyFavoriteChanges[post.id] ?: (post.id in knownFavorites)) post.copy(favorited = true) else post
@@ -363,10 +364,7 @@ internal fun GalleryApp(
             auth,
         ) { requestSession == siteSession.epoch.get() }.filter { it.site == site }
     }
-    suspend fun artworkPool(id: Long) = siteSession.galleryGateway.poolSummary(
-        id,
-        siteSession.credentials.get(),
-    ).also { siteSession.poolCache.put(it) }.toArtworkPool()
+    suspend fun artworkPool(id: Long) = siteSession.loadPool(id).toArtworkPool()
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { downloads.initialize() }
@@ -378,7 +376,7 @@ internal fun GalleryApp(
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
     var loadingDetails by remember { mutableStateOf(false) }
-    val poolConnectionsCache = remember(scope, site, safe, account.username) { ArtworkConnectionsCache(scope) }
+    val poolConnectionsCache = remember(scope, site, safe, sessionEpoch) { ArtworkConnectionsCache(scope) }
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
         loadRelated = ::poolPosts,
@@ -437,7 +435,7 @@ internal fun GalleryApp(
         Destination.Popular -> board.posts
         Destination.Bookmarks -> saved
         Destination.History -> historyPosts
-        Destination.Favorites -> account.favorites
+        Destination.Favorites -> favoritesState.posts
         Destination.Subscriptions -> subscriptionFeed.posts
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
@@ -488,16 +486,19 @@ internal fun GalleryApp(
             return
         }
         loadingDetails = true
+        val requestSession = siteSession.epoch.get()
+        val auth = siteSession.credentials.get()
         scope.launch {
             val details = try {
-                siteSession.galleryGateway.post(record.postId, siteSession.credentials.get())
+                siteSession.galleryGateway.post(record.postId, auth)
                     .takeIf { it.site == site && (!safe || it.rating == "s") && !rules.hides(it) }
             } catch (_: Exception) {
                 null
             }
             loadingDetails = false
+            if (requestSession != siteSession.epoch.get()) return@launch
             if (details != null) {
-                siteSession.postCache.put(details)
+                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(details) }
                 navigator.openPost(details.id, PostDetailSource.DOWNLOADS)
             } else {
                 snacks.showSnackbar(detailsFailed)
@@ -554,9 +555,9 @@ internal fun GalleryApp(
             feedGrid.animateScrollToTop(browseDisplay.layoutMode)
         }
     }
-    LaunchedEffect(account.favoritesLoading, account.favoritesPage) {
-        if (account.favoritesLoading) favoritesGrid.reset()
-        else if (favoritesDisplay.paginated && account.favoritesPage > 0) {
+    LaunchedEffect(favoritesState.loading, favoritesState.page) {
+        if (favoritesState.loading) favoritesGrid.reset()
+        else if (favoritesDisplay.paginated && favoritesState.page > 0) {
             favoritesGrid.animateScrollToTop(favoritesDisplay.layoutMode)
         }
     }
@@ -937,22 +938,22 @@ internal fun GalleryApp(
                         loading = when {
                             popularPage -> board.needsLoad || board.loading
                             hasGallery -> galleryState.loading
-                            remotePage -> account.favoritesLoading
+                            remotePage -> favoritesState.loading
                             else -> false
                         },
-                        page = if (hasGallery) galleryState.page else account.favoritesPage,
+                        page = if (hasGallery) galleryState.page else favoritesState.page,
                         ranked = popularPage || (browse && feed.sort == SortMode.TOP_SCORE),
                         discoverySort = if (browse) feed.sort else null,
                         rankingPeriod = if (browse && feed.sort == SortMode.TOP_SCORE) feed.rankingPeriod else null,
                         hasMore = when {
                             hasGallery -> !galleryState.endReached
-                            remotePage -> !account.favoritesEndReached
+                            remotePage -> !favoritesState.endReached
                             else -> false
                         },
                         error = when {
                             popularPage -> board.error
                             hasGallery -> galleryState.error
-                            remotePage -> account.error
+                            remotePage -> favoritesState.error
                             else -> null
                         },
                         empty = when {
@@ -975,7 +976,7 @@ internal fun GalleryApp(
                             remotePage -> favoritesVm::goToPage
                             else -> null
                         },
-                        pageChanging = if (hasGallery) galleryState.loadingMore else remotePage && account.favoritesLoadingMore,
+                        pageChanging = if (hasGallery) galleryState.loadingMore else remotePage && favoritesState.loadingMore,
                         refresh = refresh,
                         open = {
                             siteSession.postCache.put(it)
@@ -987,10 +988,16 @@ internal fun GalleryApp(
                         showStats = prefs.showStats,
                         filtered = visiblePosts.isEmpty() && (rawPosts.isNotEmpty() || when {
                             hasGallery -> galleryState.page > 0 && !galleryState.endReached
-                            remotePage -> account.favoritesPage > 0 && !account.favoritesEndReached
+                            remotePage -> favoritesState.page > 0 && !favoritesState.endReached
                             else -> false
                         }),
-                        favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
+                        favorite = {
+                            when {
+                                !account.signedIn -> navigator.openLogin()
+                                remotePage -> favoritesVm.toggleFavorite(it)
+                                else -> siteSession.toggleFavorite(it)
+                            }
+                        },
                         toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = barOnPage,
                         bottomBarHeight = bottomBarHeight,
@@ -1406,8 +1413,7 @@ internal fun GalleryApp(
                                     username = account.username,
                                     load = { id ->
                                         try {
-                                            siteSession.galleryGateway.poolSummary(id, siteSession.credentials.get())
-                                                .also { siteSession.poolCache.put(it) }
+                                            siteSession.loadPool(id)
                                         } catch (_: Exception) { null }
                                     },
                                 )

@@ -8,6 +8,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.Page
 import net.exyz.app.data.scopeId
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Site
@@ -63,7 +64,7 @@ class SiteIsolationTest {
         var account = 1
         var displayed = listOf(41L)
         pager.load(reset = true, pageSize = 20, isCurrent = { account == 1 }, onStart = {},
-            fetch = { page.await() }, onSuccess = { posts, _, _ -> displayed = posts },
+            fetch = { Page(page.await()) }, onSuccess = { posts, _, _ -> displayed = posts.items },
             onFailure = { throw it })
         yield()
         account = 2

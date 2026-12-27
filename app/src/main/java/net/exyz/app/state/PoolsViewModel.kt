@@ -38,7 +38,7 @@ internal class PoolsViewModel(
             val pools = gateway.pools(query, page, limit, auth) {
                 requestSession == siteSession.epoch.get()
             }
-            siteSession.poolCache.putAll(pools)
+            siteSession.cacheIfCurrent(requestSession) { siteSession.poolCache.putAll(pools) }
             pools
         },
         loadPosts = { tags ->
@@ -57,6 +57,7 @@ internal class PoolsViewModel(
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
+                    controller.resetForSite()
                     if (siteSession.isPreferencesReady()) {
                         controller.refresh(keepContent = false)
                         resolveCovers()

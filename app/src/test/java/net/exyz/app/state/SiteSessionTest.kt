@@ -7,6 +7,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -207,6 +208,45 @@ class SiteSessionTest {
         assertTrue(session.sessionEpoch.value > epochBefore)
         assertEquals("restored", session.account.value.username)
         assertEquals(listOf("landscape", "cat"), resetSearches)
+    }
+
+    @Test
+    fun switchingAccountsDiscardsCachedPostsPoolsAndLateNotesAndCounts() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (!opJson.contains("tag_counts")) return """{"ok":{}}"""
+                if (started.complete(Unit)) {
+                    runBlocking { finish.await() }
+                    return """{"ok":{"cat":12}}"""
+                }
+                return """{"ok":{"cat":23}}"""
+            }
+            override fun cancel(requestId: Long) {}
+        })
+        val post = testPost(1, favorited = true).copy(hasNotes = true)
+        session.postCache.put(post)
+        session.poolCache.put(testPool(9))
+        val counts = async { session.tagCounts(listOf("cat")) }
+        val notes = async {
+            session.notesCache.get(post) {
+                finish.await()
+                listOf(net.exyz.app.model.Note(1, 1, 0, 0, 10, 10, true, "old"))
+            }
+        }
+        try {
+            withTimeout(2_000) { started.await() }
+            session.switchAccount(Credentials("bob", "key"))
+        } finally {
+            finish.complete(Unit)
+        }
+        counts.join()
+        notes.join()
+        assertNull(session.postCache.get(1))
+        assertNull(session.poolCache.get(9))
+        assertEquals(mapOf("cat" to 23L), session.tagCounts(listOf("cat")))
+        assertTrue(session.notesCache.get(post) { emptyList() }.isEmpty())
     }
 
     @Test

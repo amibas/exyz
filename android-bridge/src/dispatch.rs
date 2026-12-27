@@ -149,7 +149,7 @@ async fn run<A: SiteAdapter>(
         } => {
             positive(page)?;
             positive(limit)?;
-            WireValue::Posts(
+            WireValue::Favorites(
                 adapter
                     .favorites(page, limit, safe_only, required_auth()?)
                     .await?,

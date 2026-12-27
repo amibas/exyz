@@ -33,7 +33,10 @@ internal class NotesCache {
         if (!owner) return deferred.await()
         try {
             val loaded = normalizeNotes(post.width, post.height, load().filter { it.postId == 0L || it.postId == post.id })
-            synchronized(values) { values[key] = loaded; inFlight.remove(key) }
+            synchronized(values) {
+                if (!inFlight.remove(key, deferred)) throw CancellationException()
+                values[key] = loaded
+            }
             deferred.complete(loaded)
             return loaded
         } catch (error: Throwable) {
@@ -41,7 +44,7 @@ internal class NotesCache {
                 val fallbackNotes = try {
                     fallback()
                 } catch (cancelled: CancellationException) {
-                    synchronized(values) { inFlight.remove(key) }
+                    synchronized(values) { inFlight.remove(key, deferred) }
                     deferred.completeExceptionally(cancelled)
                     throw cancelled
                 } catch (_: Exception) {
@@ -53,12 +56,12 @@ internal class NotesCache {
                         post.height,
                         fallbackNotes.filter { it.postId == 0L || it.postId == post.id },
                     )
-                    synchronized(values) { inFlight.remove(key) }
+                    synchronized(values) { inFlight.remove(key, deferred) }
                     deferred.complete(normalized)
                     return normalized
                 }
             }
-            synchronized(values) { inFlight.remove(key) }
+            synchronized(values) { inFlight.remove(key, deferred) }
             deferred.completeExceptionally(error)
             throw error
         }
@@ -75,6 +78,10 @@ internal class NotesCache {
     }
 
     fun clearAll() {
-        synchronized(values) { values.clear() }
+        val pending = synchronized(values) {
+            values.clear()
+            inFlight.values.toList().also { inFlight.clear() }
+        }
+        pending.forEach { it.cancel() }
     }
 }

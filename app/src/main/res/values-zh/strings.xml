@@ -117,6 +117,7 @@
     <string name="advanced_order_comment">最近评论</string>
     <string name="advanced_order_mpixels">分辨率</string>
     <string name="advanced_order_filesize">文件大小</string>
+    <string name="advanced_order_ratio">宽高比</string>
     <string name="advanced_order_landscape">横向比例</string>
     <string name="advanced_order_portrait">纵向比例</string>
     <string name="advanced_order_change">变更序列</string>

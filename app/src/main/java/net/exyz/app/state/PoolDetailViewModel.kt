@@ -46,7 +46,7 @@ internal class PoolDetailViewModel(
             val loaded = gateway.search(tags, page = 1, limit = 40, credentials = auth) {
                 requestSession == siteSession.epoch.get()
             }
-            siteSession.postCache.putAll(loaded)
+            siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(loaded) }
             loaded
         },
     )
@@ -75,6 +75,7 @@ internal class PoolDetailViewModel(
             siteSession.sessionEpoch
                 .drop(1)
                 .collect {
+                    controller.close()
                     applyContentFilter()
                     hydrate(forceRemote = false)
                 }
@@ -113,7 +114,7 @@ internal class PoolDetailViewModel(
                     requestSession == siteSession.epoch.get()
                 }
                 if (requestSession != siteSession.epoch.get()) return@launch
-                siteSession.poolCache.put(loaded)
+                siteSession.cacheIfCurrent(requestSession) { siteSession.poolCache.put(loaded) }
                 loadingPool.value = false
                 poolError.value = null
                 controller.open(loaded, siteSession.site)
