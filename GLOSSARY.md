@@ -51,3 +51,13 @@ _Avoid_: Visit log, watch history, search history
 **Backup**:
 A portable, versioned snapshot of on-device user data across all **Sites**—excluding downloaded media and caches—that may carry passphrase-encrypted **Site** credentials for cross-device migration.
 _Avoid_: Sync, export archive, cloud backup
+
+### App Updates
+
+**Release**:
+A published stable version of Exyz carrying its version identifier, publish date, changelog, and installable package.
+_Avoid_: Build, draft, prerelease, beta
+
+**App Update**:
+A newer **Release** offered to replace the currently installed version of Exyz, which the user may apply, defer, or skip on a device.
+_Avoid_: Patch, hot update, auto-update

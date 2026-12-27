@@ -2,6 +2,7 @@ package net.exyz.app.ui.about
 
 import android.content.Context
 import android.text.format.Formatter
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -136,6 +137,8 @@ internal fun UpdateStatusSection(
     modifier: Modifier = Modifier,
     onSkipVersion: ((String) -> Unit)? = null,
     onLater: (() -> Unit)? = null,
+    @StringRes downloadLabelRes: Int = R.string.update_download_and_install,
+    showCheckOnAvailable: Boolean = true,
 ) {
     val context = LocalContext.current
     var nowMillis by remember(rateLimitResetAtMillis) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -208,7 +211,7 @@ internal fun UpdateStatusSection(
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
-                        Text(stringResource(R.string.update_download_and_install))
+                        Text(stringResource(downloadLabelRes))
                     }
                     if (onSkipVersion != null) {
                         TextButton(
@@ -227,7 +230,9 @@ internal fun UpdateStatusSection(
                         }
                     }
                 }
-                CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
+                if (showCheckOnAvailable) {
+                    CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
+                }
             }
 
             is UpdateStatus.Downloading -> {
@@ -308,6 +313,7 @@ internal fun UpdateStatusSection(
                     reason = status.reason,
                     activeBackoffUntil = activeBackoffUntil,
                     hasVerifiedApk = status.release != null && status.apkFile != null,
+                    downloadLabelRes = downloadLabelRes,
                     onCheck = onCheck,
                     onRetry = onRetry,
                     onInstallReady = onInstallReady,
@@ -340,10 +346,18 @@ internal fun UpdateDetailContent(
     val dateText = remember(release.publishedAt) {
         formatIsoDate(release.publishedAt)
     }
-    val metaLine = if (dateText != null) {
-        stringResource(R.string.update_release_meta, sizeText, dateText)
-    } else {
-        stringResource(R.string.update_download_size, sizeText)
+    val title = release.name?.takeIf { it.isNotBlank() } ?: release.tag
+    val showTagInMeta = title != release.tag
+    val metaLine = when {
+        dateText != null && showTagInMeta -> stringResource(
+            R.string.update_release_meta_with_tag,
+            release.tag,
+            sizeText,
+            dateText,
+        )
+        dateText != null -> stringResource(R.string.update_release_meta, sizeText, dateText)
+        showTagInMeta -> stringResource(R.string.update_download_size_with_tag, release.tag, sizeText)
+        else -> stringResource(R.string.update_download_size, sizeText)
     }
 
     Column(
@@ -351,7 +365,7 @@ internal fun UpdateDetailContent(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
-            text = release.name?.takeIf { it.isNotBlank() } ?: release.tag,
+            text = title,
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -559,6 +573,7 @@ private fun FailedActions(
     reason: UpdateFailureReason,
     activeBackoffUntil: Long?,
     hasVerifiedApk: Boolean,
+    @StringRes downloadLabelRes: Int,
     onCheck: () -> Unit,
     onRetry: () -> Unit,
     onInstallReady: () -> Unit,
@@ -580,7 +595,7 @@ private fun FailedActions(
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = appFullShape(),
                 ) {
-                    Text(stringResource(R.string.update_download_and_install))
+                    Text(stringResource(downloadLabelRes))
                 }
                 CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
             }

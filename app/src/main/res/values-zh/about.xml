@@ -12,8 +12,9 @@
     <string name="update_no_release">GitHub 上暂时没有正式版本。</string>
     <string name="update_failed">无法在 GitHub 检查更新，请重试。</string>
     <string name="update_available">发现新版本 %1$s</string>
-    <string name="update_download">下载更新</string>
+    <string name="update_now">立即更新</string>
     <string name="update_download_and_install">下载并安装</string>
+    <string name="update_download_continues_in_about">下载将在后台继续，可在“关于”页面查看进度或取消。</string>
     <string name="update_downloading">正在下载更新…</string>
     <string name="update_download_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="update_verifying">正在校验更新…</string>
@@ -29,7 +30,9 @@
     <string name="update_notes_title">更新日志</string>
     <string name="update_notes_empty">未提供更新说明。</string>
     <string name="update_release_meta">%1$s · %2$s</string>
+    <string name="update_release_meta_with_tag">%1$s · %2$s · %3$s</string>
     <string name="update_download_size">安装包大小：%1$s</string>
+    <string name="update_download_size_with_tag">%1$s · 安装包大小：%2$s</string>
     <string name="update_error_network">无法连接 GitHub 或下载超时。请检查网络后重试。</string>
     <string name="update_error_rate_limited">已达到 GitHub 请求限制，请在 %1$s 后再试。</string>
     <string name="update_error_invalid_release">此版本缺少有效的 APK 或 SHA-256 校验信息，已禁用应用内下载。</string>
