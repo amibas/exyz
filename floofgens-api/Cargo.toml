@@ -1,0 +1,22 @@
+[package]
+name = "floofgens-api"
+version = "0.1.0"
+edition = "2021"
+description = "Typed async client for the Floofgens API"
+license = "Apache-2.0"
+
+[features]
+# Allows HTTP to 127.0.0.1 for local loopback tests.
+test-loopback = []
+
+[dependencies]
+httpdate = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["sync", "time"] }
+
+[dev-dependencies]
+httpdate = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "test-util", "time"] }

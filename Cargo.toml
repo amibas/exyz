@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["e621-api", "blep-api", "android-bridge"]
-default-members = ["e621-api", "blep-api"]
+members = ["e621-api", "blep-api", "floofgens-api", "android-bridge"]
+default-members = ["e621-api", "blep-api", "floofgens-api"]
 
 [profile.release]
 strip = true
