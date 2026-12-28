@@ -779,6 +779,22 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
 }
 
 #[tokio::test]
+async fn user_profile_reads_numeric_owner_and_preserves_missing_counts() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(client.user(0, None).await, Err(AsyncError::Invalid)));
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], r#"{"id":77,"name":"Current","favorite_count":null,"comment_count":0}"#),
+        timeout(DEADLINE, client.user(77, None)),
+    );
+    assert_eq!(request.path(), "/users/77.json");
+    let user = result.unwrap().unwrap();
+    assert_eq!(user.name, "Current");
+    assert_eq!(user.favorite_count, None);
+    assert_eq!(user.post_upload_count, None);
+    assert_eq!(user.comment_count, Some(0));
+}
+#[tokio::test]
 async fn pools_and_pool_decode_series_and_collection_metadata() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();

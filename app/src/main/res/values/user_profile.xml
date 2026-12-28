@@ -1,0 +1,15 @@
+<resources>
+    <string name="user_profile">User Profile</string>
+    <string name="user_profile_unavailable">This profile is unavailable.</string>
+    <string name="user_profile_open">Open %1$s’s profile</string>
+    <string name="user_profile_id">User ID: %1$d</string>
+    <string name="user_profile_joined">Joined: %1$s</string>
+    <string name="user_profile_banned">This account is banned.</string>
+    <string name="user_profile_upload_count">Uploads: %1$d</string>
+    <string name="user_profile_comment_count">Comments: %1$d</string>
+    <string name="user_profile_favorite_count">Favorites: %1$d</string>
+    <string name="user_profile_about">About</string>
+    <string name="user_profile_art_info">Art information</string>
+    <string name="user_profile_uploader">Uploader: %1$s</string>
+    <string name="user_profile_creator">Creator: %1$s</string>
+</resources>

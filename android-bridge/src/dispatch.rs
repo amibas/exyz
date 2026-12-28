@@ -101,6 +101,14 @@ async fn run<A: SiteAdapter>(
             positive(id)?;
             WireValue::Pool(adapter.pool(id, auth).await?)
         }
+        WireOp::UserProfile { id } => {
+            positive(id)?;
+            let profile = adapter.user_profile(id, auth).await?;
+            if profile.id != id || profile.name.trim().is_empty() {
+                return Err(ErrorCode::Decode.into());
+            }
+            WireValue::UserProfile(profile)
+        }
         WireOp::Comments { post_id, page } => {
             positive(post_id)?;
             positive(page)?;

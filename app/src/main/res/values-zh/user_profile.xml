@@ -1,0 +1,15 @@
+<resources>
+    <string name="user_profile">用户资料</string>
+    <string name="user_profile_unavailable">无法查看此用户资料。</string>
+    <string name="user_profile_open">查看%1$s的用户资料</string>
+    <string name="user_profile_id">用户 ID：%1$d</string>
+    <string name="user_profile_joined">加入时间：%1$s</string>
+    <string name="user_profile_banned">此账号已被封禁。</string>
+    <string name="user_profile_upload_count">上传：%1$d</string>
+    <string name="user_profile_comment_count">评论：%1$d</string>
+    <string name="user_profile_favorite_count">收藏：%1$d</string>
+    <string name="user_profile_about">简介</string>
+    <string name="user_profile_art_info">艺术信息</string>
+    <string name="user_profile_uploader">上传者：%1$s</string>
+    <string name="user_profile_creator">创建者：%1$s</string>
+</resources>

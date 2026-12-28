@@ -48,7 +48,7 @@ internal class CommentThread(
         avatarJob = scope.launch {
             while (requestGeneration == generation && requestSession == session()) {
                 val missing = current.value.comments.asSequence().filterNot { it.hidden }
-                    .map { it.authorId }.filterNot { avatars.containsKey(it) }.take(100).toSet()
+                    .map { it.authorId }.filter { it > 0 && it !in avatars }.take(100).toSet()
                 if (missing.isEmpty()) break
                 try {
                     val loaded = gateway.avatars(missing, safeOnly())

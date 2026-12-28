@@ -125,6 +125,7 @@ import net.exyz.app.data.SettingsRepository
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.state.PoolDetailViewModel
+import net.exyz.app.state.UserProfileViewModel
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostDetailViewModel
@@ -191,6 +192,7 @@ import net.exyz.app.ui.pools.resolveQuickRead
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
+import net.exyz.app.ui.post.UserProfileScreen
 import net.exyz.app.ui.post.rememberPoolDownloadAction
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
@@ -417,15 +419,18 @@ internal fun GalleryApp(
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
 
+    var lastAccountEpoch by remember(siteSession) { mutableStateOf(sessionEpoch) }
     var lastAccountUsername by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
     var lastAccountSignedIn by rememberSaveable(site.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(site.id, account.username, account.signedIn) {
+    LaunchedEffect(site.id, account.username, account.signedIn, sessionEpoch) {
         val prevUser = lastAccountUsername
         val prevSignedIn = lastAccountSignedIn
+        val epochChanged = lastAccountEpoch != sessionEpoch
+        lastAccountEpoch = sessionEpoch
         lastAccountUsername = account.username
         lastAccountSignedIn = account.signedIn
         if (prevSignedIn == null) return@LaunchedEffect
-        val switched = prevSignedIn != account.signedIn || prevUser != account.username
+        val switched = epochChanged || prevSignedIn != account.signedIn || prevUser != account.username
         if (switched) {
             quickReadBookmark = null
             manageSubscriptions = false
@@ -1273,6 +1278,16 @@ internal fun GalleryApp(
                             entry<AppRoute.About> {
                                 AboutScreen(updates) { navigator.pop() }
                             }
+                            entry<AppRoute.UserProfile> { route ->
+                                val profileVm: UserProfileViewModel = viewModel(
+                                    factory = viewModelFactory { initializer { UserProfileViewModel(siteSession, route.userId) } },
+                                )
+                                val profileState by profileVm.state.collectAsStateWithLifecycle()
+                                UserProfileScreen(
+                                    profileState, route.displayName, site,
+                                    back = { navigator.pop() }, retry = profileVm::reload, login = navigator::openLogin,
+                                )
+                            }
                             entry<AppRoute.PostDetail> { route ->
                                 val detailVm: PostDetailViewModel = viewModel(
                                     factory = viewModelFactory {
@@ -1319,6 +1334,7 @@ internal fun GalleryApp(
                                     val (previousPost, nextPost) = adjacentPosts(navigationPosts, targetPost.id)
                                     PostDetailScreen(
                                         post = targetPost,
+                                        openProfile = { id, name -> navigator.openUserProfile(id, name) },
                                         downloads = downloads,
                                         defaultDownloadLocation = appSettings.downloadPreferences.location,
                                         playbackVolume = appSettings.playbackVolume,
@@ -1431,6 +1447,7 @@ internal fun GalleryApp(
                                     PoolDetailScreen(
                                         pool = detail,
                                         site = site,
+                                        openProfile = { id, name -> navigator.openUserProfile(id, name) },
                                         controller = poolDetailVm.detailController,
                                         downloadAction = poolDownloadAction,
                                         saved = savedIds,

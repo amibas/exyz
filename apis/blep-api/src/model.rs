@@ -589,7 +589,7 @@ pub struct User {
     #[serde(default)]
     pub upload_karma_free: bool,
     #[serde(default)]
-    pub post_upload_count: i64,
+    pub post_upload_count: Option<i64>,
     #[serde(default)]
     pub post_update_count: i64,
     #[serde(default)]
@@ -627,15 +627,16 @@ pub struct User {
     #[serde(default)]
     pub upload_slots: Option<i64>,
     #[serde(default)]
-    pub profile_about: String,
+    pub profile_about: Option<String>,
     #[serde(default)]
-    pub profile_artinfo: String,
+    pub profile_artinfo: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Comment {
     pub id: u64,
     pub post_id: u64,
+    #[serde(default)]
     pub creator_id: u64,
     #[serde(default)]
     pub creator_name: String,

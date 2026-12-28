@@ -159,6 +159,26 @@ pub struct VideoMedia {
     pub samples: BTreeMap<String, VideoRendition>,
 }
 
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct User {
+    pub id: u64,
+    pub name: String,
+    #[serde(default)]
+    pub created_at: Option<String>,
+    #[serde(default)]
+    pub is_banned: bool,
+    #[serde(default)]
+    pub profile_about: Option<String>,
+    #[serde(default)]
+    pub profile_artinfo: Option<String>,
+    #[serde(default)]
+    pub post_upload_count: Option<i64>,
+    #[serde(default)]
+    pub comment_count: Option<i64>,
+    #[serde(default)]
+    pub favorite_count: Option<i64>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct Pool {
     pub id: u64,

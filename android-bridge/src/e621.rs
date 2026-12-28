@@ -11,7 +11,7 @@ use crate::adapter::{
 };
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource, WireUserProfile,
 };
 
 pub(crate) struct E621Adapter(pub AsyncClient);
@@ -133,6 +133,26 @@ impl SiteAdapter for E621Adapter {
 
     async fn pool(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WirePool> {
         Ok(self.0.pool(id, auth).await?.into())
+    }
+
+    async fn user_profile(
+        &self,
+        id: u64,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireUserProfile> {
+        let user = self.0.user(&id.to_string(), auth).await?;
+        Ok(WireUserProfile {
+            id: user.id,
+            name: user.name,
+            created_at: user.created_at,
+            is_banned: user.is_banned,
+            avatar_id: user.avatar_id,
+            profile_about: user.profile_about.unwrap_or_default(),
+            profile_artinfo: user.profile_artinfo.unwrap_or_default(),
+            post_upload_count: user.post_upload_count,
+            comment_count: user.comment_count,
+            favorite_count: user.favorite_count,
+        })
     }
 
     async fn comments(
@@ -259,6 +279,7 @@ impl From<e621_api::Pool> for WirePool {
             created_at: value.created_at,
             updated_at: value.updated_at,
             creator_name: value.creator_name,
+            creator_id: value.creator_id,
         }
     }
 }

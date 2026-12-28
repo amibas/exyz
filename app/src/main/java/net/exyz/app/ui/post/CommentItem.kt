@@ -2,6 +2,7 @@ package net.exyz.app.ui.post
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -28,6 +30,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,8 +52,12 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun CommentItem(comment: Comment, site: Site) {
+internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, String) -> Unit) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
+    val linked = site.capabilities.userProfiles && comment.authorId > 0
+    val action = stringResource(R.string.user_profile_open, author)
+    val link = if (linked) Modifier.clickable(onClickLabel = action) { openProfile(comment.authorId, comment.author) }
+        else Modifier
     val scoreLabel = stringResource(R.string.comment_score, comment.score)
     val locale = LocalConfiguration.current.locales[0]
     val time = remember(comment.createdAt, locale) { formatCommentTime(comment.createdAt, locale) }
@@ -59,7 +67,10 @@ internal fun CommentItem(comment: Comment, site: Site) {
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            CommentAvatar(avatarUrl = comment.avatarUrl.takeIf { site.capabilities.avatars }, author = author)
+            Box(
+                Modifier.size(48.dp).then(link).semantics { if (linked) contentDescription = action },
+                contentAlignment = Alignment.Center,
+            ) { CommentAvatar(avatarUrl = comment.avatarUrl.takeIf { site.capabilities.avatars }, author = author) }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -69,14 +80,16 @@ internal fun CommentItem(comment: Comment, site: Site) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(
-                        author,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(Modifier.weight(1f).then(link).sizeIn(minWidth = 48.dp, minHeight = 48.dp), contentAlignment = Alignment.CenterStart) {
+                        Text(
+                            author,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (linked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     Surface(
                         shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -115,7 +128,7 @@ internal fun CommentItem(comment: Comment, site: Site) {
 }
 
 @Composable
-private fun CommentAvatar(avatarUrl: String?, author: String) {
+internal fun CommentAvatar(avatarUrl: String?, author: String, size: Dp = 40.dp) {
     val colors = MaterialTheme.colorScheme
     val slot = (author.hashCode() and Int.MAX_VALUE) % 3
     val container = when (slot) {
@@ -135,7 +148,7 @@ private fun CommentAvatar(avatarUrl: String?, author: String) {
     }
     Box(
         modifier = Modifier
-            .size(40.dp)
+            .size(size)
             .clip(CircleShape)
             .background(container)
             .border(1.dp, colors.outlineVariant.copy(alpha = 0.7f), CircleShape)

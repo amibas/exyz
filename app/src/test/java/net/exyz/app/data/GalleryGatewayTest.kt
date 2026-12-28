@@ -49,6 +49,47 @@ class GalleryGatewayTest {
     }
 
     @Test
+    fun profileUsesNumericIdentityAndPreservesUnknownCounts() = runBlocking {
+        assertTrue(Site.entries.all { it.capabilities.userProfiles })
+        val client = NativeClient(
+            transport = object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                    val op = Json.parseToJsonElement(opJson).jsonObject
+                    assertEquals("user_profile", op.getValue("op").jsonPrimitive.content)
+                    assertEquals("77", op.getValue("id").jsonPrimitive.content)
+                    assertEquals("reader", username)
+                    return "{\"ok\":{\"id\":77,\"name\":\"Canonical\",\"comment_count\":0}}"
+                }
+                override fun cancel(requestId: Long) = Unit
+            }, executor = Executor { it.run() },
+        )
+        val profile = GalleryGateway(Site.E621, client).userProfile(77, Credentials("reader", "key", "4")) { true }
+        assertEquals("Canonical", profile.name)
+        assertNull(profile.uploadCount)
+        assertEquals(0L, profile.commentCount)
+        assertNull(profile.favoriteCount)
+    }
+
+    @Test
+    fun poolsKeepCreatorIdButNeverGuessFromNames() = runBlocking {
+        val client = NativeClient(
+            transport = object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                    val id = Json.parseToJsonElement(opJson).jsonObject.getValue("id").jsonPrimitive.content
+                    val creator = if (id == "1") ",\"creator_id\":77" else ""
+                    return """{"ok":{"id":$id,"name":"Series","category":"series","creator_name":"Old"$creator}}"""
+                }
+                override fun cancel(requestId: Long) = Unit
+            }, executor = Executor { it.run() },
+        )
+        val gateway = GalleryGateway(Site.BLEP, client)
+        assertEquals(77L, gateway.poolSummary(1, Credentials.ANONYMOUS).creatorId)
+        val legacy = gateway.poolSummary(2, Credentials.ANONYMOUS)
+        assertNull(legacy.creatorId)
+        assertEquals("Old", legacy.creatorName)
+    }
+
+    @Test
     fun gatewaysSendTypedOperationsAndDecodeStructuredPayloads() = runBlocking {
         val operations = mutableListOf<String>()
         val client = NativeClient(
