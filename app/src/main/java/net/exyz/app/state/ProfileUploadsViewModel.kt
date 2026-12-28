@@ -104,6 +104,8 @@ internal class ProfileUploadsViewModel(
                 val wait = (error as? BridgeException.Limited)?.retryAfterMs?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
                 current.update { it.copy(loading = false, loadingMore = false,
                     posts = if (publicFavorites && error is BridgeException.Denied) emptyList() else it.posts,
+                    filtered = if (publicFavorites && error is BridgeException.Denied) false else it.filtered,
+                    endReached = if (publicFavorites && error is BridgeException.Denied) true else it.endReached,
                     visibilityDenied = publicFavorites && error is BridgeException.Denied,
                     error = if (publicFavorites && error is BridgeException.Denied) null else userMessage(error), retryBlocked = wait > 0) }
                 if (wait > 0) scope.launch {

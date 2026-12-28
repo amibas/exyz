@@ -334,6 +334,8 @@ class Ticket97ViewModelsTest {
         vm.refresh()
         val state = withTimeout(5000) { vm.state.first { it.visibilityDenied } }
         assertTrue(state.posts.isEmpty())
+        assertFalse(state.filtered)
+        assertTrue(state.endReached)
     }
 
     @Test
