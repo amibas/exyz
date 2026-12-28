@@ -372,8 +372,10 @@ internal fun GalleryApp(
     }
     suspend fun artworkPool(id: Long) = siteSession.loadPool(id).toArtworkPool()
 
-    LaunchedEffect(Unit) {
+    var downloadsReady by remember(downloads) { mutableStateOf(false) }
+    LaunchedEffect(downloads) {
         withContext(Dispatchers.IO) { downloads.initialize() }
+        downloadsReady = true
     }
 
     var manageSubscriptions by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
@@ -479,10 +481,6 @@ internal fun GalleryApp(
         navigator.openPoolDetail(pool.id, fromBookmark = fromBookmark)
     }
 
-    fun openReader(poolId: Long, startPostId: Long) {
-        navigator.openPoolReader(poolId, startPostId)
-    }
-
     fun openDownloadDetails(record: DownloadRecord) {
         if (loadingDetails || record.site != site.id || waiting) return
         val cached = siteSession.postCache.get(record.postId)
@@ -514,12 +512,12 @@ internal fun GalleryApp(
 
     PoolQuickReadEffect(
         request = quickReadBookmark,
-        enabled = !waiting && currentRoute == AppRoute.Bookmarks && bookmarksPools,
+        enabled = downloadsReady && !waiting && currentRoute == AppRoute.Bookmarks && bookmarksPools,
         safe = safe,
         rules = rules,
         resolve = { resolveQuickRead(it, session, downloads, poolConnectionsCache, safe, rules) },
-        onResolved = { bookmark, startPost ->
-            if (startPost != null) openReader(bookmark.poolId, startPost)
+        onResolved = { _, route ->
+            if (route != null) navigator.openPoolReader(route.poolId, route.startPostId, route.offlineOnly)
             else scope.launch { snacks.showSnackbar(resources.getString(R.string.pool_bookmarks_read_unavailable)) }
         },
         onFinished = { if (quickReadBookmark === it) quickReadBookmark = null },
@@ -740,7 +738,7 @@ internal fun GalleryApp(
                     rules = rules,
                     snackbar = snacks,
                     onOpenDetails = ::openDownloadDetails,
-                    onOpenPool = ::openReader,
+                    onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
                     readingProgress = readingProgress,
                     noteActions = DownloadNoteActions(
                         refreshPost = { record -> downloads.refreshOfflineNotesSingle(site, record.postId) },
@@ -1419,9 +1417,13 @@ internal fun GalleryApp(
                                     val localRecords = remember(useLocal, basePool.id, downloadRecords, site) {
                                         if (useLocal) downloadedPoolRecords(downloadRecords.values, site, basePool.id) else null
                                     }
-                                    val local = rememberOfflinePoolPages(localRecords, safe, rules)
+                                    val local = rememberOfflinePoolPages(localRecords, safe, rules, downloads::displayUri)
                                     val detail = remember(basePool, online, localRecords) {
-                                        online ?: if (localRecords == null) basePool else basePool.copy(postIds = localRecords.map { it.postId })
+                                        online ?: if (localRecords == null) basePool else basePool.copy(
+                                            postIds = localRecords.map { it.postId },
+                                            postCount = localRecords.maxOfOrNull { it.poolPostCount ?: 0 }
+                                                ?.takeIf { it > 0 }?.toLong() ?: basePool.postCount,
+                                        )
                                     }
                                     LaunchedEffect(detail, safe, rules, waiting, useLocal) {
                                         if (!useLocal && !waiting) {
@@ -1442,18 +1444,18 @@ internal fun GalleryApp(
                                         back = { navigator.pop() },
                                         openPost = { tapped ->
                                             if (!useLocal) poolConnectionsCache.pools.prime(detail.id, detail.toArtworkPool())
-                                            openReader(detail.id, tapped.id)
+                                            navigator.openPoolReader(detail.id, tapped.id, offlineOnly = useLocal)
                                         },
                                         onStartReading = { startPostId ->
                                             if (!useLocal) poolConnectionsCache.pools.prime(detail.id, detail.toArtworkPool())
-                                            openReader(detail.id, startPostId)
+                                            navigator.openPoolReader(detail.id, startPostId, offlineOnly = useLocal)
                                         },
                                         poolBookmarked = detail.id in bookmarkedPoolIds,
                                         onTogglePoolBookmark = { libraryVm.togglePoolBookmark(if (useLocal) basePool else detail) },
                                         localPosts = local.posts,
                                         localPagesFiltered = local.allFiltered,
                                         localPositions = local.positions,
-                                        loadingPool = loadingBookmarkedDetail || local.loading,
+                                        loadingPool = loadingBookmarkedDetail || local.loading || (useLocal && !downloadsReady),
                                         readingProgress = readingProgress[detail.id],
                                         bookmark = libraryVm::toggleBookmark,
                                         chooseBookmarkFolder = { bookmarkPickerPost = it },
@@ -1470,11 +1472,20 @@ internal fun GalleryApp(
                                 }
                             }
                             entry<AppRoute.PoolReader> { route ->
+                                if (waiting || (route.offlineOnly && !downloadsReady)) {
+                                    RouteFallbackScreen(
+                                        loading = true,
+                                        errorText = stringResource(R.string.network_error),
+                                        onBack = { navigator.pop() },
+                                    )
+                                    return@entry
+                                }
                                 ArtworkPoolReader(
+                                    offlineOnly = route.offlineOnly,
                                     site = site,
                                     poolId = route.poolId,
                                     currentPost = route.startPostId,
-                                    safe = safe || waiting,
+                                    safe = safe,
                                     rules = rules,
                                     media = mediaPreferences,
                                     cache = poolConnectionsCache,

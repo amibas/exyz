@@ -120,7 +120,7 @@ class PoolBookmarksScreenTest {
                     if (cancel) throw kotlinx.coroutines.CancellationException("Session changed")
                     resolvePoolBookmarkStart(pool, emptyList(), progress, false, rules) { posts }
                 },
-                onResolved = { _, post -> opened = post },
+                onResolved = { _, route -> opened = route?.startPostId },
                 onFinished = { if (request === it) request = null },
             )
         }
@@ -181,7 +181,9 @@ class PoolBookmarksScreenTest {
                         bottomPadding = PaddingValues(), openingPool = null,
                         onOpenPool = { showDetail = true },
                         onQuickRead = {
-                            scope.launch { readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, false, rules, loadPosts) }
+                            scope.launch {
+                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, false, rules, loadPosts)?.startPostId
+                            }
                         },
                     )
                 }

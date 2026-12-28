@@ -14,6 +14,7 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.PoolMetadataLoader
+import net.exyz.app.data.inPool
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
@@ -27,11 +28,11 @@ import net.exyz.app.model.passesContentFilter
 import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.SiteSessionContainer
+import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 
 internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Site, poolId: Long): List<DownloadRecord> =
-    records.filter { it.site == site.id && it.poolId == poolId }
-        .inPoolOrder()
+    records.mapNotNull { if (it.site == site.id) it.inPool(poolId) else null }.inPoolOrder()
 
 internal fun List<DownloadRecord>.inPoolOrder(): List<DownloadRecord> =
     sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
@@ -62,17 +63,20 @@ internal suspend fun resolvePoolBookmarkStart(
     safe: Boolean,
     rules: Blacklist,
     loadPosts: suspend (String) -> List<Post>,
-): Long? {
-    if (pool == null) return resolveDownloadedPoolPost(downloads, progress, safe, rules)
-    val ordered = pool.postIds.distinct()
-    val loaded = PoolMetadataLoader.load(pool.copy(postIds = ordered).toArtworkPool(), loadPosts) { post ->
-        post.passesContentFilter(safe, rules)
+): AppRoute.PoolReader? {
+    if (pool != null) {
+        val ordered = pool.postIds.distinct()
+        val loaded = PoolMetadataLoader.load(pool.copy(postIds = ordered).toArtworkPool(), loadPosts) { post ->
+            post.passesContentFilter(safe, rules)
+        }
+        if (loaded.loadedBatchCount > 0 || ordered.isEmpty()) {
+            val start = resolveResumeTarget(ordered, loaded.posts.map { it.id }, progress) ?: return null
+            return AppRoute.PoolReader(pool.id, start)
+        }
     }
-    if (loaded.loadedBatchCount > 0 || ordered.isEmpty()) {
-        return resolveResumeTarget(ordered, loaded.posts.map { it.id }, progress)
-    }
-    val localIds = downloads.asSequence().filter { it.isReadablePoolPage(safe, rules) }.map { it.postId }.toHashSet()
-    return resolveResumeTarget(ordered, ordered.filter { it in localIds }, progress)
+    val poolId = downloads.firstOrNull()?.poolId ?: return null
+    val start = resolveDownloadedPoolPost(downloads, progress, safe, rules) ?: return null
+    return AppRoute.PoolReader(poolId, start, offlineOnly = true)
 }
 
 @Composable
@@ -108,7 +112,7 @@ internal fun rememberOfflinePoolPages(
     records: List<DownloadRecord>?,
     safe: Boolean,
     rules: Blacklist,
-    displayUri: (DownloadRecord) -> String? = { null },
+    displayUri: (DownloadRecord) -> String?,
 ): OfflinePoolPages {
     var result by remember(records, safe, rules) {
         mutableStateOf(OfflinePoolPages(records?.let { emptyList() }, loading = !records.isNullOrEmpty()))
@@ -135,7 +139,7 @@ internal suspend fun resolveQuickRead(
     cache: ArtworkConnectionsCache,
     safe: Boolean,
     rules: Blacklist,
-): Long? {
+): AppRoute.PoolReader? {
     val siteSession = session.session
     val requestSession = siteSession.epoch.get()
     val auth = siteSession.credentials.get()
@@ -156,7 +160,7 @@ internal suspend fun resolveQuickRead(
         }, retry = true).getOrThrow()
     }
     if (requestSession != siteSession.epoch.get()) return null
-    if (start != null && pool != null) cache.pools.prime(pool.id, pool.toArtworkPool())
+    if (start?.offlineOnly == false && pool != null) cache.pools.prime(pool.id, pool.toArtworkPool())
     return start
 }
 
@@ -166,8 +170,8 @@ internal fun PoolQuickReadEffect(
     enabled: Boolean,
     safe: Boolean,
     rules: Blacklist,
-    resolve: suspend (PoolBookmark) -> Long?,
-    onResolved: (PoolBookmark, Long?) -> Unit,
+    resolve: suspend (PoolBookmark) -> AppRoute.PoolReader?,
+    onResolved: (PoolBookmark, AppRoute.PoolReader?) -> Unit,
     onFinished: (PoolBookmark) -> Unit,
 ) {
     val resolved by rememberUpdatedState(onResolved)

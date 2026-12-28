@@ -3,7 +3,10 @@ package net.exyz.app.ui.post
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,18 +25,25 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.PoolMembership
+import net.exyz.app.data.withSelections
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
+import net.exyz.app.model.PoolPageSettlement
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.ui.pools.downloadedPoolRecords
+import net.exyz.app.ui.pools.resolvePoolBookmarkStart
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -53,6 +63,93 @@ class ArtworkPoolReaderOfflineNotesTest {
     fun deleteTempFiles() {
         tempFiles.forEach(File::delete)
         tempFiles.clear()
+    }
+
+    @Test
+    fun sharedPageKeepsEachPoolsProgressAndNotesAfterRemovingAAndReopeningB() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("shared_page", ".png", context.cacheDir)
+        tempFiles += file
+        file.writeBytes(Base64.decode(ONE_PIXEL_PNG, Base64.DEFAULT))
+        fun page(id: Long, vararg memberships: PoolMembership) = DownloadRecord(
+            site = Site.E621.id, postId = id, filename = "$id.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = Uri.fromFile(file).toString(), rating = "s", ext = "png",
+            tags = listOf(if (id == 13L) "blocked" else "comic"), width = 400, height = 400, hasNotes = true,
+        ).withSelections(false, memberships.toList())
+        val a = page(11, PoolMembership(42, "A", 0, 3))
+        val shared = page(12, PoolMembership(42, "A", 1, 3), PoolMembership(43, "B", 0, 2))
+        val hidden = page(13, PoolMembership(42, "A", 2, 3))
+        val b = page(14, PoolMembership(43, "B", 1, 2))
+        var records by mutableStateOf(MutableStateFlow(listOf(b, hidden, shared, a).associateBy { it.key }))
+        val rules = Blacklist("blocked")
+        val progress = mutableMapOf<Long, PoolPageSettlement>()
+        val requests = AtomicInteger()
+        var pool by mutableStateOf(42L)
+        var start by mutableStateOf(11L)
+        var generation by mutableStateOf(0)
+        var translation = "Original translation"
+        compose.setContent {
+            key(generation) {
+                val scope = rememberCoroutineScope()
+                val cache = remember { ArtworkConnectionsCache(scope) }
+                ArtworkPoolReader(
+                    site = Site.E621, poolId = pool, currentPost = start, offlineOnly = true,
+                    safe = true, rules = rules, media = MediaPreferences(), cache = cache, noteCache = remember { NotesCache() },
+                    loadPool = { requests.incrementAndGet(); error("Offline") },
+                    loadRelated = { requests.incrementAndGet(); error("Offline") },
+                    loadNotes = { requests.incrementAndGet(); error("Offline") },
+                    loadOfflineNotes = { post ->
+                        check(post.id != 13L)
+                        listOf(Note(post.id, post.id, 20, 20, 80, 80, true, translation))
+                    },
+                    onRefreshNotes = { id ->
+                        assertEquals(12L, id)
+                        translation = "Updated translation"
+                        OfflineNotesRefreshResult(updated = 1)
+                    },
+                    showNotes = true, onToggleShowNotes = {}, close = {},
+                    onPageSettled = { progress[pool] = it }, downloadRecords = records,
+                )
+            }
+        }
+        fun waitForPage(poolId: Long, expected: PoolPageSettlement) {
+            val number = context.getString(R.string.artwork_page_number, expected.pageIndex + 1, expected.totalPosts)
+            val note = context.getString(R.string.note_item, expected.postId)
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(note).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(number).assertIsDisplayed()
+            compose.runOnIdle { assertEquals(expected, progress[poolId]) }
+        }
+        val aShared = PoolPageSettlement(12, 1, 3, false)
+        val bShared = PoolPageSettlement(12, 0, 2, false)
+        waitForPage(42, PoolPageSettlement(11, 0, 3, false))
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        waitForPage(42, aShared)
+        compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).performClick()
+        compose.waitUntil(5_000) { translation == "Updated translation" }
+        compose.runOnIdle {
+            pool = 43
+            start = 12
+            generation++
+        }
+        waitForPage(43, bShared)
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 12)).performClick()
+        compose.onNodeWithText("Updated translation").assertIsDisplayed()
+        val remaining = shared.withSelections(false, listOf(PoolMembership(43, "B", 0, 2)))
+        val local = downloadedPoolRecords(listOf(b, remaining), Site.E621, 43)
+        val saved = ReadingProgress(Site.E621, 43, 12, 0, 2, false, 100)
+        val restored = runBlocking { resolvePoolBookmarkStart(null, local, saved, true, rules) { error("Offline") } }
+        compose.runOnIdle {
+            assertEquals(aShared, progress[42])
+            records = MutableStateFlow(listOf(b, remaining).associateBy { it.key })
+            start = checkNotNull(restored).startPostId
+            generation++
+        }
+        waitForPage(43, bShared)
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 12)).performClick()
+        compose.onNodeWithText("Updated translation").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        waitForPage(43, PoolPageSettlement(14, 1, 2, true))
+        assertEquals(0, requests.get())
     }
 
     @Test
