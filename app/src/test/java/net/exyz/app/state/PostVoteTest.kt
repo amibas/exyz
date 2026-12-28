@@ -81,7 +81,9 @@ class PostVoteTest {
         next().detail(-1, 9)
         first.await { it.vote.direction == VoteDirection.Down }
         val second = PostDetailViewModel(session, 12, coroutineScope = scope)
-        next().detail(-1, 9)
+        val read = next()
+        second.await { it.vote.checking }
+        read.detail(-1, 9)
         second.await { it.vote.direction == VoteDirection.Down }
         repeat(20) { (if (it % 2 == 0) first else second).vote(VoteDirection.Up) }
         val write = next("post_vote")
@@ -92,15 +94,24 @@ class PostVoteTest {
         assertEquals(9, pending.post?.score)
         write.result.complete("""{"ok":{"direction":1,"score":18}}""")
         first.await { it.post?.score == 18 && !it.vote.pending }
+        // Each entry publishes independently. Wait for this one to leave the first pending vote.
+        val selected = second.await { it.post?.score == 18 && !it.vote.pending }
+        assertEquals(VoteDirection.Up, selected.vote.direction)
+        assertTrue(selected.vote.enabled)
         assertEquals(18, session.postCache.get(12)?.score)
         second.vote(VoteDirection.Up)
         val undo = next("post_vote")
         assertEquals(0L, undo.op.getValue("direction").jsonPrimitive.long)
-        assertEquals(17, second.await { it.vote.pending }.vote.score)
+        val withdrawing = second.await { it.vote.pending }
+        assertEquals(17, withdrawing.vote.score)
+        assertEquals(VoteDirection.None, withdrawing.vote.direction)
         undo.result.complete("""{"ok":{}}""")
         next().detail(0, 20)
-        val settled = first.await { it.post?.score == 20 }
-        assertEquals(VoteDirection.None, settled.vote.direction)
+        for (entry in listOf(first, second)) {
+            val settled = entry.await { it.post?.score == 20 }
+            assertEquals(VoteDirection.None, settled.vote.direction)
+            assertTrue(settled.vote.enabled)
+        }
         assertFalse(calls.tryReceive().isSuccess)
     }
 
