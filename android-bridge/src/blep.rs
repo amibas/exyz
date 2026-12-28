@@ -282,6 +282,11 @@ impl SiteAdapter for BlepAdapter {
         ))
     }
 
+    async fn public_favorites(&self, owner_id: u64, page: u32, limit: u32, auth: Option<Credentials<'_>>) -> SiteResult<WireFavorites> {
+        let posts = self.0.favorites(Some(owner_id), page, limit, auth.map(blep_auth)).await?;
+        Ok(WireFavorites::new(posts.into_iter().map(Into::into).collect()))
+    }
+
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {
         Ok(self.0.set_favorite(id, enabled, blep_auth(auth)).await?)
     }

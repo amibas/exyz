@@ -12,4 +12,7 @@
     <string name="user_profile_art_info">Art information</string>
     <string name="user_profile_uploader">Uploader: %1$s</string>
     <string name="user_profile_creator">Creator: %1$s</string>
+    <string name="user_profile_public_favorites">Public Favorites</string>
+    <string name="user_profile_favorites_unavailable">Favorites may be private or unavailable.</string>
+    <string name="user_profile_favorites_empty">No favorites</string>
 </resources>

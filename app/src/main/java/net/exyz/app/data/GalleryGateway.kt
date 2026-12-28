@@ -74,6 +74,25 @@ internal class GalleryGateway(
         Page(result.posts.map { it.toDomain(site) }, result.rawCount)
     }
 
+    suspend fun publicFavorites(
+        ownerId: Long,
+        page: Int,
+        limit: Int,
+        credentials: Credentials,
+        isCurrent: () -> Boolean = { true },
+    ): Page<Post> = withContext(Dispatchers.IO) {
+        require(ownerId > 0)
+        val op = wireOperation("public_favorites", wireFields(
+            "owner_id" to JsonPrimitive(ownerId),
+            "page" to JsonPrimitive(page.coerceAtLeast(1)),
+            "limit" to JsonPrimitive(limit.coerceAtLeast(1)),
+        ))
+        val result = BridgeJson.decodeFromJsonElement<WireFavoritesDto>(
+            nativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+        )
+        Page(result.posts.map { it.toDomain(site) }, result.rawCount)
+    }
+
     suspend fun popular(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
             val op = wireOperation("popular", wireFields(

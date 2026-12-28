@@ -92,5 +92,12 @@ pub(crate) trait SiteAdapter {
         safe_only: bool,
         auth: Auth<'_>,
     ) -> SiteResult<WireFavorites>;
+    async fn public_favorites(
+        &self,
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+        auth: Option<Auth<'_>>,
+    ) -> SiteResult<WireFavorites>;
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Auth<'_>) -> SiteResult<()>;
 }
