@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import net.exyz.app.NativeBridgeTransport
@@ -583,10 +584,11 @@ class DestinationViewModelsTest {
 
     @Test
     fun postDetailViewModelDiscardsStaleTagCountsAndResetsNotesOnEpochChange() = runBlocking {
-        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val worker = SupervisorJob()
+        val workerScope = CoroutineScope(coroutineContext + worker)
+        val releaseTagCounts = kotlinx.coroutines.CompletableDeferred<Unit>()
         try {
             val tagCountStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
-            val releaseTagCounts = kotlinx.coroutines.CompletableDeferred<Unit>()
             val (session, _) = newSession(
                 transport = object : NativeBridgeTransport {
                     override fun request(
@@ -599,14 +601,14 @@ class DestinationViewModelsTest {
                         opJson.contains("\"op\":\"post\"") ->
                             """{"ok":{"id":90,"preview":"https://example.com/p90.jpg","sample":"https://example.com/s90.jpg","original":"https://example.com/o90.jpg","video":"","ext":"jpg","width":800,"height":600,"rating":"s","score":1,"favorites":0,"artists":["artist_a"],"tags":["tag_90"],"description":"","favorited":false,"has_notes":true}}"""
                         opJson.contains("\"op\":\"notes\"") ->
-                            """{"ok":[{"id":1,"post_id":90,"x":10,"y":10,"width":20,"height":20,"is_active":true,"body":"hi"}]}"""
+                            """{"ok":[{"id":1,"post_id":90,"x":10,"y":10,"width":20,"height":20,"is_active":true,"body":"${username.ifEmpty { "guest" }}"}]}"""
                         opJson.contains("\"op\":\"tag_counts\"") -> {
                             if (tagCountStarted.complete(Unit)) {
                                 runBlocking { releaseTagCounts.await() }
                                 """{"ok":{"tag_90":999}}"""
                             } else """{"ok":{"tag_90":42}}"""
                         }
-                        opJson.contains("\"op\":\"preferences\"") ->
+                        opJson.contains("\"op\":\"settings\"") ->
                             """{"ok":{"id":2,"name":"bob","safe":false,"blocked":""}}"""
                         else -> """{"ok":{}}"""
                     }
@@ -620,16 +622,30 @@ class DestinationViewModelsTest {
                 postId = 90L,
                 coroutineScope = workerScope,
             )
+            // Snapshot the long-lived collectors before the detail response starts child requests.
+            val initialJobs = worker.children.toSet()
             withTimeout(2_000) { tagCountStarted.await() }
-            withTimeout(2_000) { vm.state.first { it.notes.isNotEmpty() } }
+            val guest = withTimeout(2_000) { vm.state.first { it.notes.isNotEmpty() } }
+            assertEquals("guest", guest.notes.single().body)
+            val guestRequests = (worker.children - initialJobs).toList()
 
-            // Switch account while tag_counts is still in flight.
             session.switchAccount(Credentials("bob", "secret"))
-            withTimeout(2_000) { vm.state.first { it.tagCounts["tag_90"] == 42L } }
+            val cleared = withTimeout(2_000) { vm.state.first { it.post == null } }
+            assertTrue(cleared.notes.isEmpty())
+            assertTrue(cleared.tagCounts.isEmpty())
+            val reopened = PostDetailViewModel(session, 90L, coroutineScope = workerScope)
+            val fresh = withTimeout(2_000) {
+                reopened.state.first { it.tagCounts["tag_90"] == 42L && it.notes.isNotEmpty() }
+            }
+            assertEquals("bob", fresh.notes.single().body)
             releaseTagCounts.complete(Unit)
-            assertEquals(42L, vm.state.value.tagCounts["tag_90"])
+            withTimeout(2_000) { guestRequests.joinAll() }
+            assertEquals(cleared, vm.state.value)
+            assertEquals(42L, reopened.state.value.tagCounts["tag_90"])
+            assertEquals(42L, session.tagCounts(listOf("tag_90"))["tag_90"])
         } finally {
-            workerScope.cancel()
+            releaseTagCounts.complete(Unit)
+            worker.cancel()
         }
     }
 
