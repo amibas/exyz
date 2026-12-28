@@ -1002,6 +1002,16 @@ impl AsyncClient {
         self.json(req, Some(auth)).await
     }
 
+    pub async fn delete_vote(&self, post_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+        if post_id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{}/posts/{post_id}/votes.json", self.base_url));
+        self.expect_ok(req, Some(auth)).await
+    }
+
     /// Upload a post from a direct URL. Blep downloads the file from that URL.
     pub async fn upload_from_url(
         &self,

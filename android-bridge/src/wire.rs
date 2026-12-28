@@ -30,6 +30,10 @@ pub(crate) enum WireOp {
     Post {
         id: u64,
     },
+    PostVote {
+        id: u64,
+        direction: i8,
+    },
     Notes {
         post_id: u64,
     },
@@ -125,6 +129,7 @@ pub(crate) enum WireValue {
     Posts(Vec<WirePost>),
     Favorites(WireFavorites),
     Post(WirePost),
+    Vote(WireVote),
     Avatar(Option<String>),
     AvatarPreviews(HashMap<u64, String>),
     TagCounts(HashMap<String, u64>),
@@ -207,6 +212,12 @@ pub(crate) enum ErrorCode {
 }
 
 #[derive(Serialize)]
+pub(crate) struct WireVote {
+    pub score: i32,
+    pub direction: i8,
+}
+
+#[derive(Serialize)]
 pub(crate) struct WirePost {
     pub id: u64,
     pub uploader_id: u64,
@@ -220,6 +231,7 @@ pub(crate) struct WirePost {
     pub width: i32,
     pub height: i32,
     pub score: i32,
+    pub vote: Option<i8>,
     pub favorites: i32,
     pub rating: String,
     pub artists: Vec<String>,

@@ -86,6 +86,18 @@ async fn run<A: SiteAdapter>(
             positive(id)?;
             WireValue::Post(adapter.post(id, auth).await?)
         }
+        WireOp::PostVote { id, direction } => {
+            positive(id)?;
+            let auth = required_auth()?;
+            match direction {
+                -1 | 1 => WireValue::Vote(adapter.post_vote(id, direction, auth).await?),
+                0 => {
+                    adapter.delete_post_vote(id, auth).await?;
+                    WireValue::Empty {}
+                }
+                _ => return Err(ErrorCode::BadRequest.into()),
+            }
+        }
         WireOp::Notes { post_id } => {
             positive(post_id)?;
             WireValue::Notes(adapter.notes(post_id, auth).await?)

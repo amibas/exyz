@@ -13,7 +13,7 @@ pub use model::{
     AccountSettings, Comment, FileMeta, Identity, ImageMedia, Note, OriginalFile, Pool,
     PoolCategory, PoolOrder, PoolQuery, PopularScale, Post, PostFiles, PostFlags, PostHas,
     PostPage, PostRelationships, PostStats, PostTags, Score, Tag, TagCategory, TagOrder, TagQuery,
-    VideoMedia, VideoRendition, TAG_CATEGORIES,
+    VideoMedia, VideoRendition, VoteResult, TAG_CATEGORIES,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

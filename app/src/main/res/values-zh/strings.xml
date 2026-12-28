@@ -277,4 +277,20 @@
     <string name="description_title">作品介绍</string>
     <string name="description_section">详情</string>
     <string name="rating">分级 %1$s</string>
+    <string name="vote_sign_in">请重新登录后再投票。</string>
+    <string name="vote_denied">本站不允许你在此投票。</string>
+    <string name="vote_rejected">本站拒绝了这次投票，投票可能已被锁定。</string>
+    <string name="vote_uncertain">无法确认投票结果，请先检查当前投票状态再重试。</string>
+    <string name="post_upvote">赞作品 %1$d</string>
+    <string name="post_downvote">踩作品 %1$d</string>
+    <string name="post_undo_upvote">撤回对作品 %1$d 的赞</string>
+    <string name="post_undo_downvote">撤回对作品 %1$d 的踩</string>
+    <string name="vote_pending">正在保存投票…</string>
+    <string name="vote_checking">正在查询投票…</string>
+    <string name="vote_retry">查询投票</string>
+    <string name="vote_unknown">投票状态未知</string>
+    <string name="vote_up">已赞</string>
+    <string name="vote_down">已踩</string>
+    <string name="vote_neutral">未投票</string>
+    <string name="vote_wait">请等待 %1$d 秒后重试。</string>
 </resources>

@@ -12,7 +12,7 @@ use crate::adapter::{
 use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVote,
 };
 
 pub(crate) struct FloofgensAdapter(pub AsyncClient);
@@ -64,6 +64,23 @@ impl SiteAdapter for FloofgensAdapter {
 
     async fn post(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WirePost> {
         Ok(self.0.post(id, auth.map(floofgens_auth)).await?.into())
+    }
+
+    async fn post_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self.0.vote(id, direction, true, floofgens_auth(auth)).await?;
+        Ok(WireVote {
+            score: clamp_i64(result.score),
+            direction: result.our_score,
+        })
+    }
+
+    async fn delete_post_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_vote(id, floofgens_auth(auth)).await?)
     }
 
     async fn notes(
@@ -426,6 +443,7 @@ impl From<Post> for WirePost {
             width: clamp_u32(files.original.width),
             height: clamp_u32(files.original.height),
             score: clamp_i64(stats.score.total),
+            vote: stats.vote,
             favorites: clamp_u64(stats.fav_count),
             rating,
             artists,

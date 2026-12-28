@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::wire::{
     BridgeError, ErrorCode, PoolSearch, Scale, WireAccountSettings, WireComment, WireFavorites,
-    WireIdentity, WireNote, WirePool, WirePost,
+    WireIdentity, WireNote, WirePool, WirePost, WireVote,
 };
 
 pub(crate) type Auth<'a> = (&'a str, &'a str);
@@ -50,6 +50,8 @@ pub(crate) trait SiteAdapter {
 
     async fn tag_counts(&self, tags: &[String]) -> SiteResult<HashMap<String, u64>>;
     async fn post(&self, id: u64, auth: Option<Auth<'_>>) -> SiteResult<WirePost>;
+    async fn post_vote(&self, id: u64, direction: i8, auth: Auth<'_>) -> SiteResult<WireVote>;
+    async fn delete_post_vote(&self, id: u64, auth: Auth<'_>) -> SiteResult<()>;
     async fn notes(&self, post_id: u64, auth: Option<Auth<'_>>) -> SiteResult<Vec<WireNote>>;
     async fn pools(&self, query: PoolSearch, auth: Option<Auth<'_>>) -> SiteResult<Vec<WirePool>>;
     async fn pool(&self, id: u64, auth: Option<Auth<'_>>) -> SiteResult<WirePool>;

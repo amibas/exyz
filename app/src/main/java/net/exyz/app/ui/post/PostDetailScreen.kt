@@ -24,7 +24,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.navigationevent.NavigationEventInfo
 import androidx.navigationevent.compose.NavigationBackHandler
@@ -58,6 +57,8 @@ import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.TagDisplay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.state.CommentThread
+import net.exyz.app.model.VoteDirection
+import net.exyz.app.state.VoteState
 import net.exyz.app.ui.gallery.BookmarkIcon
 import net.exyz.app.ui.gallery.FavoriteHeartColor
 import net.exyz.app.ui.gallery.FavoriteIcon
@@ -85,6 +86,9 @@ internal fun PostDetailScreen(
     favoritePending: Boolean,
     thread: CommentThread,
     signedIn: Boolean,
+    vote: VoteState,
+    onVote: (VoteDirection) -> Unit,
+    retryVote: () -> Unit,
     login: () -> Unit,
     snacks: SnackbarHostState,
     back: () -> Unit,
@@ -124,6 +128,8 @@ internal fun PostDetailScreen(
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val link = post.site.postUrl(post.id)
+    val voting = signedIn && post.site.capabilities.postVoting && post.id > 0
+    if (preferences.showStats && voting) VoteSnackbar(vote.problem, snacks, login)
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
     val localRecord = downloadRecords[downloadKey(post)]?.takeIf {
@@ -343,8 +349,7 @@ internal fun PostDetailScreen(
                 Text(displayArtists(post.artists).joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
                 Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
-                    pluralStringResource(R.plurals.fav_count, post.favorites, post.favorites))
+                PostStatistics(post.id, post.score, post.favorites, preferences.showStats, voting, vote, onVote, retryVote)
                 if (notesAvailable) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = {

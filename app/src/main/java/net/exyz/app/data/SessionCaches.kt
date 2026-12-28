@@ -30,7 +30,16 @@ internal class SessionLruCache<K, V>(private val maxEntries: Int) {
 internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     private val entries = SessionLruCache<Long, Post>(maxEntries)
 
-    fun get(postId: Long): Post? = entries.get(postId)
+    // Gallery and library snapshots can arrive after a more recent detail or write.
+    private val confirmedScores = SessionLruCache<Long, Int>(maxEntries)
+
+    fun confirmScore(postId: Long, score: Int) = confirmedScores.put(postId, score)
+
+    fun get(postId: Long): Post? {
+        val post = entries.get(postId) ?: return null
+        val score = confirmedScores.get(postId) ?: return post
+        return if (post.score == score) post else post.copy(score = score)
+    }
 
     fun put(post: Post) = entries.put(post.id, post)
 
@@ -42,7 +51,10 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
         }
     }
 
-    fun clear() = entries.clear()
+    fun clear() {
+        entries.clear()
+        confirmedScores.clear()
+    }
 
     companion object {
         const val DEFAULT_MAX_POSTS = 512

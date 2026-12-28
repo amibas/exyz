@@ -277,6 +277,11 @@ impl Client {
             .block_on_legacy(self.inner.vote(post_id, score, no_unvote, auth))
     }
 
+    pub fn delete_vote(&self, post_id: u64, auth: Auth<'_>) -> Result<(), Error> {
+        self.runtime
+            .block_on_legacy(self.inner.delete_vote(post_id, auth))
+    }
+
     /// Upload a post from a direct URL. Blep downloads the file from that URL.
     pub fn upload_from_url(
         &self,
