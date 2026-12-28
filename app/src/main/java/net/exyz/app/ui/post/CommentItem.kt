@@ -33,6 +33,27 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import net.exyz.app.R
+import net.exyz.app.model.Comment
+import net.exyz.app.model.Site
+import net.exyz.app.ui.media.LocalMediaCacheScope
+import net.exyz.app.ui.media.scopedMedia
+import java.time.DateTimeException
+import java.time.Instant
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import java.util.Locale
+
+@Composable
+internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, String) -> Unit, quoteEnabled: Boolean, quote: ((Long) -> Unit)?) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
     val linked = site.capabilities.userProfiles && comment.authorId > 0
     val action = stringResource(R.string.user_profile_open, author)
