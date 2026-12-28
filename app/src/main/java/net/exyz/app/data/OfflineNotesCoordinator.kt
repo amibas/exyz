@@ -106,7 +106,7 @@ internal class OfflineNotesCoordinator(
     /** Fetches or refreshes offline Notes for completed static image downloads in one Pool. */
     suspend fun refreshPool(poolId: Long): OfflineNotesRefreshResult = withContext(io) {
         val targets = records().filter { record ->
-            record.site == site.id && record.poolId == poolId && record.isCompletedImage
+            record.site == site.id && record.isCompletedImage && record.memberships.any { it.poolId == poolId }
         }
         if (targets.isEmpty()) return@withContext OfflineNotesRefreshResult(skipped = 1)
         refreshRecords(targets)

@@ -389,17 +389,14 @@ internal inline fun requiresLegacyStoragePermission(
     permissionGranted: () -> Boolean,
 ): Boolean = location != DownloadLocation.PRIVATE && sdkInt <= Build.VERSION_CODES.P && !permissionGranted()
 
-private class AndroidDownloadStore(
+internal class AndroidDownloadStore(
     private val app: Context,
     private val database: AppDatabase,
     private val settingsRepository: SettingsRepository,
 ) : DownloadStore {
     override suspend fun load(): List<DownloadRecord> {
         val downloadDao = database.downloadDao()
-        val loaded = LinkedHashMap<DownloadKey, DownloadRecord>()
-        for (entity in downloadDao.loadAll()) {
-            entity.toRecord()?.let { loaded[it.key] = it }
-        }
+        val loaded = downloadDao.loadSnapshot().toRecords()
         var migrated = false
         for (record in readRecords()) {
             if (loaded[record.key] == null) {
@@ -413,10 +410,12 @@ private class AndroidDownloadStore(
                 migrated = true
             }
         }
-        if (migrated) {
-            if (persist(downloadDao, loaded.values)) dataFile().delete()
-        } else {
+        if (!migrated || persist(downloadDao, loaded.values)) {
             dataFile().delete()
+            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit {
+                prefs.all.keys.filter { it.startsWith(LEGACY_KEY_PREFIX) }.forEach { remove(it) }
+            }
         }
         return loaded.values.toList()
     }
@@ -438,6 +437,13 @@ private class AndroidDownloadStore(
         try {
             downloadDao.replaceAll(
                 items = records.sortedBy { it.createdAt }.map { it.toEntity() },
+                pools = buildList {
+                    for (record in records) {
+                        for (membership in record.memberships) {
+                            add(DownloadPoolEntity(record.site, record.postId, membership))
+                        }
+                    }
+                },
                 removedOfflineNotes = removedNotes.distinct(),
             )
             true
@@ -469,9 +475,6 @@ private class AndroidDownloadStore(
                 updatedAt = now,
             )
             migrated[record.key] = record
-        }
-        prefs.edit {
-            entries.keys.forEach { remove(it) }
         }
         return migrated
     }
@@ -543,6 +546,7 @@ private class AndroidDownloadStore(
             poolId = nullableLong("poolId"),
             poolName = nullableString("poolName"),
             poolPosition = if (has("poolPosition") && !isNull("poolPosition")) optInt("poolPosition") else null,
+            poolPostCount = nullableInt("poolPostCount"),
             width = nullableInt("width"),
             height = nullableInt("height"),
             hasNotes = if (has("hasNotes") && !isNull("hasNotes")) optBoolean("hasNotes") else null,

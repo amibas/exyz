@@ -127,6 +127,14 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun downloadedPoolReaderKeepsItsOfflineSourceAfterRestoration() {
+        val navigator = AppNavigator(mutableListOf<AppRoute>(AppRoute.Browse, AppRoute.Downloads))
+        navigator.openPoolReader(43, startPostId = 12, offlineOnly = true)
+        val encoded = json.encodeToString(AppRoute.serializer(), navigator.current)
+        assertEquals(AppRoute.PoolReader(43, 12, offlineOnly = true), json.decodeFromString(AppRoute.serializer(), encoded))
+    }
+
+    @Test
     fun visibleDetailPostIdMatchesOnlyActivePostDetailRoute() {
         assertEquals(42L, AppRoute.PostDetail(42L, PostDetailSource.BROWSE).visiblePostId())
         assertNull(AppRoute.Browse.visiblePostId())

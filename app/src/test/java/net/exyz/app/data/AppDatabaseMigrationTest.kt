@@ -9,6 +9,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppDatabaseMigrationTest {
+    @Test
+    fun downloadSnapshotRestoresEachSitesSelectionsEvenWhenLegacyPoolFieldsAreStale() {
+        val post = DownloadEntity(
+            site = "e621", postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "https://example.com/12.png",
+            artists = "", ext = "png", location = "PRIVATE", state = "DONE", progress = 1f, bytesDownloaded = 40,
+            totalBytes = 40, downloadId = null, localUri = "file:///12.png", permissionDenied = false,
+            createdAt = 1, updatedAt = 2, poolId = 99, standalone = false,
+        )
+        val a = PoolMembership(8, "A", 1, 3)
+        val b = PoolMembership(4, "B", null, null)
+        val other = PoolMembership(8, "Other", 3, 5)
+        val snapshot = DownloadSnapshot(
+            listOf(post, post.copy(site = "blep", standalone = true)),
+            listOf(
+                DownloadPoolEntity("e621", 12, a),
+                DownloadPoolEntity("blep", 12, other),
+                DownloadPoolEntity("e621", 12, b),
+            ),
+        )
+
+        val records = snapshot.toRecords()
+        val shared = records.getValue(DownloadKey("e621", 12))
+        assertEquals(listOf(a, b), shared.memberships)
+        assertEquals(8L, shared.poolId)
+        assertFalse(shared.standalone)
+        val single = records.getValue(DownloadKey("blep", 12))
+        assertEquals(listOf(other), single.memberships)
+        assertEquals(null, single.poolId)
+        assertTrue(single.standalone)
+    }
+
     private class RecordingConnection : SQLiteConnection {
         val prepared = mutableListOf<String>()
         val executed = mutableListOf<String>()

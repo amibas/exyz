@@ -3,11 +3,14 @@ package net.exyz.app.ui.pools
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.PoolMembership
+import net.exyz.app.data.withSelections
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.ui.navigation.AppRoute
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -22,8 +25,8 @@ class PoolBookmarkReadingTest {
     fun quickReadMovesPastTheSavedPageWhenItIsHidden() = runBlocking {
         val posts = listOf(post(10), post(11, rating = "e"), post(12, tags = listOf("blocked")), post(13))
         val start = resolvePoolBookmarkStart(pool, emptyList(), progress, true, rules) { posts }
-        assertEquals(13L, start)
-        assertEquals(10L, resolvePoolBookmarkStart(pool, emptyList(), progress.copy(completed = true), true, rules) { posts })
+        assertEquals(AppRoute.PoolReader(42, 13), start)
+        assertEquals(10L, resolvePoolBookmarkStart(pool, emptyList(), progress.copy(completed = true), true, rules) { posts }?.startPostId)
     }
 
     @Test
@@ -36,9 +39,30 @@ class PoolBookmarkReadingTest {
             download(11, 1).copy(site = Site.BLEP.id),
         )
         val local = downloadedPoolRecords(records, Site.E621, pool.id)
-        assertEquals(13L, resolvePoolBookmarkStart(null, local, progress, true, rules) { error("Offline") })
-        assertEquals(13L, resolvePoolBookmarkStart(pool, local, progress, true, rules) { throw IOException("Offline") })
-        assertEquals(10L, resolvePoolBookmarkStart(null, local, null, true, rules) { error("Offline") })
+        val expected = AppRoute.PoolReader(42, 13, offlineOnly = true)
+        assertEquals(expected, resolvePoolBookmarkStart(null, local, progress, true, rules) { error("Offline") })
+        assertEquals(expected, resolvePoolBookmarkStart(pool, local, progress, true, rules) { throw IOException("Offline") })
+        assertEquals(10L, resolvePoolBookmarkStart(null, local, null, true, rules) { error("Offline") }?.startPostId)
+    }
+
+    @Test
+    fun offlineBookmarksUseTheSelectedPoolsPositionAndSkipHiddenSharedPages() = runBlocking {
+        val shared = download(12, 1).copy(tags = listOf("shared")).withSelections(
+            standalone = true,
+            memberships = listOf(PoolMembership(42, "A", 1, 3), PoolMembership(43, "B", 0, 2)),
+        )
+        val records = listOf(
+            download(14, 1).withSelections(false, listOf(PoolMembership(43, "B", 1, 2))),
+            shared, download(13, 2), download(11, 0),
+        )
+        val a = downloadedPoolRecords(records, Site.E621, 42)
+        val b = downloadedPoolRecords(records, Site.E621, 43)
+        assertEquals(listOf(11L, 12L, 13L), a.map { it.postId })
+        assertEquals(listOf(12L, 14L), b.map { it.postId })
+        val saved = progress.copy(lastPostId = 12, totalPosts = 3)
+        assertEquals(AppRoute.PoolReader(42, 12, true), resolvePoolBookmarkStart(null, a, saved, true, rules) { error("Offline") })
+        assertEquals(AppRoute.PoolReader(43, 12, true), resolvePoolBookmarkStart(null, b, null, true, rules) { error("Offline") })
+        assertEquals(14L, resolvePoolBookmarkStart(null, b, null, true, Blacklist("shared")) { error("Offline") }?.startPostId)
     }
 
     @Test
@@ -54,7 +78,7 @@ class PoolBookmarkReadingTest {
     fun duplicateIdsStillAllowOfflineFallbackAfterAllRequestsFail() = runBlocking {
         val duplicate = pool.copy(postIds = listOf(10, 10, 13))
         val records = listOf(download(10, 0), download(13, 3))
-        assertEquals(13L, resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { throw IOException("Offline") })
+        assertEquals(13L, resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { throw IOException("Offline") }?.startPostId)
         assertNull(resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { emptyList() })
     }
 
@@ -62,7 +86,7 @@ class PoolBookmarkReadingTest {
     fun onlineProgressChoosesTheNextOriginalOfflinePosition() = runBlocking {
         val records = listOf(download(10, 0), download(12, 4), download(13, 8))
         val savedOnline = progress.copy(lastPostId = 99, lastPageIndex = 5)
-        assertEquals(13L, resolvePoolBookmarkStart(null, records, savedOnline, true, rules) { error("Offline") })
+        assertEquals(13L, resolvePoolBookmarkStart(null, records, savedOnline, true, rules) { error("Offline") }?.startPostId)
     }
 
     private fun download(id: Long, position: Int) = DownloadRecord(

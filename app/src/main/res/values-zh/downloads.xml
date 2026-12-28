@@ -33,8 +33,9 @@
     <string name="download_open">打开</string>
     <string name="download_delete">删除</string>
     <string name="download_delete_title">删除下载？</string>
-    <string name="download_delete_message">将删除 %1$s 及本地文件。</string>
-    <string name="download_delete_pool_message">删除「%1$s」的全部下载文件？</string>
+    <string name="download_delete_message">从此下载中移除 %1$s？其他下载使用的媒体文件将保留。</string>
+    <string name="download_delete_pool_message">从下载中移除「%1$s」？其他下载使用的媒体文件将保留。</string>
+    <string name="download_delete_pool_retained">为其他下载保留的文件：%1$s</string>
     <string name="download_empty_title">还没有下载</string>
     <string name="download_empty_hint">在作品详情点“下载”保存原文件后会显示在这里。</string>
     <string name="download_section_active">正在下载</string>
