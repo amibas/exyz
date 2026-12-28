@@ -374,7 +374,10 @@ async fn update_comment_rejects_negative_acknowledgement() {
     assert_eq!(request.body(), "comment%5Bbody%5D=new+text");
     assert!(matches!(result.unwrap(), Err(AsyncError::Rejected)));
     for (id, body) in [(0, "text"), (1, " \n")] {
-        assert!(matches!(client.update_comment(id, body, AUTH).await, Err(AsyncError::Invalid)));
+        assert!(matches!(
+            client.update_comment(id, body, AUTH).await,
+            Err(AsyncError::Invalid)
+        ));
     }
 }
 

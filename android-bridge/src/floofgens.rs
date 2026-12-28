@@ -200,7 +200,10 @@ impl SiteAdapter for FloofgensAdapter {
     }
 
     async fn update_comment(&self, id: u64, body: &str, auth: Credentials<'_>) -> SiteResult<()> {
-        Ok(self.0.update_comment(id, body, floofgens_auth(auth)).await?)
+        Ok(self
+            .0
+            .update_comment(id, body, floofgens_auth(auth))
+            .await?)
     }
 
     async fn create_comment(

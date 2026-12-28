@@ -179,7 +179,9 @@ async fn run<A: SiteAdapter>(
         WireOp::UpdateComment { id, body } => {
             positive(id)?;
             let body = comment_body(&body)?;
-            adapter.update_comment(id, body.trim(), required_auth()?).await?;
+            adapter
+                .update_comment(id, body.trim(), required_auth()?)
+                .await?;
             WireValue::Empty {}
         }
         WireOp::CreateComment { post_id, body } => {

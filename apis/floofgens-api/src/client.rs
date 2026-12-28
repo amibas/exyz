@@ -588,7 +588,12 @@ impl AsyncClient {
             .http
             .patch(format!("{}/comments/{id}.json", self.base_url))
             .form(&[("comment[body]", body.trim())]);
-        let bytes = self.send(req, Some(auth)).await?.bytes().await.map_err(network)?;
+        let bytes = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
         ensure_not_rejected(&bytes)
     }
 

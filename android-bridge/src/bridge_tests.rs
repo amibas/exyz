@@ -910,7 +910,8 @@ async fn validates_structured_requests_and_short_circuits_blank_artists() {
 #[tokio::test]
 async fn update_comment_patches_only_the_validated_body_on_each_site() {
     let auth = ("member", "key");
-    let edit = |id: u64, body: &str| json!({"op":"update_comment", "id":id, "body":body}).to_string();
+    let edit =
+        |id: u64, body: &str| json!({"op":"update_comment", "id":id, "body":body}).to_string();
     let op = edit(12, "  [b]Hello[/b]\r\n& you  ");
     for site in ["e621", "blep", "floofgens"] {
         let server = StubServer::queued(vec![
@@ -921,14 +922,37 @@ async fn update_comment_patches_only_the_validated_body_on_each_site() {
         ])
         .await;
         let bridge = vote_bridge(&server.base_url);
-        assert_eq!(request(&bridge, 1, site, &op, ("", "")).await, error("auth", None, None));
-        for invalid in [edit(0, "wrong"), edit(12, " \n"), edit(12, &"x".repeat(10_001))] {
-            assert_eq!(request(&bridge, 2, site, &invalid, auth).await, error("bad_request", None, None));
+        assert_eq!(
+            request(&bridge, 1, site, &op, ("", "")).await,
+            error("auth", None, None)
+        );
+        for invalid in [
+            edit(0, "wrong"),
+            edit(12, " \n"),
+            edit(12, &"x".repeat(10_001)),
+        ] {
+            assert_eq!(
+                request(&bridge, 2, site, &invalid, auth).await,
+                error("bad_request", None, None)
+            );
         }
-        assert_eq!(request(&bridge, 3, site, &op, auth).await["ok"], json!({}), "{site}");
-        assert_eq!(request(&bridge, 4, site, &edit(12, &"x".repeat(10_000)), auth).await["ok"], json!({}));
-        assert_eq!(request(&bridge, 5, site, &op, auth).await, error("bad_request", Some(422), None));
-        assert_eq!(request(&bridge, 6, site, &op, auth).await, error("limited", Some(503), Some(120_000)));
+        assert_eq!(
+            request(&bridge, 3, site, &op, auth).await["ok"],
+            json!({}),
+            "{site}"
+        );
+        assert_eq!(
+            request(&bridge, 4, site, &edit(12, &"x".repeat(10_000)), auth).await["ok"],
+            json!({})
+        );
+        assert_eq!(
+            request(&bridge, 5, site, &op, auth).await,
+            error("bad_request", Some(422), None)
+        );
+        assert_eq!(
+            request(&bridge, 6, site, &op, auth).await,
+            error("limited", Some(503), Some(120_000))
+        );
         let calls = server.requests();
         assert_eq!(calls.len(), 4);
         for call in &calls {
@@ -936,7 +960,10 @@ async fn update_comment_patches_only_the_validated_body_on_each_site() {
             assert_eq!(call.target, "/comments/12.json");
             assert!(call.authorization.is_some());
         }
-        assert_eq!(calls[0].body, "comment%5Bbody%5D=%5Bb%5DHello%5B%2Fb%5D%0A%26+you");
+        assert_eq!(
+            calls[0].body,
+            "comment%5Bbody%5D=%5Bb%5DHello%5B%2Fb%5D%0A%26+you"
+        );
     }
 }
 
@@ -945,12 +972,21 @@ async fn ambiguous_comment_update_is_never_replayed() {
     let server = StubServer::start(|_| Reply::status(200, Vec::new(), "not json")).await;
     let bridge = vote_bridge(&server.base_url);
     for (id, site) in [(1, "e621"), (2, "blep"), (3, "floofgens")] {
-        let result = request(&bridge, id, site, r#"{"op":"update_comment","id":12,"body":"once"}"#, ("u", "k")).await;
+        let result = request(
+            &bridge,
+            id,
+            site,
+            r#"{"op":"update_comment","id":12,"body":"once"}"#,
+            ("u", "k"),
+        )
+        .await;
         assert_eq!(result["err"]["code"], "decode", "{site}: {result}");
     }
     let calls = server.requests();
     assert_eq!(calls.len(), 3);
-    assert!(calls.iter().all(|call| call.method == "PATCH" && call.target == "/comments/12.json"));
+    assert!(calls
+        .iter()
+        .all(|call| call.method == "PATCH" && call.target == "/comments/12.json"));
 }
 
 #[tokio::test]
