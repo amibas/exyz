@@ -63,6 +63,7 @@ class DownloadsPoolTest {
                     onExport = { exported++ },
                     exportEnabled = true,
                     onDelete = { deleted++ },
+                    mediaAllowed = { true },
                 )
             }
         }
@@ -113,6 +114,7 @@ class DownloadsPoolTest {
                 DownloadPoolRow(
                     group, 0L, onOpen = {}, onViewDetails = {}, onRetryFailed = {},
                     onExport = {}, exportEnabled = true, onDelete = {},
+                    mediaAllowed = { true },
                 )
             }
         }
@@ -398,6 +400,7 @@ class DownloadsPoolTest {
                         onExport = {},
                         exportEnabled = true,
                         onDelete = {},
+                        mediaAllowed = { true },
                     )
                     PoolDownloadDetailsView(
                         title = "Forest Walk",
@@ -500,6 +503,7 @@ class DownloadsPoolTest {
                         onExport = {},
                         exportEnabled = true,
                         onDelete = {},
+                        mediaAllowed = { true },
                         onRefreshNotes = { poolRefresh++ },
                     )
                     PoolDownloadDetailsView(

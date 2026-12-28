@@ -380,7 +380,6 @@ internal fun DownloadsScreenContent(
             records = detailsRecords,
             speeds = speeds,
             mediaAllowed = ::mediaAllowed,
-            canExport = detailsRecords.any { it.isCompletedPrivate && mediaAllowed(it) },
             onBack = { detailsPoolId = null },
             onReadPool = startPostId?.let { postId -> { onOpenPool(detailsId, postId) } },
             onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
@@ -452,7 +451,7 @@ internal fun DownloadsScreenContent(
                         onViewDetails = { detailsPoolId = group.poolId },
                         onExport = { exportPool(group.site, group.poolId) },
                         exportEnabled = exportEnabled,
-                        canExport = group.records.any { it.isCompletedPrivate && mediaAllowed(it) },
+                        mediaAllowed = ::mediaAllowed,
                         onDelete = { deletePoolTarget = group },
                         onRefreshNotes = {
                             refreshNotes { onRefreshPoolNotes(DownloadPoolKey(group.site, group.poolId)) }
@@ -604,6 +603,9 @@ private fun DownloadExportResult.Copies.message(context: Context): String = when
     else -> context.resources.getQuantityString(R.plurals.download_export_success, exported, exported)
 }
 
+private fun List<DownloadRecord>.canExportPool(mediaAllowed: (DownloadRecord) -> Boolean): Boolean =
+    any { it.isCompletedPrivate && mediaAllowed(it) }
+
 @Composable
 internal fun DownloadPoolRow(
     group: DownloadPoolGroup,
@@ -614,8 +616,8 @@ internal fun DownloadPoolRow(
     onExport: () -> Unit,
     exportEnabled: Boolean,
     onDelete: () -> Unit,
+    mediaAllowed: (DownloadRecord) -> Boolean,
     onRefreshNotes: () -> Unit = {},
-    canExport: Boolean = true,
 ) {
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
@@ -698,7 +700,7 @@ internal fun DownloadPoolRow(
                                 },
                             )
                         }
-                        if (canExport) {
+                        if (group.records.canExportPool(mediaAllowed)) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.download_export)) },
                                 enabled = exportEnabled,
@@ -743,7 +745,6 @@ internal fun PoolDownloadDetailsView(
     records: List<DownloadRecord>,
     speeds: Map<DownloadKey, Long>,
     mediaAllowed: (DownloadRecord) -> Boolean,
-    canExport: Boolean = true,
     onBack: () -> Unit,
     onReadPool: (() -> Unit)?,
     onRetryAllFailed: () -> Unit,
@@ -796,7 +797,7 @@ internal fun PoolDownloadDetailsView(
                     Text(stringResource(R.string.download_refresh_notes))
                 }
             }
-            if (canExport) {
+            if (records.canExportPool(mediaAllowed)) {
                 TextButton(onClick = onExportPool, enabled = exportEnabled) {
                     Text(stringResource(R.string.download_export))
                 }
