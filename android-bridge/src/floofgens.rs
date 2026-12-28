@@ -12,7 +12,8 @@ use crate::adapter::{
 use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile, WireVote,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile,
+    WireVote,
 };
 
 pub(crate) struct FloofgensAdapter(pub AsyncClient);
@@ -72,7 +73,10 @@ impl SiteAdapter for FloofgensAdapter {
         direction: i8,
         auth: Credentials<'_>,
     ) -> SiteResult<WireVote> {
-        let result = self.0.vote(id, direction, true, floofgens_auth(auth)).await?;
+        let result = self
+            .0
+            .vote(id, direction, true, floofgens_auth(auth))
+            .await?;
         Ok(WireVote {
             score: clamp_i64(result.score),
             direction: result.our_score,
