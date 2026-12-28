@@ -34,6 +34,13 @@ internal data class DownloadPoolKey(val site: Site, val poolId: Long)
 
 internal enum class DownloadState { QUEUED, DOWNLOADING, DONE, FAILED }
 
+internal data class PoolMembership(
+    val poolId: Long,
+    val poolName: String?,
+    val poolPosition: Int?,
+    val poolPostCount: Int?,
+)
+
 internal data class DownloadRecord(
     val site: String,
     val postId: Long,
@@ -63,6 +70,10 @@ internal data class DownloadRecord(
     val height: Int? = null,
     val hasNotes: Boolean? = null,
     val pauseReason: DownloadPauseReason? = null,
+    val standalone: Boolean = poolId == null,
+    val memberships: List<PoolMembership> = poolId?.let {
+        listOf(PoolMembership(it, poolName, poolPosition, poolPostCount))
+    } ?: emptyList(),
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
     val siteValue: Site get() = Site.fromId(site) ?: Site.E621
@@ -79,6 +90,37 @@ internal data class DownloadRecord(
         get() = state == DownloadState.DONE && isImage
     val hasNoteProjectionMetadata: Boolean
         get() = (width ?: 0) > 0 && (height ?: 0) > 0 && hasNotes != null
+}
+
+internal fun DownloadRecord.inPool(poolId: Long): DownloadRecord? {
+    val membership = memberships.firstOrNull { it.poolId == poolId } ?: return null
+    return copy(
+        poolId = membership.poolId,
+        poolName = membership.poolName,
+        poolPosition = membership.poolPosition,
+        poolPostCount = membership.poolPostCount,
+    )
+}
+
+internal fun DownloadRecord.asSingle(): DownloadRecord? = if (standalone) {
+    copy(poolId = null, poolName = null, poolPosition = null, poolPostCount = null)
+} else {
+    null
+}
+
+internal fun DownloadRecord.withSelections(
+    standalone: Boolean,
+    memberships: List<PoolMembership>,
+): DownloadRecord {
+    val membership = if (standalone) null else memberships.firstOrNull()
+    return copy(
+        standalone = standalone,
+        memberships = memberships,
+        poolId = membership?.poolId,
+        poolName = membership?.poolName,
+        poolPosition = membership?.poolPosition,
+        poolPostCount = membership?.poolPostCount,
+    )
 }
 
 /** Post projection metadata persisted with a download for offline Notes. */

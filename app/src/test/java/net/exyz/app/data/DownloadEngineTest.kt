@@ -52,6 +52,41 @@ class DownloadEngineTest {
     }
 
     @Test
+    fun sharedPostOpensAtEachPoolsOwnPositionAndAsASingle() = runBlocking {
+        val saved = record(12, "saved.jpg", null, DownloadState.DONE, "file:///saved.jpg", listOf("artist"))
+            .withSelections(
+                standalone = true,
+                memberships = listOf(PoolMembership(48, "Forest", 1, 3), PoolMembership(49, "Lake", 0, 2)),
+            )
+        val engine = DownloadEngine(MemoryStore(listOf(saved)), storage, FakeTransfer())
+
+        val post = requireNotNull(engine.loadRecord(12, Site.E621))
+        val forest = requireNotNull(post.inPool(48))
+        val lake = requireNotNull(post.inPool(49))
+        assertEquals("Forest", forest.poolName)
+        assertEquals(1, forest.poolPosition)
+        assertEquals(3, forest.poolPostCount)
+        assertEquals(DownloadPoolKey(Site.E621, 49), lake.poolKey)
+        assertEquals("Lake", lake.poolName)
+        assertEquals(0, lake.poolPosition)
+        assertEquals(2, lake.poolPostCount)
+        assertEquals("file:///saved.jpg", lake.localUri)
+        assertEquals(post, lake.asSingle())
+        assertNull(post.poolKey)
+        assertNull(post.inPool(50))
+
+        val poolOnly = post.withSelections(false, post.memberships)
+        assertNull(poolOnly.asSingle())
+        assertEquals(forest, poolOnly.inPool(48)?.copy(standalone = true))
+        assertEquals(48L, poolOnly.poolId)
+        val legacy = record(13, "legacy.jpg", null, DownloadState.DONE, "file:///legacy.jpg", emptyList(),
+            poolId = 55, poolName = "Legacy", poolPosition = 2)
+        assertFalse(legacy.standalone)
+        assertEquals("Legacy", requireNotNull(legacy.inPool(55)).poolName)
+        assertNull(legacy.asSingle())
+    }
+
+    @Test
     fun exportingASingleCopiesItToPublicStorageAndKeepsThePrivateDownload() = runBlocking {
         val source = file(DownloadLocation.PRIVATE, "singles/e621_119_artist.jpg", "private single")
         val record = record(
