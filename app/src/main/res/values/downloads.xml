@@ -34,8 +34,9 @@
     <string name="download_open">Open</string>
     <string name="download_delete">Delete</string>
     <string name="download_delete_title">Delete download?</string>
-    <string name="download_delete_message">This will delete %1$s and its local file.</string>
-    <string name="download_delete_pool_message">Delete all downloaded files in %1$s?</string>
+    <string name="download_delete_message">Remove %1$s from this download? Media used by other downloads will remain.</string>
+    <string name="download_delete_pool_message">Remove %1$s from Downloads? Media used by other downloads will remain.</string>
+    <string name="download_delete_pool_retained">Files kept for other downloads: %1$s</string>
     <string name="download_empty_title">No downloads yet</string>
     <string name="download_empty_hint">Download an original file from an artwork to see it here.</string>
     <string name="download_section_active">Downloading</string>

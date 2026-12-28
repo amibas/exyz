@@ -57,6 +57,8 @@ import net.exyz.app.data.DownloadState
 import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.asSingle
+import net.exyz.app.data.inPool
 import net.exyz.app.data.loadStoredOfflineNotes
 import net.exyz.app.data.runOfflineNotesRefresh
 import net.exyz.app.data.toLocalPost
@@ -95,7 +97,7 @@ internal data class DownloadNoteActions(
 )
 
 private sealed interface ExportTarget {
-    data class File(val key: DownloadKey) : ExportTarget
+    data class File(val key: DownloadKey, val poolId: Long?) : ExportTarget
     data class Pool(val key: DownloadPoolKey) : ExportTarget
 }
 
@@ -164,11 +166,12 @@ internal fun DownloadsScreenContent(
     val list = rememberLazyListState()
     LaunchedEffect(filter) { list.scrollToItem(0) }
     val singles = remember(siteRecords, filter) {
-        siteRecords.filter { it.poolId == null && filter.matches(it) }
+        siteRecords.mapNotNull { it.asSingle() }.filter(filter::matches)
             .sortedWith(compareBy<DownloadRecord> { stateOrder(it.state) }.thenByDescending { it.updatedAt })
     }
     val pools = remember(siteRecords) {
-        siteRecords.filter { it.poolId != null }.groupBy { it.poolId!! }.toSortedMap()
+        siteRecords.flatMap { record -> record.memberships.mapNotNull { record.inPool(it.poolId) } }
+            .groupBy { it.poolId!! }.toSortedMap()
             .mapValues { (_, items) -> items.inPoolOrder() }
     }
     val poolGroups = remember(pools, filter, safeOnly, rules, readingProgress) {
@@ -219,13 +222,25 @@ internal fun DownloadsScreenContent(
 
     fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
         if (exporting) return
-        exporting = true
+        if (target is ExportTarget.File) {
+            val record = allRecords[target.key] ?: return
+            if (!record.passesContentFilter(safeOnly, rules)) return
+            if (target.poolId == null && !record.standalone ||
+                target.poolId != null && record.inPool(target.poolId) == null) return
+        }
         val coordinator = downloadCoordinator ?: return
+        exporting = true
         scope.launch {
             val result = try {
                 when (target) {
-                    is ExportTarget.File -> coordinator.exportDownload(target.key)
-                    is ExportTarget.Pool -> coordinator.exportPool(target.key)
+                    is ExportTarget.File -> coordinator.exportDownload(target.key, target.poolId)
+                    is ExportTarget.Pool -> coordinator.exportPool(
+                        target.key,
+                        allRecords.values.asSequence()
+                            .filter { it.siteValue == target.key.site && it.inPool(target.key.poolId) != null }
+                            .filter { it.passesContentFilter(safeOnly, rules) }
+                            .map { it.postId }.toSet(),
+                    )
                 }
             } finally {
                 exporting = false
@@ -261,7 +276,7 @@ internal fun DownloadsScreenContent(
         }
     }
 
-    fun exportFile(record: DownloadRecord) = requestExport(ExportTarget.File(record.key))
+    fun exportFile(record: DownloadRecord) = requestExport(ExportTarget.File(record.key, record.poolId))
 
     fun exportPool(site: Site, poolId: Long) = requestExport(ExportTarget.Pool(DownloadPoolKey(site, poolId)))
 
@@ -346,8 +361,8 @@ internal fun DownloadsScreenContent(
             ?.replace('_', ' ')
             ?: stringResource(R.string.artwork_pool_id, detailsId)
         val startPostId = resolveDownloadedPoolPost(
-            detailsRecords,
-            readingProgress[detailsId],
+            if (filter.active) detailsRecords.filter(filter::matches) else detailsRecords,
+            readingProgress[detailsId].takeUnless { filter.active },
             safeOnly,
             rules,
         )
@@ -370,7 +385,7 @@ internal fun DownloadsScreenContent(
             onShare = ::share,
             onRetry = ::retry,
             onCancel = { record ->
-                downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.cancel(record.key) } }
+                downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.cancel(record.key, detailsId) } }
             },
             onOpen = ::open,
             onOpenExternal = ::openExternal,
@@ -432,6 +447,7 @@ internal fun DownloadsScreenContent(
                         onViewDetails = { detailsPoolId = group.poolId },
                         onExport = { exportPool(group.site, group.poolId) },
                         exportEnabled = exportEnabled,
+                        canExport = group.records.any { it.isCompletedPrivate && mediaAllowed(it) },
                         onDelete = { deletePoolTarget = group },
                         onRefreshNotes = {
                             refreshNotes { onRefreshPoolNotes(DownloadPoolKey(group.site, group.poolId)) }
@@ -511,10 +527,16 @@ internal fun DownloadsScreenContent(
 
     deletePoolTarget?.let { target ->
         val title = target.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, target.poolId)
+        val retained = target.records.filter { record ->
+            record.standalone || record.memberships.any { it.poolId != target.poolId }
+        }.joinToString(", ") { it.filename }
         AlertDialog(
             onDismissRequest = { deletePoolTarget = null },
             title = { Text(stringResource(R.string.download_delete_title)) },
-            text = { Text(stringResource(R.string.download_delete_pool_message, title)) },
+            text = {
+                val message = stringResource(R.string.download_delete_pool_message, title)
+                Text(if (retained.isEmpty()) message else "$message\n\n${stringResource(R.string.download_delete_pool_retained, retained)}")
+            },
             confirmButton = {
                 TextButton({
                     deletePoolTarget = null
@@ -540,7 +562,7 @@ internal fun DownloadsScreenContent(
                 TextButton({
                     deleteTarget = null
                     downloadCoordinator?.let { coordinator ->
-                        scope.launch(Dispatchers.IO) { coordinator.delete(target.key) }
+                        scope.launch(Dispatchers.IO) { coordinator.delete(target.key, target.poolId) }
                     }
                 }) { Text(stringResource(R.string.download_delete)) }
             },
@@ -588,6 +610,7 @@ internal fun DownloadPoolRow(
     exportEnabled: Boolean,
     onDelete: () -> Unit,
     onRefreshNotes: () -> Unit = {},
+    canExport: Boolean = true,
 ) {
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
@@ -670,7 +693,7 @@ internal fun DownloadPoolRow(
                                 },
                             )
                         }
-                        if (group.records.any(DownloadRecord::isCompletedPrivate)) {
+                        if (canExport && group.records.any(DownloadRecord::isCompletedPrivate)) {
                             DropdownMenuItem(
                                 text = { Text(stringResource(R.string.download_export)) },
                                 enabled = exportEnabled,
@@ -767,7 +790,7 @@ internal fun PoolDownloadDetailsView(
                     Text(stringResource(R.string.download_refresh_notes))
                 }
             }
-            if (records.any(DownloadRecord::isCompletedPrivate)) {
+            if (records.any { it.isCompletedPrivate && mediaAllowed(it) }) {
                 TextButton(onClick = onExportPool, enabled = exportEnabled) {
                     Text(stringResource(R.string.download_export))
                 }
@@ -938,7 +961,7 @@ private fun DownloadRow(
                                         },
                                     )
                                 }
-                                if (record.isCompletedPrivate) {
+                                if (mediaAllowed && record.isCompletedPrivate) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(R.string.download_export)) },
                                         enabled = exportEnabled,

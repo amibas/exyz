@@ -18,6 +18,7 @@ import net.exyz.app.data.DownloadPauseReason
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.OfflineNotesRefreshResult
+import net.exyz.app.data.PoolMembership
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Site
 import net.exyz.app.ui.theme.ExyzTheme
@@ -159,6 +160,70 @@ class DownloadsPoolTest {
         compose.onNodeWithText("Forest Walk").assertDoesNotExist()
         compose.runOnIdle { filter = DownloadFilter(grouping = DownloadGrouping.SINGLE) }
         compose.onNodeWithText("Forest Walk").assertDoesNotExist()
+    }
+
+    @Test
+    fun sharedPostAppearsInBothPoolsAndSearchOpensSelectedPool() {
+        val shared = record(101, DownloadState.DONE, "Shared", 1).copy(
+            standalone = true,
+            memberships = listOf(
+                PoolMembership(48, "Forest Walk", 1, 3),
+                PoolMembership(49, "River Walk", 0, 2),
+            ),
+        )
+        var filter by mutableStateOf(DownloadFilter())
+        val opened = mutableListOf<Pair<Long, Long>>()
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    Site.E621, filter, true, Blacklist(""), remember { SnackbarHostState() },
+                    onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
+                    readingProgress = emptyMap(), allRecords = mapOf(shared.key to shared), speeds = emptyMap(),
+                )
+            }
+        }
+        compose.onNodeWithText("Forest Walk").assertIsDisplayed()
+        compose.onNodeWithText("River Walk").assertIsDisplayed()
+        compose.onNodeWithText("Shared").assertIsDisplayed()
+        compose.runOnIdle { filter = DownloadFilter(query = "River Walk") }
+        compose.onNodeWithText("Forest Walk").assertDoesNotExist()
+        compose.onNodeWithText("River Walk").performClick()
+        compose.runOnIdle { assertEquals(listOf(49L to 101L), opened) }
+    }
+
+    @Test
+    fun sharedPoolDeletionExplainsRetainedMediaAndHiddenPageCannotBeExported() {
+        val shared = record(101, DownloadState.DONE, "Hidden", 0).copy(
+            rating = "e",
+            location = DownloadLocation.PRIVATE,
+            memberships = listOf(
+                PoolMembership(48, "Forest Walk", 0, 1),
+                PoolMembership(49, "River Walk", 0, 1),
+            ),
+        )
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    Site.E621, DownloadFilter(), true, Blacklist(""), remember { SnackbarHostState() },
+                    onOpenDetails = {}, onOpenPool = { _, _ -> error("Hidden page opened") },
+                    readingProgress = emptyMap(), allRecords = mapOf(shared.key to shared), speeds = emptyMap(),
+                )
+            }
+        }
+        compose.onAllNodesWithContentDescription(context.getString(R.string.more_actions))[0].performClick()
+        compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_delete)).performClick()
+        compose.onNodeWithText(context.getString(R.string.download_delete_pool_retained, shared.filename), substring = true)
+            .assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.cancel)).performClick()
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsNotEnabled()
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNodeWithText(context.getString(R.string.download_share_file)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.download_delete)).performClick()
+        compose.onNodeWithText(context.getString(R.string.download_delete_message, shared.filename))
+            .assertIsDisplayed()
     }
 
     @Test
@@ -371,6 +436,8 @@ class DownloadsPoolTest {
             poolName = null,
             poolPosition = null,
             poolPostCount = null,
+            standalone = true,
+            memberships = emptyList(),
         )
         var refreshedId: Long? = null
         compose.setContent {
