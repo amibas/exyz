@@ -426,9 +426,51 @@ class Ticket97ViewModelsTest {
             }
             assertNull(profile.state.value.avatarUrl)
             assertNull(session.postCache.get(42))
+            for (grid in listOf(uploads, favorites)) {
+                grid.refresh()
+                val refreshed = withTimeout(5000) { grid.state.first { !it.loading } }
+                assertNull(refreshed.error)
+                assertEquals(listOf(41L), refreshed.posts.map { it.id })
+            }
+            val reopened = UserProfileViewModel(session, 17, scope)
+            assertNull(withTimeout(5000) { reopened.state.first { !it.loading } }.avatarUrl)
         }
     }
 
+    @Test
+    fun delayedPublicFavoritesReuseThePreviewRestoredByUploads(): Unit = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val fresh = "https://example.com/current.jpg"
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "\"op\":\"post\"" in op -> """{"ok":{"id":42,"rating":"e"}}"""
+                "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
+                "owner_id" in op -> {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+                }
+                else -> """{"ok":[{"id":42,"rating":"e","preview":"$fresh"}]}"""
+            }
+        })
+        session.safeOnly.value = true
+        val detail = PostDetailViewModel(session, 42, coroutineScope = scope)
+        withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.filtered_post } }
+        session.safeOnly.value = false
+        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        try {
+            withTimeout(5000) { started.await() }
+            val uploads = ProfileUploadsViewModel(session, 17, settings, scope)
+            assertEquals(fresh, withTimeout(5000) { uploads.state.first { it.page == 1 } }.posts.single().preview)
+        } finally {
+            release.complete(Unit)
+        }
+        val settled = withTimeout(5000) { favorites.state.first { it.page == 1 } }
+        val profile = UserProfileViewModel(session, 17, scope)
+        assertEquals(fresh, withTimeout(5000) { profile.state.first { !it.loading } }.avatarUrl)
+        assertEquals(fresh, settled.posts.single().preview)
+    }
     @Test
     fun relaxingSafeModeRestoresFilteredDetailToBothProfileTabs(): Unit = runBlocking {
         val row = samplePostJson(42).replace("\"rating\":\"s\"", "\"rating\":\"q\"")
@@ -459,6 +501,38 @@ class Ticket97ViewModelsTest {
         }
         session.safeOnly.value = false
         assertEquals(allowed, rows())
+    }
+
+    @Test
+    fun blockedUploadOwnerCannotReturnThroughFavoritesWithoutAnUploader(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
+                "owner_id" in op -> """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+                else -> """{"ok":[${samplePostJson(42)}]}"""
+            }
+        })
+        val uploads = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(5000) { uploads.state.first { it.posts.singleOrNull()?.id == 42L } }
+        val entry = SupervisorJob()
+        val detail = PostDetailViewModel(session, 42, coroutineScope = CoroutineScope(entry + Dispatchers.Unconfined), uploadOwner = 17)
+        withTimeout(5000) { detail.state.first { it.post?.id == 42L } }
+        session.preferences.restoreGuest(SitePreferences(blocked = "userid:17", blockAuthors = true))
+        withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.filtered_post } }
+        entry.cancel()
+        entry.join()
+        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        assertTrue(withTimeout(5000) { favorites.state.first { it.page == 1 } }.posts.isEmpty())
+        favorites.refresh()
+        assertTrue(withTimeout(5000) { favorites.state.first { !it.loading } }.posts.isEmpty())
+        val blockedProfile = UserProfileViewModel(session, 17, scope)
+        assertNull(withTimeout(5000) { blockedProfile.state.first { !it.loading } }.avatarUrl)
+        session.preferences.restoreGuest(SitePreferences())
+        for (tab in listOf(uploads, favorites)) {
+            assertEquals(42L, withTimeout(5000) { tab.state.first { it.posts.singleOrNull()?.id == 42L } }.posts.single().id)
+        }
+        val profile = UserProfileViewModel(session, 17, scope)
+        assertEquals("https://example.com/p42.jpg", withTimeout(5000) { profile.state.first { !it.loading } }.avatarUrl)
     }
 
     @Test

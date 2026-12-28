@@ -43,7 +43,7 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     private val revocationVersions = mutableMapOf<Long, Long>()
     private val writeVersions = mutableMapOf<Long, Long>()
     private val denied = mutableSetOf<Long>()
-    private val filtered = mutableSetOf<Long>()
+    private val filtered = mutableMapOf<Long, MutableSet<Post>>()
 
     fun revocationVersion(): Long = entries.read { revocationVersion }
 
@@ -63,19 +63,35 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
         if (post.id !in revoked.value && post.id !in revocationVersions) map[post.id] = post
     }
 
-    fun revoke(postId: Long, preference: Boolean = false) = entries.mutate { map ->
+    fun put(post: Post, version: Long) = entries.mutate { map ->
+        if (post.id !in revoked.value && (writeVersions[post.id] ?: 0L) <= version) map[post.id] = post
+    }
+
+    fun revoke(postId: Long, filteredPost: Post? = null) = entries.mutate { map ->
         map.remove(postId)
         revocationVersions[postId] = ++revocationVersion
         writeVersions[postId] = revocationVersion
-        if (preference) filtered.add(postId) else denied.add(postId)
+        if (filteredPost != null) filtered.getOrPut(postId) { mutableSetOf() }.add(filteredPost) else denied.add(postId)
         if (postId !in revoked.value) revoked.value += postId
     }
 
-    fun allowFiltered(postId: Long, version: Long) = entries.mutate {
-        if ((revocationVersions[postId] ?: 0L) <= version && filtered.remove(postId) && postId !in denied) {
-            writeVersions[postId] = ++revocationVersion
-            revoked.value -= postId
+    fun allowFiltered(postId: Long, version: Long, permitted: (Post) -> Boolean): Boolean {
+        var restored = false
+        entries.mutate {
+            val evidence = filtered[postId]
+            if ((revocationVersions[postId] ?: 0L) <= version && evidence != null &&
+                postId !in denied && evidence.all(permitted)) {
+                filtered.remove(postId)
+                writeVersions[postId] = ++revocationVersion
+                revoked.value -= postId
+                restored = true
+            }
         }
+        return restored
+    }
+
+    fun newerThan(postId: Long, version: Long): Boolean = entries.read {
+        (writeVersions[postId] ?: 0L) > version
     }
 
     fun acceptDetail(post: Post) = entries.mutate { map ->
