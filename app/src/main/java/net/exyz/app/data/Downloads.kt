@@ -32,6 +32,15 @@ internal data class DownloadKey(val site: String, val postId: Long)
 
 internal data class DownloadPoolKey(val site: Site, val poolId: Long)
 
+internal sealed interface DownloadSelection {
+    val key: DownloadKey
+    data class Single(override val key: DownloadKey) : DownloadSelection
+    data class Pool(override val key: DownloadKey, val poolId: Long) : DownloadSelection
+}
+
+internal fun DownloadRecord.selection(): DownloadSelection = poolId?.let { DownloadSelection.Pool(key, it) }
+    ?: DownloadSelection.Single(key)
+
 internal enum class DownloadState { QUEUED, DOWNLOADING, DONE, FAILED }
 
 internal data class PoolMembership(
@@ -122,6 +131,15 @@ internal fun DownloadRecord.withSelections(
         poolPostCount = membership?.poolPostCount,
     )
 }
+
+internal fun Collection<DownloadRecord>.downloadedPoolRecords(site: String, poolId: Long): List<DownloadRecord> =
+    mapNotNull { if (it.site == site) it.inPool(poolId) else null }.inPoolOrder()
+
+internal fun List<DownloadRecord>.inPoolOrder(): List<DownloadRecord> =
+    sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+
+internal fun List<DownloadRecord>.poolPositions(): Map<Long, Int> =
+    mapIndexed { index, record -> record.postId to (record.poolPosition ?: index) }.toMap()
 
 /** Post projection metadata persisted with a download for offline Notes. */
 internal data class PostNoteMetadata(
@@ -309,14 +327,14 @@ internal class DownloadCoordinator(
 
     suspend fun permissionDenied(key: DownloadKey) = engine.permissionDenied(key)
 
-    suspend fun cancel(key: DownloadKey, poolId: Long? = null): Boolean = engine.cancel(key, poolId)
+    suspend fun cancel(selection: DownloadSelection): Boolean = engine.cancel(selection)
 
-    suspend fun delete(key: DownloadKey, poolId: Long? = null): Boolean = engine.delete(key, poolId)
+    suspend fun delete(selection: DownloadSelection): Boolean = engine.delete(selection)
 
     suspend fun deletePool(pool: DownloadPoolKey): Int = engine.deletePool(pool)
 
-    suspend fun exportDownload(key: DownloadKey, poolId: Long? = null): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportDownload(key, poolId) }
+    suspend fun exportDownload(selection: DownloadSelection): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportDownload(selection) }
 
     suspend fun exportPool(pool: DownloadPoolKey, allowedPostIds: Set<Long>? = null): DownloadExportResult =
         withContext(Dispatchers.IO) { engine.exportPool(pool, allowedPostIds) }
@@ -410,18 +428,23 @@ internal class AndroidDownloadStore(
                 migrated = true
             }
         }
-        if (!migrated || persist(downloadDao, loaded.values)) {
-            dataFile().delete()
-            val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            prefs.edit {
-                prefs.all.keys.filter { it.startsWith(LEGACY_KEY_PREFIX) }.forEach { remove(it) }
-            }
-        }
+        if (!migrated || persist(downloadDao, loaded.values)) retireLegacy()
         return loaded.values.toList()
     }
 
-    override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean =
-        persist(database.downloadDao(), records, removedNotes)
+    override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean {
+        val saved = persist(database.downloadDao(), records, removedNotes)
+        if (saved) retireLegacy()
+        return saved
+    }
+
+    private fun retireLegacy() {
+        dataFile().delete()
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit {
+            prefs.all.keys.filter { it.startsWith(LEGACY_KEY_PREFIX) }.forEach { remove(it) }
+        }
+    }
 
     override suspend fun loadPreferences(): DownloadPreferences = settingsRepository.readDownloadPreferences()
 

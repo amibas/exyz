@@ -336,6 +336,7 @@ class SiteSessionTest {
     @Test
     fun bootstrapRestoresStoredCredentialsLoadsPreferencesAndSyncsSafeOnly() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        var offline = false
         try {
             val native = NativeClient(
                 transport = object : NativeBridgeTransport {
@@ -347,6 +348,7 @@ class SiteSessionTest {
                         apiKey: String,
                     ): String = when {
                         opJson.contains("\"op\":\"settings\"") -> {
+                            if (offline) throw java.io.IOException("offline")
                             assertEquals("alice", username)
                             assertEquals("secret", apiKey)
                             """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"gore"}}"""
@@ -378,6 +380,17 @@ class SiteSessionTest {
             assertTrue(session.safeOnly.value)
             val ready = withTimeout(2_000) { session.preferences.state.first { it.ready } }
             assertEquals("gore", ready.value.blocked)
+            offline = true
+            val restarted = SiteSession(
+                site = Site.E621, scope = workerScope,
+                galleryGateway = GalleryGateway(Site.E621, native),
+                preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+            )
+            restarted.switchAccount(Credentials("alice", "secret", "7"))
+            val cached = withTimeout(2_000) { restarted.preferences.state.first { it.ready } }
+            assertEquals("gore", cached.value.blocked)
+            assertEquals(7L, cached.value.id)
+            assertTrue(settings.readBackupSettings().guestPreferences.isEmpty())
 
             settings.edit { it.updateContent(Site.E621) { c -> c.copy(safeOnly = false) } }
             withTimeout(2_000) { session.safeOnly.first { !it } }

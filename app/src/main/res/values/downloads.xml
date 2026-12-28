@@ -95,6 +95,7 @@
         <item quantity="other">Queued %1$d downloads</item>
     </plurals>
     <string name="download_pool_reused">Queued %1$d downloads; reused %2$d pages.</string>
+    <string name="download_pool_permission_denied">Queued %1$d downloads; reused %2$d pages. Storage permission denied for %3$d pages; metadata unavailable for %4$d pages.</string>
     <string name="download_pool_empty">No downloadable artworks in this pool.</string>
     <string name="download_pool_load_failed">Cannot load the pool.</string>
     <string name="download_remove">Remove</string>

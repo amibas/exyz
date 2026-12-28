@@ -1,5 +1,7 @@
 package net.exyz.app.ui.downloads
 
+import net.exyz.app.data.passesContentFilter
+
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.toLocalPost

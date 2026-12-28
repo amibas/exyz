@@ -131,6 +131,10 @@ class PoolDownloadTest {
         )
         val complete = partial.copy(failedCount = 0)
         assertEquals(
+            PoolDownloadFeedback(R.string.download_pool_permission_denied, listOf(0, 1, 1, 0)),
+            PoolDownloads.queuedFeedback(complete, permissionGranted = false, result = PoolStartResult(0, 1, 1)),
+        )
+        assertEquals(
             PoolDownloadFeedback(R.string.download_pool_reused, listOf(0, 1)),
             PoolDownloads.queuedFeedback(complete, permissionGranted = true, result = PoolStartResult(0, 1)),
         )

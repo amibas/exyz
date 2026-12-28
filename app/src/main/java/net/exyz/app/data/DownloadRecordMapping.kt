@@ -62,7 +62,6 @@ private fun decodeStringList(raw: String?): List<String> {
 
 private fun DownloadEntity.toRecord(memberships: List<PoolMembership>): DownloadRecord? {
     if (postId <= 0L || filename.isBlank()) return null
-    val pool = if (standalone) null else memberships.firstOrNull()
     return DownloadRecord(
         site = site.ifBlank { Site.E621.id },
         postId = postId,
@@ -86,12 +85,8 @@ private fun DownloadEntity.toRecord(memberships: List<PoolMembership>): Download
         updatedAt = updatedAt,
         standalone = standalone,
         memberships = memberships,
-        poolId = pool?.poolId,
-        poolName = pool?.poolName,
-        poolPosition = pool?.poolPosition,
-        poolPostCount = pool?.poolPostCount,
         width = width,
         height = height,
         hasNotes = hasNotes,
-    )
+    ).withSelections(standalone, memberships)
 }

@@ -106,6 +106,7 @@ internal fun PoolDetailScreen(
     loadingPool: Boolean = false,
     localPagesFiltered: Boolean = false,
     localPositions: Map<Long, Int> = emptyMap(),
+    localDisplayUris: Map<Long, String> = emptyMap(),
     chooseBookmarkFolder: ((Post) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
@@ -227,7 +228,7 @@ internal fun PoolDetailScreen(
                                 .padding(if (current) 2.dp else 0.dp),
                         ) {
                             PostCard(
-                                post = post,
+                                post = localDisplayUris[post.id]?.let { post.copy(preview = it) } ?: post,
                                 saved = post.id in saved,
                                 rank = null,
                                 display = display,

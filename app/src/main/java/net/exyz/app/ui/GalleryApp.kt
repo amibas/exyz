@@ -1299,12 +1299,8 @@ internal fun GalleryApp(
                                                 offlineNotesResolver = offlineNotesResolver,
                                                 localPostLookup = { id ->
                                                     session.libraries.bookmarks.findBookmark(id)
-                                                        ?: downloads.loadRecord(id, site)?.takeIf { record ->
-                                                            val preferences = siteSession.preferences.state.value
-                                                            preferences.ready && record.isReadablePoolPage(
-                                                                siteSession.isEffectiveSafe(), Blacklist(preferences.value.blocked),
-                                                            )
-                                                        }?.toLocalPost()?.copy(original = "")
+                                                        ?: downloads.loadRecord(id, site)?.takeIf(siteSession::canReadOffline)
+                                                            ?.toLocalPost()?.copy(original = "")
                                                 },
                                             )
                                         }
@@ -1481,6 +1477,7 @@ internal fun GalleryApp(
                                         localPosts = local.posts,
                                         localPagesFiltered = local.allFiltered,
                                         localPositions = local.positions,
+                                        localDisplayUris = local.displayUris,
                                         loadingPool = loadingBookmarkedDetail || local.loading || (useLocal && !downloadsReady),
                                         readingProgress = readingProgress[detail.id],
                                         bookmark = libraryVm::toggleBookmark,

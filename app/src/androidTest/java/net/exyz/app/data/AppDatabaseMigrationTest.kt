@@ -136,6 +136,24 @@ class AppDatabaseMigrationTest {
         }
     }
 
+    @Test
+    fun failedLegacyImportIsRetiredAfterFirstSuccessfulSnapshot() = withLegacyDatabase(9) { context, name ->
+        withDownloadStore(context, name) { _, store ->
+            store.load()
+            context.getSharedPreferences("exyz_downloads", Context.MODE_PRIVATE).edit().putLong("post_555", 987L).commit()
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+                raw.execSQL("CREATE TRIGGER reject_legacy BEFORE INSERT ON downloads WHEN NEW.postId = 555 BEGIN SELECT RAISE(FAIL, 'reject'); END")
+                val imported = store.load()
+                assertTrue(imported.any { it.postId == 555L })
+                raw.execSQL("DROP TRIGGER reject_legacy")
+                assertTrue(store.save(imported.filterNot { it.postId == 555L }))
+            }
+        }
+        withDownloadStore(context, name) { _, store ->
+            assertFalse(store.load().any { it.postId == 555L })
+        }
+    }
+
     private suspend fun withDownloadStore(
         context: Context,
         name: String,

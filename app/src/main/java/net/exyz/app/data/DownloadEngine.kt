@@ -32,7 +32,7 @@ internal sealed interface DownloadExportResult {
     data object PermissionDenied : DownloadExportResult
 }
 
-internal data class PoolStartResult(val queued: Int, val reused: Int)
+internal data class PoolStartResult(val queued: Int, val reused: Int, val denied: Int = 0)
 
 internal data class DownloadDrainSnapshot(
     val activeCount: Int,
@@ -99,6 +99,9 @@ internal class DownloadEngine(
     private val cancelledKeys = mutableSetOf<DownloadKey>()
     private var loaded = false
     private var pendingPersistence = false
+    private val pendingReceipts = mutableSetOf<File>()
+
+    private data class TransferClaim(val record: DownloadRecord, val partFile: File, val generation: Long)
     private var preferences = DownloadPreferences()
 
     suspend fun loadRecord(postId: Long, site: Site): DownloadRecord? = mutex.withLock {
@@ -173,8 +176,8 @@ internal class DownloadEngine(
                 }
             }
             storage.cleanupLegacyStaging()
-            if (changed) save(updated)
-            if (updated.values.any { it.state == DownloadState.QUEUED }) {
+            if (changed || pendingPersistence) persistOrRetry(updated)
+            if (pendingPersistence || updated.values.any { it.state == DownloadState.QUEUED }) {
                 shouldScheduleWifi = preferences.wifiOnly
             }
         }
@@ -322,22 +325,40 @@ internal class DownloadEngine(
             val poolNameValue = poolName.ifBlank { null }
             val positions = poolPostIds.distinct().withIndex().associate { (index, id) -> id to index }
             val poolPostCount = positions.size
+            val site = posts.first().site.id
+            val eligible = posts.distinctBy { it.id }.associateBy { it.id }
             val indexWidth = DownloadPaths.indexWidth(poolPostCount)
             val queuedKeys = mutableListOf<DownloadKey>()
             var count = 0
             var reused = 0
-            for (post in posts.distinctBy(::key)) {
-                val position = positions.getValue(post.id)
-                val key = key(post)
+            var deniedCount = 0
+            for ((id, position) in positions) {
+                val key = DownloadKey(site, id)
                 val current = updated[key]
                 val membership = PoolMembership(poolId, poolNameValue, position, poolPostCount)
+                val post = eligible[id]?.takeIf { it.site.id == site }
+                if (post == null) {
+                    if (current != null && current.memberships.any { it.poolId == poolId }) {
+                        updated[key] = current.withMembership(membership)
+                    }
+                    continue
+                }
                 if (current != null && (current.state != DownloadState.DONE || storage.isReadable(current.localUri))) {
-                    updated[key] = current.withMembership(membership)
+                    val source = if (current.sourceUrl.isBlank()) downloadSource(post) else null
+                    val reusable = if (source == null) current else current.copy(
+                        sourceUrl = source.url, mime = source.mime, ext = source.ext, artists = source.artists,
+                        rating = post.rating, tags = post.tags, width = post.width.takeIf { it > 0 } ?: current.width,
+                        height = post.height.takeIf { it > 0 } ?: current.height, hasNotes = post.hasNotes,
+                    )
+                    updated[key] = reusable.withMembership(membership)
                     reused++
                     continue
                 }
-                if (current != null) updated[key] = current.withMembership(membership)
-                val source = downloadSource(post) ?: continue
+                val source = downloadSource(post)
+                if (source == null) {
+                    if (current != null) updated[key] = current.withMembership(membership)
+                    continue
+                }
                 val plan = current?.relativePath?.takeIf { it.isNotBlank() }?.let {
                     DownloadPaths.Plan(current.filename, it)
                 } ?: DownloadPaths.poolPlan(
@@ -359,12 +380,12 @@ internal class DownloadEngine(
                 if (!denied) {
                     queuedKeys += key
                     count++
-                }
+                } else deniedCount++
             }
             if (updated != _records.value && !save(updated)) return@withLock PoolStartResult(0, 0)
             queuedKeys.forEach { cancelledKeys.remove(it) }
             if (count > 0) scheduleWifi = preferences.wifiOnly
-            PoolStartResult(count, reused)
+            PoolStartResult(count, reused, deniedCount)
         }
         scheduleWifi?.let(scheduler::schedule)
         return result
@@ -483,10 +504,10 @@ internal class DownloadEngine(
         )
     }
 
-    suspend fun cancel(key: DownloadKey, poolId: Long? = null): Boolean = delete(key, poolId)
+    suspend fun cancel(selection: DownloadSelection): Boolean = delete(selection)
 
-    suspend fun delete(key: DownloadKey, poolId: Long? = null): Boolean =
-        release(key.site, poolId, key) != 0
+    suspend fun delete(selection: DownloadSelection): Boolean =
+        release(selection.key.site, (selection as? DownloadSelection.Pool)?.poolId, selection.key) != 0
 
     suspend fun deletePool(pool: DownloadPoolKey): Int = release(pool.site.id, pool.poolId)
 
@@ -549,7 +570,7 @@ internal class DownloadEngine(
             coroutineScope {
                 while (true) {
                     currentCoroutineContext().ensureActive()
-                    val claimed = mutableListOf<Triple<DownloadRecord, File, Long>>()
+                    val claimed = mutableListOf<TransferClaim>()
                     val shouldCancelActive: List<Job>
                     var wifiOnlyNow = false
                     var persistClaimed = false
@@ -627,7 +648,7 @@ internal class DownloadEngine(
                                         )
                                         updated[item.key] = downloading
                                         val generation = generations.getOrPut(item.key) { ++nextGeneration }
-                                        claimed += Triple(downloading, partFile, generation)
+                                        claimed += TransferClaim(downloading, partFile, generation)
                                         persistClaimed = true
                                     }
                                     if (persistClaimed && !save(updated)) {
@@ -650,24 +671,25 @@ internal class DownloadEngine(
                         continue
                     }
 
-                    for ((record, partFile, generation) in claimed) {
+                    for (claim in claimed) {
+                        val key = claim.record.key
                         val job = launch(start = CoroutineStart.LAZY) {
                             try {
-                                runSingleTransfer(record, partFile, generation, deferredRetries, onProgress)
+                                runSingleTransfer(claim, deferredRetries, onProgress)
                             } finally {
                                 withContext(NonCancellable) {
                                     mutex.withLock {
-                                        if (generations[record.key] == generation) activeJobs.remove(record.key)
+                                        if (generations[key] == claim.generation) activeJobs.remove(key)
                                     }
                                     completionSignal.trySend(Unit)
                                 }
                             }
                         }
                         val started = mutex.withLock {
-                            if (generations[record.key] == generation && record.key !in cancelledKeys &&
-                                _records.value[record.key]?.state == DownloadState.DOWNLOADING
+                            if (generations[key] == claim.generation && key !in cancelledKeys &&
+                                _records.value[key]?.state == DownloadState.DOWNLOADING
                             ) {
-                                activeJobs[record.key] = job
+                                activeJobs[key] = job
                                 true
                             } else {
                                 false
@@ -698,12 +720,11 @@ internal class DownloadEngine(
     }
 
     private suspend fun runSingleTransfer(
-        record: DownloadRecord,
-        partFile: File,
-        generation: Long,
+        claim: TransferClaim,
         deferredRetries: MutableMap<DownloadKey, Long>,
         onProgress: (DownloadDrainSnapshot) -> Unit,
     ) {
+        val (record, partFile, generation) = claim
         val key = record.key
         val request = DownloadTransferRequest(
             sourceUrl = record.sourceUrl,
@@ -763,7 +784,7 @@ internal class DownloadEngine(
                             pauseReason = null,
                             updatedAt = clock(),
                         )
-                        saveTransferState(LinkedHashMap(_records.value).apply { this[key] = requeued })
+                        saveTransferState(requeued)
                     }
                 }
             }
@@ -788,7 +809,7 @@ internal class DownloadEngine(
                     state = DownloadState.FAILED, progress = null, localUri = null,
                     downloadId = null, pauseReason = null, updatedAt = clock(),
                 )
-                saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+                saveTransferState(failed)
                 return@withLock null
             }
             if (current.location == DownloadLocation.PRIVATE) {
@@ -810,7 +831,7 @@ internal class DownloadEngine(
                 state = DownloadState.FAILED, progress = null, localUri = null, downloadId = null,
                 permissionDenied = permissionRequired(current.location), pauseReason = null, updatedAt = clock(),
             )
-            saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+            saveTransferState(failed)
             return@withLock null
         } catch (_: IOException) {
             clearSpeedLocked(key)
@@ -818,7 +839,7 @@ internal class DownloadEngine(
                 state = DownloadState.FAILED, progress = null, localUri = null,
                 downloadId = null, pauseReason = null, updatedAt = clock(),
             )
-            saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+            saveTransferState(failed)
             return@withLock null
         }
         retryCounts.remove(key)
@@ -836,7 +857,8 @@ internal class DownloadEngine(
             pauseReason = null,
             updatedAt = clock(),
         )
-        saveTransferState(LinkedHashMap(_records.value).apply { this[key] = done })
+        pendingReceipts += commitReceipt(outcome.partFile)
+        saveTransferState(done)
         done.takeIf { preferences.saveNotes && it.isCompletedImage }
     }
 
@@ -867,7 +889,7 @@ internal class DownloadEngine(
                         downloadId = null,
                         updatedAt = clock(),
                     )
-                    saveTransferState(LinkedHashMap(_records.value).apply { this[key] = requeued })
+                    saveTransferState(requeued)
                 } else {
                     retryCounts.remove(key)
                     val failed = current.copy(
@@ -880,7 +902,7 @@ internal class DownloadEngine(
                         totalBytes = outcome.totalBytes,
                         updatedAt = clock(),
                     )
-                    saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+                    saveTransferState(failed)
                 }
             } else {
                 retryCounts.remove(key)
@@ -895,7 +917,7 @@ internal class DownloadEngine(
                     totalBytes = -1L,
                     updatedAt = clock(),
                 )
-                saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+                saveTransferState(failed)
             }
         }
     }
@@ -923,8 +945,9 @@ internal class DownloadEngine(
         )
     }
 
-    suspend fun exportDownload(key: DownloadKey, poolId: Long? = null): DownloadExportResult {
-        if (poolId != null) return exportPoolPages(key.site, poolId, setOf(key.postId))
+    suspend fun exportDownload(selection: DownloadSelection): DownloadExportResult {
+        val key = selection.key
+        if (selection is DownloadSelection.Pool) return exportPoolPages(key.site, selection.poolId, setOf(key.postId))
         val record = exportRecordsSnapshot()[key]?.asSingle() ?: return DownloadExportResult.Copies(0, 0)
         return copyExports(listOf(record))
     }
@@ -933,9 +956,7 @@ internal class DownloadEngine(
         exportPoolPages(pool.site.id, pool.poolId, allowedPostIds)
 
     private suspend fun exportPoolPages(site: String, poolId: Long, allowedPostIds: Set<Long>?): DownloadExportResult {
-        val pages = exportRecordsSnapshot().values.mapNotNull { record ->
-            if (record.site == site) record.inPool(poolId) else null
-        }.sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+        val pages = exportRecordsSnapshot().values.downloadedPoolRecords(site, poolId)
         return copyExports(pages, allowedPostIds)
     }
 
@@ -1020,7 +1041,22 @@ internal class DownloadEngine(
         if (loaded) return
         preferences = store.loadPreferences()
         val loadedRecords = LinkedHashMap<DownloadKey, DownloadRecord>()
-        for (record in store.load()) loadedRecords[record.key] = record
+        for (record in store.load()) {
+            val path = record.relativePath
+            val recovered = if (record.state == DownloadState.DOWNLOADING && !path.isNullOrBlank()) {
+                val part = storage.existingPartFileFor(record.location, path)
+                storage.recoverCommit(part)?.let { uri ->
+                    pendingReceipts += commitReceipt(part)
+                    pendingPersistence = true
+                    val size = storage.localSize(uri) ?: record.bytesDownloaded
+                    record.copy(
+                        state = DownloadState.DONE, localUri = uri, progress = 1f,
+                        bytesDownloaded = size, totalBytes = size, updatedAt = clock(),
+                    )
+                }
+            } else null
+            loadedRecords[record.key] = recovered ?: record
+        }
         _records.value = loadedRecords
         loaded = true
     }
@@ -1075,14 +1111,14 @@ internal class DownloadEngine(
         width = post.width.takeIf { it > 0 } ?: existing?.width,
         height = post.height.takeIf { it > 0 } ?: existing?.height,
         hasNotes = post.hasNotes,
-    ).withSelections(standalone = true, memberships = existing?.memberships.orEmpty())
+    )
 
     private fun DownloadRecord.withMembership(
         membership: PoolMembership,
         standalone: Boolean = this.standalone,
     ): DownloadRecord {
         val index = memberships.indexOfFirst { it.poolId == membership.poolId }
-        if (index >= 0 && memberships[index] == membership) return withSelections(standalone, memberships)
+        if (index >= 0 && memberships[index] == membership && this.standalone == standalone) return this
         val updated = if (index < 0) memberships + membership else memberships.toMutableList().apply {
             this[index] = membership
         }
@@ -1152,20 +1188,11 @@ internal class DownloadEngine(
         )
     }
 
-    private fun deleteDestinationFile(record: DownloadRecord): File? {
-        val relativePath = record.relativePath?.takeIf { it.isNotBlank() } ?: record.filename
-        if (relativePath.isBlank()) return null
-        return try {
-            storage.resolve(record.location, relativePath).also { storage.deleteFile(it) }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     private fun deletePartForRecord(record: DownloadRecord) {
         val relativePath = record.relativePath?.takeIf { it.isNotBlank() } ?: return
         try {
             val part = storage.existingPartFileFor(record.location, relativePath)
+            commitReceipt(part).delete()
             if (part.exists() || partMetaFile(part).exists()) {
                 deletePartWithMeta(part)
             }
@@ -1182,13 +1209,14 @@ internal class DownloadEngine(
         removeLegacyId(record)
         deletePartForRecord(record)
         storage.deleteUri(record.localUri)
-        val destination = deleteDestinationFile(record)
         if (record.relativePath?.startsWith("${DownloadPaths.POOLS}/") == true) {
-            destination?.parentFile?.let(storage::deleteEmptyDirectory)
+            storage.fileFromUri(record.localUri)?.parentFile?.let(storage::deleteEmptyDirectory)
         }
     }
 
-    private suspend fun saveTransferState(updated: Map<DownloadKey, DownloadRecord>) {
+    private suspend fun saveTransferState(record: DownloadRecord) = persistOrRetry(_records.value + (record.key to record))
+
+    private suspend fun persistOrRetry(updated: Map<DownloadKey, DownloadRecord>) {
         if (!save(updated)) {
             _records.value = updated
             pendingPersistence = true
@@ -1206,7 +1234,11 @@ internal class DownloadEngine(
         } catch (_: Exception) {
             false
         }
-        if (saved) pendingPersistence = false
+        if (saved) {
+            pendingPersistence = false
+            pendingReceipts.forEach { it.delete() }
+            pendingReceipts.clear()
+        }
         if (saved) _records.update { current ->
             updated.mapValues { (key, record) ->
                 val latest = current[key]

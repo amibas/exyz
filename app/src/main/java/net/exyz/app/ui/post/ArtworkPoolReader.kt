@@ -69,6 +69,7 @@ import androidx.navigationevent.compose.rememberNavigationEventState
 import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.pools.PoolBookmarkToggle
 import net.exyz.app.ui.pools.downloadedPoolRecords
+import net.exyz.app.data.poolPositions
 import net.exyz.app.ui.pools.resolveDownloadedPoolPost
 import net.exyz.app.ui.pools.hasDownloadedPoolPage
 import net.exyz.app.ui.pools.isReadablePoolPage
@@ -140,11 +141,15 @@ internal fun ArtworkPoolReader(
     val localRecords = remember(downloads, site, poolId) {
         downloadedPoolRecords(downloads.values, site, poolId)
     }
-    val localPages = remember(localRecords, safe, rules) {
-        localRecords.filter { it.isReadablePoolPage(safe, rules) }.associateBy { it.postId }
+    var localPages by remember(localRecords, safe, rules) { mutableStateOf(emptyMap<Long, DownloadRecord>()) }
+    LaunchedEffect(localRecords, safe, rules, resolveDisplayUri) {
+        localPages = withContext(Dispatchers.IO) {
+            localRecords.filter { it.isReadablePoolPage(safe, rules) && resolveDisplayUri(it) != null }
+                .associateBy { it.postId }
+        }
     }
     val localPositions = remember(localRecords) {
-        localRecords.mapIndexed { index, record -> record.postId to (record.poolPosition ?: index) }.toMap()
+        localRecords.poolPositions()
     }
     val localPool = remember(localPages) {
         if (localPages.isEmpty()) null else ArtworkPool(
@@ -232,7 +237,7 @@ internal fun ArtworkPoolReader(
                         val postId = ids[page]
                         val localPage = if (offline) localPages[postId] else readableRecord(postId)
                         val localPosition = localPositions[postId] ?: page
-                        val localEligible = localPage != null
+                        val localEligible = localPages[postId] != null
                         LaunchedEffect(ids, page) {
                             selectedNote = null
                             settledPostId = postId
