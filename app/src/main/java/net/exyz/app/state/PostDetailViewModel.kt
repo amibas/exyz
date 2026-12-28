@@ -52,6 +52,7 @@ internal class PostDetailViewModel(
     private val votes = siteSession.attachPostVote(postId, vmScope.coroutineContext.job)
     @Volatile private var opening = 0L
     private var detailJob: kotlinx.coroutines.Job? = null
+    private val ownerAccount = siteSession.accountGeneration
 
     val comments: CommentThread? = commentGateway?.let { gw ->
         CommentThread(
@@ -79,21 +80,21 @@ internal class PostDetailViewModel(
 
     init {
         var epoch = siteSession.epoch.get()
-        var accountGeneration = siteSession.accountGeneration
         hydrate()
         if (comments != null) vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
         vmScope.launch {
             siteSession.sessionEpoch.collect { next ->
                 if (next != epoch) {
                     epoch = next
-                    if (accountGeneration == siteSession.accountGeneration) {
+                    if (ownerAccount == siteSession.accountGeneration) {
                         comments?.reauthenticate()
+                        hydrate(forceRemote = true)
                     } else {
+                        opening++
+                        detailJob?.cancel()
                         baseState.value = PostDetailUiState()
                         comments?.reset()
                     }
-                    accountGeneration = siteSession.accountGeneration
-                    hydrate(forceRemote = true)
                 }
             }
         }
@@ -105,6 +106,7 @@ internal class PostDetailViewModel(
     }
 
     fun hydrate(forceRemote: Boolean = false) {
+        if (ownerAccount != siteSession.accountGeneration) return
         val generation = ++opening
         detailJob?.cancel()
         val epoch = siteSession.epoch.get()
@@ -133,17 +135,22 @@ internal class PostDetailViewModel(
                 var accepted = token != null || !voting
                 siteSession.cacheIfCurrent(epoch) {
                     if (token != null) accepted = votes.finishRead(token, detail.post, detail.vote)
-                    if (accepted && (local == null || fromDownload)) siteSession.postCache.put(detail.post)
+                    if (accepted) siteSession.postCache.put(detail.post)
                 }
                 if (local == null) onPostResolved(detail.post)
-                else if (fromDownload && accepted) baseState.value = baseState.value.copy(post = detail.post)
+                else if (accepted) baseState.value = baseState.value.copy(post = detail.post)
             } catch (ce: CancellationException) {
+                synchronized(siteSession) { token?.let { votes.cancelRead(it) } }
                 throw ce
             } catch (error: Exception) {
                 if (!isCurrent()) return@launch
                 siteSession.cacheIfCurrent(epoch) { token?.let { votes.failRead(it, error) } }
-                if (baseState.value.post == null) {
-                    baseState.value = baseState.value.copy(loading = false, error = userMessage(error))
+                if (baseState.value.post == null || (error is net.exyz.app.data.BridgeException.Denied && !fromDownload)) {
+                    if (error is net.exyz.app.data.BridgeException.Denied && !fromDownload) {
+                        siteSession.postCache.remove(postId)
+                        comments?.reset()
+                    }
+                    baseState.value = baseState.value.copy(post = null, loading = false, error = userMessage(error))
                 }
             }
         }

@@ -129,6 +129,60 @@ class CommentVoteTest {
         assertTrue(calls.tryReceive().isFailure)
     }
 
+    @Test fun uncertainHideRemainsAReadbackAfterSameAccountRenewal() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"limited","http_status":503}}""")
+        thread.await { it.hideUncertain }
+        login(7)
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        assertTrue(thread.state.value.hideUncertain)
+        thread.confirmHide()
+        next("comment").reply("""{"ok":${row(owner = 7, hidden = true)}}""")
+        assertTrue(thread.await { it.comments.single().hidden }.comments.single().body.isEmpty())
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun unavailableHideChecksStatusAndPublishesANewWarningBeforeAnotherWrite() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"limited","http_status":503}}""")
+        assertTrue(thread.await { !it.hidePending }.hideUncertain)
+        thread.confirmHide()
+        val warned = row(owner = 7).dropLast(1) + ""","warning_type":"warning"}"""
+        next("comment").reply("""{"ok":$warned}""")
+        assertEquals("warning", thread.await { !it.hidePending }.comments.single().warningType)
+        thread.cancelHide()
+        thread.requestHide(9)
+        assertNull(thread.state.value.hideId)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun hideValidationRejectsWithoutAnAutomaticReadOrAnotherWrite() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"bad_request","http_status":422}}""")
+        val rejected = thread.await { !it.hidePending }
+        assertEquals(R.string.comment_hide_rejected, rejected.hideError)
+        assertTrue(!rejected.hideUncertain)
+        assertEquals("Hi", rejected.comments.single().body)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
     @Test fun hideRetryAfterAndUnconfirmedCheckNeverReplayWrite() = runBlocking {
         login(7)
         val thread = thread()
@@ -168,7 +222,7 @@ class CommentVoteTest {
         assertTrue(!thread.state.value.comments.single().hidden)
         thread.confirmHide()
         next("hide_comment").reply("""{"err":{"code":"denied","http_status":403}}""")
-        thread.await { it.hideError == R.string.denied }
+        thread.await { it.hideError == R.string.comment_hide_denied }
         assertTrue(!thread.state.value.comments.single().hidden)
     }
 
@@ -185,12 +239,86 @@ class CommentVoteTest {
         thread.confirmHide()
         val check = next("comment")
         login(8, "other")
-        next("comments", "other").reply("""{"ok":[${row(owner = 8)}]}""")
-        thread.await { it.viewerId == 8L && it.page == 1 }
         check.reply("""{"ok":${row(owner = 7, hidden = true)}}""")
-        assertTrue(!thread.state.value.comments.single().hidden)
+        assertTrue(thread.state.value.comments.isEmpty())
         assertNull(thread.state.value.hideId)
         assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun deniedRefreshRemovesOldDiscussionWhileOfflineKeepsIt() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row()}]}""")
+        thread.await { it.page == 1 }
+        thread.load(reset = true)
+        next("comments").reply("""{"err":{"code":"network"}}""")
+        assertEquals("Hi", thread.await { !it.loading && it.error != null }.comments.single().body)
+        thread.load(reset = true)
+        next("comments").reply("""{"err":{"code":"denied","http_status":403}}""")
+        assertTrue(thread.await { !it.loading && it.error == R.string.denied }.comments.isEmpty())
+    }
+
+    @Test fun commentListRespectsFullRetryAfterAndRetriesTheFailedPage() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${(1L..10L).joinToString { row(id = it) }}]}""")
+        thread.await { it.page == 1 }
+        thread.load(reset = false)
+        next("comments").reply("""{"err":{"code":"limited","http_status":503,"retry_after_ms":120000}}""")
+        val limited = thread.await { !it.loading && it.listWaitMs > 0 }
+        assertEquals(120_000L, limited.listWaitMs)
+        assertTrue(!limited.failedReset)
+        thread.load(reset = false)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun newerDuplicatePreservesPositionAndWithdrawsTheDisplayedVote() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${(1L..10L).joinToString { row(id = it) }}]}""")
+        thread.await { it.page == 1 }
+        thread.load(reset = false)
+        next("comments").reply("""{"ok":[${row(id = 9, vote = "1", score = 8)},${row(id = 11)}]}""")
+        val updated = thread.await { it.page == 2 }
+        assertEquals((1L..11L).toList(), updated.comments.map { it.id })
+        assertEquals(VoteDirection.Up, updated.comments[8].vote)
+        thread.vote(9, VoteDirection.Up)
+        val undo = next("comment_vote")
+        assertEquals("0", undo.direction)
+        undo.reply("""{"ok":{}}""")
+        next("comment").reply("""{"ok":${row(id = 9, vote = "1", score = 8)}}""")
+        assertEquals(R.string.vote_rejected, thread.await { !it.votes.getValue(9).checking }.votes.getValue(9).problem?.message)
+    }
+
+    @Test fun commentVoteCooldownSurvivesTheLastReaderClosing() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row()}]}""")
+        thread.await { it.page == 1 }
+        thread.vote(9, VoteDirection.Down)
+        next("comment_vote").reply("""{"err":{"code":"limited","http_status":429,"retry_after_ms":120000}}""")
+        thread.await { it.votes[9]?.waiting == true }
+        thread.reset()
+        thread.open(12)
+        next("comments").reply("""{"ok":[${row()}]}""")
+        assertTrue(thread.await { it.page == 1 }.votes.getValue(9).waiting)
+        thread.vote(9, VoteDirection.Down)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun newerDuplicatePageRedactsHiddenCommentWhileVoteIsPending() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${(1L..10L).joinToString { row(id = it) }}]}""")
+        thread.await { it.page == 1 }
+        thread.vote(9, VoteDirection.Up)
+        val pending = next("comment_vote")
+        thread.load(reset = false)
+        next("comments").reply("""{"ok":[${row(id = 9, hidden = true)}]}""")
+        val updated = thread.await { it.page == 2 }
+        assertTrue(updated.comments.first { it.id == 9L }.hidden)
+        assertEquals("", updated.comments.first { it.id == 9L }.body)
+        pending.reply("""{"ok":{"score":5,"direction":1}}""")
     }
 
     @Test fun legacyViewerUsesVerifiedIdEvenWhenCreatorNameMatches() = runBlocking {
@@ -294,13 +422,14 @@ class CommentVoteTest {
         assertEquals(VoteDirection.Down, second.state.value.votes.getValue(9).direction)
         first.updateDraft("A")
         login(8, "other")
-        repeat(2) { next("comments", "other").reply("""{"ok":[]}""") }
-        first.await { it.viewerId == 8L && it.page == 1 }
+        assertTrue(first.state.value.comments.isEmpty())
+        assertTrue(second.state.value.comments.isEmpty())
         login(7)
-        repeat(2) { next("comments").reply("""{"ok":[${row(score = 19)}]}""") }
-        first.await { it.viewerId == 7L && it.page == 1 }
+        val reopened = thread()
+        next("comments").reply("""{"ok":[${row(score = 19)}]}""")
+        reopened.await { it.page == 1 }
         old.reply("""{"ok":{"score":2,"direction":-1}}""")
-        assertEquals(19, first.state.value.comments.single().score)
+        assertEquals(19, reopened.state.value.comments.single().score)
         assertEquals("", first.state.value.draft)
         assertTrue(calls.tryReceive().isFailure)
     }
@@ -313,20 +442,18 @@ class CommentVoteTest {
         thread.await { it.page == 1 }
         thread.updateDraft("unknown")
         login(7)
-        next("comments").reply("""{"ok":[]}""")
         requests.getValue("verify").reply("""{"ok":{"id":123,"name":"old"}}""")
-        assertEquals("", thread.await { it.page == 1 }.draft)
+        assertEquals("", thread.state.value.draft)
         assertEquals(7L, session.viewerId)
         var saved: Credentials? = null
         val login = scope.launch { session.signIn("another", "key") { saved = it } }
         val pending = next("verify", "another")
         session.switchAccount(Credentials.ANONYMOUS)
-        next("comments", "").reply("""{"ok":[${row(vote = "1")}]}""")
         pending.reply("""{"ok":{"id":8,"name":"another"}}""")
         login.join()
         assertNull(saved)
         assertNull(session.viewerId)
-        assertEquals(VoteDirection.Unknown, thread.await { it.page == 1 }.comments.single().vote)
+        assertTrue(thread.state.value.comments.isEmpty())
     }
 
     @Test fun olderRefreshCannotOverwriteSettledVoteOrRemoveRetryLimit() = runBlocking {
@@ -399,7 +526,8 @@ class CommentVoteTest {
         thread.vote(9, VoteDirection.Down)
         next("comment_vote").reply("""{"err":{"code":"network"}}""")
         next("comment").reply("""{"ok":{"id":9,"post_id":12,"creator_id":8,"creator_name":"Artist","body":"Hi","created_at":"then","score":6,"is_hidden":false,"vote":-1}}""")
-        thread.await { it.votes.getValue(9).direction == VoteDirection.Down && !it.votes.getValue(9).checking }
+        val confirmed = thread.await { it.votes.getValue(9).direction == VoteDirection.Down && !it.votes.getValue(9).checking }
+        assertNull(confirmed.votes.getValue(9).problem)
         assertTrue(calls.tryReceive().isFailure)
     }
 
@@ -422,8 +550,7 @@ class CommentVoteTest {
         assertTrue(session.epoch.get() > oldEpoch)
         assertEquals(generation, session.accountGeneration)
         login(8, "renamed")
-        next("comments", "renamed").reply("""{"ok":[]}""")
-        assertEquals("", thread.await { it.page == 1 }.draft)
+        assertEquals("", thread.state.value.draft)
         assertTrue(session.accountGeneration > generation)
         assertTrue(calls.tryReceive().isFailure)
     }

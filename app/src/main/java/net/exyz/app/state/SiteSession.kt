@@ -149,7 +149,7 @@ internal class SiteSession(
         target.readers++
         entry.invokeOnCompletion {
             synchronized(this) {
-                if (--target.readers == 0) {
+                if (--target.readers == 0 && !target.state.value.waiting) {
                     target.reset()
                     postVotes.remove(id)
                 }
@@ -174,12 +174,15 @@ internal class SiteSession(
         val sameViewer = verifiedId != null && verifiedId == viewerId
         verification?.cancel()
         verification = null
-        if (!sameViewer) accountGeneration++
+        if (!sameViewer) {
+            accountGeneration++
+            commentVotes.values.toList().forEach { it.closeThreads() }
+        }
         _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
         accountSession.switchAccount(auth, preferences) {
-            clearCaches()
+            clearCaches(preserveCommunityWait = sameViewer)
             onReset()
         }
         _viewer.value = ViewerIdentity(verifiedId)
@@ -317,10 +320,13 @@ internal class SiteSession(
         clearCaches()
     }
 
-    private fun clearCaches() {
-        postVotes.values.forEach { it.reset() }
-        commentVotes.values.forEach { it.reset() }
-        commentVotes.clear()
+    private fun clearCaches(preserveCommunityWait: Boolean = false) {
+        postVotes.values.forEach { it.reset(preserveCommunityWait) }
+        if (preserveCommunityWait) commentVotes.values.forEach { it.reauthenticate() }
+        else {
+            commentVotes.values.forEach { it.reset() }
+            commentVotes.clear()
+        }
         tagCountCache.clear()
         postCache.clear()
         poolCache.clear()

@@ -207,6 +207,9 @@ private fun CommentVoteControls(id: Long, undoOnly: Boolean, vote: VoteState, on
                 Icon(if (up) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, stringResource(label, id))
             }
         }
+        if (vote.waiting && vote.problem != null) {
+            Text(stringResource(R.string.vote_wait, 1 + (vote.problem.retryAfterMs - 1) / 1000), style = MaterialTheme.typography.labelSmall)
+        }
         if (vote.direction == VoteDirection.Unknown && !vote.checking) {
             TextButton(onClick = retry, enabled = !vote.waiting, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
                 Text(stringResource(R.string.vote_retry))

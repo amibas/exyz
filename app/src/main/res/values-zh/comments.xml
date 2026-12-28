@@ -10,6 +10,8 @@
     <string name="comment_hide_check">检查状态</string>
     <string name="comment_hide_unconfirmed">站点可能已隐藏此评论。再次尝试前请先检查状态。</string>
     <string name="comment_hide_not_hidden">评论仍然可见。你可以再次尝试隐藏。</string>
+    <string name="comment_hide_rejected">站点拒绝隐藏此评论。请检查评论是否仍可隐藏。</string>
+    <string name="comment_hide_denied">站点不允许你隐藏此评论。请检查账号和评论状态。</string>
     <string name="comment_empty">暂无评论，来发表第一条吧。</string>
     <string name="comment_load_more">加载更多评论</string>
     <string name="comment_sign_in">登录</string>
@@ -21,7 +23,7 @@
     <string name="comment_unconfirmed">站点可能已收到你的评论。再次发送前，请先刷新确认。</string>
     <string name="comment_quote">引用</string>
     <string name="comment_quote_author">引用 %1$s 的评论</string>
-    <string name="comment_count">%1$d / %2$d</string>
+    <string name="comment_count">%1$,d / %2$,d</string>
     <string name="comment_too_long">评论（含引用）不能超过 10,000 个字符，请缩短后再发送。</string>
     <string name="comment_score">分数 %1$d</string>
     <string name="comment_unknown_author">未知用户</string>

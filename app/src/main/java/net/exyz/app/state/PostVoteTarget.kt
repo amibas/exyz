@@ -2,7 +2,6 @@ package net.exyz.app.state
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.data.GalleryGateway
@@ -31,11 +30,13 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
     private var mutation: Job? = null
     private var cooldown: Job? = null
 
-    fun reset() {
+    fun reset(preserveWait: Boolean = false) {
+        val before = state.value
         generation++
         mutation?.cancel()
         cooldown?.cancel()
         state.value = VoteState()
+        if (preserveWait && before.waiting && before.problem != null) fail(null, before.problem)
     }
 
     fun beginRead(): Long? = synchronized(session) {
@@ -48,6 +49,10 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
         if (token != generation) return false
         settle(Vote(post.score, direction))
         return true
+    }
+
+    fun cancelRead(token: Long) {
+        if (token == generation && state.value.checking) state.value = VoteState()
     }
 
     fun failRead(token: Long, error: Exception) {
@@ -90,7 +95,7 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
             try {
                 val read = gateway.postDetail(id, auth, isCurrent)
                 session.cacheIfCurrent(epoch) {
-                    if (token == generation) settle(Vote(read.post.score, read.vote), problem)
+                    if (token == generation) settle(Vote(read.post.score, read.vote), reconciledVoteProblem(problem, next.direction, read.vote))
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -112,9 +117,11 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
         if (problem.retryAfterMs > 0) {
             val token = generation
             cooldown = session.scope.launch {
-                delay(problem.retryAfterMs)
-                synchronized(session) {
-                    if (token == generation) state.value = state.value.copy(waiting = false)
+                retryCountdown(problem.retryAfterMs) { remaining ->
+                    synchronized(session) {
+                        if (token == generation) state.value = state.value.copy(waiting = remaining > 0,
+                            problem = state.value.problem?.copy(retryAfterMs = remaining))
+                    }
                 }
             }
         }

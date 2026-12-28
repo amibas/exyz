@@ -61,6 +61,9 @@ internal fun PostStatistics(
                 PostVoteButton(postId, VoteDirection.Down, vote, status, onVote)
             }
             Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium)
+            if (vote.waiting && vote.problem != null) {
+                Text(stringResource(R.string.vote_wait, 1 + (vote.problem.retryAfterMs - 1) / 1000), style = MaterialTheme.typography.labelMedium)
+            }
             if (vote.direction == VoteDirection.Unknown && !vote.checking) {
                 TextButton(onClick = onRetry, enabled = !vote.waiting) { Text(stringResource(R.string.vote_retry)) }
             }
@@ -105,7 +108,7 @@ internal fun VoteSnackbar(problem: VoteProblem?, snacks: SnackbarHostState, logi
         stringResource(R.string.vote_wait, 1 + (problem.retryAfterMs - 1) / 1000)
     } else stringResource(problem.message)
     val action = if (problem.signIn) stringResource(R.string.sign_in) else null
-    LaunchedEffect(problem) {
+    LaunchedEffect(problem.message, problem.signIn) {
         if (snacks.showSnackbar(message, action) == SnackbarResult.ActionPerformed) login()
     }
 }

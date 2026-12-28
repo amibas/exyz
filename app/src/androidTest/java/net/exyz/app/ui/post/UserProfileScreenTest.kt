@@ -11,6 +11,34 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import net.exyz.app.NativeBridgeTransport
+import net.exyz.app.NativeClient
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
+import net.exyz.app.model.SitePreferences
+import net.exyz.app.state.ProfileUploadsViewModel
+import net.exyz.app.state.SiteSession
+import net.exyz.app.state.UserProfileViewModel
+import net.exyz.app.ui.about.TestPreferencesDataStore
+import net.exyz.app.ui.ProfileGrid
+import net.exyz.app.ui.gallery.rememberPostGridScrollStates
+import net.exyz.app.ui.gallery.PostGridScrollStates
+import net.exyz.app.ui.navigation.AppNavigator
+import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.navigation.PostDetailSource
+import java.util.concurrent.atomic.AtomicInteger
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.SemanticsMatcher
@@ -24,6 +52,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.Modifier
@@ -37,12 +67,185 @@ import net.exyz.app.state.UserProfileState
 import net.exyz.app.ui.navigation.ProfileTab
 import org.junit.Assert.assertEquals
 import org.junit.Rule
+import org.junit.After
 import org.junit.Test
 import java.util.Locale
 
 class UserProfileScreenTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @After fun close() = scope.cancel()
+
+    @Test
+    fun realProfileGridsNavigateBothTabsAndReturnWithoutWrites() {
+        val writes = AtomicInteger()
+        fun rows(base: Int) = (1..20).joinToString { """{"id":${base + it},"rating":"s"}""" }
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
+                opJson.contains("user_profile") -> """{"ok":{"id":17,"name":"Reader","favorite_count":1}}"""
+                opJson.contains("public_favorites") -> """{"ok":{"posts":[${rows(200)}],"raw_count":20}}"""
+                opJson.contains("search") -> """{"ok":[${rows(100)}]}"""
+                else -> { writes.incrementAndGet(); """{"err":{"code":"unsupported"}}""" }
+            }
+            override fun cancel(requestId: Long) = Unit
+        }) { it.run() }
+        val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.preferences.restoreGuest(SitePreferences())
+        val profile = UserProfileViewModel(session, 17, scope)
+        val uploads = ProfileUploadsViewModel(session, 17, settings, scope)
+        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        val stack = mutableStateListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        var tab by mutableStateOf(ProfileTab.UPLOADS)
+        compose.setContent {
+            val holder = rememberSaveableStateHolder()
+            MaterialTheme {
+                when (val route = navigator.current) {
+                    is AppRoute.UserProfile -> holder.SaveableStateProvider(route.entryId) {
+                        val header by profile.state.collectAsState()
+                        val uploadScroll = rememberPostGridScrollStates()
+                        val favoriteScroll = rememberPostGridScrollStates()
+                        UserProfileScreen(header, route.displayName, Site.E621, back = { navigator.pop() }, retry = profile::reload,
+                            login = navigator::openLogin, tab = tab, selectTab = { tab = it },
+                            uploads = { RealProfileGrid(uploads, ProfileTab.UPLOADS, null, uploadScroll) { navigator.openPost(it, PostDetailSource.PROFILE, ProfileTab.UPLOADS) } },
+                            favorites = { RealProfileGrid(favorites, ProfileTab.FAVORITES, header.profile?.favoriteCount, favoriteScroll) { navigator.openPost(it, PostDetailSource.PROFILE, ProfileTab.FAVORITES) } })
+                    }
+                    is AppRoute.PostDetail -> Column {
+                        Text("Detail ${route.postId}")
+                        Button(onClick = { navigator.pop() }) { Text("Return") }
+                    }
+                    else -> Column {
+                        ProfileLink(R.string.user_profile_uploader, 17, "Reader", navigator::openUserProfile)
+                        ProfileLink(R.string.user_profile_creator, 17, "Creator", navigator::openUserProfile)
+                        CommentItem(Comment(1, "Author", 17, body = "Hello", createdAt = "", score = 0, hidden = false),
+                            Site.E621, navigator::openUserProfile, quoteEnabled = false, quote = null)
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.user_profile_uploader, "Reader")).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("#101")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(10)
+        compose.onNodeWithText("#111").performClick()
+        compose.onNodeWithText("Detail 111").assertIsDisplayed()
+        compose.onNodeWithText("Return").performClick()
+        compose.onNodeWithText(context.getString(R.string.user_profile_public_favorites)).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText("#201")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
+        compose.onNodeWithText("#208").performClick()
+        compose.onNodeWithText("Detail 208").assertIsDisplayed()
+        compose.onNodeWithText("Return").performClick()
+        compose.onNodeWithText("#208").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.user_profile_uploads)).performClick()
+        compose.onNodeWithText("#111").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
+        compose.onNodeWithText(context.getString(R.string.user_profile_uploader, "Reader")).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.user_profile_creator, "Creator")).performClick()
+        compose.onNodeWithText("Reader").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
+        compose.onNodeWithText("Author").performClick()
+        compose.onNodeWithText("Reader").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
+        compose.onNodeWithContentDescription(context.getString(R.string.user_profile_open, "Author")).performClick()
+        compose.onNodeWithText("Reader").assertIsDisplayed()
+        assertEquals(0, writes.get())
+    }
+
+    @Composable
+    private fun RealProfileGrid(vm: ProfileUploadsViewModel, tab: ProfileTab, count: Long?,
+        scroll: PostGridScrollStates = rememberPostGridScrollStates(), open: (Long) -> Unit) {
+        val state by vm.state.collectAsState()
+        val display = remember { GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST) }
+        ProfileGrid(vm, state, state.posts, scroll, display, tab, count, false, emptySet(), emptySet(), false,
+            login = {}, open = { open(it.id) }, bookmark = {}, chooseBookmarkFolder = {}, favorite = {})
+    }
+
+    @Test
+    fun expiredProfileGridReturnsToSameTabAfterVerifiedSignInWithoutReplay() {
+        val reads = AtomicInteger()
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
+                "verify" in opJson || "settings" in opJson -> """{"ok":{"id":7,"name":"Reader"}}"""
+                "user_profile" in opJson -> """{"ok":{"id":17,"name":"Owner","favorite_count":1}}"""
+                "public_favorites" in opJson -> {
+                    reads.incrementAndGet()
+                    if (apiKey == "old") """{"err":{"code":"auth","http_status":401}}"""
+                    else """{"ok":{"posts":[{"id":202,"rating":"s"}],"raw_count":1}}"""
+                }
+                else -> error("Unexpected operation")
+            }
+            override fun cancel(requestId: Long) = Unit
+        }) { it.run() }
+        val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        runBlocking { session.signIn("Reader", "old") {} }
+        session.preferences.restoreGuest(SitePreferences())
+        val profile = UserProfileViewModel(session, 17, scope)
+        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        val navigator = AppNavigator(mutableStateListOf(AppRoute.Browse, AppRoute.UserProfile(17)))
+        compose.setContent {
+            MaterialTheme {
+                if (navigator.current == AppRoute.Login) Text("Login required")
+                else {
+                    val header by profile.state.collectAsState()
+                    UserProfileScreen(header, null, Site.E621, back = { navigator.pop() }, retry = profile::reload,
+                        login = navigator::openLogin, tab = ProfileTab.FAVORITES, favorites = {
+                            val state by favorites.state.collectAsState()
+                            ProfileGrid(favorites, state, state.posts, rememberPostGridScrollStates(),
+                                GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST), ProfileTab.FAVORITES,
+                                header.profile?.favoriteCount, false, emptySet(), emptySet(), false,
+                                login = navigator::openLogin, open = {}, bookmark = {}, chooseBookmarkFolder = {}, favorite = {})
+                        })
+                }
+            }
+        }
+        val signIn = context.getString(R.string.sign_in)
+        compose.waitUntil(5000) { compose.onAllNodes(hasText(signIn)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(signIn).performClick()
+        compose.onNodeWithText("Login required").assertIsDisplayed()
+        val generation = session.accountGeneration
+        runBlocking { session.signIn("Reader", "renewed") {} }
+        session.preferences.restoreGuest(SitePreferences())
+        compose.runOnIdle { navigator.onAccountChanged(true, session.accountGeneration != generation) }
+        compose.waitUntil(5000) { compose.onAllNodes(hasText("#202")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(context.getString(R.string.user_profile_public_favorites)).assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.Selected, true),
+        )
+        compose.onNodeWithText("Owner").assertIsDisplayed()
+        assertEquals(2, reads.get())
+    }
+
+    @Test
+    fun favoritesRetryAndEmptyListingRequireAnExplicitZero() {
+        val reads = AtomicInteger()
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                check("public_favorites" in opJson)
+                return if (reads.incrementAndGet() == 1) """{"err":{"code":"network"}}"""
+                    else """{"ok":{"posts":[],"raw_count":0}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        }) { it.run() }
+        val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.preferences.restoreGuest(SitePreferences())
+        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        var count by mutableStateOf<Long?>(null)
+        compose.setContent { MaterialTheme { RealProfileGrid(favorites, ProfileTab.FAVORITES, count) {} } }
+        compose.waitUntil(5000) { compose.onAllNodes(hasText(context.getString(R.string.retry))).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(context.getString(R.string.network_error)).assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        compose.onNodeWithText(context.getString(R.string.retry)).performClick()
+        val unavailable = context.getString(R.string.user_profile_favorites_unavailable)
+        compose.waitUntil(5000) { compose.onAllNodes(hasText(unavailable)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(unavailable).assertIsDisplayed()
+        compose.runOnIdle { count = 5L }
+        compose.onNodeWithText(unavailable).assertIsDisplayed()
+        compose.runOnIdle { count = 0L }
+        compose.onNodeWithText(context.getString(R.string.user_profile_favorites_empty)).assertIsDisplayed()
+        assertEquals(2, reads.get())
+    }
 
     @Test
     fun profileTabsSwitchContentAndExposeSelectedState() {

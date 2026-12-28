@@ -114,7 +114,7 @@ class CommentHideInteractionTest {
         compose.onNodeWithContentDescription("隐藏 Alice 的评论").performClick()
         compose.onNodeWithText("其他读者将无法再看到此评论。站点会保留评论及其历史记录，你无法自行恢复。").assertIsDisplayed()
         compose.onNode(hasText("隐藏") and hasAnyAncestor(isDialog())).performClick()
-        val error = hasText("访问被拒绝，请检查账号权限或网络环境。") and SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+        val error = hasText("站点不允许你隐藏此评论。请检查账号和评论状态。") and SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         compose.waitUntil(3_000) { compose.onAllNodes(error).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(error).assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()

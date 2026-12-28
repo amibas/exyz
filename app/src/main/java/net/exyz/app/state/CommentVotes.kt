@@ -2,7 +2,6 @@ package net.exyz.app.state
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.model.Comment
@@ -17,20 +16,41 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     private val details = mutableMapOf<Long, Comment>()
     private val editing = mutableMapOf<Long, CommentThread>()
     private val hides = mutableMapOf<Long, HideStatus>()
-    private val epoch = session.epoch.get()
+    private var epoch = session.epoch.get()
+    private var listDeadline = 0L
+
+    fun waitForList(waitMs: Long) {
+        val now = System.nanoTime() / 1_000_000
+        listDeadline = maxOf(listDeadline, now + waitMs.coerceAtMost(Long.MAX_VALUE - now))
+    }
+
+    fun listWaitMs(): Long = (listDeadline - System.nanoTime() / 1_000_000).coerceAtLeast(0)
 
     fun attach(thread: CommentThread) { threads.add(thread) }
 
     fun detach(thread: CommentThread): Boolean {
         threads.remove(thread)
         if (editing.values.removeAll { it === thread }) notifyEditing()
-        if (threads.isNotEmpty() || hides.values.any { it.pending || it.uncertain || it.remainingMs() > 0 }) return false
+        if (threads.isNotEmpty() || listWaitMs() > 0 || changes.values.any { it.waiting } ||
+            hides.values.any { it.pending || it.uncertain || it.remainingMs() > 0 }) return false
         reset()
         return true
     }
 
     fun closeThreads() {
         threads.toList().forEach { it.reset() }
+    }
+
+    fun reauthenticate() {
+        epoch = session.epoch.get()
+        jobs.values.forEach { it.cancel() }
+        jobs.clear()
+        details.clear()
+        editing.clear()
+        hides.replaceAll { _, status -> if (status.pending) status.copy(pending = false, uncertain = true) else status }
+        val waiting = changes.filterValues { it.waiting && it.problem != null }
+        changes.clear()
+        waiting.forEach { (id, state) -> fail(id, (state.confirmed ?: Vote(0, VoteDirection.Unknown)).copy(direction = VoteDirection.Unknown), state.problem!!) }
     }
 
     fun reset() {
@@ -43,7 +63,8 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         hides.clear()
     }
 
-    fun snapshot() = changes.toMap()
+    data class Snapshot(val votes: Map<Long, VoteState>, val details: Map<Long, Comment>)
+    fun snapshot() = Snapshot(changes.toMap(), details.toMap())
 
     data class HideStatus(val pending: Boolean = false, val uncertain: Boolean = false, val until: Long = 0) {
         fun remainingMs(): Long = if (until == 0L) 0L else (until - System.nanoTime() / 1_000_000).coerceAtLeast(0)
@@ -62,15 +83,21 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     }
 
     // A list request that overlapped a write cannot supersede its result or cooldown.
-    fun merge(row: Comment, start: Map<Long, VoteState>): VoteState {
-        val prior = changes[row.id]
-        if (prior != null && (details[row.id]?.hidden == true || prior !== start[row.id] || prior.pending || prior.checking || prior.waiting)) return prior
-        val fresh = VoteState(confirmed = Vote(row.score, row.vote))
-        if (prior != null) publish(row.id, fresh, row)
-        return fresh
+    fun merge(row: Comment, start: Snapshot): Pair<Comment, VoteState> {
+        val id = row.id
+        val prior = changes[id]
+        val detail = details[id]
+        val visible = when {
+            detail?.hidden == true -> detail
+            row.hidden -> row
+            detail != null && detail !== start.details[id] -> detail
+            else -> row
+        }
+        val vote = if (prior != null && (prior !== start.votes[id] || prior.pending || prior.checking || prior.waiting)) prior
+            else VoteState(confirmed = Vote(row.score, row.vote))
+        if (prior != null || visible.hidden || visible.warningType != null) publish(id, vote, visible)
+        return visible to vote
     }
-
-    fun latestDetail(id: Long): Comment? = details[id]
 
     fun isEditing(id: Long) = id in editing
 
@@ -97,8 +124,10 @@ internal class CommentVotes(private val session: SiteSession, private val postId
 
     private fun publish(id: Long, vote: VoteState, detail: Comment? = null) {
         changes[id] = vote
-        if (detail != null) details[id] = detail
-        threads.forEach { it.applyVote(id, vote, detail) }
+        val previous = details[id]
+        val safeDetail = if (previous?.hidden == true && detail?.hidden == false) previous else detail
+        if (safeDetail != null) details[id] = safeDetail
+        threads.forEach { it.applyVote(id, vote, safeDetail) }
     }
 
     fun submit(row: Comment, button: VoteDirection?, gateway: CommentGateway): Unit = synchronized(session) {
@@ -145,7 +174,8 @@ internal class CommentVotes(private val session: SiteSession, private val postId
                 val read = gateway.detail(id, postId, auth, isCurrent)
                 synchronized(session) {
                     if (isCurrent()) {
-                        publish(id, VoteState(confirmed = Vote(read.score, read.vote), problem = problem), read)
+                        publish(id, VoteState(confirmed = Vote(read.score, read.vote),
+                            problem = reconciledVoteProblem(problem, next?.direction, read.vote)), read)
                     }
                 }
             } catch (cancel: CancellationException) {
@@ -163,9 +193,13 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         val state = VoteState(confirmed = vote, problem = problem, waiting = problem.retryAfterMs > 0)
         publish(id, state)
         if (state.waiting) jobs[id] = session.scope.launch {
-            delay(problem.retryAfterMs)
-            synchronized(session) {
-                if (epoch == session.epoch.get() && changes[id] === state) publish(id, state.copy(waiting = false))
+            retryCountdown(problem.retryAfterMs) { remaining ->
+                synchronized(session) {
+                    val current = changes[id]
+                    if (epoch == session.epoch.get() && current?.waiting == true) {
+                        publish(id, current.copy(waiting = remaining > 0, problem = current.problem?.copy(retryAfterMs = remaining)))
+                    }
+                }
             }
         }
     }

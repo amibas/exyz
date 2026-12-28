@@ -339,6 +339,63 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun profileGridRetriesTheFailedPageAndKeepsVisibleRowsUntilSuccess(): Unit = runBlocking {
+        val pages = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val (session, settings) = newSession(fakeTransport { op ->
+            val page = if (op.contains("\"page\":1")) 1 else 2
+            pages.add(page)
+            when (pages.size) {
+                1 -> """{"ok":[${(1L..40L).joinToString { samplePostJson(it) }}]}"""
+                2, 4 -> """{"err":{"code":"network"}}"""
+                else -> """{"ok":[${samplePostJson(if (page == 1) 50 else 41)}]}"""
+            }
+        })
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(5000) { vm.state.first { it.page == 1 } }
+        vm.loadMore()
+        assertEquals(40, withTimeout(5000) { vm.state.first { it.error != null } }.posts.size)
+        vm.retry()
+        assertEquals(41L, withTimeout(5000) { vm.state.first { it.page == 2 } }.posts.last().id)
+        vm.refresh()
+        assertEquals(41, withTimeout(5000) { vm.state.first { it.error != null } }.posts.size)
+        vm.retry()
+        assertEquals(50L, withTimeout(5000) { vm.state.first { it.page == 1 && !it.loading } }.posts.single().id)
+        assertEquals(listOf(1, 2, 2, 1, 1), pages)
+    }
+
+    @Test
+    fun uploadsFilterKnownOwnerBeforeCachingWhenPostOmitsUploader(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { """{"ok":[${samplePostJson(99)}]}""" })
+        session.preferences.restoreGuest(SitePreferences(blocked = "userid:17", blockAuthors = true))
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope)
+        val loaded = withTimeout(5000) { vm.state.first { it.page == 1 } }
+        assertTrue(loaded.posts.isEmpty())
+        assertTrue(loaded.filtered)
+        assertNull(session.postCache.get(99))
+    }
+
+    @Test
+    fun sameVerifiedAccountRenewalReloadsProfileAndUploads(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "verify" in op || "settings" in op -> """{"ok":{"id":7,"name":"member"}}"""
+                "user_profile" in op -> """{"ok":{"id":17,"name":"Canonical"}}"""
+                else -> """{"ok":[${samplePostJson(99)}]}"""
+            }
+        })
+        session.signIn("member", "key") { }
+        session.preferences.restoreGuest(SitePreferences())
+        val profile = UserProfileViewModel(session, 17, scope)
+        val uploads = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(5000) { profile.state.first { it.profile != null } }
+        withTimeout(5000) { uploads.state.first { it.page == 1 } }
+        session.signIn("member", "new key") { }
+        session.preferences.restoreGuest(SitePreferences())
+        assertEquals("Canonical", withTimeout(5000) { profile.state.first { it.profile != null } }.profile?.name)
+        assertEquals(99L, withTimeout(5000) { uploads.state.first { it.page == 1 } }.posts.single().id)
+    }
+
+    @Test
     fun userProfileRechecksCachedAvatarAndClearsPrivateCountsOnSessionChange(): Unit = runBlocking {
         val (session, _) = newSession(fakeTransport { op ->
             check("user_profile" in op)
@@ -634,7 +691,7 @@ class Ticket97ViewModelsTest {
         session.switchAccount(Credentials("second", "other"))
         assertEquals("", thread.state.value.draft)
         session.switchAccount(first)
-        withTimeout(2_000) { thread.state.first { it.postId == 401L && !it.loading } }
+        assertEquals(0L, thread.state.value.postId)
         assertEquals("", thread.state.value.draft)
     }
 

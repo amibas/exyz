@@ -1768,7 +1768,7 @@ async fn retry_after_preserves_raw_ms_applies_cooldown_and_never_retries() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn retry_after_cooldown_is_clamped_to_60_seconds() {
+async fn retry_after_holds_the_next_request_for_the_full_deadline() {
     let buckets = Arc::new(Buckets::new(Duration::from_secs(1)));
     let limiter = SiteLimiter::new(buckets, Some("e621"));
     let origin = "https://e621.net";
@@ -1780,7 +1780,7 @@ async fn retry_after_cooldown_is_clamped_to_60_seconds() {
             e621_api::AsyncRateLimiter::on_retry_after(&limiter, origin, Duration::from_secs(120));
             let before = Instant::now();
             e621_api::AsyncRateLimiter::acquire(&limiter, origin).await;
-            assert_eq!(before.elapsed(), Duration::from_secs(60));
+            assert_eq!(before.elapsed(), Duration::from_secs(120));
         })
         .await;
 }

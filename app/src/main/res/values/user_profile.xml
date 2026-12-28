@@ -15,4 +15,5 @@
     <string name="user_profile_public_favorites">Public Favorites</string>
     <string name="user_profile_favorites_unavailable">Favorites may be private or unavailable.</string>
     <string name="user_profile_favorites_empty">No favorites</string>
+    <string name="user_profile_end_page">No more posts on this page.</string>
 </resources>

@@ -101,7 +101,8 @@ internal fun UserProfileScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    stringResource(state.error ?: R.string.user_profile_unavailable),
+                    if (state.retryAfterMs > 0) stringResource(R.string.vote_wait, 1 + (state.retryAfterMs - 1) / 1000)
+                    else stringResource(state.error ?: R.string.user_profile_unavailable),
                     Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
                 if (state.error == R.string.auth_error) {

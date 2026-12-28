@@ -3,7 +3,6 @@ package net.exyz.app.state
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -29,6 +28,8 @@ internal data class CommentState(
     val page: Int = 0,
     val loading: Boolean = false,
     val error: Int? = null,
+    val listWaitMs: Long = 0,
+    val failedReset: Boolean = true,
     val hasMore: Boolean = false,
     val draft: String = "",
     val edit: CommentEdit? = null,
@@ -70,6 +71,8 @@ internal class CommentThread(
     private val current = MutableStateFlow(CommentState())
     val state = current.asStateFlow()
     private var request: Job? = null
+    private var sendJob: Job? = null
+    private var listCooldown: Job? = null
     private var sendCooldown: Job? = null
     private var sendDeadlineMs = 0L
     private var hideJob: Job? = null
@@ -124,6 +127,10 @@ internal class CommentThread(
         generation++
         request?.cancel()
         request = null
+        sendJob?.cancel()
+        sendJob = null
+        listCooldown?.cancel()
+        listCooldown = null
         sendCooldown?.cancel()
         sendCooldown = null
         sendDeadlineMs = 0L
@@ -207,14 +214,29 @@ internal class CommentThread(
         })
     }
 
+    private fun waitForList(wait: Long, reset: Boolean) {
+        val version = generation
+        val epoch = session()
+        current.update { it.copy(loading = false, error = R.string.limited, listWaitMs = wait, failedReset = reset) }
+        listCooldown?.cancel()
+        listCooldown = scope.launch {
+            retryCountdown(wait) { remaining ->
+                if (version == generation && epoch == session()) current.update { it.copy(listWaitMs = remaining) }
+            }
+        }
+    }
+
     fun load(reset: Boolean) {
         val before = current.value
-        if (ownerEpoch != session() || before.postId <= 0 || before.loading || before.sending || (!reset && !before.hasMore)) return
+        if (ownerEpoch != session() || before.postId <= 0 || before.loading || before.listWaitMs > 0 ||
+            (before.sending && before.edit == null) || (!reset && !before.hasMore)) return
         val postId = before.postId
         val requestGeneration = generation
         val requestSession = session()
         val page = if (reset) 1 else before.page + 1
-        val versions = synchronized(siteSession ?: this) { votes?.snapshot().orEmpty() }
+        val wait = synchronized(siteSession ?: this) { votes?.listWaitMs() ?: 0L }
+        if (wait > 0) return waitForList(wait, reset)
+        val versions = synchronized(siteSession ?: this) { votes?.snapshot() }
         current.value = before.copy(loading = true, error = null)
         request?.cancel()
         request = scope.launch {
@@ -227,9 +249,10 @@ internal class CommentThread(
                     val now = current.value
                     val states = if (reset) mutableMapOf() else now.votes.toMutableMap()
                     val rows = batch.map { row ->
-                        val state = votes?.merge(row, versions) ?: VoteState(confirmed = Vote(row.score, row.vote))
+                        val merged = versions?.let { votes?.merge(row, it) }
+                        val state = merged?.second ?: VoteState(confirmed = Vote(row.score, row.vote))
                         states[row.id] = state
-                        (votes?.latestDetail(row.id) ?: row).withVote(state)
+                        (merged?.first ?: row).withVote(state)
                     }
                     val merged = if (reset) rows.toMutableList().apply {
                         now.comments.forEachIndexed { index, old ->
@@ -238,7 +261,12 @@ internal class CommentThread(
                                 now.votes[old.id]?.let { states[old.id] = it }
                             }
                         }
-                    } else (now.comments + rows).distinctBy { it.id }
+                    } else {
+                        val incoming = rows.associateBy { it.id }
+                        val existing = now.comments.map { incoming[it.id] ?: it }
+                        val seen = now.comments.mapTo(mutableSetOf()) { it.id }
+                        existing + rows.filter { seen.add(it.id) }
+                    }
                     current.update { state ->
                         val loaded = state.copy(comments = withAvatars(merged), votes = states, page = page,
                             hasMore = batch.size == 10, loading = false, error = null)
@@ -252,7 +280,15 @@ internal class CommentThread(
                 throw e
             } catch (e: Exception) {
                 if (requestGeneration == generation && requestSession == session()) {
-                    current.update { it.copy(loading = false, error = userMessage(e)) }
+                    val wait = (e as? BridgeException.Limited)?.waitMs ?: 0L
+                    current.update {
+                        if (e is BridgeException.Denied) it.copy(comments = emptyList(), votes = emptyMap(), loading = false, hasMore = false, error = userMessage(e), listWaitMs = wait, failedReset = reset)
+                        else it.copy(loading = false, error = userMessage(e), listWaitMs = wait, failedReset = reset)
+                    }
+                    if (wait > 0) {
+                        synchronized(siteSession ?: this@CommentThread) { votes?.waitForList(wait) }
+                        waitForList(wait, reset)
+                    }
                 }
             }
         }
@@ -262,7 +298,7 @@ internal class CommentThread(
         val before = current.value
         val row = before.comments.firstOrNull { it.id == id } ?: return@synchronized
         if (id <= 0 || !gateway.supportsHiding || !credentials().isSignedIn || ownerEpoch != session() ||
-            before.sending || before.hideId != null || before.editingId == id || votes?.isEditing(id) == true ||
+            before.hideId != null || before.editingId == id || votes?.isEditing(id) == true ||
             !row.canEditOrHide(before.viewerId)) return@synchronized
         val status = votes?.hideStatus(id) ?: CommentVotes.HideStatus()
         if (status.pending) return@synchronized
@@ -282,7 +318,7 @@ internal class CommentThread(
         val row = before.comments.firstOrNull { it.id == id } ?: return@synchronized
         val auth = credentials()
         val status = votes?.hideStatus(id) ?: CommentVotes.HideStatus()
-        if (before.hidePending || before.hideWaitMs > 0 || status.pending || before.sending ||
+        if (before.hidePending || before.hideWaitMs > 0 || status.pending ||
             before.editingId == id || votes?.isEditing(id) == true ||
             !auth.isSignedIn || ownerEpoch != session() || !row.canEditOrHide(before.viewerId)) return@synchronized
         val remaining = status.remainingMs()
@@ -310,6 +346,7 @@ internal class CommentThread(
                         }
                         current.update { it.copy(hideId = null, hidePending = false, hideUncertain = false, hideError = null) }
                     } else {
+                        votes?.publishDetail(result)
                         current.update { it.copy(hidePending = false, hideUncertain = false, hideError = R.string.comment_hide_not_hidden) }
                     }
                 }
@@ -319,9 +356,9 @@ internal class CommentThread(
                 synchronized(siteSession ?: this@CommentThread) {
                     if (!currentRequest()) return@launch
                     val unknown = uncertain || error is BridgeException.Network || error is BridgeException.Decode ||
+                        (error is BridgeException.Limited && error.httpStatus == 503) ||
                         error is SerializationException || (error is IOException && error !is BridgeException)
-                    val wait = (error as? BridgeException.Limited)?.retryAfterMs
-                        ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
+                    val wait = (error as? BridgeException.Limited)?.waitMs ?: 0L
                     val now = System.nanoTime() / 1_000_000
                     val until = when {
                         wait == 0L -> 0L
@@ -330,7 +367,12 @@ internal class CommentThread(
                     }
                     votes?.setHideStatus(id, CommentVotes.HideStatus(uncertain = unknown, until = until))
                     current.update { it.copy(hidePending = false, hideUncertain = unknown, hideWaitMs = wait,
-                        hideError = if (unknown) R.string.comment_hide_unconfirmed else userMessage(error),
+                        hideError = when {
+                            unknown -> R.string.comment_hide_unconfirmed
+                            error is BridgeException.BadRequest -> R.string.comment_hide_rejected
+                            error is BridgeException.Denied -> R.string.comment_hide_denied
+                            else -> userMessage(error)
+                        },
                         hideSignIn = error is BridgeException.Auth) }
                     if (wait > 0) scheduleHideCooldown(id, wait)
                 }
@@ -343,9 +385,10 @@ internal class CommentThread(
         val epoch = ownerEpoch
         hideCooldown?.cancel()
         hideCooldown = scope.launch {
-            delay(wait)
-            if (version == generation && epoch == session() && current.value.hideId == id) {
-                current.update { it.copy(hideWaitMs = 0) }
+            retryCountdown(wait) { remaining ->
+                if (version == generation && epoch == session() && current.value.hideId == id) {
+                    current.update { it.copy(hideWaitMs = remaining) }
+                }
             }
         }
     }
@@ -374,7 +417,8 @@ internal class CommentThread(
             if (id !in state.votes) return@update state
             val previous = state.votes[id]
             val rows = if (detail == null && previous?.confirmed == vote.confirmed) state.comments else state.comments.map {
-                if (it.id != id) it else detail?.copy(avatarUrl = it.avatarUrl) ?: it.withVote(vote)
+                if (it.id != id) it else if (it.hidden && detail?.hidden == false) it.withVote(vote)
+                else detail?.copy(avatarUrl = it.avatarUrl)?.withVote(vote) ?: it.withVote(vote)
             }
             val updated = state.copy(comments = rows, votes = state.votes + (id to vote))
             if (detail?.hidden == true && state.hideId == id) {
@@ -394,11 +438,13 @@ internal class CommentThread(
         sendDeadlineMs = now + waitMs.coerceAtMost(Long.MAX_VALUE - now)
         current.update { it.copy(sendLimited = true, sendRetryAfterMs = waitMs) }
         sendCooldown = scope.launch {
-            delay(waitMs)
-            synchronized(siteSession ?: this@CommentThread) {
-                if (requestGeneration == generation && requestSession == session()) {
-                    sendDeadlineMs = 0
-                    current.update { it.copy(sendLimited = false, sendRetryAfterMs = 0, sendError = null) }
+            retryCountdown(waitMs) { remaining ->
+                synchronized(siteSession ?: this@CommentThread) {
+                    if (requestGeneration == generation && requestSession == session()) {
+                        if (remaining == 0L) sendDeadlineMs = 0
+                        current.update { it.copy(sendLimited = remaining > 0, sendRetryAfterMs = remaining,
+                            sendError = if (remaining == 0L) null else it.sendError) }
+                    }
                 }
             }
         }
@@ -415,8 +461,8 @@ internal class CommentThread(
         val shared = votes
         if (edit != null && (siteSession?.viewerId != before.viewerId || shared?.beginEdit(edit.id, this) != true)) return
         current.update { it.copy(sending = true, sendError = null, editSaved = false) }
-        request?.cancel()
-        request = scope.launch {
+        sendJob?.cancel()
+        sendJob = scope.launch {
             try {
                 if (requestGeneration != generation || requestSession != session()) throw CancellationException()
                 if (edit != null) {
@@ -437,9 +483,9 @@ internal class CommentThread(
                     val saved = gateway.detail(edit.id, postId, auth, isCurrent)
                     synchronized(siteSession ?: this@CommentThread) {
                         if (!isCurrent()) return@launch
+                        shared?.publishDetail(saved)
                         if (!saved.isOwnedBy(before.viewerId) || saved.hidden) throw BridgeException.Decode("Unconfirmed comment edit")
                         val matches = saved.body == expected
-                        if (matches) shared?.publishDetail(saved)
                         current.update {
                             when {
                                 matches && body == expected -> it.copy(edit = null, draft = edit.reply, sending = false, editSaved = true)
@@ -478,8 +524,7 @@ internal class CommentThread(
                         is BridgeException.Denied -> if (edit == null) R.string.denied else R.string.comment_edit_denied
                         else -> userMessage(e)
                     }
-                    val waitMs = (e as? BridgeException.Limited)?.retryAfterMs
-                        ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
+                    val waitMs = (e as? BridgeException.Limited)?.waitMs ?: 0L
                     current.update {
                         val uncertain = edit != null && e is BridgeException.Limited && e.httpStatus == 503
                         it.copy(sending = false, sendError = message,

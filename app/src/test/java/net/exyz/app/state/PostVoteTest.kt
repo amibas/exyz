@@ -146,6 +146,22 @@ class PostVoteTest {
         assertEquals(10, locked.vote.score)
     }
 
+    @Test fun verifiedRequestedVoteClearsUncertaintyAndFailedUndoExplainsRollback() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"network"}}""")
+        next().detail(-1, 8)
+        assertEquals(null, vm.await { it.vote.direction == VoteDirection.Down && it.vote.enabled }.vote.problem)
+        vm.vote(VoteDirection.Down)
+        val undo = next("post_vote")
+        assertEquals(0L, undo.op.getValue("direction").jsonPrimitive.long)
+        undo.result.complete("""{"ok":{}}""")
+        next().detail(-1, 8)
+        val rolledBack = vm.await { it.vote.direction == VoteDirection.Down && it.vote.enabled }
+        assertEquals(net.exyz.app.R.string.vote_rejected, rolledBack.vote.problem?.message)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
     @Test fun expiredCredentialsAndCooldownAreActionableAndNeverReplay() = runBlocking {
         val vm = openSignedIn()
         vm.vote(VoteDirection.Down)
@@ -215,18 +231,53 @@ class PostVoteTest {
         vm.vote(VoteDirection.Down)
         val oldWrite = next("post_vote")
         session.switchAccount(Credentials("second", "key"))
-        val oldRead = next(viewer = "second")
+        assertFalse(calls.tryReceive().isSuccess)
         session.switchAccount(Credentials("member", "key"))
+        assertFalse(calls.tryReceive().isSuccess)
+        val reopened = PostDetailViewModel(session, 12, coroutineScope = scope)
         next().detail(0, 30)
-        vm.await { it.vote.direction == VoteDirection.None && it.post?.score == 30 }
-        vm.vote(VoteDirection.Down)
+        reopened.await { it.vote.direction == VoteDirection.None && it.post?.score == 30 }
+        reopened.vote(VoteDirection.Down)
         next("post_vote").result.complete("""{"ok":{"direction":-1,"score":29}}""")
-        vm.await { it.vote.direction == VoteDirection.Down && !it.vote.pending }
+        reopened.await { it.vote.direction == VoteDirection.Down && !it.vote.pending }
         oldWrite.result.complete("""{"ok":{"direction":-1,"score":2}}""")
-        oldRead.detail(1, 8)
         session.postCache.putAll(listOf(saved))
         assertEquals(29, session.postCache.get(12)?.score)
-        assertEquals(29, vm.state.value.vote.score)
+        assertEquals(29, reopened.state.value.vote.score)
+    }
+
+    @Test fun cancelledSecondEntryLeavesFirstAbleToRecheckVote() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        val firstScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val secondScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val asyncGateway = GalleryGateway(site, NativeClient(transport))
+        try {
+            val first = PostDetailViewModel(session, 12, gateway = asyncGateway, coroutineScope = firstScope)
+            next().detail(1, 10)
+            first.await { it.vote.direction == VoteDirection.Up }
+            PostDetailViewModel(session, 12, gateway = asyncGateway, coroutineScope = secondScope)
+            val cancelled = next()
+            secondScope.cancel()
+            val unknown = first.await { !it.vote.checking && it.vote.direction == VoteDirection.Unknown }
+            assertFalse(unknown.vote.enabled)
+            first.retryVote()
+            next().detail(1, 10)
+            assertTrue(first.await { it.vote.direction == VoteDirection.Up }.vote.enabled)
+            cancelled.detail(0, 5)
+            assertEquals(VoteDirection.Up, first.state.value.vote.direction)
+        } finally {
+            firstScope.cancel()
+            secondScope.cancel()
+        }
+    }
+
+    @Test fun deniedRefreshRemovesCachedRemoteContent() = runBlocking {
+        val vm = openSignedIn()
+        vm.retry()
+        next().result.complete("""{"err":{"code":"denied","http_status":403}}""")
+        vm.await { it.error == net.exyz.app.R.string.denied }
+        assertEquals(null, vm.state.value.post)
+        assertEquals(null, session.postCache.get(12))
     }
 
     @Test fun guestDetailNeverEnablesVotingEvenWhenSiteReturnsNeutral() = runBlocking {
@@ -249,7 +300,7 @@ class PostVoteTest {
         read.detail(null, 11)
         val unknown = vm.await { it.post?.score == 11 }
         assertEquals(VoteDirection.Unknown, unknown.vote.direction)
-        assertEquals("saved", unknown.post?.description)
+        assertEquals("", unknown.post?.description)
         vm.retryVote()
         next().detail(0, 13)
         val confirmed = vm.await { it.vote.direction == VoteDirection.None }

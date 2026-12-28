@@ -125,6 +125,48 @@ class CommentEditTest {
         assertTrue(calls.tryReceive().isFailure)
     }
 
+    @Test fun readingWhileEditIsPendingDoesNotCancelSaveAndHiddenReadbackDisablesActions() = runBlocking {
+        login()
+        val thread = thread("${row()},${row(10)}")
+        thread.edit(9)
+        thread.updateDraft("Correction")
+        thread.send()
+        val write = next("update_comment")
+        thread.load(reset = true)
+        next("comments").reply("""{"ok":[${row()},${row(10)}]}""")
+        thread.await { !it.loading }
+        thread.requestHide(10)
+        assertEquals(10L, thread.state.value.hideId)
+        thread.cancelHide()
+        write.reply("""{"ok":{}}""")
+        next("comment").reply("""{"ok":${row().replace("false", "true")}}""")
+        val hidden = thread.await { !it.sending }
+        assertTrue(hidden.comments.first().hidden)
+        assertEquals("", hidden.comments.first().body)
+        assertEquals("Correction", hidden.draft)
+        assertFalse(hidden.canSend)
+        thread.cancelEdit()
+        thread.requestHide(9)
+        assertNull(thread.state.value.hideId)
+    }
+
+    @Test fun readbackPublishesHiddenOrWarnedCommentEvenWhenEditIsUnconfirmed() = runBlocking {
+        login()
+        val thread = thread()
+        thread.updateDraft("reply")
+        thread.edit(9)
+        thread.updateDraft("changed")
+        thread.send()
+        next("update_comment").reply("""{"ok":{}}""")
+        next("comment").reply("""{"ok":${row(extra = ",\"warning_type\":\"warning\"")}}""")
+        val warned = thread.await { !it.sending }
+        assertEquals("warning", warned.comments.single().warningType)
+        assertEquals("changed", warned.draft)
+        assertFalse(warned.canSend)
+        thread.cancelEdit()
+        assertEquals("reply", thread.state.value.draft)
+    }
+
     @Test fun refreshRechecksEligibilityBeforeSaveWithoutReplacingInput() = runBlocking {
         login()
         val thread = thread()
@@ -282,9 +324,8 @@ class CommentEditTest {
         next("comment").reply("""{"ok":${row()}}""")
         assertEquals(R.string.comment_edit_unconfirmed, thread.await { !it.sending }.sendError)
         thread.send()
-        next("update_comment").reply("""{"ok":{}}""")
-        next("comment").reply("""{"ok":${row(owner = 8, body = "changed")}}""")
-        assertEquals(R.string.comment_edit_unconfirmed, thread.await { !it.sending }.sendError)
+        next("update_comment").reply("""{"err":{"code":"limited","http_status":503}}""")
+        assertEquals(R.string.limited, thread.await { !it.sending }.sendError)
         thread.send()
         next("comment").reply("""{"err":{"code":"limited","http_status":503,"retry_after_ms":120000}}""")
         val limited = thread.await { it.sendLimited }
@@ -324,13 +365,11 @@ class CommentEditTest {
         next("update_comment").reply("""{"ok":{}}""")
         val pending = next("comment")
         login(8)
-        next("comments").reply("""{"ok":[${row()}]}""")
-        assertEquals("", thread.await { it.viewerId == 8L && it.page == 1 }.draft)
+        assertEquals("", thread.state.value.draft)
         login()
-        next("comments").reply("""{"ok":[${row(body = "latest")}]}""")
-        thread.await { it.viewerId == 7L && it.page == 1 }
+        val reopened = thread(row(body = "latest"))
         pending.reply("""{"ok":${row(body = "private")}}""")
-        assertEquals("latest", thread.state.value.comments.single().body)
+        assertEquals("latest", reopened.state.value.comments.single().body)
         assertNull(thread.state.value.editingId)
         assertTrue(calls.tryReceive().isFailure)
     }
