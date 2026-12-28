@@ -25,6 +25,7 @@ import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 internal sealed interface DownloadExportResult {
     data class Copies(val exported: Int, val failed: Int, val unavailable: Int = 0) : DownloadExportResult
@@ -92,7 +93,7 @@ internal class DownloadEngine(
 
     private val mutex = Mutex()
     private val activeJobs = mutableMapOf<DownloadKey, Job>()
-    private val generations = mutableMapOf<DownloadKey, Long>()
+    private val generations = ConcurrentHashMap<DownloadKey, Long>()
     private var nextGeneration = 0L
     private val retryCounts = mutableMapOf<DownloadKey, Int>()
     private val cancelledKeys = mutableSetOf<DownloadKey>()
@@ -719,7 +720,7 @@ internal class DownloadEngine(
                     var updated = false
                     _records.update { map ->
                         val current = map[key] ?: return@update map
-                        if (current.state != DownloadState.DOWNLOADING) return@update map
+                        if (generations[key] != generation || current.state != DownloadState.DOWNLOADING) return@update map
                         updated = true
                         map + (
                             key to current.copy(
@@ -774,102 +775,69 @@ internal class DownloadEngine(
         initial: DownloadRecord,
         outcome: DownloadTransferOutcome.Completed,
         generation: Long,
-    ): DownloadRecord? {
+    ): DownloadRecord? = mutex.withLock {
         val key = initial.key
-        val latest = mutex.withLock {
-            _records.value[key]?.takeIf { generations[key] == generation }
-        } ?: return null
-        val plan = DownloadPaths.Plan(latest.filename, requireNotNull(latest.relativePath))
+        val current = _records.value[key]?.takeIf { generations[key] == generation } ?: return@withLock null
+        val plan = DownloadPaths.Plan(current.filename, requireNotNull(current.relativePath))
         val committedUri = try {
             if (!storage.hasValidMediaHeader(storage.uriForFile(outcome.partFile))) {
                 deletePartWithMeta(outcome.partFile)
-                mutex.withLock {
-                    val current = _records.value[key]?.takeIf { generations[key] == generation } ?: return@withLock
-                    clearSpeedLocked(key)
-                    retryCounts.remove(key)
-                    val failed = current.copy(
-                        state = DownloadState.FAILED,
-                        progress = null,
-                        localUri = null,
-                        downloadId = null,
-                        pauseReason = null,
-                        updatedAt = clock(),
-                    )
-                    saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
-                }
-                return null
+                clearSpeedLocked(key)
+                retryCounts.remove(key)
+                val failed = current.copy(
+                    state = DownloadState.FAILED, progress = null, localUri = null,
+                    downloadId = null, pauseReason = null, updatedAt = clock(),
+                )
+                saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+                return@withLock null
             }
-            if (latest.location == DownloadLocation.PRIVATE) {
+            if (current.location == DownloadLocation.PRIVATE) {
                 storage.commitPrivatePart(outcome.partFile, plan.relativePath)
             } else {
                 storage.commitPublicPart(
                     partFile = outcome.partFile,
-                    location = latest.location,
+                    location = current.location,
                     relativePath = plan.relativePath,
                     filename = plan.filename,
-                    mime = latest.mime,
+                    mime = current.mime,
                 )
             }
         } catch (_: SecurityException) {
             deletePartWithMeta(outcome.partFile)
-            mutex.withLock {
-                val current = _records.value[key]?.takeIf { generations[key] == generation } ?: return@withLock
-                clearSpeedLocked(key)
-                retryCounts.remove(key)
-                val failed = current.copy(
-                    state = DownloadState.FAILED,
-                    progress = null,
-                    localUri = null,
-                    downloadId = null,
-                    permissionDenied = permissionRequired(current.location),
-                    pauseReason = null,
-                    updatedAt = clock(),
-                )
-                saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
-            }
-            return null
-        } catch (_: IOException) {
-            mutex.withLock {
-                val current = _records.value[key]?.takeIf { generations[key] == generation } ?: return@withLock
-                clearSpeedLocked(key)
-                val failed = current.copy(
-                    state = DownloadState.FAILED,
-                    progress = null,
-                    localUri = null,
-                    downloadId = null,
-                    pauseReason = null,
-                    updatedAt = clock(),
-                )
-                saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
-            }
-            return null
-        }
-
-        val completed = mutex.withLock {
-            val current = _records.value[key]
-            if (current == null || key in cancelledKeys || generations[key] != generation) {
-                storage.deleteUri(committedUri)
-                return@withLock null
-            }
-            retryCounts.remove(key)
             clearSpeedLocked(key)
-            val done = current.copy(
-                filename = plan.filename,
-                relativePath = plan.relativePath,
-                state = DownloadState.DONE,
-                progress = 1f,
-                bytesDownloaded = outcome.bytesDownloaded,
-                totalBytes = outcome.totalBytes,
-                downloadId = null,
-                localUri = committedUri,
-                permissionDenied = false,
-                pauseReason = null,
-                updatedAt = clock(),
+            retryCounts.remove(key)
+            val failed = current.copy(
+                state = DownloadState.FAILED, progress = null, localUri = null, downloadId = null,
+                permissionDenied = permissionRequired(current.location), pauseReason = null, updatedAt = clock(),
             )
-            saveTransferState(LinkedHashMap(_records.value).apply { this[key] = done })
-            done.takeIf { preferences.saveNotes && it.isCompletedImage }
+            saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+            return@withLock null
+        } catch (_: IOException) {
+            clearSpeedLocked(key)
+            val failed = current.copy(
+                state = DownloadState.FAILED, progress = null, localUri = null,
+                downloadId = null, pauseReason = null, updatedAt = clock(),
+            )
+            saveTransferState(LinkedHashMap(_records.value).apply { this[key] = failed })
+            return@withLock null
         }
-        return completed
+        retryCounts.remove(key)
+        clearSpeedLocked(key)
+        val done = current.copy(
+            filename = plan.filename,
+            relativePath = plan.relativePath,
+            state = DownloadState.DONE,
+            progress = 1f,
+            bytesDownloaded = outcome.bytesDownloaded,
+            totalBytes = outcome.totalBytes,
+            downloadId = null,
+            localUri = committedUri,
+            permissionDenied = false,
+            pauseReason = null,
+            updatedAt = clock(),
+        )
+        saveTransferState(LinkedHashMap(_records.value).apply { this[key] = done })
+        done.takeIf { preferences.saveNotes && it.isCompletedImage }
     }
 
     private suspend fun handleFailure(
