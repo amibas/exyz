@@ -79,6 +79,11 @@ pub(crate) enum WireOp {
         limit: u32,
         safe_only: bool,
     },
+    PublicFavorites {
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+    },
     SetFavorite {
         id: u64,
         enabled: bool,

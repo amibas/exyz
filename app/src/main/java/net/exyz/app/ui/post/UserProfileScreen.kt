@@ -22,6 +22,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -40,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.Site
 import net.exyz.app.state.UserProfileState
+import net.exyz.app.ui.navigation.ProfileTab
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
@@ -73,6 +76,9 @@ internal fun UserProfileScreen(
     retry: () -> Unit,
     login: () -> Unit,
     uploads: @Composable () -> Unit = {},
+    tab: ProfileTab = ProfileTab.UPLOADS,
+    selectTab: (ProfileTab) -> Unit = {},
+    favorites: @Composable () -> Unit = {},
 ) {
     Scaffold(topBar = {
         TopAppBar(
@@ -141,8 +147,15 @@ internal fun UserProfileScreen(
                     RichText(profile.artInfo, site)
                 }
                 }
-                Text(stringResource(R.string.user_profile_uploads), Modifier.padding(horizontal = 20.dp, vertical = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-                Box(Modifier.weight(1f)) { uploads() }
+                if (site.capabilities.publicFavorites) {
+                    TabRow(selectedTabIndex = tab.ordinal) {
+                        Tab(selected = tab == ProfileTab.UPLOADS, onClick = { selectTab(ProfileTab.UPLOADS) }, text = { Text(stringResource(R.string.user_profile_uploads)) })
+                        Tab(selected = tab == ProfileTab.FAVORITES, onClick = { selectTab(ProfileTab.FAVORITES) }, text = { Text(stringResource(R.string.user_profile_public_favorites)) })
+                    }
+                } else {
+                    Text(stringResource(R.string.user_profile_uploads), Modifier.padding(horizontal = 20.dp, vertical = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                }
+                Box(Modifier.weight(1f)) { if (tab == ProfileTab.FAVORITES && site.capabilities.publicFavorites) favorites() else uploads() }
             }
         }
     }

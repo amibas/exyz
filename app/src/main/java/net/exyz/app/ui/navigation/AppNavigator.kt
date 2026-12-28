@@ -63,9 +63,10 @@ internal class AppNavigator(
     fun openPost(
         postId: Long,
         source: PostDetailSource = PostDetailSource.from(activeDestination()),
+        profileTab: ProfileTab = ProfileTab.UPLOADS,
     ) {
         val profileEntryId = if (source == PostDetailSource.PROFILE) (current as? AppRoute.UserProfile)?.entryId else null
-        val next = AppRoute.PostDetail(postId, source, profileEntryId)
+        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab)
         if (current != next) {
             backStack.add(next)
         }
@@ -86,7 +87,7 @@ internal class AppNavigator(
         }
         val origin = current as? AppRoute.PostDetail
         val source = origin?.source ?: PostDetailSource.from(activeDestination())
-        backStack.add(AppRoute.PostDetail(postId, source, origin?.profileEntryId))
+        backStack.add(AppRoute.PostDetail(postId, source, origin?.profileEntryId, origin?.profileTab ?: ProfileTab.UPLOADS))
     }
 
     fun replaceTopPost(postId: Long) {

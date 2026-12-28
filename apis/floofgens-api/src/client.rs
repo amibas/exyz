@@ -350,13 +350,17 @@ impl AsyncClient {
         self.list(req, auth, &["notes"]).await
     }
 
-    /// List the authenticated account's favorites with `?mode=extended`.
+    /// List an owner's favorites, or the authenticated viewer's when owner is absent.
     pub async fn favorites(
         &self,
+        user_id: Option<u64>,
         page: u32,
         limit: u32,
-        auth: Auth<'_>,
+        auth: Option<Auth<'_>>,
     ) -> Result<Vec<Post>, AsyncError> {
+        if user_id == Some(0) || (user_id.is_none() && auth.is_none()) {
+            return Err(AsyncError::Invalid);
+        }
         let req = self
             .http
             .get(format!("{}/favorites.json", self.base_url))
@@ -365,7 +369,11 @@ impl AsyncClient {
                 ("limit", limit.clamp(1, MAX_SEARCH_LIMIT).to_string()),
                 ("mode", "extended".to_owned()),
             ]);
-        self.list(req, Some(auth), &["posts", "favorites"]).await
+        let req = match user_id {
+            Some(id) => req.query(&[("user_id", id)]),
+            None => req,
+        };
+        self.list(req, auth, &["posts", "favorites"]).await
     }
 
     pub async fn vote(

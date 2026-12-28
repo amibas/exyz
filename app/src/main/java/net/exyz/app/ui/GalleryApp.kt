@@ -128,6 +128,7 @@ import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.state.PoolDetailViewModel
 import net.exyz.app.state.UserProfileViewModel
 import net.exyz.app.state.ProfileUploadsViewModel
+import net.exyz.app.state.withFavoriteOverrides
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostDetailViewModel
@@ -175,6 +176,7 @@ import net.exyz.app.ui.navigation.ImmersiveUiState
 import net.exyz.app.ui.navigation.LibraryDrawer
 import net.exyz.app.ui.navigation.LocalImmersiveUiState
 import net.exyz.app.ui.navigation.PostDetailSource
+import net.exyz.app.ui.navigation.ProfileTab
 import net.exyz.app.ui.navigation.RouteFallbackScreen
 import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.backdropBlurSupported
@@ -401,10 +403,10 @@ internal fun GalleryApp(
     val historyGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
     val subscriptionsGrid = rememberPostGridScrollStates()
-    val profileUploads = remember(siteSession, sessionEpoch) { mutableStateMapOf<String, ProfileUploadsViewModel>() }
+    val profileUploads = remember(siteSession, sessionEpoch) { mutableStateMapOf<Pair<String, ProfileTab>, ProfileUploadsViewModel>() }
     LaunchedEffect(backStack.toList(), profileUploads) {
         val activeProfiles = backStack.filterIsInstance<AppRoute.UserProfile>().mapTo(hashSetOf()) { it.entryId }
-        profileUploads.keys.retainAll(activeProfiles)
+        profileUploads.keys.retainAll { it.first in activeProfiles }
     }
 
     var previousDestination by remember(site.id) { mutableStateOf(activeDestination) }
@@ -1264,16 +1266,47 @@ internal fun GalleryApp(
                                 val uploadsVm: ProfileUploadsViewModel = viewModel(
                                     factory = viewModelFactory { initializer { ProfileUploadsViewModel(siteSession, route.userId, settingsStore) } },
                                 )
+                                val favoritesVm: ProfileUploadsViewModel = viewModel(
+                                    key = "profile-favorites",
+                                    factory = viewModelFactory { initializer { ProfileUploadsViewModel(siteSession, route.userId, settingsStore, publicFavorites = true) } },
+                                )
                                 val uploads by uploadsVm.state.collectAsStateWithLifecycle()
-                                val visibleUploads = if (waiting) emptyList() else uploads.posts.filter {
+                                val favorites by favoritesVm.state.collectAsStateWithLifecycle()
+                                val favoriteOverrides by siteSession.favoriteOverrides.collectAsStateWithLifecycle()
+                                fun visible(posts: List<Post>) = if (waiting) emptyList() else posts.filter {
                                     (!safe || it.rating == "s") && !rules.hides(it) &&
                                         (!prefs.blockAuthors || !rules.hidesAuthor(it.uploaderId, it.uploaderName))
-                                }
+                                }.withFavoriteOverrides(favoriteOverrides)
+                                val visibleUploads = visible(uploads.posts)
+                                val visibleFavorites = visible(favorites.posts)
                                 val uploadGrid = rememberPostGridScrollStates()
-                                LaunchedEffect(route.entryId, uploadsVm) { profileUploads[route.entryId] = uploadsVm }
+                                val favoriteGrid = rememberPostGridScrollStates()
+                                var profileTab by rememberSaveable(route.entryId) { mutableStateOf(ProfileTab.UPLOADS) }
+                                LaunchedEffect(route.entryId, uploadsVm, favoritesVm) {
+                                    profileUploads[route.entryId to ProfileTab.UPLOADS] = uploadsVm
+                                    profileUploads[route.entryId to ProfileTab.FAVORITES] = favoritesVm
+                                }
                                 UserProfileScreen(
                                     profileState, route.displayName, site,
                                     back = { navigator.pop() }, retry = profileVm::reload, login = navigator::openLogin,
+                                    tab = profileTab, selectTab = { profileTab = it },
+                                    favorites = {
+                                        PostGrid(
+                                            posts = visibleFavorites, saved = savedIds, states = favoriteGrid, display = displays.global,
+                                            loading = favorites.loading, page = favorites.page, ranked = false,
+                                            hasMore = !favorites.endReached, error = favorites.error,
+                                            empty = if (favorites.visibilityDenied || (favorites.emptyRaw && profileState.profile?.favoriteCount != 0L)) R.string.user_profile_favorites_unavailable else R.string.user_profile_favorites_empty,
+                                            more = favoritesVm::loadMore,
+                                            previousPage = if (displays.global.paginated) favoritesVm::previousPage else null,
+                                            goToPage = if (displays.global.paginated) favoritesVm::goToPage else null,
+                                            pageChanging = favorites.loadingMore, refresh = favoritesVm::refresh,
+                                            open = { navigator.openPost(it.id, PostDetailSource.PROFILE, ProfileTab.FAVORITES) },
+                                            bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = { bookmarkPickerPost = it },
+                                            pendingFavorites = account.pendingFavoriteIds, showStats = prefs.showStats,
+                                            filtered = favorites.filtered || (visibleFavorites.isEmpty() && favorites.posts.isNotEmpty()),
+                                            favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
+                                        )
+                                    },
                                     uploads = {
                                         PostGrid(
                                             posts = visibleUploads, saved = savedIds, states = uploadGrid, display = displays.global,
@@ -1312,7 +1345,7 @@ internal fun GalleryApp(
                                 )
                                 val detailState by detailVm.state.collectAsStateWithLifecycle()
                                 val originDest = route.source.toDestination()
-                                val profileOrigin = route.profileEntryId?.let(profileUploads::get)
+                                val profileOrigin = route.profileEntryId?.let { profileUploads[it to route.profileTab] }
                                 val profilePosts = profileOrigin?.state?.collectAsStateWithLifecycle()?.value?.posts.orEmpty()
                                 val originPosts = if (route.source == PostDetailSource.PROFILE) {
                                     if (waiting) emptyList() else profilePosts.filter {

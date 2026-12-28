@@ -1251,6 +1251,92 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
 }
 
 #[tokio::test]
+async fn public_favorites_use_explicit_owner_and_optional_viewer_on_all_sites() {
+    let e621 = StubServer::start(|_| Reply::ok(json!({"posts": [sample_e621_post(8, "s")]}))).await;
+    let blep = StubServer::start(|_| Reply::ok(json!({"posts": [sample_blep_post(8, "s")]}))).await;
+    let floofgens =
+        StubServer::start(|_| Reply::ok(json!({"posts": [sample_floofgens_image(8, "s")]}))).await;
+    let bridge = Bridge::with_clients(
+        e621_client(&e621.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &blep.base_url).unwrap(),
+        floofgens_client(&floofgens.base_url),
+        Duration::ZERO,
+    );
+    for (n, site) in ["e621", "blep", "floofgens"].iter().enumerate() {
+        for (i, auth) in [("", ""), ("viewer", "key")].into_iter().enumerate() {
+            let result = request(
+                &bridge,
+                (n * 2 + i + 1) as i64,
+                site,
+                r#"{"op":"public_favorites","owner_id":77,"page":2,"limit":10}"#,
+                auth,
+            )
+            .await;
+            assert_eq!(result["ok"]["posts"][0]["id"], 8, "{site}: {result}");
+            assert_eq!(result["ok"]["raw_count"], 1);
+        }
+        let invalid = request(
+            &bridge,
+            100 + n as i64,
+            site,
+            r#"{"op":"public_favorites","owner_id":0,"page":1,"limit":10}"#,
+            ("", ""),
+        )
+        .await;
+        assert_eq!(invalid, error("bad_request", None, None));
+    }
+    for server in [&e621, &blep, &floofgens] {
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        for request in &requests {
+            assert!(request.target.starts_with("/favorites.json?"));
+            assert!(request.target.contains("user_id=77"));
+            assert!(request.target.contains("page=2"));
+            assert!(!request.target.contains("tags="));
+        }
+        assert!(requests[0].authorization.is_none());
+        assert!(requests[1].authorization.is_some());
+    }
+}
+
+#[tokio::test]
+async fn public_favorites_preserve_denial_and_owner_access() {
+    let server = StubServer::start(|req| {
+        if req.authorization.is_none() {
+            Reply::status(403, vec![], "private")
+        } else if req.target.contains("mode=extended") {
+            Reply::ok(json!({"posts": [sample_floofgens_image(9, "s")]}))
+        } else {
+            Reply::ok(json!({"posts": [sample_blep_post(9, "s")]}))
+        }
+    })
+    .await;
+    let e621 = StubServer::start(|req| {
+        if req.authorization.is_none() {
+            Reply::status(403, vec![], "private")
+        } else {
+            Reply::ok(json!({"posts": [sample_e621_post(9, "s")]}))
+        }
+    })
+    .await;
+    let bridge = Bridge::with_clients(
+        e621_client(&e621.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url),
+        Duration::ZERO,
+    );
+    for (index, site) in ["e621", "blep", "floofgens"].iter().enumerate() {
+        let op = r#"{"op":"public_favorites","owner_id":77,"page":1,"limit":10}"#;
+        assert_eq!(
+            request(&bridge, (index * 2 + 1) as i64, site, op, ("", "")).await,
+            error("denied", Some(403), None)
+        );
+        let result = request(&bridge, (index * 2 + 2) as i64, site, op, ("owner", "key")).await;
+        assert_eq!(result["ok"]["posts"][0]["id"], 9);
+    }
+}
+
+#[tokio::test]
 async fn numeric_profile_uploads_use_search_on_all_sites() {
     let server = StubServer::start(|req| {
         if req.target.contains("mode=extended") {
