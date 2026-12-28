@@ -2072,7 +2072,7 @@ async fn floofgens_maps_http_statuses_to_canonical_codes() {
         (
             429,
             vec![("Retry-After", "120".into())],
-            error("limited", Some(429), Some(60_000)),
+            error("limited", Some(429), Some(120_000)),
         ),
     ];
     let server = StubServer::queued(
