@@ -51,6 +51,9 @@ pub(crate) enum WireOp {
     Comment {
         id: u64,
     },
+    HideComment {
+        id: u64,
+    },
     CommentVote {
         id: u64,
         direction: i8,

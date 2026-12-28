@@ -63,6 +63,7 @@ pub(crate) trait SiteAdapter {
         auth: Option<Auth<'_>>,
     ) -> SiteResult<Vec<WireComment>>;
     async fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> SiteResult<WireComment>;
+    async fn hide_comment(&self, id: u64, auth: Auth<'_>) -> SiteResult<WireComment>;
     async fn comment_vote(&self, id: u64, direction: i8, auth: Auth<'_>) -> SiteResult<WireVote>;
     async fn delete_comment_vote(&self, id: u64, auth: Auth<'_>) -> SiteResult<()>;
     async fn create_comment(

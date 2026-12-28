@@ -176,6 +176,10 @@ impl SiteAdapter for BlepAdapter {
         Ok(self.0.comment(id, auth.map(blep_auth)).await?.into())
     }
 
+    async fn hide_comment(&self, id: u64, auth: Credentials<'_>) -> SiteResult<WireComment> {
+        Ok(self.0.hide_comment(id, blep_auth(auth)).await?.into())
+    }
+
     async fn comment_vote(
         &self,
         id: u64,

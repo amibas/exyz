@@ -15,6 +15,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     private val jobs = mutableMapOf<Long, Job>()
     private val changes = mutableMapOf<Long, VoteState>()
     private val details = mutableMapOf<Long, Comment>()
+    private val hides = mutableMapOf<Long, HideStatus>()
     private val epoch = session.epoch.get()
 
     fun attach(thread: CommentThread) { threads.add(thread) }
@@ -36,14 +37,24 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         jobs.clear()
         changes.clear()
         details.clear()
+        hides.clear()
     }
 
     fun snapshot() = changes.toMap()
 
+    data class HideStatus(val pending: Boolean = false, val uncertain: Boolean = false, val until: Long = 0)
+    fun hideStatus(id: Long) = hides[id] ?: HideStatus()
+    fun setHideStatus(id: Long, status: HideStatus) { hides[id] = status }
+
+    fun publishHidden(row: Comment) {
+        val state = changes[row.id] ?: VoteState(confirmed = Vote(row.score, row.vote))
+        publish(row.id, state, row.copy(body = ""))
+    }
+
     // A list request that overlapped a write cannot supersede its result or cooldown.
     fun merge(row: Comment, start: Map<Long, VoteState>): VoteState {
         val prior = changes[row.id]
-        if (prior != null && (prior !== start[row.id] || prior.pending || prior.checking || prior.waiting)) return prior
+        if (prior != null && (details[row.id]?.hidden == true || prior !== start[row.id] || prior.pending || prior.checking || prior.waiting)) return prior
         val fresh = VoteState(confirmed = Vote(row.score, row.vote))
         if (prior != null) publish(row.id, fresh, row)
         return fresh
