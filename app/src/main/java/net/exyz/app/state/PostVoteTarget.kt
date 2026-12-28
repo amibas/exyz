@@ -65,7 +65,7 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
     fun finishRead(token: Long, post: Post, direction: VoteDirection, problem: VoteProblem? = null) {
         if (token != generation) return
         if (!permits(post)) {
-            revoke(R.string.filtered_post)
+            revoke(R.string.filtered_post, post)
             return
         }
         session.postCache.acceptDetail(post)
@@ -74,8 +74,10 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
         settle(Vote(post.score, direction), feedback, PostRead(post))
     }
 
-    fun revoke(error: Int) {
-        session.postCache.revoke(id, preference = error == R.string.filtered_post)
+    fun revoke(error: Int, post: Post? = null) {
+        val owner = uploadOwner
+        val evidence = post?.let { if (it.uploaderId <= 0 && owner != null) it.copy(uploaderId = owner) else it }
+        session.postCache.revoke(id, filteredPost = evidence)
         state.value = PostSnapshot(PostRead(error = error))
     }
 

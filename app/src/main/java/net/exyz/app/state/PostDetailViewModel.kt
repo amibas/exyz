@@ -108,7 +108,7 @@ internal class PostDetailViewModel(
                     synchronized(siteSession) {
                         if (ownerAccount != siteSession.accountGeneration || !siteSession.isPreferencesReady()) return@collect
                         val post = votes.state.value.read?.post ?: baseState.value.post ?: return@collect
-                        if (!votes.permits(post)) votes.revoke(R.string.filtered_post)
+                        if (!votes.permits(post)) votes.revoke(R.string.filtered_post, post)
                     }
                 }
         }
@@ -159,7 +159,7 @@ internal class PostDetailViewModel(
                     if (previous === votes.state.value.read) {
                         val local = cached ?: lookup
                         if (local != null && !votes.permits(local)) {
-                            votes.revoke(R.string.filtered_post)
+                            votes.revoke(R.string.filtered_post, local)
                         } else if (local != null && previous?.error == null &&
                             (fromDownload || postId !in siteSession.postCache.revokedIds.value)) {
                             if (cached == null && !fromDownload) siteSession.postCache.put(local)
