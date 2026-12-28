@@ -42,6 +42,8 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.state.PreferenceState
+import net.exyz.app.ui.ReaderPreferenceGate
 import net.exyz.app.ui.pools.downloadedPoolRecords
 import net.exyz.app.ui.pools.resolvePoolBookmarkStart
 import org.junit.After
@@ -88,30 +90,37 @@ class ArtworkPoolReaderOfflineNotesTest {
         var start by mutableStateOf(11L)
         var generation by mutableStateOf(0)
         var translation = "Original translation"
+        var preferences by mutableStateOf(PreferenceState(error = R.string.network_error))
         compose.setContent {
             key(generation) {
-                val scope = rememberCoroutineScope()
-                val cache = remember { ArtworkConnectionsCache(scope) }
-                ArtworkPoolReader(
-                    site = Site.E621, poolId = pool, currentPost = start, offlineOnly = true,
-                    safe = true, rules = rules, media = MediaPreferences(), cache = cache, noteCache = remember { NotesCache() },
-                    loadPool = { requests.incrementAndGet(); error("Offline") },
-                    loadRelated = { requests.incrementAndGet(); error("Offline") },
-                    loadNotes = { requests.incrementAndGet(); error("Offline") },
-                    loadOfflineNotes = { post ->
-                        check(post.id != 13L)
-                        listOf(Note(post.id, post.id, 20, 20, 80, 80, true, translation))
-                    },
-                    onRefreshNotes = { id ->
-                        assertEquals(12L, id)
-                        translation = "Updated translation"
-                        OfflineNotesRefreshResult(updated = 1)
-                    },
-                    showNotes = true, onToggleShowNotes = {}, close = {},
-                    onPageSettled = { progress[pool] = it }, downloadRecords = records,
-                )
+                ReaderPreferenceGate(preferences, retry = { preferences = PreferenceState(ready = true) }) {
+                    val scope = rememberCoroutineScope()
+                    val cache = remember { ArtworkConnectionsCache(scope) }
+                    ArtworkPoolReader(
+                        site = Site.E621, poolId = pool, currentPost = start, offlineOnly = true,
+                        safe = true, rules = rules, media = MediaPreferences(), cache = cache, noteCache = remember { NotesCache() },
+                        loadPool = { requests.incrementAndGet(); error("Offline") },
+                        loadRelated = { requests.incrementAndGet(); error("Offline") },
+                        loadNotes = { requests.incrementAndGet(); error("Offline") },
+                        loadOfflineNotes = { post ->
+                            check(post.id != 13L)
+                            listOf(Note(post.id, post.id, 20, 20, 80, 80, true, translation))
+                        },
+                        onRefreshNotes = { id ->
+                            assertEquals(12L, id)
+                            translation = "Updated translation"
+                            OfflineNotesRefreshResult(updated = 1)
+                        },
+                        showNotes = true, onToggleShowNotes = {}, close = {},
+                        onPageSettled = { progress[pool] = it }, downloadRecords = records,
+                    )
+                }
             }
         }
+        compose.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 11)).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(progress.isEmpty()) }
+        compose.onNodeWithText(context.getString(R.string.retry)).performClick()
         fun waitForPage(poolId: Long, expected: PoolPageSettlement) {
             val number = context.getString(R.string.artwork_page_number, expected.pageIndex + 1, expected.totalPosts)
             val note = context.getString(R.string.note_item, expected.postId)
