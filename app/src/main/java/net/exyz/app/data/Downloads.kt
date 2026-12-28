@@ -309,17 +309,17 @@ internal class DownloadCoordinator(
 
     suspend fun permissionDenied(key: DownloadKey) = engine.permissionDenied(key)
 
-    suspend fun cancel(key: DownloadKey): Boolean = engine.cancel(key)
+    suspend fun cancel(key: DownloadKey, poolId: Long? = null): Boolean = engine.cancel(key, poolId)
 
-    suspend fun delete(key: DownloadKey): Boolean = engine.delete(key)
+    suspend fun delete(key: DownloadKey, poolId: Long? = null): Boolean = engine.delete(key, poolId)
 
     suspend fun deletePool(pool: DownloadPoolKey): Int = engine.deletePool(pool)
 
-    suspend fun exportDownload(key: DownloadKey): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportDownload(key) }
+    suspend fun exportDownload(key: DownloadKey, poolId: Long? = null): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportDownload(key, poolId) }
 
-    suspend fun exportPool(pool: DownloadPoolKey): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportPool(pool) }
+    suspend fun exportPool(pool: DownloadPoolKey, allowedPostIds: Set<Long>? = null): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportPool(pool, allowedPostIds) }
 
     fun open(record: DownloadRecord): Boolean {
         val uri = externalUri(record) ?: return false
