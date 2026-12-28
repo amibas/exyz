@@ -211,11 +211,19 @@ async fn run<A: SiteAdapter>(
                     .await?,
             )
         }
-        WireOp::PublicFavorites { owner_id, page, limit } => {
+        WireOp::PublicFavorites {
+            owner_id,
+            page,
+            limit,
+        } => {
             positive(owner_id)?;
             positive(page)?;
             positive(limit)?;
-            WireValue::Favorites(adapter.public_favorites(owner_id, page, limit, auth).await?)
+            WireValue::Favorites(
+                adapter
+                    .public_favorites(owner_id, page, limit, auth)
+                    .await?,
+            )
         }
         WireOp::SetFavorite { id, enabled } => {
             positive(id)?;

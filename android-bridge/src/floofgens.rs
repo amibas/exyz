@@ -264,7 +264,10 @@ impl SiteAdapter for FloofgensAdapter {
         safe_only: bool,
         auth: Credentials<'_>,
     ) -> SiteResult<WireFavorites> {
-        let page = self.0.favorites(None, page, limit, Some(floofgens_auth(auth))).await?;
+        let page = self
+            .0
+            .favorites(None, page, limit, Some(floofgens_auth(auth)))
+            .await?;
         let raw_count = page.len();
         let posts = page
             .into_iter()
@@ -274,9 +277,20 @@ impl SiteAdapter for FloofgensAdapter {
         Ok(WireFavorites { posts, raw_count })
     }
 
-    async fn public_favorites(&self, owner_id: u64, page: u32, limit: u32, auth: Option<Credentials<'_>>) -> SiteResult<WireFavorites> {
-        let posts = self.0.favorites(Some(owner_id), page, limit, auth.map(floofgens_auth)).await?;
-        Ok(WireFavorites::new(posts.into_iter().map(Into::into).collect()))
+    async fn public_favorites(
+        &self,
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireFavorites> {
+        let posts = self
+            .0
+            .favorites(Some(owner_id), page, limit, auth.map(floofgens_auth))
+            .await?;
+        Ok(WireFavorites::new(
+            posts.into_iter().map(Into::into).collect(),
+        ))
     }
 
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {
