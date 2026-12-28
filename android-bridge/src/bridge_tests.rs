@@ -532,7 +532,11 @@ async fn post_vote_detail_distinguishes_unknown_from_neutral_on_each_site() {
             )
             .await;
             assert_eq!(result["ok"]["id"], 12, "{site}: {result}");
-            assert_eq!(result["ok"]["vote"], json!(vote), "{site}: {result}");
+            assert_eq!(
+                result["ok"].get("vote"),
+                Some(&json!(vote)),
+                "{site}: {result}"
+            );
         }
         assert!(server
             .requests()
