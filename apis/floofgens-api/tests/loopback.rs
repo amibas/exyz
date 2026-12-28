@@ -703,14 +703,26 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
 async fn comment_vote_rejects_invalid_inputs_and_preserves_explicit_rejection() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
-    assert!(matches!(client.comment(0, None).await, Err(AsyncError::Invalid)));
-    assert!(matches!(client.vote_comment(12, 0, true, AUTH).await, Err(AsyncError::Invalid)));
-    assert!(matches!(client.delete_comment_vote(0, AUTH).await, Err(AsyncError::Invalid)));
+    assert!(matches!(
+        client.comment(0, None).await,
+        Err(AsyncError::Invalid)
+    ));
+    assert!(matches!(
+        client.vote_comment(12, 0, true, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    assert!(matches!(
+        client.delete_comment_vote(0, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
     let (request, result) = tokio::join!(
         stub.respond(200, &[], r#"{"success":false}"#),
         timeout(DEADLINE, client.delete_comment_vote(12, AUTH)),
     );
-    assert_eq!(request.request_line(), "DELETE /comments/12/votes.json HTTP/1.1");
+    assert_eq!(
+        request.request_line(),
+        "DELETE /comments/12/votes.json HTTP/1.1"
+    );
     assert!(matches!(result.unwrap(), Err(AsyncError::Rejected)));
 }
 

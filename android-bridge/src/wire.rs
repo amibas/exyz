@@ -48,8 +48,13 @@ pub(crate) enum WireOp {
         post_id: u64,
         page: u32,
     },
-    Comment { id: u64 },
-    CommentVote { id: u64, direction: i8 },
+    Comment {
+        id: u64,
+    },
+    CommentVote {
+        id: u64,
+        direction: i8,
+    },
     CreateComment {
         post_id: u64,
         body: String,

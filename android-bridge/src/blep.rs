@@ -176,9 +176,20 @@ impl SiteAdapter for BlepAdapter {
         Ok(self.0.comment(id, auth.map(blep_auth)).await?.into())
     }
 
-    async fn comment_vote(&self, id: u64, direction: i8, auth: Credentials<'_>) -> SiteResult<WireVote> {
-        let result = self.0.vote_comment(id, direction, true, blep_auth(auth)).await?;
-        Ok(WireVote { score: crate::media::clamp_i64(result.score), direction: result.our_score })
+    async fn comment_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self
+            .0
+            .vote_comment(id, direction, true, blep_auth(auth))
+            .await?;
+        Ok(WireVote {
+            score: crate::media::clamp_i64(result.score),
+            direction: result.our_score,
+        })
     }
 
     async fn delete_comment_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
