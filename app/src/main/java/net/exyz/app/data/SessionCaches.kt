@@ -41,6 +41,9 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     // Even after a successful retry, pages started before a denial carry stale metadata.
     private var revocationVersion = 0L
     private val revocationVersions = mutableMapOf<Long, Long>()
+    private val writeVersions = mutableMapOf<Long, Long>()
+    private val denied = mutableSetOf<Long>()
+    private val filtered = mutableSetOf<Long>()
 
     fun revocationVersion(): Long = entries.read { revocationVersion }
 
@@ -57,25 +60,40 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     }
 
     fun put(post: Post) = entries.mutate { map ->
-        if (post.id !in revoked.value) map[post.id] = post
+        if (post.id !in revoked.value && post.id !in revocationVersions) map[post.id] = post
     }
 
-    fun revoke(postId: Long) = entries.mutate { map ->
+    fun revoke(postId: Long, preference: Boolean = false) = entries.mutate { map ->
         map.remove(postId)
         revocationVersions[postId] = ++revocationVersion
+        writeVersions[postId] = revocationVersion
+        if (preference) filtered.add(postId) else denied.add(postId)
         if (postId !in revoked.value) revoked.value += postId
+    }
+
+    fun allowFiltered(postId: Long, version: Long) = entries.mutate {
+        if ((revocationVersions[postId] ?: 0L) <= version && filtered.remove(postId) && postId !in denied) {
+            writeVersions[postId] = ++revocationVersion
+            revoked.value -= postId
+        }
     }
 
     fun acceptDetail(post: Post) = entries.mutate { map ->
         map[post.id] = post
+        if (post.id in revoked.value) {
+            revocationVersions[post.id] = ++revocationVersion
+            writeVersions[post.id] = revocationVersion
+        }
+        denied.remove(post.id)
+        filtered.remove(post.id)
         if (post.id in revoked.value) revoked.value -= post.id
     }
 
-    fun putAll(posts: Iterable<Post>) {
+    fun putAll(posts: Iterable<Post>, version: Long = 0L) {
         entries.mutate { map ->
             val blocked = revoked.value
             for (post in posts) {
-                if (post.id !in blocked) map[post.id] = post
+                if (post.id !in blocked && (writeVersions[post.id] ?: 0L) <= version) map[post.id] = post
             }
         }
     }
@@ -84,6 +102,9 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
         entries.mutate { map ->
             map.clear()
             revocationVersions.clear()
+            writeVersions.clear()
+            denied.clear()
+            filtered.clear()
             revocationVersion = 0L
             revoked.value = emptySet()
         }

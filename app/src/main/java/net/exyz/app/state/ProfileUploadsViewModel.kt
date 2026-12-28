@@ -147,10 +147,14 @@ internal class ProfileUploadsViewModel(
             onSuccess = { loaded, end, wasReset ->
                 session.cacheIfCurrent(requestEpoch) {
                     val visible = loaded.items.mapNotNull { listed ->
-                        if (session.postCache.revokedSince(listed.id, revocationVersion)) null
-                        else session.currentPost(listed)?.takeIf { permits(it, safe, rules, prefs.blockAuthors) }
+                        if (session.postCache.revokedSince(listed.id, revocationVersion) ||
+                            !listed.permittedBy(safe, rules, prefs.blockAuthors, userId.takeUnless { publicFavorites })) null
+                        else {
+                            session.postCache.allowFiltered(listed.id, revocationVersion)
+                            session.currentPost(listed)?.takeIf { permits(it, safe, rules, prefs.blockAuthors) }
+                        }
                     }
-                    session.postCache.putAll(visible)
+                    session.postCache.putAll(visible, session.postCache.revocationVersion())
                     failedPage = null
                     current.update { state -> state.copy(
                         posts = if (wasReset || display.paginated) visible else pager.merge(state.posts, visible),
