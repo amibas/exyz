@@ -1,7 +1,8 @@
 use crate::limiter::DefaultLimiter;
 use crate::model::{
-    parse_account_settings, patch_form, AccountSettings, Comment, Identity, Note, Pool, PoolQuery,
-    PopularScale, Post, PostPage, Tag, TagCategory, TagOrder, TagQuery, User, VoteResult,
+    parse_account_settings, patch_form, AccountSettings, Comment, CommentVoteResult, Identity,
+    Note, Pool, PoolQuery, PopularScale, Post, PostPage, Tag, TagCategory, TagOrder, TagQuery,
+    User, VoteResult,
 };
 use crate::{AsyncError, AsyncRateLimiter, Auth};
 use reqwest::header::{HeaderValue, RETRY_AFTER};
@@ -514,6 +515,53 @@ impl AsyncClient {
                 ("limit", limit.clamp(1, 100).to_string()),
             ]);
         self.list(req, auth, &["comments"]).await
+    }
+
+    pub async fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .get(format!("{}/comments/{id}.json", self.base_url));
+        let value = self.json(req, auth).await?;
+        parse_comment_value(value)
+    }
+
+    pub async fn vote_comment(
+        &self,
+        id: u64,
+        score: i8,
+        no_unvote: bool,
+        auth: Auth<'_>,
+    ) -> Result<CommentVoteResult, AsyncError> {
+        if id == 0 || !matches!(score, -1 | 1) {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{}/comments/{id}/votes.json", self.base_url))
+            .query(&[
+                ("score", score.to_string()),
+                ("no_unvote", no_unvote.to_string()),
+            ]);
+        self.json(req, Some(auth)).await
+    }
+
+    pub async fn delete_comment_vote(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{}/comments/{id}/votes.json", self.base_url));
+        let body = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
+        ensure_not_rejected(&body)
     }
 
     /// Create a comment on a post (`POST /comments.json`).

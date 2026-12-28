@@ -160,6 +160,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
         "width",
         "height",
         "score",
+        "vote",
         "favorites",
         "rating",
         "artists",
@@ -180,6 +181,7 @@ fn still_fixture_maps_contract_and_serializes_flat() {
     assert!(object["preview"].is_string());
     assert!(object["video"].is_string());
     assert_eq!(object["video_sources"], serde_json::json!([]));
+    assert!(object["vote"].is_null());
     assert!(object["artists"].is_array());
     assert!(object["tags"].is_array());
     assert!(object["favorited"].is_boolean());

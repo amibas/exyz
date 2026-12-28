@@ -16,6 +16,8 @@ import net.exyz.app.data.BridgeException
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.Credentials
 import net.exyz.app.model.Comment
+import net.exyz.app.model.Vote
+import net.exyz.app.model.VoteDirection
 
 internal const val COMMENT_LIMIT = 10_000
 
@@ -31,6 +33,9 @@ internal data class CommentState(
     val sendLimited: Boolean = false,
     val sendError: Int? = null,
     val sentId: Long? = null,
+    val viewerId: Long? = null,
+    val viewerProblem: VoteProblem? = null,
+    val votes: Map<Long, VoteState> = emptyMap(),
 ) {
     // Site limits count Unicode characters in the submitted body, not UTF-16 code units.
     val characterCount: Int get() = draft.trim().run { codePointCount(0, length) }
@@ -43,6 +48,7 @@ internal class CommentThread(
     private val credentials: () -> Credentials,
     private val safeOnly: () -> Boolean,
     private val session: () -> Long,
+    private val siteSession: SiteSession? = null,
 ) {
     private val current = MutableStateFlow(CommentState())
     val state = current.asStateFlow()
@@ -52,6 +58,17 @@ internal class CommentThread(
     private var avatarJob: Job? = null
     private var generation = 0L
     private var ownerEpoch = session()
+    private var votes: CommentVotes? = null
+
+    @Synchronized
+    fun updateViewer() {
+        val viewer = siteSession?.viewer?.value ?: return
+        if (ownerEpoch == session()) current.update { it.copy(viewerId = viewer.id, viewerProblem = viewer.problem) }
+    }
+
+    fun retryVerification() {
+        if (ownerEpoch == session()) siteSession?.verifyViewer()
+    }
 
     private fun resolveAvatars() {
         if (!gateway.supportsAvatars) return
@@ -92,7 +109,17 @@ internal class CommentThread(
         avatarJob?.cancel()
         avatarJob = null
         avatars.clear()
+        siteSession?.detachCommentVotes(current.value.postId, this)
+        votes = null
         current.value = CommentState()
+    }
+
+    fun reauthenticate() {
+        val before = current.value
+        if (before.postId > 0) {
+            open(before.postId)
+            current.update { it.copy(draft = before.draft) }
+        }
     }
 
     fun open(postId: Long) {
@@ -100,7 +127,10 @@ internal class CommentThread(
         if (current.value.postId == postId && ownerEpoch == epoch) return
         reset()
         ownerEpoch = epoch
-        current.value = CommentState(postId)
+        votes = siteSession?.attachCommentVotes(postId, this)
+        current.value = CommentState(postId, viewerId = siteSession?.viewerId)
+        siteSession?.verifyViewer()
+        updateViewer()
         load(reset = true)
     }
 
@@ -129,6 +159,7 @@ internal class CommentThread(
         val requestGeneration = generation
         val requestSession = session()
         val page = if (reset) 1 else before.page + 1
+        val versions = synchronized(siteSession ?: this) { votes?.snapshot().orEmpty() }
         current.value = before.copy(loading = true, error = null)
         request?.cancel()
         request = scope.launch {
@@ -136,16 +167,18 @@ internal class CommentThread(
                 if (requestGeneration != generation || requestSession != session()) throw CancellationException()
                 val batch = gateway.list(postId, page, credentials())
                 if (requestGeneration != generation || requestSession != session()) return@launch
-                val merged = if (reset) batch else (before.comments + batch).distinctBy { it.id }
-                current.update {
-                    if (it.postId != postId) it
-                    else it.copy(
-                        comments = withAvatars(merged),
-                        page = page,
-                        hasMore = batch.size == 10,
-                        loading = false,
-                        error = null,
-                    )
+                synchronized(siteSession ?: this@CommentThread) {
+                    if (requestGeneration != generation || requestSession != session()) return@launch
+                    val now = current.value
+                    val states = if (reset) mutableMapOf() else now.votes.toMutableMap()
+                    val rows = batch.map { row ->
+                        val state = votes?.merge(row, versions) ?: VoteState(confirmed = Vote(row.score, row.vote))
+                        states[row.id] = state
+                        (votes?.latestDetail(row.id) ?: row).withVote(state)
+                    }
+                    val merged = if (reset) rows else (now.comments + rows).distinctBy { it.id }
+                    current.update { it.copy(comments = withAvatars(merged), votes = states, page = page,
+                        hasMore = batch.size == 10, loading = false, error = null) }
                 }
                 resolveAvatars()
             } catch (e: CancellationException) {
@@ -156,6 +189,34 @@ internal class CommentThread(
                 }
             }
         }
+    }
+
+    fun vote(id: Long, button: VoteDirection) = submitVote(id, button)
+
+    fun retryVote(id: Long) = submitVote(id, null)
+
+    private fun submitVote(id: Long, button: VoteDirection?) {
+        if (ownerEpoch != session()) return
+        val row = current.value.comments.firstOrNull { it.id == id } ?: return
+        votes?.submit(row, button, gateway)
+    }
+
+    fun applyVote(id: Long, vote: VoteState, detail: Comment?) {
+        if (ownerEpoch != session()) return
+        current.update { state ->
+            if (id !in state.votes) return@update state
+            val previous = state.votes[id]
+            val rows = if (detail == null && previous?.confirmed == vote.confirmed) state.comments else state.comments.map {
+                if (it.id != id) it else detail?.copy(avatarUrl = it.avatarUrl) ?: it.withVote(vote)
+            }
+            state.copy(comments = rows, votes = state.votes + (id to vote))
+        }
+    }
+
+    private fun Comment.withVote(state: VoteState): Comment {
+        val confirmed = state.confirmed ?: return this
+        return if (score == confirmed.score && vote == confirmed.direction) this
+            else copy(score = confirmed.score, vote = confirmed.direction)
     }
 
     fun send() {
@@ -176,6 +237,7 @@ internal class CommentThread(
                     if (it.postId != postId) it
                     else it.copy(
                         comments = withAvatars(listOf(posted) + it.comments),
+                        votes = it.votes + (posted.id to VoteState(confirmed = Vote(posted.score, posted.vote))),
                         sentId = posted.id,
                         draft = "",
                         sendError = null,

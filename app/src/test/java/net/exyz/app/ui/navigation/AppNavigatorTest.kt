@@ -125,6 +125,22 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun reauthenticationReturnsToDiscussionButSwitchUnderLoginDropsCommunityHistory() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openDestination(Destination.Favorites)
+        navigator.openUserProfile(7, "Author")
+        navigator.openPost(9)
+        val discussion = stack.toList()
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = false)
+        assertEquals(discussion, stack)
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = true)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Favorites), stack)
+    }
+
+    @Test
     fun profileRoutesUseIdsAndClearOnAccountChanges() {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)

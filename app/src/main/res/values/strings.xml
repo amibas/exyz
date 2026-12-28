@@ -287,6 +287,11 @@
     <string name="vote_denied">This site does not allow you to vote here.</string>
     <string name="vote_rejected">The site rejected this vote. It may be locked.</string>
     <string name="vote_uncertain">Could not confirm your vote. Check the current vote before trying again.</string>
+    <string name="comment_upvote">Upvote comment %1$d</string>
+    <string name="comment_downvote">Downvote comment %1$d</string>
+    <string name="comment_undo_upvote">Withdraw upvote on comment %1$d</string>
+    <string name="comment_undo_downvote">Withdraw downvote on comment %1$d</string>
+    <string name="comment_updated">Updated %1$s</string>
     <string name="post_upvote">Upvote post %1$d</string>
     <string name="post_downvote">Downvote post %1$d</string>
     <string name="post_undo_upvote">Withdraw upvote on post %1$d</string>

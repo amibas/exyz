@@ -128,6 +128,22 @@ async fn run<A: SiteAdapter>(
             positive(page)?;
             WireValue::Comments(adapter.comments(post_id, page, auth).await?)
         }
+        WireOp::Comment { id } => {
+            positive(id)?;
+            WireValue::Comment(adapter.comment(id, auth).await?)
+        }
+        WireOp::CommentVote { id, direction } => {
+            positive(id)?;
+            let auth = required_auth()?;
+            match direction {
+                -1 | 1 => WireValue::Vote(adapter.comment_vote(id, direction, auth).await?),
+                0 => {
+                    adapter.delete_comment_vote(id, auth).await?;
+                    WireValue::Empty {}
+                }
+                _ => return Err(ErrorCode::BadRequest.into()),
+            }
+        }
         WireOp::CreateComment { post_id, body } => {
             positive(post_id)?;
             let normalized = if body.contains('\r') {

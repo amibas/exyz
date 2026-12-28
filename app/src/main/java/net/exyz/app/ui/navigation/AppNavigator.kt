@@ -159,7 +159,10 @@ internal class AppNavigator(
     }
 
     fun onAccountChanged(signedIn: Boolean, switched: Boolean) {
-        if (!switched) return
+        if (!switched) {
+            if (signedIn) onSignedIn()
+            return
+        }
         val top = current
         val dest = activeDestination()
         val communityStart = backStack.indexOfFirst {

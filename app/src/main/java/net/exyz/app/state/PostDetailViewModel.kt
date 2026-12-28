@@ -60,6 +60,7 @@ internal class PostDetailViewModel(
             credentials = siteSession.credentials::get,
             safeOnly = siteSession::isEffectiveSafe,
             session = siteSession.epoch::get,
+            siteSession = siteSession,
         )
     }
 
@@ -78,13 +79,20 @@ internal class PostDetailViewModel(
 
     init {
         var epoch = siteSession.epoch.get()
+        var accountGeneration = siteSession.accountGeneration
         hydrate()
+        if (comments != null) vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
         vmScope.launch {
             siteSession.sessionEpoch.collect { next ->
                 if (next != epoch) {
                     epoch = next
-                    baseState.value = PostDetailUiState()
-                    comments?.reset()
+                    if (accountGeneration == siteSession.accountGeneration) {
+                        comments?.reauthenticate()
+                    } else {
+                        baseState.value = PostDetailUiState()
+                        comments?.reset()
+                    }
+                    accountGeneration = siteSession.accountGeneration
                     hydrate(forceRemote = true)
                 }
             }

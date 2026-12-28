@@ -137,7 +137,6 @@ import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.state.SortMode
 import net.exyz.app.state.adjacentPosts
-import net.exyz.app.state.verifiedCredentials
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.StartupUpdateSheet
@@ -429,24 +428,17 @@ internal fun GalleryApp(
     LaunchedEffect(board.period) { popularGrid.reset() }
 
     var lastAccountEpoch by remember(siteSession) { mutableStateOf(sessionEpoch) }
-    var lastAccountUsername by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
-    var lastAccountSignedIn by rememberSaveable(site.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(site.id, account.username, account.signedIn, sessionEpoch) {
-        val prevUser = lastAccountUsername
-        val prevSignedIn = lastAccountSignedIn
-        val epochChanged = lastAccountEpoch != sessionEpoch
+    var lastAccountGeneration by remember(siteSession) { mutableStateOf(siteSession.accountGeneration) }
+    LaunchedEffect(siteSession, sessionEpoch) {
+        if (lastAccountEpoch == sessionEpoch) return@LaunchedEffect
         lastAccountEpoch = sessionEpoch
-        lastAccountUsername = account.username
-        lastAccountSignedIn = account.signedIn
-        if (prevSignedIn == null) return@LaunchedEffect
-        val switched = epochChanged || prevSignedIn != account.signedIn || prevUser != account.username
+        val switched = lastAccountGeneration != siteSession.accountGeneration
+        lastAccountGeneration = siteSession.accountGeneration
         if (switched) {
             quickReadBookmark = null
             manageSubscriptions = false
-            navigator.onAccountChanged(signedIn = account.signedIn, switched = true)
-        } else if (account.signedIn && navigator.current == AppRoute.Login) {
-            navigator.onSignedIn()
         }
+        navigator.onAccountChanged(signedIn = siteSession.credentials.get().isSignedIn, switched = switched)
     }
 
     fun sourceFor(target: Destination) = when (target) {
@@ -778,14 +770,15 @@ internal fun GalleryApp(
                             if (username.isEmpty() || key.isEmpty()) {
                                 siteSession.account.value = siteSession.account.value.copy(error = R.string.missing_login)
                             } else {
+                                val loginEpoch = siteSession.epoch.get()
                                 siteSession.account.value = siteSession.account.value.copy(busy = true, error = null)
                                 scope.launch {
                                     try {
-                                        val identity = siteSession.galleryGateway.verify(username, key)
-                                        val creds = site.verifiedCredentials(username, key, identity)
-                                        session.credentialStore.save(creds)
-                                        siteSession.switchAccount(creds)
+                                        siteSession.signIn(username, key, session.credentialStore::save)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
+                                        if (loginEpoch != siteSession.epoch.get()) return@launch
                                         siteSession.account.value = siteSession.account.value.copy(
                                             busy = false,
                                             error = net.exyz.app.state.userMessage(e),

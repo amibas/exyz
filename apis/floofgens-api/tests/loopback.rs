@@ -700,6 +700,33 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
 }
 
 #[tokio::test]
+async fn comment_vote_rejects_invalid_inputs_and_preserves_explicit_rejection() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(
+        client.comment(0, None).await,
+        Err(AsyncError::Invalid)
+    ));
+    assert!(matches!(
+        client.vote_comment(12, 0, true, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    assert!(matches!(
+        client.delete_comment_vote(0, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], r#"{"success":false}"#),
+        timeout(DEADLINE, client.delete_comment_vote(12, AUTH)),
+    );
+    assert_eq!(
+        request.request_line(),
+        "DELETE /comments/12/votes.json HTTP/1.1"
+    );
+    assert!(matches!(result.unwrap(), Err(AsyncError::Rejected)));
+}
+
+#[tokio::test]
 async fn post_vote_rejects_invalid_directions_and_supports_bodyless_undo() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
@@ -1200,7 +1227,11 @@ async fn settings_paces_every_hop_and_reports_cooldown_to_the_limiter() {
 
     for (method_path, status, headers) in [
         ("PATCH /api/users/42.json ", 204, &[][..]),
-        ("GET /api/users/me.json ", 503, &[("Retry-After", "23")][..]),
+        (
+            "GET /api/users/me.json ",
+            503,
+            &[("Retry-After", "120")][..],
+        ),
     ] {
         assert_eq!(
             timeout(DEADLINE, events.recv()).await.unwrap(),
@@ -1219,10 +1250,10 @@ async fn settings_paces_every_hop_and_reports_cooldown_to_the_limiter() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.status(), Some(503));
-    assert_eq!(error.retry_after(), Some(Duration::from_secs(23)));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(120)));
     assert_eq!(
         events.try_recv().unwrap(),
-        LimiterEvent::RetryAfter(origin, Duration::from_secs(23))
+        LimiterEvent::RetryAfter(origin, Duration::from_secs(120))
     );
 }
 
