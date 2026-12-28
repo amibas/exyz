@@ -1,5 +1,7 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 
@@ -33,6 +35,19 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     // Gallery and library snapshots can arrive after a more recent detail or write.
     private val confirmedScores = SessionLruCache<Long, Int>(maxEntries)
 
+    // A stale gallery, local snapshot or navigation callback can outlive the last detail reader.
+    private val revoked = MutableStateFlow<Set<Long>>(emptySet())
+    val revokedIds = revoked.asStateFlow()
+    // Even after a successful retry, pages started before a denial carry stale metadata.
+    private var revocationVersion = 0L
+    private val revocationVersions = mutableMapOf<Long, Long>()
+
+    fun revocationVersion(): Long = entries.read { revocationVersion }
+
+    fun revokedSince(postId: Long, version: Long): Boolean = entries.read {
+        version != revocationVersion && (revocationVersions[postId] ?: 0L) > version
+    }
+
     fun confirmScore(postId: Long, score: Int) = confirmedScores.put(postId, score)
 
     fun get(postId: Long): Post? {
@@ -41,20 +56,37 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
         return if (post.score == score) post else post.copy(score = score)
     }
 
-    fun put(post: Post) = entries.put(post.id, post)
+    fun put(post: Post) = entries.mutate { map ->
+        if (post.id !in revoked.value) map[post.id] = post
+    }
 
-    fun remove(postId: Long) = entries.mutate { it.remove(postId) }
+    fun revoke(postId: Long) = entries.mutate { map ->
+        map.remove(postId)
+        revocationVersions[postId] = ++revocationVersion
+        if (postId !in revoked.value) revoked.value += postId
+    }
+
+    fun acceptDetail(post: Post) = entries.mutate { map ->
+        map[post.id] = post
+        if (post.id in revoked.value) revoked.value -= post.id
+    }
 
     fun putAll(posts: Iterable<Post>) {
         entries.mutate { map ->
+            val blocked = revoked.value
             for (post in posts) {
-                map[post.id] = post
+                if (post.id !in blocked) map[post.id] = post
             }
         }
     }
 
     fun clear() {
-        entries.clear()
+        entries.mutate { map ->
+            map.clear()
+            revocationVersions.clear()
+            revocationVersion = 0L
+            revoked.value = emptySet()
+        }
         confirmedScores.clear()
     }
 

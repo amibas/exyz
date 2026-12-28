@@ -134,12 +134,6 @@ internal class CommentThread(
         sendCooldown?.cancel()
         sendCooldown = null
         sendDeadlineMs = 0L
-        synchronized(siteSession ?: this) {
-            val id = current.value.hideId
-            if (id != null && current.value.hidePending) {
-                votes?.setHideStatus(id, CommentVotes.HideStatus(uncertain = true))
-            }
-        }
         hideJob?.cancel()
         hideJob = null
         hideCooldown?.cancel()
@@ -300,7 +294,7 @@ internal class CommentThread(
         val before = current.value
         val row = before.comments.firstOrNull { it.id == id } ?: return@synchronized
         if (id <= 0 || !gateway.supportsHiding || !credentials().isSignedIn || ownerEpoch != session() ||
-            before.hideId != null || before.editingId == id || votes?.isEditing(id) == true ||
+            before.hideId != null || before.hidePending || before.editingId == id || votes?.isEditing(id) == true ||
             !row.canEditOrHide(before.viewerId)) return@synchronized
         val status = votes?.hideStatus(id) ?: CommentVotes.HideStatus()
         if (status.pending) return@synchronized
@@ -333,7 +327,7 @@ internal class CommentThread(
         val version = generation
         val uncertain = before.hideUncertain || status.uncertain
         val currentRequest = { version == generation && epoch == session() }
-        votes?.setHideStatus(id, status.copy(pending = true))
+        votes?.setHideStatus(id, status.copy(owner = this))
         current.value = before.copy(hidePending = true, hideError = null, hideSignIn = false)
         hideJob = scope.launch {
             try {
@@ -428,7 +422,7 @@ internal class CommentThread(
             }
             val updated = state.copy(comments = rows, votes = state.votes + (id to vote))
             if (state.hideId == id && detail != null && !detail.canEditOrHide(state.viewerId)) {
-                updated.copy(hideId = null, hidePending = false, hideUncertain = false, hideError = null)
+                updated.copy(hideId = null, hideUncertain = false, hideError = null)
             } else updated
         }
     }

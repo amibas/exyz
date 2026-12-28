@@ -35,7 +35,7 @@ internal class UserProfileViewModel(
     private val header = MutableStateFlow(UserProfileState())
     private var request: Job? = null
 
-    val state = combine(header, session.safeOnly, session.preferences.state) { current, safe, prefs ->
+    val state = combine(header, session.safeOnly, session.preferences.state, session.postCache.revokedIds) { current, safe, prefs, _ ->
         val user = current.profile
         // Only a Post already available in this session can establish avatar visibility.
         val post = user?.avatarId?.let(session.postCache::get)

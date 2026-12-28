@@ -80,8 +80,8 @@ internal class PostDetailViewModel(
         val read = snapshot.read
         val post = if (read?.error != null) {
             download?.takeIf { read.error != R.string.filtered_post && votes.permits(it) }
-                ?: return@combine PostDetailUiState(error = read.error)
-        } else read?.post ?: current.post ?: return@combine current
+                ?: return@combine PostDetailUiState(error = read.error, vote = vote)
+        } else read?.post ?: current.post ?: return@combine current.copy(vote = vote)
         val favorited = overrides[post.id] ?: post.favorited
         val score = vote.confirmed?.score ?: post.score
         val displayed = if (post.score == score && post.favorited == favorited) post
@@ -160,14 +160,20 @@ internal class PostDetailViewModel(
                         val local = cached ?: lookup
                         if (local != null && !votes.permits(local)) {
                             votes.revoke(R.string.filtered_post)
-                        } else if (local != null && previous?.error == null) {
+                        } else if (local != null && previous?.error == null &&
+                            (fromDownload || postId !in siteSession.postCache.revokedIds.value)) {
                             if (cached == null && !fromDownload) siteSession.postCache.put(local)
                             onPostResolved(previous?.post ?: local)
                         }
                     }
                 }
                 if (baseState.value.post != null && !forceRemote && !voting && !fromDownload) return@launch
-                token = votes.beginRead() ?: return@launch
+                token = votes.beginRead() ?: run {
+                    if (baseState.value.post == null) {
+                        baseState.value = PostDetailUiState(error = votes.state.value.vote.problem?.message ?: R.string.download_details_failed)
+                    }
+                    return@launch
+                }
                 val detail = gateway.postDetail(postId, auth, isCurrent)
                 if (!isCurrent()) return@launch
                 siteSession.cacheIfCurrent(epoch) { votes.finishRead(token, detail.post, detail.vote) }
@@ -184,7 +190,9 @@ internal class PostDetailViewModel(
         }
     }
 
-    fun retry() = hydrate(forceRemote = true)
+    fun retry() {
+        if (!votes.state.value.vote.waiting) hydrate(forceRemote = true)
+    }
 
     fun retryVote() {
         val vote = votes.state.value.vote

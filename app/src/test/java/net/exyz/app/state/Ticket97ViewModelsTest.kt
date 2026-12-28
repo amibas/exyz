@@ -375,6 +375,97 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun revokedDetailLeavesEveryProfileGridAndCannotReturnFromAnOverlappingPage(): Unit = runBlocking {
+        for (response in listOf(
+            """{"err":{"code":"denied","http_status":403}}""",
+            """{"err":{"code":"not_found","http_status":404}}""",
+            """{"ok":{"id":42,"rating":"e"}}""",
+        )) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val rows = "${samplePostJson(42)},${samplePostJson(41)}"
+            val (session, settings) = newSession(fakeTransport { op ->
+                when {
+                    "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader","safe":true}}"""
+                    "\"op\":\"post\"" in op -> response
+                    "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
+                    "owner_id" in op -> {
+                        if ("\"owner_id\":18" in op) {
+                            started.complete(Unit)
+                            runBlocking { withTimeout(5000) { release.await() } }
+                        }
+                        """{"ok":{"posts":[$rows],"raw_count":2}}"""
+                    }
+                    else -> """{"ok":[$rows]}"""
+                }
+            })
+            session.signIn("reader", "key") {}
+            session.safeOnly.value = true
+            val uploads = ProfileUploadsViewModel(session, 17, settings, scope)
+            val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+            for (grid in listOf(uploads, favorites)) {
+                assertEquals(listOf(42L, 41L), withTimeout(5000) { grid.state.first { it.page == 1 } }.posts.map { it.id })
+            }
+            val profile = UserProfileViewModel(session, 17, scope)
+            assertNotNull(withTimeout(5000) { profile.state.first { !it.loading } }.avatarUrl)
+            val other = ProfileUploadsViewModel(session, 18, settings, scope, publicFavorites = true)
+            withTimeout(5000) { started.await() }
+            val entry = SupervisorJob()
+            try {
+                val detail = PostDetailViewModel(session, 42, coroutineScope = CoroutineScope(entry + Dispatchers.Unconfined), uploadOwner = 17)
+                withTimeout(5000) { detail.state.first { it.post == null && it.error != null } }
+            } finally {
+                entry.cancel()
+                entry.join()
+                release.complete(Unit)
+            }
+            withTimeout(5000) { other.state.first { it.page == 1 } }
+            for (grid in listOf(favorites, uploads, other)) {
+                assertEquals(listOf(41L), grid.state.value.posts.map { it.id })
+            }
+            assertNull(profile.state.value.avatarUrl)
+            assertNull(session.postCache.get(42))
+        }
+    }
+
+    @Test
+    fun oldProfilePageCannotOverwriteAReadAuthorizedAfterRevocation(): Unit = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val details = AtomicInteger()
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
+                "\"op\":\"post\"" in op -> if (details.incrementAndGet() == 1)
+                    """{"err":{"code":"denied","http_status":403}}"""
+                    else """{"ok":{"id":42,"rating":"q","vote":0}}"""
+                else -> {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    """{"ok":[${samplePostJson(42)}]}"""
+                }
+            }
+        })
+        session.signIn("reader", "key") {}
+        val grid = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(5000) { started.await() }
+        val entry = SupervisorJob()
+        try {
+            val denied = PostDetailViewModel(session, 42, coroutineScope = CoroutineScope(entry + Dispatchers.Unconfined))
+            withTimeout(5000) { denied.state.first { it.error == net.exyz.app.R.string.denied } }
+            denied.retry()
+            withTimeout(5000) { denied.state.first { it.post?.rating == "q" } }
+        } finally {
+            entry.cancel()
+            entry.join()
+            release.complete(Unit)
+        }
+        val page = withTimeout(5000) { grid.state.first { it.page == 1 } }
+        assertTrue(page.posts.isEmpty())
+        assertEquals("q", session.postCache.get(42)?.rating)
+    }
+
+    @Test
     fun sameViewerRenewsNumberedUploadsOnTheSelectedPage(): Unit = runBlocking {
         val pages = java.util.concurrent.CopyOnWriteArrayList<Int>()
         val (session, settings) = newSession(fakeTransport { op ->

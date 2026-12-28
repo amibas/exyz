@@ -31,6 +31,8 @@ internal class CommentVotes(private val session: SiteSession, private val postId
 
     fun detach(thread: CommentThread): Boolean {
         threads.remove(thread)
+        // A denial or warning may have dismissed the dialog while its request was running.
+        hides.replaceAll { _, status -> if (status.owner === thread) status.interrupted() else status }
         if (editing.values.removeAll { it === thread }) notifyEditing()
         if (threads.isNotEmpty()) return false
         // A retained deadline must not keep a cancelled write or readback pending.
@@ -56,7 +58,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         jobs.clear()
         details.clear()
         editing.clear()
-        hides.replaceAll { _, status -> if (status.pending) status.copy(pending = false, uncertain = true) else status }
+        hides.replaceAll { _, status -> if (status.pending) status.interrupted() else status }
         val waiting = changes.filterValues { it.waiting && it.problem != null }
         changes.clear()
         waiting.forEach { (id, state) ->
@@ -78,7 +80,9 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     data class Snapshot(val votes: Map<Long, VoteState>, val details: Map<Long, Comment>)
     fun snapshot() = Snapshot(changes.toMap(), details.toMap())
 
-    data class HideStatus(val pending: Boolean = false, val uncertain: Boolean = false, val until: Long = 0) {
+    data class HideStatus(val owner: CommentThread? = null, val uncertain: Boolean = false, val until: Long = 0) {
+        val pending get() = owner != null
+        fun interrupted() = copy(owner = null, uncertain = true)
         fun remainingMs(): Long = if (until == 0L) 0L else (until - System.nanoTime() / 1_000_000).coerceAtLeast(0)
     }
     fun hideStatus(id: Long) = hides[id] ?: HideStatus()

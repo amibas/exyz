@@ -1485,7 +1485,8 @@ internal fun GalleryApp(
                                         },
                                         previousPost = previousPost,
                                         nextPost = nextPost,
-                                        openPost = { neighbor ->
+                                        openPost = open@{ neighbor ->
+                                            if (route.source == PostDetailSource.PROFILE && neighbor.id in siteSession.postCache.revokedIds.value) return@open
                                             siteSession.postCache.put(neighbor)
                                             navigator.replaceTopPost(neighbor.id)
                                             if (route.source == PostDetailSource.SUBSCRIPTIONS) {
@@ -1504,13 +1505,21 @@ internal fun GalleryApp(
                                         },
                                     )
                                 } else {
+                                    val retryAfter = if (waiting) 0L else detailState.vote.problem?.retryAfterMs ?: 0L
                                     RouteFallbackScreen(
                                         loading = if (waiting) prefState.error == null else detailState.loading ||
                                             (detailState.post == null && detailState.error == null),
-                                        errorText = stringResource(if (waiting) prefState.error ?: R.string.network_error
-                                            else detailState.error ?: R.string.download_details_failed),
+                                        errorText = when {
+                                            waiting -> stringResource(prefState.error ?: R.string.network_error)
+                                            retryAfter > 0 -> stringResource(R.string.vote_wait, 1 + (retryAfter - 1) / 1000)
+                                            else -> stringResource(detailState.error ?: R.string.download_details_failed)
+                                        },
                                         onBack = { navigator.pop() },
-                                        onRetry = if (waiting) siteSession.preferences::refresh else detailVm::retry,
+                                        onRetry = when {
+                                            waiting -> siteSession.preferences::refresh
+                                            retryAfter > 0 -> null
+                                            else -> detailVm::retry
+                                        },
                                         onLogin = if ((if (waiting) prefState.error else detailState.error) == R.string.auth_error)
                                             navigator::openLogin else null,
                                     )

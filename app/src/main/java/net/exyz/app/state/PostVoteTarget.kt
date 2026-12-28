@@ -68,14 +68,14 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
             revoke(R.string.filtered_post)
             return
         }
-        session.postCache.put(post)
+        session.postCache.acceptDetail(post)
         val requested = vote.requested
         val feedback = if (requested != null) reconciledVoteProblem(problem, requested, direction) else null
         settle(Vote(post.score, direction), feedback, PostRead(post))
     }
 
     fun revoke(error: Int) {
-        session.postCache.remove(id)
+        session.postCache.revoke(id)
         state.value = PostSnapshot(PostRead(error = error))
     }
 

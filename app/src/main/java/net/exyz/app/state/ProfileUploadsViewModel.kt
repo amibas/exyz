@@ -56,6 +56,15 @@ internal class ProfileUploadsViewModel(
 
     init {
         scope.launch {
+            session.postCache.revokedIds.collect { revoked ->
+                current.update { state ->
+                    if (state.posts.none { it.id in revoked }) return@update state
+                    val posts = state.posts.filterNot { it.id in revoked }
+                    state.copy(posts = posts, filtered = state.filtered || posts.isEmpty())
+                }
+            }
+        }
+        scope.launch {
             combine(session.sessionEpoch, session.safeOnly, session.preferences.state, settings.settings) { version, safe, prefs, app ->
                 GridRequest(version, safe || prefs.value.safe, prefs.ready, prefs.error.takeUnless { prefs.ready },
                     prefs.value.blocked, prefs.value.blockAuthors, app.galleryDisplay.pageSize, app.galleryDisplay.paginated)
@@ -79,7 +88,7 @@ internal class ProfileUploadsViewModel(
     }
 
     fun permits(post: Post, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean =
-        post.permittedBy(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
+        post.id !in session.postCache.revokedIds.value && post.permittedBy(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
 
     fun applyDetail(id: Long, post: Post?) {
         if (epoch != session.epoch.get()) return
@@ -120,6 +129,7 @@ internal class ProfileUploadsViewModel(
             (publicFavorites && !session.site.capabilities.publicFavorites)) return
         val requestGeneration = ++generation
         val requestEpoch = epoch
+        val revocationVersion = session.postCache.revocationVersion()
         val ui = current.value
         val display = settings.settings.value.galleryDisplay
         val page = target ?: if (reset) 1 else ui.page + 1
@@ -135,17 +145,20 @@ internal class ProfileUploadsViewModel(
                 else Page(session.galleryGateway.search(query, page, display.pageSize, auth) { requestEpoch == session.epoch.get() })
             },
             onSuccess = { loaded, end, wasReset ->
-                val visible = loaded.items.mapNotNull { listed ->
-                    session.currentPost(listed)?.takeIf { permits(it, safe, rules, prefs.blockAuthors) }
+                session.cacheIfCurrent(requestEpoch) {
+                    val visible = loaded.items.mapNotNull { listed ->
+                        if (session.postCache.revokedSince(listed.id, revocationVersion)) null
+                        else session.currentPost(listed)?.takeIf { permits(it, safe, rules, prefs.blockAuthors) }
+                    }
+                    session.postCache.putAll(visible)
+                    failedPage = null
+                    current.update { state -> state.copy(
+                        posts = if (wasReset || display.paginated) visible else pager.merge(state.posts, visible),
+                        page = page, endReached = end, loading = false, loadingMore = false,
+                        filtered = visible.isEmpty() && (loaded.rawCount > 0 || (!wasReset && state.filtered)), error = null,
+                        visibilityDenied = false, emptyRaw = page == 1 && loaded.rawCount == 0,
+                    ) }
                 }
-                session.cacheIfCurrent(requestEpoch) { session.postCache.putAll(visible) }
-                failedPage = null
-                current.update { state -> state.copy(
-                    posts = if (wasReset || display.paginated) visible else pager.merge(state.posts, visible),
-                    page = page, endReached = end, loading = false, loadingMore = false,
-                    filtered = visible.isEmpty() && (loaded.rawCount > 0 || (!wasReset && state.filtered)), error = null,
-                    visibilityDenied = false, emptyRaw = page == 1 && loaded.rawCount == 0,
-                ) }
             },
             onFailure = { error ->
                 failedRefresh = reset
