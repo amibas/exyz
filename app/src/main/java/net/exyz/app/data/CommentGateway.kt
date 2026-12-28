@@ -19,6 +19,7 @@ internal class CommentGateway(
 ) {
     val supportsAvatars: Boolean get() = site.capabilities.avatars
     val supportsVoting: Boolean get() = site.capabilities.commentVoting
+    val supportsEditing: Boolean get() = site.capabilities.commentEditing
     val supportsHiding: Boolean get() = site.capabilities.commentHiding
 
     suspend fun list(postId: Long, page: Int, auth: Credentials): List<Comment> =
@@ -44,6 +45,17 @@ internal class CommentGateway(
             if (posted.id <= 0 || posted.postId != postId) throw BridgeException.Decode("Unconfirmed comment")
             posted.toDomain(auth.isSignedIn)
         }
+
+    suspend fun update(id: Long, body: String, auth: Credentials, isCurrent: () -> Boolean) = withContext(Dispatchers.IO) {
+        require(id > 0 && auth.isSignedIn && supportsEditing)
+        val op = wireOperation("update_comment", wireFields(
+            "id" to JsonPrimitive(id), "body" to JsonPrimitive(body),
+        ))
+        val result = nativeClient.request(site, op, auth.username, auth.key, isCurrent)
+        if (result !is kotlinx.serialization.json.JsonObject || result.isNotEmpty()) {
+            throw BridgeException.Decode("Unconfirmed comment update")
+        }
+    }
 
     suspend fun detail(id: Long, postId: Long, auth: Credentials, isCurrent: () -> Boolean): Comment = withContext(Dispatchers.IO) {
         require(id > 0 && auth.isSignedIn)

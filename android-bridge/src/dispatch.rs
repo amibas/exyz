@@ -44,6 +44,29 @@ fn drop_blank(filter: &mut Option<String>) {
     }
 }
 
+fn comment_body(body: &str) -> SiteResult<Cow<'_, str>> {
+    let normalized = if body.contains('\r') {
+        let mut normalized = String::with_capacity(body.len());
+        let mut chars = body.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                normalized.push('\n');
+            } else {
+                normalized.push(ch);
+            }
+        }
+        Cow::Owned(normalized)
+    } else {
+        Cow::Borrowed(body)
+    };
+    let trimmed = normalized.trim();
+    check(!trimmed.is_empty() && trimmed.chars().count() <= 10_000)?;
+    Ok(normalized)
+}
+
 async fn run<A: SiteAdapter>(
     adapter: &A,
     op: Operation<'_>,
@@ -153,27 +176,16 @@ async fn run<A: SiteAdapter>(
                 _ => return Err(ErrorCode::BadRequest.into()),
             }
         }
+        WireOp::UpdateComment { id, body } => {
+            positive(id)?;
+            let body = comment_body(&body)?;
+            adapter.update_comment(id, body.trim(), required_auth()?).await?;
+            WireValue::Empty {}
+        }
         WireOp::CreateComment { post_id, body } => {
             positive(post_id)?;
-            let normalized = if body.contains('\r') {
-                let mut normalized = String::with_capacity(body.len());
-                let mut chars = body.chars().peekable();
-                while let Some(ch) = chars.next() {
-                    if ch == '\r' {
-                        if chars.peek() == Some(&'\n') {
-                            chars.next();
-                        }
-                        normalized.push('\n');
-                    } else {
-                        normalized.push(ch);
-                    }
-                }
-                Cow::Owned(normalized)
-            } else {
-                Cow::Borrowed(body.as_str())
-            };
+            let normalized = comment_body(&body)?;
             let body = normalized.trim();
-            check(!body.is_empty() && body.chars().count() <= 10_000)?;
             WireValue::Comment(
                 adapter
                     .create_comment(post_id, body, required_auth()?)

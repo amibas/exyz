@@ -199,6 +199,10 @@ impl SiteAdapter for FloofgensAdapter {
         Ok(self.0.delete_comment_vote(id, floofgens_auth(auth)).await?)
     }
 
+    async fn update_comment(&self, id: u64, body: &str, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.update_comment(id, body, floofgens_auth(auth)).await?)
+    }
+
     async fn create_comment(
         &self,
         post_id: u64,

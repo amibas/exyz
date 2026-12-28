@@ -25,4 +25,15 @@
     <string name="comment_too_long">Shorten your comment to 10,000 characters, including quotes.</string>
     <string name="comment_score">Score %1$d</string>
     <string name="comment_unknown_author">Unknown user</string>
+    <string name="comment_edit">Edit</string>
+    <string name="comment_edit_action">Edit comment #%1$d</string>
+    <string name="comment_editing">Editing comment #%1$d</string>
+    <string name="comment_save">Save</string>
+    <string name="comment_saving">Saving changes</string>
+    <string name="comment_edit_saved">Comment updated.</string>
+    <string name="comment_edit_denied">The Site denied this edit. Check whether the comment is still editable.</string>
+    <string name="comment_edit_rejected">The Site rejected your edit. Check the text and try again.</string>
+    <string name="comment_edit_unconfirmed">Could not confirm the edit. Check the comment before trying again.</string>
+    <string name="comment_check">Check</string>
+    <string name="comment_edit_unavailable">This comment is no longer available for editing.</string>
 </resources>

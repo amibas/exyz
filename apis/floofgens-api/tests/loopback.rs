@@ -363,6 +363,22 @@ async fn comments_use_grouped_endpoint_not_html_post_comments() {
 }
 
 #[tokio::test]
+async fn update_comment_rejects_negative_acknowledgement() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], r#"{"success":false}"#),
+        timeout(DEADLINE, client.update_comment(9002, "  new text  ", AUTH)),
+    );
+    assert_eq!(request.request_line(), "PATCH /comments/9002.json HTTP/1.1");
+    assert_eq!(request.body(), "comment%5Bbody%5D=new+text");
+    assert!(matches!(result.unwrap(), Err(AsyncError::Rejected)));
+    for (id, body) in [(0, "text"), (1, " \n")] {
+        assert!(matches!(client.update_comment(id, body, AUTH).await, Err(AsyncError::Invalid)));
+    }
+}
+
+#[tokio::test]
 async fn create_comment_posts_form_and_decodes_created_comment() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();

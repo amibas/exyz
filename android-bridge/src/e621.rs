@@ -213,6 +213,10 @@ impl SiteAdapter for E621Adapter {
         Ok(self.0.delete_comment_vote(id, auth).await?)
     }
 
+    async fn update_comment(&self, id: u64, body: &str, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.update_comment(id, body, auth).await?)
+    }
+
     async fn create_comment(
         &self,
         post_id: u64,
