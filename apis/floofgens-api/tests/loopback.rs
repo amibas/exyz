@@ -700,6 +700,27 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
 }
 
 #[tokio::test]
+async fn hide_comment_accepts_enveloped_result_and_rejects_empty_body() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(client.hide_comment(0, AUTH).await, Err(AsyncError::Invalid)));
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], r#"{"comment":{"id":12,"post_id":4,"is_hidden":true}}"#),
+        timeout(DEADLINE, client.hide_comment(12, AUTH)),
+    );
+    assert_eq!(request.request_line(), "POST /comments/12/hide.json HTTP/1.1");
+    assert!(request.body().is_empty());
+    let row = result.unwrap().unwrap();
+    assert_eq!(row.id, 12);
+    assert!(row.is_hidden);
+    let (_, result) = tokio::join!(
+        stub.respond(204, &[], ""),
+        timeout(DEADLINE, client.hide_comment(12, AUTH)),
+    );
+    assert!(matches!(result.unwrap(), Err(AsyncError::Decode(_))));
+}
+
+#[tokio::test]
 async fn comment_vote_rejects_invalid_inputs_and_preserves_explicit_rejection() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
