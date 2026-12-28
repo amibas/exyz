@@ -67,10 +67,10 @@ import java.util.Locale
 internal fun CommentItem(
     comment: Comment, site: Site, openProfile: (Long, String) -> Unit, quoteEnabled: Boolean, quote: ((Long) -> Unit)?,
     viewerId: Long? = null, vote: VoteState? = null, onVote: ((Long, VoteDirection) -> Unit)? = null,
-    retryVote: ((Long) -> Unit)? = null,
+    retryVote: ((Long) -> Unit)? = null, hide: ((Long) -> Unit)? = null, hideEnabled: Boolean = true,
 ) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
-    val linked = site.capabilities.userProfiles && comment.authorId > 0
+    val linked = !comment.hidden && site.capabilities.userProfiles && comment.authorId > 0
     val action = stringResource(R.string.user_profile_open, author)
     val link = if (linked) Modifier.clickable(onClickLabel = action) { openProfile(comment.authorId, comment.author) }
         else Modifier
@@ -140,6 +140,14 @@ internal fun CommentItem(
                     HiddenCommentNotice()
                 } else {
                     RichText(comment.body, site)
+                    if (hide != null && comment.id > 0 && site.capabilities.commentHiding && comment.canEditOrHide(viewerId)) {
+                        val label = stringResource(R.string.comment_hide_author, author)
+                        TextButton(onClick = { hide(comment.id) }, enabled = hideEnabled,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .semantics { contentDescription = label }) {
+                            Text(stringResource(R.string.comment_hide))
+                        }
+                    }
                     if (quote != null && comment.canQuote) {
                         val label = stringResource(R.string.comment_quote_author, author)
                         TextButton(
@@ -254,7 +262,8 @@ private fun HiddenCommentNotice() {
     ) {
         Text(
             stringResource(R.string.comment_hidden),
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             style = MaterialTheme.typography.bodyMedium,
             fontStyle = FontStyle.Italic,
         )

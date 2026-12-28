@@ -528,6 +528,15 @@ impl AsyncClient {
         parse_comment_value(value)
     }
 
+    pub async fn hide_comment(&self, id: u64, auth: Auth<'_>) -> Result<Comment, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self.http.post(format!("{}/comments/{id}/hide.json", self.base_url));
+        let value = self.json(req, Some(auth)).await?;
+        parse_comment_value(value)
+    }
+
     pub async fn vote_comment(
         &self,
         id: u64,

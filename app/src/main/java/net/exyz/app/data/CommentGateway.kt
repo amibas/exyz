@@ -19,6 +19,7 @@ internal class CommentGateway(
 ) {
     val supportsAvatars: Boolean get() = site.capabilities.avatars
     val supportsVoting: Boolean get() = site.capabilities.commentVoting
+    val supportsHiding: Boolean get() = site.capabilities.commentHiding
 
     suspend fun list(postId: Long, page: Int, auth: Credentials): List<Comment> =
         withContext(Dispatchers.IO) {
@@ -51,6 +52,16 @@ internal class CommentGateway(
             nativeClient.request(site, op, auth.username, auth.key, isCurrent),
         )
         if (row.id != id || row.postId != postId) throw BridgeException.Decode("Unconfirmed comment")
+        row.toDomain(true)
+    }
+
+    suspend fun hide(id: Long, postId: Long, auth: Credentials, isCurrent: () -> Boolean): Comment = withContext(Dispatchers.IO) {
+        require(id > 0 && auth.isSignedIn && supportsHiding)
+        val op = wireOperation("hide_comment", wireFields("id" to JsonPrimitive(id)))
+        val row = BridgeJson.decodeFromJsonElement<WireCommentDto>(
+            nativeClient.request(site, op, auth.username, auth.key, isCurrent),
+        )
+        if (row.id != id || row.postId != postId || !row.isHidden) throw BridgeException.Decode("Unconfirmed hide")
         row.toDomain(true)
     }
 
