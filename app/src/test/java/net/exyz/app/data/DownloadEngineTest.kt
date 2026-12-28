@@ -310,7 +310,7 @@ class DownloadEngineTest {
 
         val first = post(120, width = 640, height = 480, hasNotes = false)
         val second = post(121, width = 900, height = 1200, hasNotes = true)
-        assertEquals(2, engine.startPool(48, "Forest Walk", listOf(first, second)))
+        assertEquals(PoolStartResult(2, 0), engine.startPool(48, "Forest Walk", listOf(first, second)))
         val firstRecord = engine.records.value.getValue(DownloadKey("e621", 120))
         val secondRecord = engine.records.value.getValue(DownloadKey("e621", 121))
         assertEquals(640, firstRecord.width)
@@ -468,7 +468,7 @@ class DownloadEngineTest {
         val store = MemoryStore(emptyList(), DownloadPreferences(maxConcurrent = 2))
         val engine = DownloadEngine(store, storage, transfer)
         val posts = (1L..5L).map { post(it) }
-        assertEquals(5, engine.startPool(48, "Forest Walk", posts))
+        assertEquals(PoolStartResult(5, 0), engine.startPool(48, "Forest Walk", posts))
 
         val result = kotlinx.coroutines.withContext(Dispatchers.IO) { engine.drainQueue() }
         assertEquals(DownloadDrainResult.Completed, result)
@@ -664,7 +664,7 @@ class DownloadEngineTest {
 
             val drainJob = launch(Dispatchers.IO) { engine.drainQueue() }
             withTimeout(3_000L) { started.await() }
-            assertEquals(0, engine.startPool(48, "Forest Walk", listOf(post)))
+            assertEquals(PoolStartResult(0, 1), engine.startPool(48, "Forest Walk", listOf(post)))
             assertEquals(0, engine.record(post)?.inPool(48)?.poolPosition)
             release.complete(Unit)
             withTimeout(3_000L) { drainJob.join() }
@@ -762,7 +762,7 @@ class DownloadEngineTest {
         assertFalse(engine.poolNeedsStoragePermission(listOf(post(120))))
         assertTrue(engine.poolNeedsStoragePermission(listOf(post(120), post(121))))
 
-        assertEquals(1, engine.startPool(48, "Forest Walk", listOf(post(119), post(120), post(121))))
+        assertEquals(PoolStartResult(1, 0), engine.startPool(48, "Forest Walk", listOf(post(119), post(120), post(121))))
         assertTrue(engine.records.value.getValue(publicRecord.key).permissionDenied)
         assertTrue(engine.records.value.getValue(DownloadKey("e621", 121)).permissionDenied)
         assertEquals(DownloadState.QUEUED, engine.records.value.getValue(privateRecord.key).state)
@@ -781,7 +781,7 @@ class DownloadEngineTest {
         )))
         val restored = checkNotNull(decodeBackup(encodeBackup(BackupPayload(1, BackupSnapshot(settings = backup)))).snapshot.settings)
         engine.updateSettings(restored.applyTo(AppSettings()).downloadPreferences)
-        assertEquals(2, engine.startPool(48, "Forest Walk", listOf(post(119), post(120))))
+        assertEquals(PoolStartResult(2, 0), engine.startPool(48, "Forest Walk", listOf(post(119), post(120))))
 
         assertEquals(DownloadLocation.PICTURES, engine.record(119, Site.E621)?.location)
         assertEquals(listOf(true), scheduler.scheduled)
@@ -951,6 +951,252 @@ class DownloadEngineTest {
         assertFalse(File(root(DownloadLocation.DOWNLOADS), "pools/e621_48_Forest_Walk").exists())
         assertTrue(singleFile.isFile)
         assertTrue(engine.records.value.containsKey(DownloadKey("e621", 121)))
+    }
+
+    @Test
+    fun requestsRefreshOnlyReturnedMembershipsAndRemainSiteScoped() = runBlocking {
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, FakeTransfer())
+        val first = post(11)
+        val shared = post(12)
+        val otherSite = shared.copy(site = Site.BLEP)
+        engine.startPool(1, "Forest", listOf(first, shared), listOf(11, 12, 12, 13))
+        engine.startPool(1, "Forest", listOf(shared, shared), listOf(12, 11))
+        engine.startPool(1, "Other Site", listOf(otherSite))
+        assertEquals(0, engine.record(first)?.inPool(1)?.poolPosition)
+        assertEquals(0, engine.record(shared)?.inPool(1)?.poolPosition)
+        assertEquals(1, engine.record(shared)?.memberships?.size)
+        assertEquals(2, engine.deletePool(DownloadPoolKey(Site.E621, 1)))
+        assertNotNull(engine.record(otherSite)?.inPool(1))
+    }
+
+    @Test
+    fun missingCompletedFileIsRepairedWithoutDiscardingOtherSelections() = runBlocking {
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        engine.drainQueue()
+        val original = requireNotNull(engine.record(shared))
+        requireNotNull(storage.fileFromUri(original.localUri)).delete()
+        engine.startPool(2, "Lake", listOf(shared))
+        assertEquals(DownloadState.QUEUED, engine.record(shared)?.state)
+        assertEquals(original.relativePath, engine.record(shared)?.relativePath)
+        engine.drainQueue()
+        assertEquals(DownloadState.DONE, engine.record(shared)?.inPool(1)?.state)
+        assertEquals(DownloadState.DONE, engine.record(shared)?.inPool(2)?.state)
+        assertEquals(2, transfer.requests.size)
+    }
+
+    @Test
+    fun standaloneSelectionCanBeAddedAndRemovedWithoutCancellingAPoolTransfer() = runBlocking {
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        assertFalse(engine.start(shared))
+        assertNotNull(engine.record(shared)?.asSingle())
+        assertTrue(engine.cancel(downloadKey(shared)))
+        assertNull(engine.record(shared)?.asSingle())
+        engine.drainQueue()
+        assertEquals(DownloadState.DONE, engine.record(shared)?.inPool(1)?.state)
+        assertEquals(1, transfer.requests.size)
+    }
+
+    @Test
+    fun removingOnePoolDuringTransferKeepsTheSharedTransferAndNotes() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val transfer = FakeTransfer { _, part, _, progress ->
+            part.writeBytes(validJpeg)
+            progress(DownloadTransferProgress(4L, 8L, 0.5f, 100L))
+            started.complete(Unit)
+            release.await()
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val store = MemoryStore(emptyList())
+        val engine = DownloadEngine(store, storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        engine.startPool(2, "Lake", listOf(shared))
+        val queuedPath = requireNotNull(engine.record(shared)?.relativePath)
+        val drain = launch(Dispatchers.IO) { engine.drainQueue() }
+        withTimeout(3_000) { started.await() }
+        store.offlineNotes["e621" to 12L] = "Translation"
+        assertTrue(engine.delete(downloadKey(shared), 1))
+        val active = requireNotNull(engine.record(shared))
+        assertEquals(DownloadState.DOWNLOADING, active.state)
+        assertEquals(4L, active.bytesDownloaded)
+        assertEquals(queuedPath, active.relativePath)
+        assertEquals(100L, engine.speeds.value[active.key])
+        assertEquals("Translation", store.offlineNotes["e621" to 12L])
+        release.complete(Unit)
+        withTimeout(3_000) { drain.join() }
+        assertEquals(DownloadState.DONE, engine.record(shared)?.inPool(2)?.state)
+        assertEquals(1, transfer.requests.size)
+    }
+
+    @Test
+    fun addingAndRemovingPoolWhileWaitingForRetryPreservesAttemptsAndPartialBytes() = runBlocking {
+        val transfer = FakeTransfer { _, part, meta, _ ->
+            part.writeBytes(byteArrayOf(1, 2, 3))
+            writePartMetadata(meta, PartMetadata(etag = "retry", totalBytes = 100L))
+            DownloadTransferOutcome.Failed(
+                DownloadTransferError(DownloadFailureKind.RETRYABLE, "retry"), 3, 100,
+            )
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer, maxAutoRetries = 1)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        assertTrue(engine.drainQueue() is DownloadDrainResult.Retry)
+        val waiting = requireNotNull(engine.record(shared))
+        val part = storage.existingPartFileFor(waiting.location, requireNotNull(waiting.relativePath))
+        engine.startPool(2, "Lake", listOf(shared))
+        assertTrue(engine.cancel(downloadKey(shared), 1))
+        val retained = requireNotNull(engine.record(shared)?.inPool(2))
+        assertEquals(DownloadPauseReason.WAITING_TO_RETRY, retained.pauseReason)
+        assertEquals(3L, retained.bytesDownloaded)
+        assertEquals(waiting.relativePath, retained.relativePath)
+        assertTrue(part.isFile)
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+        assertEquals(DownloadState.FAILED, engine.record(shared)?.state)
+        assertEquals(2, transfer.requests.size)
+        assertEquals(1, engine.retryPoolFailed(Site.E621, 2))
+        assertEquals(DownloadState.QUEUED, engine.record(shared)?.state)
+    }
+
+    @Test
+    fun addingPoolToFailedPageKeepsFailureUntilRetriedFromEitherPool() = runBlocking {
+        for (retryPool in listOf(1L, 2L)) {
+            val transfer = FakeTransfer { _, part, _, _ ->
+                if (part.exists()) {
+                    part.writeBytes(validJpeg)
+                    DownloadTransferOutcome.Completed(part, part.length(), part.length())
+                } else {
+                    part.writeBytes(byteArrayOf(1, 2, 3))
+                    DownloadTransferOutcome.Failed(DownloadTransferError(DownloadFailureKind.RETRYABLE, "retry"), 3, 100)
+                }
+            }
+            val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer, maxAutoRetries = 0)
+            val shared = post(12)
+            engine.startPool(1, "Forest", listOf(shared))
+            engine.drainQueue()
+            val failed = requireNotNull(engine.record(shared))
+            engine.startPool(2, "Lake", listOf(shared))
+            assertEquals(DownloadState.FAILED, engine.record(shared)?.state)
+            assertEquals(failed.relativePath, engine.record(shared)?.relativePath)
+            assertEquals(1, engine.retryPoolFailed(Site.E621, retryPool))
+            engine.drainQueue()
+            assertEquals(DownloadState.DONE, engine.record(shared)?.inPool(1)?.state)
+            assertEquals(DownloadState.DONE, engine.record(shared)?.inPool(2)?.state)
+            assertEquals(2, transfer.requests.size)
+            assertEquals(1, engine.deletePool(DownloadPoolKey(Site.E621, 1)))
+            assertEquals(1, engine.deletePool(DownloadPoolKey(Site.E621, 2)))
+        }
+    }
+
+    @Test
+    fun lateCompletionAfterFinalRemovalCannotRecreateTheDownload() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            entered.complete(Unit)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        val drain = launch(Dispatchers.IO) { engine.drainQueue() }
+        withTimeout(3_000) { entered.await() }
+        assertTrue(engine.delete(downloadKey(shared), 1))
+        release.complete(Unit)
+        withTimeout(3_000) { drain.join() }
+        assertNull(engine.record(shared))
+        assertFalse(storage.isReadable(File(root(DownloadLocation.PRIVATE), "pools/e621_1_Forest/001_e621_12_artist.jpg").toURI().toString()))
+    }
+
+    @Test
+    fun failedCompletionSaveKeepsMediaAndRetriesPersistence() = runBlocking {
+        val store = MemoryStore(emptyList())
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            store.rejectSave = true
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val engine = DownloadEngine(store, storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        assertTrue(engine.drainQueue() is DownloadDrainResult.Retry)
+        val completed = requireNotNull(engine.record(shared))
+        assertEquals(DownloadState.DONE, completed.state)
+        assertTrue(storage.isReadable(completed.localUri))
+        store.rejectSave = false
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+        val restarted = DownloadEngine(store, storage, transfer)
+        restarted.initialize()
+        assertEquals(completed.localUri, restarted.localRecord(shared)?.localUri)
+        assertEquals(1, transfer.requests.size)
+    }
+
+    @Test
+    fun rejectedSnapshotBeforeTransferLeavesQueuedWorkForRetry() = runBlocking {
+        val store = MemoryStore(emptyList())
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val engine = DownloadEngine(store, storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        store.rejectSave = true
+        assertTrue(engine.drainQueue() is DownloadDrainResult.Retry)
+        assertTrue(transfer.requests.isEmpty())
+        assertEquals(DownloadState.QUEUED, engine.record(shared)?.state)
+        store.rejectSave = false
+        assertEquals(DownloadDrainResult.Completed, engine.drainQueue())
+        assertEquals(DownloadState.DONE, engine.record(shared)?.state)
+    }
+
+    @Test
+    fun failedSnapshotKeepsSelectionsMediaAndNotesUntilRemovalSucceeds() = runBlocking {
+        val store = MemoryStore(emptyList())
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val scheduler = RecordingScheduler()
+        val engine = DownloadEngine(store, storage, transfer, scheduler)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        engine.startPool(2, "Lake", listOf(shared, post(14)))
+        engine.drainQueue()
+        store.offlineNotes["e621" to 14L] = "Translation"
+        val before = engine.records.value
+        store.rejectSave = true
+        assertEquals(0, engine.deletePool(DownloadPoolKey(Site.E621, 2)))
+        assertFalse(engine.cancel(downloadKey(shared), 1))
+        assertFalse(engine.start(post(15)))
+        assertEquals(PoolStartResult(0, 0), engine.startPool(3, "Hill", listOf(shared, post(16))))
+        assertEquals(2, scheduler.scheduled.size)
+        assertEquals(before, engine.records.value)
+        assertEquals("Translation", store.offlineNotes["e621" to 14L])
+        assertTrue(before.values.all { storage.isReadable(it.localUri) })
+
+        store.rejectSave = false
+        val restarted = DownloadEngine(store, storage, transfer)
+        restarted.initialize()
+        assertEquals(before, restarted.records.value)
+        assertEquals(2, restarted.deletePool(DownloadPoolKey(Site.E621, 2)))
+        assertTrue(store.offlineNotes.isEmpty())
+        assertTrue(storage.isReadable(restarted.localRecord(shared)?.localUri))
+        assertFalse(storage.isReadable(before.getValue(DownloadKey("e621", 14)).localUri))
     }
 
     @Test
@@ -1354,10 +1600,12 @@ class DownloadEngineTest {
         }
         private var preferences = initialPreferences
         val offlineNotes = linkedMapOf<Pair<String, Long>, String>()
+        var rejectSave = false
 
         override suspend fun load(): List<DownloadRecord> = records.values.toList()
 
         override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean {
+            if (rejectSave) return false
             this.records.clear()
             records.forEach { this.records[it.key] = it }
             removedNotes.forEach { offlineNotes.remove(it.site to it.postId) }

@@ -299,7 +299,7 @@ internal class DownloadCoordinator(
         poolName: String,
         posts: List<Post>,
         poolPostIds: List<Long>,
-    ): Int = engine.startPool(poolId, poolName, posts, poolPostIds)
+    ): PoolStartResult = engine.startPool(poolId, poolName, posts, poolPostIds)
 
     suspend fun retry(key: DownloadKey): Boolean = engine.retry(key)
 

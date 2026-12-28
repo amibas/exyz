@@ -72,7 +72,7 @@
     <string name="download_pool_details_title">作品集下载详情</string>
     <string name="download_pool_read">阅读作品集</string>
     <plurals name="download_pool_metadata_warning">
-        <item quantity="other">有 %1$d 个作品无法加载，已加入 %2$d 个下载任务。</item>
+        <item quantity="other">有 %1$d 个作品无法加载，已加入 %2$d 个下载任务，复用 %3$d 页。</item>
     </plurals>
     <plurals name="download_pool_metadata_failed">
         <item quantity="other">有 %1$d 个作品无法加载。</item>
@@ -85,6 +85,7 @@
     <plurals name="download_pool_queued">
         <item quantity="other">已加入 %1$d 个下载任务</item>
     </plurals>
+    <string name="download_pool_reused">已加入 %1$d 个下载任务，复用 %2$d 页。</string>
     <string name="download_pool_empty">作品集中没有可下载的作品。</string>
     <string name="download_pool_load_failed">无法加载作品集。</string>
     <string name="download_remove">移除</string>

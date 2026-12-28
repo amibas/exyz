@@ -77,8 +77,8 @@
     <string name="download_pool_details_title">Pool Download Details</string>
     <string name="download_pool_read">Read Pool</string>
     <plurals name="download_pool_metadata_warning">
-        <item quantity="one">Could not load %1$d post. Downloads queued: %2$d.</item>
-        <item quantity="other">Could not load %1$d posts. Downloads queued: %2$d.</item>
+        <item quantity="one">Could not load %1$d post. Queued: %2$d. Reused: %3$d.</item>
+        <item quantity="other">Could not load %1$d posts. Queued: %2$d. Reused: %3$d.</item>
     </plurals>
     <plurals name="download_pool_metadata_failed">
         <item quantity="one">Could not load %1$d post.</item>
@@ -93,6 +93,7 @@
         <item quantity="one">Queued %1$d download</item>
         <item quantity="other">Queued %1$d downloads</item>
     </plurals>
+    <string name="download_pool_reused">Queued %1$d downloads; reused %2$d pages.</string>
     <string name="download_pool_empty">No downloadable artworks in this pool.</string>
     <string name="download_pool_load_failed">Cannot load the pool.</string>
     <string name="download_remove">Remove</string>

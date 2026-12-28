@@ -18,6 +18,7 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolDownloadReady
+import net.exyz.app.data.PoolStartResult
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
@@ -440,7 +441,7 @@ class PoolDetailScreenTest {
             startPool = { ready ->
                 startCalls++
                 queued = Triple(ready.poolId, ready.pool.name, ready.posts.map { it.id })
-                ready.posts.size
+                PoolStartResult(ready.posts.size, 0)
             },
             requestStoragePermission = { error("permission not required") },
             report = { feedbacks += it },
@@ -492,7 +493,7 @@ class PoolDetailScreenTest {
         safe: Boolean = false,
         rules: Blacklist = Blacklist(""),
         needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-        startPool: suspend (PoolDownloadReady) -> Int = { 0 },
+        startPool: suspend (PoolDownloadReady) -> PoolStartResult = { PoolStartResult(0, 0) },
         requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
         report: (PoolDownloadFeedback) -> Unit = {},
     ) = PoolDownloadAction(
