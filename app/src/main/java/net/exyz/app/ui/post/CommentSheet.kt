@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -41,21 +44,34 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.model.Site
+import net.exyz.app.state.COMMENT_LIMIT
+import net.exyz.app.state.CommentState
+import net.exyz.app.state.CommentThread
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.theme.appFullShape
-import net.exyz.app.state.CommentState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,9 +81,7 @@ internal fun CommentSheet(
     signedIn: Boolean,
     close: () -> Unit,
     login: () -> Unit,
-    reload: () -> Unit,
-    more: () -> Unit,
-    send: (String) -> Unit,
+    thread: CommentThread,
     openProfile: (Long, String) -> Unit,
 ) {
     val sending by rememberUpdatedState(state.sending)
@@ -80,7 +94,7 @@ internal fun CommentSheet(
         onDismissRequest = { if (!state.sending) close() },
         sheetState = sheetState,
     ) {
-        CommentSheetContent(state, site, signedIn, close, login, reload, more, send, openProfile)
+        CommentSheetContent(state, site, signedIn, close, login, thread, openProfile)
     }
 }
 
@@ -91,29 +105,41 @@ private fun CommentSheetContent(
     signedIn: Boolean,
     close: () -> Unit,
     login: () -> Unit,
-    reload: () -> Unit,
-    more: () -> Unit,
-    send: (String) -> Unit,
+    thread: CommentThread,
     openProfile: (Long, String) -> Unit,
 ) {
-    var draft by rememberSaveable(site, state.postId) { mutableStateOf("") }
+    val reload = { thread.load(reset = true) }
+    val more = { thread.load(reset = false) }
+    val focus = remember { FocusRequester() }
+    val bringIntoView = remember { BringIntoViewRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val scope = rememberCoroutineScope()
+    var selection by remember(thread) { mutableStateOf<TextRange?>(null) }
+    var composition by remember(thread) { mutableStateOf<TextRange?>(null) }
     val listState = rememberLazyListState()
-    var handledSentId by rememberSaveable(site, state.postId) { mutableLongStateOf(-1L) }
+    var handledSentId by remember(thread, state.postId) { mutableLongStateOf(state.sentId ?: -1L) }
     LaunchedEffect(site, state.postId, state.sentId) {
         val id = state.sentId
         if (id != null && id != handledSentId) {
-            draft = ""
+            selection = null
+            composition = null
             handledSentId = id
             listState.scrollToItem(0)
         }
     }
     val error = state.error
-    val sendError = state.sendError
     val comments = state.comments
-    val trimmed = draft.trim()
-    val canSend = signedIn && trimmed.isNotEmpty() && !state.sending && !state.loading
-    fun submit() {
-        if (canSend) send(trimmed)
+    val count = state.characterCount
+    val overLimit = count > COMMENT_LIMIT
+    val sendError = if (overLimit) R.string.comment_too_long else state.sendError
+    val announcement = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+    fun quote(id: Long) {
+        thread.quote(id)
+        selection = null
+        composition = null
+        focus.requestFocus()
+        keyboard?.show()
+        scope.launch { bringIntoView.bringIntoView() }
     }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding()) {
         Row(
@@ -158,7 +184,9 @@ private fun CommentSheetContent(
                             }
                         }
                     }
-                    items(comments, key = { it.id }) { comment -> CommentItem(comment, site, openProfile) }
+                    items(comments, key = { it.id }) { comment ->
+                        CommentItem(comment, site, openProfile, quoteEnabled = !state.sending, quote = if (signedIn) ::quote else null)
+                    }
                     if (state.hasMore) {
                         item(key = "more") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
@@ -180,24 +208,30 @@ private fun CommentSheetContent(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        modifier = Modifier.weight(1f),
+                        value = TextFieldValue(state.draft, selection ?: TextRange(state.draft.length), composition),
+                        onValueChange = {
+                            selection = it.selection
+                            composition = it.composition
+                            if (it.text != state.draft) thread.updateDraft(it.text)
+                        },
+                        modifier = Modifier.weight(1f).focusRequester(focus).bringIntoViewRequester(bringIntoView),
                         enabled = !state.sending,
-                        placeholder = { Text(stringResource(R.string.comment_hint)) },
+                        isError = overLimit,
+                        label = { Text(stringResource(R.string.comment_hint)) },
                         maxLines = 4,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                        keyboardActions = KeyboardActions(onSend = { submit() }),
+                        keyboardActions = KeyboardActions(onSend = { thread.send() }),
                     )
                     Button(
-                        onClick = { submit() },
-                        enabled = canSend,
-                        modifier = Modifier.padding(bottom = 8.dp),
+                        onClick = thread::send,
+                        enabled = state.canSend,
+                        modifier = Modifier.padding(bottom = 8.dp).sizeIn(minWidth = 48.dp, minHeight = 48.dp),
                         shape = appFullShape(),
                     ) {
                         if (state.sending) {
+                            val pending = stringResource(R.string.comment_sending)
                             ExpressiveLoadingIndicator(
-                                Modifier.size(18.dp),
+                                Modifier.size(18.dp).semantics { contentDescription = pending },
                                 color = LocalContentColor.current,
                             )
                         } else {
@@ -205,13 +239,28 @@ private fun CommentSheetContent(
                         }
                     }
                 }
+                if (count >= COMMENT_LIMIT - 1_000) {
+                    Text(
+                        stringResource(R.string.comment_count, count, COMMENT_LIMIT),
+                        modifier = Modifier.align(Alignment.End),
+                        color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 if (sendError != null) {
                     Text(
                         stringResource(sendError),
-                        modifier = Modifier.padding(top = 6.dp),
+                        modifier = announcement.padding(top = 6.dp),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                } else if (state.sentId != null && state.draft.isEmpty()) {
+                    Text(stringResource(R.string.comment_sent), modifier = announcement, style = MaterialTheme.typography.bodySmall)
+                }
+                if (state.sendError == R.string.auth_error || error == R.string.auth_error) {
+                    TextButton(onClick = login, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                        Text(stringResource(R.string.comment_sign_in))
+                    }
                 }
             }
         } else {

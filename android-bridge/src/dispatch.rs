@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use crate::adapter::{Auth, SiteAdapter, SiteResult};
@@ -128,12 +130,26 @@ async fn run<A: SiteAdapter>(
         }
         WireOp::CreateComment { post_id, body } => {
             positive(post_id)?;
-            check(!body.trim().is_empty())?;
-            WireValue::Comment(
-                adapter
-                    .create_comment(post_id, &body, required_auth()?)
-                    .await?,
-            )
+            let normalized = if body.contains('\r') {
+                let mut normalized = String::with_capacity(body.len());
+                let mut chars = body.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    if ch == '\r' {
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        normalized.push('\n');
+                    } else {
+                        normalized.push(ch);
+                    }
+                }
+                Cow::Owned(normalized)
+            } else {
+                Cow::Borrowed(body.as_str())
+            };
+            let body = normalized.trim();
+            check(!body.is_empty() && body.chars().count() <= 10_000)?;
+            WireValue::Comment(adapter.create_comment(post_id, body, required_auth()?).await?)
         }
         WireOp::Suggestions { prefix } => {
             WireValue::Suggestions(adapter.suggestions(&prefix).await?)

@@ -485,6 +485,35 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun postDetailClearsDraftOnAccountSwitchEvenWhenReturningToSameMember(): Unit = runBlocking {
+        val transport = fakeTransport { op ->
+            when {
+                op.contains("\"post\"") -> """{"ok":${samplePostJson(401)}}"""
+                op.contains("\"comments\"") -> """{"ok":[]}"""
+                else -> """{"ok":{}}"""
+            }
+        }
+        val (session, _) = newSession(transport)
+        val first = Credentials("first", "key")
+        session.switchAccount(first)
+        session.postCache.put(samplePost(401))
+        val vm = PostDetailViewModel(
+            siteSession = session,
+            postId = 401,
+            commentGateway = CommentGateway(Site.E621, NativeClient(transport)),
+            coroutineScope = scope,
+        )
+        val thread = checkNotNull(vm.comments)
+        thread.updateDraft("Member draft")
+        assertEquals("Member draft", thread.state.value.draft)
+        session.switchAccount(Credentials("second", "other"))
+        assertEquals("", thread.state.value.draft)
+        session.switchAccount(first)
+        withTimeout(2_000) { thread.state.first { it.postId == 401L && !it.loading } }
+        assertEquals("", thread.state.value.draft)
+    }
+
+    @Test
     fun postDetailViewModelLoadsCommentsAndNotes(): Unit = runBlocking {
         val (session, _) = newSession(fakeTransport { op ->
             when {

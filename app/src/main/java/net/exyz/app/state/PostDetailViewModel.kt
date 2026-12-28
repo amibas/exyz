@@ -91,6 +91,11 @@ internal class PostDetailViewModel(
         }
     }
 
+    override fun onCleared() {
+        comments?.reset()
+        super.onCleared()
+    }
+
     fun hydrate(forceRemote: Boolean = false) {
         val generation = ++opening
         detailJob?.cancel()
