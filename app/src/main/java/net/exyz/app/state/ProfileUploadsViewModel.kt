@@ -89,7 +89,7 @@ internal class ProfileUploadsViewModel(
                 current.update { state -> state.copy(
                     posts = if (wasReset || display.paginated) visible else pager.merge(state.posts, visible),
                     page = page, endReached = end, loading = false, loadingMore = false,
-                    filtered = visible.isEmpty() && loaded.rawCount > 0, error = null,
+                    filtered = visible.isEmpty() && (loaded.rawCount > 0 || (!wasReset && state.filtered)), error = null,
                 ) }
             },
             onFailure = { error ->

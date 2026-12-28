@@ -1272,6 +1272,10 @@ internal fun GalleryApp(
                                     factory = viewModelFactory { initializer { ProfileUploadsViewModel(siteSession, route.userId, settingsStore) } },
                                 )
                                 val uploads by uploadsVm.state.collectAsStateWithLifecycle()
+                                val visibleUploads = if (waiting) emptyList() else uploads.posts.filter {
+                                    (!safe || it.rating == "s") && !rules.hides(it) &&
+                                        (!prefs.blockAuthors || !rules.hidesAuthor(it.uploaderId, it.uploaderName))
+                                }
                                 val uploadGrid = rememberPostGridScrollStates()
                                 LaunchedEffect(route.entryId, uploadsVm) { profileUploads[route.entryId] = uploadsVm }
                                 UserProfileScreen(
@@ -1279,7 +1283,7 @@ internal fun GalleryApp(
                                     back = { navigator.pop() }, retry = profileVm::reload, login = navigator::openLogin,
                                     uploads = {
                                         PostGrid(
-                                            posts = uploads.posts, saved = savedIds, states = uploadGrid, display = displays.global,
+                                            posts = visibleUploads, saved = savedIds, states = uploadGrid, display = displays.global,
                                             loading = uploads.loading, page = uploads.page, ranked = false,
                                             hasMore = !uploads.endReached, error = uploads.error,
                                             empty = R.string.user_profile_uploads_empty, more = uploadsVm::loadMore,
@@ -1289,7 +1293,7 @@ internal fun GalleryApp(
                                             open = { navigator.openPost(it.id, PostDetailSource.PROFILE) },
                                             bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = { bookmarkPickerPost = it },
                                             pendingFavorites = account.pendingFavoriteIds, showStats = prefs.showStats,
-                                            filtered = uploads.filtered,
+                                            filtered = uploads.filtered || (visibleUploads.isEmpty() && uploads.posts.isNotEmpty()),
                                             favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
                                         )
                                     },
