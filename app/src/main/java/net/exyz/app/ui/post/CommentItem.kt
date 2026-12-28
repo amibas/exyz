@@ -68,6 +68,7 @@ internal fun CommentItem(
     comment: Comment, site: Site, openProfile: (Long, String) -> Unit, quoteEnabled: Boolean, quote: ((Long) -> Unit)?,
     viewerId: Long? = null, vote: VoteState? = null, onVote: ((Long, VoteDirection) -> Unit)? = null,
     retryVote: ((Long) -> Unit)? = null,
+    edit: ((Long) -> Unit)? = null, editEnabled: Boolean = true,
 ) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
     val linked = site.capabilities.userProfiles && comment.authorId > 0
@@ -140,15 +141,25 @@ internal fun CommentItem(
                     HiddenCommentNotice()
                 } else {
                     RichText(comment.body, site)
-                    if (quote != null && comment.canQuote) {
-                        val label = stringResource(R.string.comment_quote_author, author)
-                        TextButton(
-                            onClick = { quote(comment.id) },
-                            enabled = quoteEnabled,
-                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .semantics { contentDescription = label },
-                        ) {
-                            Text(stringResource(R.string.comment_quote))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (quote != null && comment.canQuote) {
+                            val label = stringResource(R.string.comment_quote_author, author)
+                            TextButton(
+                                onClick = { quote(comment.id) },
+                                enabled = quoteEnabled,
+                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .semantics { contentDescription = label },
+                            ) {
+                                Text(stringResource(R.string.comment_quote))
+                            }
+                        }
+                        if (edit != null && site.capabilities.commentEditing && comment.id > 0 && comment.canEditOrHide(viewerId)) {
+                            val label = stringResource(R.string.comment_edit_action, comment.id)
+                            TextButton(
+                                onClick = { edit(comment.id) }, enabled = editEnabled,
+                                modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                    .semantics { contentDescription = label },
+                            ) { Text(stringResource(R.string.comment_edit)) }
                         }
                     }
                 }

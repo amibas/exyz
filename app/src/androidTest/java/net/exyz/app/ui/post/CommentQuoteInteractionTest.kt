@@ -39,6 +39,10 @@ import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.model.SitePreferences
+import net.exyz.app.state.SiteSession
 import net.exyz.app.model.Site
 import net.exyz.app.state.CommentThread
 import net.exyz.app.state.AccountUiState
@@ -58,13 +62,14 @@ class CommentQuoteInteractionTest {
 
     @After fun close() = scope.cancel()
 
-    private fun show(locale: Locale, signedIn: Boolean = true) {
+    private fun show(locale: Locale, signedIn: Boolean = true, owner: Boolean = false) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val config = Configuration(context.resources.configuration).apply { setLocale(locale) }
         val localized = context.createConfigurationContext(config)
         val transport = object : NativeBridgeTransport {
             override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
-                if (opJson.contains("create_comment")) {
+                if (opJson.contains("verify")) return """{"ok":{"id":7,"name":"Alice"}}"""
+                if (opJson.contains("create_comment") || opJson.contains("update_comment")) {
                     writes.incrementAndGet()
                     return """{"err":{"code":"auth","http_status":401}}"""
                 }
@@ -73,9 +78,16 @@ class CommentQuoteInteractionTest {
             override fun cancel(requestId: Long) = Unit
         }
         val auth = if (signedIn) Credentials("Alice", "key") else Credentials.ANONYMOUS
-        val gateway = CommentGateway(Site.BLEP, NativeClient(transport) { it.run() })
-        val thread = CommentThread(scope, gateway, { auth }, { false }, { 1L })
+        val native = NativeClient(transport) { it.run() }
+        val gateway = CommentGateway(Site.BLEP, native)
+        val session = if (owner) SiteSession(
+            Site.BLEP, scope, GalleryGateway(Site.BLEP, native),
+            PreferencesGateway(Site.BLEP, { SitePreferences() }, { _, _ -> },
+                fetchRemote = { _, _ -> SitePreferences() }, saveRemote = { _, _, _, after -> after }),
+        ) else null
+        val thread = CommentThread(scope, gateway, { auth }, { false }, { session?.epoch?.get() ?: 1L }, session)
         runBlocking {
+            session?.signIn(auth.username, auth.key) {}
             thread.open(12)
             withTimeout(3_000) { thread.state.first { !it.loading } }
         }
@@ -132,10 +144,43 @@ class CommentQuoteInteractionTest {
     }
 
     @Test
+    fun editFocusesRawBodyAndCancelRestoresReply() {
+        show(Locale.ENGLISH, owner = true)
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextReplacement("Reply")
+        compose.onNodeWithContentDescription("Edit comment #3")
+            .assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp).performClick()
+        field.assertIsFocused().assertTextContains("Hi").performTextInput("!")
+        compose.onNodeWithText("Editing comment #3").assertIsDisplayed()
+        compose.onNodeWithText("Save").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Quote comment by Alice").assertIsNotEnabled()
+        compose.onNodeWithText("Cancel").assertHeightIsAtLeast(48.dp).performClick()
+        field.assertTextContains("Reply")
+        compose.onNodeWithText("Send").assertIsDisplayed()
+        assertEquals(0, writes.get())
+    }
+
+    @Test
+    fun chineseEditOffersLoginAndRetainsCorrectionAfterExpiry() {
+        show(Locale.SIMPLIFIED_CHINESE, owner = true)
+        compose.onNodeWithContentDescription("编辑评论 #3").performClick()
+        val field = compose.onNode(hasSetTextAction())
+        field.performTextReplacement("修正")
+        compose.onNodeWithText("保存").performClick()
+        val error = hasText("请检查用户名和 API Key。") and
+            SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+        compose.waitUntil(3_000) { compose.onAllNodes(error).fetchSemanticsNodes().isNotEmpty() }
+        field.assertTextContains("修正")
+        compose.onNodeWithText("登录").assertIsDisplayed()
+        assertEquals(1, writes.get())
+    }
+
+    @Test
     fun guestCanReadAndSignInButCannotQuote() {
         show(Locale.ENGLISH, signedIn = false)
         compose.onNodeWithText("Hi").assertIsDisplayed()
         compose.onNodeWithContentDescription("Quote comment by Alice").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Edit comment #3").assertDoesNotExist()
         compose.onNodeWithText("Sign in").performClick()
         compose.onNodeWithText("Username").assertIsDisplayed()
         assertEquals(AppRoute.Login, navigator.current)

@@ -15,12 +15,14 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     private val jobs = mutableMapOf<Long, Job>()
     private val changes = mutableMapOf<Long, VoteState>()
     private val details = mutableMapOf<Long, Comment>()
+    private val editing = mutableMapOf<Long, CommentThread>()
     private val epoch = session.epoch.get()
 
     fun attach(thread: CommentThread) { threads.add(thread) }
 
     fun detach(thread: CommentThread): Boolean {
         threads.remove(thread)
+        if (editing.values.removeAll { it === thread }) notifyEditing()
         if (threads.isNotEmpty()) return false
         reset()
         return true
@@ -36,6 +38,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         jobs.clear()
         changes.clear()
         details.clear()
+        editing.clear()
     }
 
     fun snapshot() = changes.toMap()
@@ -50,6 +53,29 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     }
 
     fun latestDetail(id: Long): Comment? = details[id]
+
+    fun isEditing(id: Long) = id in editing
+
+    fun pendingEdits(): Set<Long> = editing.keys.toSet()
+
+    private fun notifyEditing() {
+        val ids = pendingEdits()
+        threads.forEach { it.applyEditing(ids) }
+    }
+
+    fun beginEdit(id: Long, thread: CommentThread): Boolean {
+        if (editing.putIfAbsent(id, thread) != null) return false
+        notifyEditing()
+        return true
+    }
+
+    fun finishEdit(id: Long, thread: CommentThread) {
+        if (editing.remove(id, thread)) notifyEditing()
+    }
+
+    fun publishDetail(row: Comment) {
+        publish(row.id, VoteState(confirmed = Vote(row.score, row.vote)), row)
+    }
 
     private fun publish(id: Long, vote: VoteState, detail: Comment? = null) {
         changes[id] = vote

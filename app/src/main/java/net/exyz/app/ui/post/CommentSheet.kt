@@ -133,10 +133,16 @@ private fun CommentSheetContent(
     val comments = state.comments
     val count = state.characterCount
     val overLimit = count > COMMENT_LIMIT
-    val sendError = if (overLimit) R.string.comment_too_long else state.sendError
+    val edit = state.edit
+    val sendError = when {
+        overLimit -> R.string.comment_too_long
+        state.sendError != null -> state.sendError
+        edit != null && !state.loading && comments.none { it.id == edit.id && it.canEditOrHide(state.viewerId) } ->
+            R.string.comment_edit_unavailable
+        else -> null
+    }
     val announcement = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-    fun quote(id: Long) {
-        thread.quote(id)
+    fun focusComposer() {
         selection = null
         composition = null
         focus.requestFocus()
@@ -202,8 +208,13 @@ private fun CommentSheetContent(
                         }
                     }
                     items(comments, key = { it.id }) { comment ->
-                        CommentItem(comment, site, openProfile, quoteEnabled = !state.sending, quote = if (signedIn) ::quote else null,
-                            viewerId = state.viewerId.takeIf { signedIn }, vote = state.votes[comment.id], onVote = thread::vote, retryVote = thread::retryVote)
+                        val canChangeMode = !state.sending && edit == null
+                        CommentItem(comment, site, openProfile,
+                            quoteEnabled = canChangeMode, quote = if (signedIn) { id -> thread.quote(id); focusComposer() } else null,
+                            viewerId = state.viewerId.takeIf { signedIn }, vote = state.votes[comment.id],
+                            onVote = thread::vote, retryVote = thread::retryVote,
+                            editEnabled = canChangeMode && comment.id !in state.pendingEdits,
+                            edit = if (signedIn) { id -> thread.edit(id); focusComposer() } else null)
                     }
                     if (state.hasMore) {
                         item(key = "more") {
@@ -221,6 +232,19 @@ private fun CommentSheetContent(
         HorizontalDivider()
         if (signedIn) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+                if (edit != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            stringResource(R.string.comment_editing, edit.id),
+                            modifier = Modifier.weight(1f).then(announcement),
+                            style = MaterialTheme.typography.titleSmall,
+                        )
+                        TextButton(
+                            onClick = { thread.cancelEdit(); focusComposer() }, enabled = !state.sending,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp),
+                        ) { Text(stringResource(R.string.cancel)) }
+                    }
+                }
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
@@ -236,7 +260,7 @@ private fun CommentSheetContent(
                         modifier = Modifier.weight(1f).focusRequester(focus).bringIntoViewRequester(bringIntoView),
                         enabled = !state.sending,
                         isError = overLimit,
-                        label = { Text(stringResource(R.string.comment_hint)) },
+                        label = { Text(stringResource(if (edit == null) R.string.comment_hint else R.string.comment_edit)) },
                         maxLines = 4,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { thread.send() }),
@@ -248,13 +272,18 @@ private fun CommentSheetContent(
                         shape = appFullShape(),
                     ) {
                         if (state.sending) {
-                            val pending = stringResource(R.string.comment_sending)
+                            val pending = stringResource(if (edit == null) R.string.comment_sending else R.string.comment_saving)
                             ExpressiveLoadingIndicator(
-                                Modifier.size(18.dp).semantics { contentDescription = pending },
+                                Modifier.size(18.dp).then(announcement).semantics { contentDescription = pending },
                                 color = LocalContentColor.current,
                             )
                         } else {
-                            Text(stringResource(R.string.comment_send))
+                            val action = when {
+                                edit == null -> R.string.comment_send
+                                edit.unconfirmedBody != null -> R.string.comment_check
+                                else -> R.string.comment_save
+                            }
+                            Text(stringResource(action))
                         }
                     }
                 }
@@ -268,11 +297,15 @@ private fun CommentSheetContent(
                 }
                 if (sendError != null) {
                     Text(
-                        stringResource(sendError),
+                        if (state.sendLimited && state.sendRetryAfterMs > 0)
+                            stringResource(R.string.vote_wait, 1 + (state.sendRetryAfterMs - 1) / 1000)
+                        else stringResource(sendError),
                         modifier = announcement.padding(top = 6.dp),
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                     )
+                } else if (state.editSaved) {
+                    Text(stringResource(R.string.comment_edit_saved), modifier = announcement, style = MaterialTheme.typography.bodySmall)
                 } else if (state.sentId != null && state.draft.isEmpty()) {
                     Text(stringResource(R.string.comment_sent), modifier = announcement, style = MaterialTheme.typography.bodySmall)
                 }

@@ -556,6 +556,23 @@ impl AsyncClient {
         ensure_not_rejected(&body)
     }
 
+    pub async fn update_comment(
+        &self,
+        id: u64,
+        body: &str,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
+        if id == 0 || body.trim().is_empty() {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .patch(format!("{}/comments/{id}.json", self.base_url))
+            .form(&[("comment[body]", body.trim())]);
+        let bytes = self.send(req, Some(auth)).await?.bytes().await.map_err(network)?;
+        ensure_not_rejected(&bytes)
+    }
+
     /// Create a comment on a post (`POST /comments.json`).
     pub async fn create_comment(
         &self,

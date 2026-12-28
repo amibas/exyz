@@ -26,6 +26,28 @@ import org.junit.Test
 class CommentVoteControlsTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun editOnlyAppearsForVerifiedVisibleUnwarnedOwnerIncludingSticky() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val resources = context.createConfigurationContext(Configuration(context.resources.configuration).apply { setLocale(Locale.ENGLISH) }).resources
+        var viewer by mutableStateOf<Long?>(null)
+        var row by mutableStateOf(Comment(9, "Artist", 8, body = "Hi", createdAt = "", score = 10, hidden = false, isSticky = true))
+        var edited = 0L
+        compose.setContent {
+            CompositionLocalProvider(LocalResources provides resources) {
+                MaterialTheme {
+                    CommentItem(row, Site.BLEP, { _, _ -> }, false, null, viewerId = viewer, edit = { edited = it })
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("Edit comment #9").assertDoesNotExist()
+        compose.runOnIdle { viewer = 8 }
+        compose.onNodeWithContentDescription("Edit comment #9").performClick()
+        compose.runOnIdle { assertEquals(9L, edited); row = row.copy(warningType = "warning") }
+        compose.onNodeWithContentDescription("Edit comment #9").assertDoesNotExist()
+        compose.runOnIdle { row = row.copy(warningType = null, hidden = true) }
+        compose.onNodeWithContentDescription("Edit comment #9").assertDoesNotExist()
+    }
+
     @Test fun english() = exercise(Locale.ENGLISH, "Withdraw upvote on comment 9", "Downvote comment 9")
     @Test fun chinese() = exercise(Locale.SIMPLIFIED_CHINESE, "撤回对评论 9 的赞", "踩评论 9")
 

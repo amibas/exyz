@@ -21,6 +21,8 @@ import net.exyz.app.model.VoteDirection
 
 internal const val COMMENT_LIMIT = 10_000
 
+internal data class CommentEdit(val id: Long, val reply: String, val unconfirmedBody: String? = null)
+
 internal data class CommentState(
     val postId: Long = 0,
     val comments: List<Comment> = emptyList(),
@@ -29,8 +31,12 @@ internal data class CommentState(
     val error: Int? = null,
     val hasMore: Boolean = false,
     val draft: String = "",
+    val edit: CommentEdit? = null,
+    val editSaved: Boolean = false,
+    val pendingEdits: Set<Long> = emptySet(),
     val sending: Boolean = false,
     val sendLimited: Boolean = false,
+    val sendRetryAfterMs: Long = 0,
     val sendError: Int? = null,
     val sentId: Long? = null,
     val viewerId: Long? = null,
@@ -39,7 +45,10 @@ internal data class CommentState(
 ) {
     // Site limits count Unicode characters in the submitted body, not UTF-16 code units.
     val characterCount: Int get() = draft.trim().run { codePointCount(0, length) }
-    val canSend: Boolean get() = postId > 0 && !loading && !sending && !sendLimited && characterCount in 1..COMMENT_LIMIT
+    val editingId: Long? get() = edit?.id
+    val canSend: Boolean get() = postId > 0 && !loading && !sending && !sendLimited &&
+        characterCount in 1..COMMENT_LIMIT && (edit == null ||
+            (edit.id !in pendingEdits && comments.any { it.id == edit.id && it.canEditOrHide(viewerId) }))
 }
 
 internal class CommentThread(
@@ -54,6 +63,7 @@ internal class CommentThread(
     val state = current.asStateFlow()
     private var request: Job? = null
     private var sendCooldown: Job? = null
+    private var sendDeadlineMs = 0L
     private val avatars = mutableMapOf<Long, String?>()
     private var avatarJob: Job? = null
     private var generation = 0L
@@ -106,6 +116,7 @@ internal class CommentThread(
         request = null
         sendCooldown?.cancel()
         sendCooldown = null
+        sendDeadlineMs = 0L
         avatarJob?.cancel()
         avatarJob = null
         avatars.clear()
@@ -117,8 +128,11 @@ internal class CommentThread(
     fun reauthenticate() {
         val before = current.value
         if (before.postId > 0) {
+            val waitMs = (sendDeadlineMs - System.nanoTime() / 1_000_000).coerceAtLeast(0)
             open(before.postId)
-            current.update { it.copy(draft = before.draft) }
+            val edit = if (before.sending) before.edit?.copy(unconfirmedBody = before.draft.trim()) else before.edit
+            current.update { it.copy(draft = before.draft, edit = edit, sendError = before.sendError.takeIf { waitMs > 0 }) }
+            if (waitMs > 0) startSendCooldown(waitMs, generation, ownerEpoch)
         }
     }
 
@@ -127,8 +141,10 @@ internal class CommentThread(
         if (current.value.postId == postId && ownerEpoch == epoch) return
         reset()
         ownerEpoch = epoch
-        votes = siteSession?.attachCommentVotes(postId, this)
-        current.value = CommentState(postId, viewerId = siteSession?.viewerId)
+        synchronized(siteSession ?: this) {
+            votes = siteSession?.attachCommentVotes(postId, this)
+            current.value = CommentState(postId, viewerId = siteSession?.viewerId, pendingEdits = votes?.pendingEdits().orEmpty())
+        }
         siteSession?.verifyViewer()
         updateViewer()
         load(reset = true)
@@ -137,14 +153,32 @@ internal class CommentThread(
     fun updateDraft(text: String) {
         val before = current.value
         if (before.postId <= 0 || before.sending || ownerEpoch != session() || !credentials().isSignedIn) return
-        current.value = before.copy(draft = text.normalizeComment(), sentId = null)
+        current.value = before.copy(draft = text.normalizeComment(), sentId = null, editSaved = false)
+    }
+
+    fun edit(id: Long): Unit = synchronized(siteSession ?: this) {
+        val before = current.value
+        if (before.edit != null || before.sending || ownerEpoch != session() || !credentials().isSignedIn ||
+            !gateway.supportsEditing || id <= 0 || id in before.pendingEdits) return
+        val row = before.comments.firstOrNull { it.id == id && it.canEditOrHide(siteSession?.viewerId) } ?: return
+        current.value = before.copy(
+            edit = CommentEdit(id, before.draft), draft = row.body.normalizeComment(),
+            sentId = null, editSaved = false, sendError = before.sendError.takeIf { before.sendLimited },
+        )
+    }
+
+    fun cancelEdit(): Unit = synchronized(siteSession ?: this) {
+        val before = current.value
+        val edit = before.edit ?: return
+        if (before.sending || ownerEpoch != session()) return
+        current.value = before.copy(edit = null, draft = edit.reply, sendError = before.sendError.takeIf { before.sendLimited })
     }
 
     fun quote(commentId: Long) {
         val before = current.value
         val comment = before.comments.firstOrNull { it.id == commentId } ?: return
-        if (!comment.canQuote || before.sending || ownerEpoch != session() || !credentials().isSignedIn) return
-        current.value = before.copy(sentId = null, draft = buildString {
+        if (!comment.canQuote || before.edit != null || before.sending || ownerEpoch != session() || !credentials().isSignedIn) return
+        current.value = before.copy(sentId = null, editSaved = false, draft = buildString {
             append("[quote]\"${comment.author}\":/users/${comment.authorId} said:\n")
             appendExcerpt(comment.body.normalizeComment())
             append("\n[/quote]\n\n")
@@ -201,6 +235,10 @@ internal class CommentThread(
         votes?.submit(row, button, gateway)
     }
 
+    fun applyEditing(ids: Set<Long>) {
+        if (ownerEpoch == session()) current.update { it.copy(pendingEdits = ids) }
+    }
+
     fun applyVote(id: Long, vote: VoteState, detail: Comment?) {
         if (ownerEpoch != session()) return
         current.update { state ->
@@ -219,18 +257,67 @@ internal class CommentThread(
             else copy(score = confirmed.score, vote = confirmed.direction)
     }
 
-    fun send() {
+    private fun startSendCooldown(waitMs: Long, requestGeneration: Long, requestSession: Long) {
+        val now = System.nanoTime() / 1_000_000
+        sendDeadlineMs = now + waitMs.coerceAtMost(Long.MAX_VALUE - now)
+        current.update { it.copy(sendLimited = true, sendRetryAfterMs = waitMs) }
+        sendCooldown = scope.launch {
+            delay(waitMs)
+            synchronized(siteSession ?: this@CommentThread) {
+                if (requestGeneration == generation && requestSession == session()) {
+                    sendDeadlineMs = 0
+                    current.update { it.copy(sendLimited = false, sendRetryAfterMs = 0, sendError = null) }
+                }
+            }
+        }
+    }
+
+    fun send(): Unit = synchronized(siteSession ?: this) {
         val before = current.value
         val requestSession = ownerEpoch
         val auth = credentials()
         if (!before.canSend || !auth.isSignedIn || requestSession != session()) return
         val postId = before.postId
         val requestGeneration = generation
-        current.value = before.copy(sending = true, sendError = null)
+        val edit = before.edit
+        val shared = votes
+        if (edit != null && (siteSession?.viewerId != before.viewerId || shared?.beginEdit(edit.id, this) != true)) return
+        current.update { it.copy(sending = true, sendError = null, editSaved = false) }
         request?.cancel()
         request = scope.launch {
             try {
                 if (requestGeneration != generation || requestSession != session()) throw CancellationException()
+                if (edit != null) {
+                    val isCurrent = { requestGeneration == generation && requestSession == session() }
+                    val body = before.draft.trim()
+                    val expected = edit.unconfirmedBody ?: body
+                    if (edit.unconfirmedBody == null) {
+                        try {
+                            gateway.update(edit.id, body, auth, isCurrent)
+                        } catch (error: BridgeException) {
+                            if (error !is BridgeException.Network && error !is BridgeException.Decode) throw error
+                        }
+                    }
+                    synchronized(siteSession ?: this@CommentThread) {
+                        if (!isCurrent()) return@launch
+                        current.update { it.copy(edit = edit.copy(unconfirmedBody = expected)) }
+                    }
+                    val saved = gateway.detail(edit.id, postId, auth, isCurrent)
+                    synchronized(siteSession ?: this@CommentThread) {
+                        if (!isCurrent()) return@launch
+                        if (!saved.isOwnedBy(before.viewerId) || saved.hidden) throw BridgeException.Decode("Unconfirmed comment edit")
+                        val matches = saved.body == expected
+                        if (matches) shared?.publishDetail(saved)
+                        current.update {
+                            when {
+                                matches && body == expected -> it.copy(edit = null, draft = edit.reply, sending = false, editSaved = true)
+                                else -> it.copy(edit = edit.copy(unconfirmedBody = null), sending = false,
+                                    sendError = if (matches) null else R.string.comment_edit_unconfirmed)
+                            }
+                        }
+                    }
+                    return@launch
+                }
                 val posted = gateway.send(postId, before.draft.trim(), auth)
                 if (requestGeneration != generation || requestSession != session()) return@launch
                 current.update {
@@ -250,23 +337,26 @@ internal class CommentThread(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (requestGeneration == generation && requestSession == session()) {
+                synchronized(siteSession ?: this@CommentThread) {
+                    if (requestGeneration != generation || requestSession != session()) return@launch
                     val message = when (e) {
-                        is BridgeException.BadRequest -> R.string.comment_rejected
+                        is BridgeException.BadRequest -> if (edit == null) R.string.comment_rejected else R.string.comment_edit_rejected
                         is BridgeException.Network, is BridgeException.Decode, is SerializationException ->
-                            R.string.comment_unconfirmed
+                            if (edit == null) R.string.comment_unconfirmed else R.string.comment_edit_unconfirmed
+                        is BridgeException.Denied -> if (edit == null) R.string.denied else R.string.comment_edit_denied
                         else -> userMessage(e)
                     }
                     val waitMs = (e as? BridgeException.Limited)?.retryAfterMs
                         ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
-                    current.update { it.copy(sending = false, sendError = message, sendLimited = waitMs > 0) }
-                    if (waitMs > 0) sendCooldown = scope.launch {
-                        delay(waitMs)
-                        if (requestGeneration == generation && requestSession == session()) {
-                            current.update { it.copy(sendLimited = false, sendError = null) }
-                        }
+                    current.update {
+                        val uncertain = edit != null && e is BridgeException.Limited && e.httpStatus == 503
+                        it.copy(sending = false, sendError = message,
+                            edit = if (uncertain) it.edit?.copy(unconfirmedBody = it.edit.unconfirmedBody ?: before.draft.trim()) else it.edit)
                     }
+                    if (waitMs > 0) startSendCooldown(waitMs, requestGeneration, requestSession)
                 }
+            } finally {
+                if (edit != null) synchronized(siteSession ?: this@CommentThread) { shared?.finishEdit(edit.id, this@CommentThread) }
             }
         }
     }
