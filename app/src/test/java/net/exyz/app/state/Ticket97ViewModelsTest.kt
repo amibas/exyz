@@ -1,6 +1,7 @@
 package net.exyz.app.state
 
 import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -210,6 +211,90 @@ class Ticket97ViewModelsTest {
         )
         session.preferences.restoreGuest(SitePreferences(id = 1, name = "guest", safe = false, blocked = ""))
         return session to settings
+    }
+
+    @Test
+    fun userProfileRechecksCachedAvatarAndClearsPrivateCountsOnSessionChange(): Unit = runBlocking {
+        val (session, _) = newSession(fakeTransport { op ->
+            check("user_profile" in op)
+            """{"ok":{"id":17,"name":"Canonical","avatar_id":42,"favorite_count":15}}"""
+        })
+        session.postCache.put(samplePost(42).copy(rating = "q"))
+        val vm = UserProfileViewModel(session, 17, scope)
+        val ready = withTimeout(5000) { vm.state.first { !it.loading } }
+        assertEquals(15L, ready.profile?.favoriteCount)
+        assertEquals("https://example.com/p42.jpg", ready.avatarUrl)
+        session.safeOnly.value = true
+        withTimeout(5000) { vm.state.first { it.avatarUrl == null } }
+        session.safeOnly.value = false
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_42"))
+        assertNull(vm.state.value.avatarUrl)
+        session.switchAccount(Credentials.ANONYMOUS)
+        assertNull(vm.state.value.profile)
+    }
+
+    @Test
+    fun unauthorizedProfileOffersSignInAndWaitsForRateLimitBeforeRetry(): Unit = runBlocking {
+        val (authSession, _) = newSession(fakeTransport { """{"err":{"code":"auth"}}""" })
+        val auth = UserProfileViewModel(authSession, 17, scope)
+        val denied = withTimeout(5000) { auth.state.first { !it.loading } }
+        assertEquals(net.exyz.app.R.string.auth_error, denied.error)
+
+        val attempts = AtomicInteger()
+        val (limitedSession, _) = newSession(fakeTransport {
+            if (attempts.incrementAndGet() == 1) """{"err":{"code":"limited","http_status":429,"retry_after_ms":500}}"""
+            else """{"ok":{"id":17,"name":"After"}}"""
+        })
+        val limited = UserProfileViewModel(limitedSession, 17, scope)
+        val waiting = withTimeout(5000) { limited.state.first { it.retryBlocked } }
+        assertEquals(net.exyz.app.R.string.limited, waiting.error)
+        limited.reload()
+        assertEquals(1, attempts.get())
+        withTimeout(5000) { limited.state.first { !it.retryBlocked } }
+        limited.reload()
+        assertEquals("After", withTimeout(5000) { limited.state.first { it.profile != null } }.profile?.name)
+    }
+
+    @Test
+    fun userProfileCancelsPendingReadAcrossAccountRoundTrip(): Unit = runBlocking {
+        val started = CompletableDeferred<Long>()
+        val cancelled = CompletableDeferred<Long>()
+        val release = CompletableDeferred<Unit>()
+        val (session, _) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if ("user_profile" !in opJson) return """{"ok":{"id":1,"name":"Member"}}"""
+                started.complete(requestId)
+                runBlocking { withTimeout(5000) { release.await() } }
+                return """{"ok":{"id":17,"name":"Old","favorite_count":77}}"""
+            }
+            override fun cancel(requestId: Long) { cancelled.complete(requestId) }
+        })
+        val vm = UserProfileViewModel(session, 17, scope)
+        try {
+            val pending = withTimeout(5000) { started.await() }
+            session.switchAccount(Credentials("member", "test"))
+            session.switchAccount(Credentials.ANONYMOUS)
+            assertEquals(pending, withTimeout(5000) { cancelled.await() })
+        } finally {
+            release.complete(Unit)
+        }
+        assertNull(vm.state.value.profile)
+    }
+
+    @Test
+    fun userProfileRejectsMismatchedIdentityAndRetriesWithoutGuessingByName(): Unit = runBlocking {
+        val attempts = AtomicInteger()
+        val (session, _) = newSession(fakeTransport {
+            if (attempts.incrementAndGet() == 1) """{"ok":{"id":41,"name":"Other"}}"""
+            else """{"ok":{"id":42,"name":"Renamed"}}"""
+        })
+        val vm = UserProfileViewModel(session, 42, scope)
+        val error = withTimeout(5000) { vm.state.first { !it.loading } }
+        assertNull(error.profile)
+        assertNotNull(error.error)
+        vm.reload()
+        val ready = withTimeout(5000) { vm.state.first { it.profile != null } }
+        assertEquals("Renamed", ready.profile?.name)
     }
 
     @Test

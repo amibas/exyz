@@ -1,7 +1,7 @@
 use crate::limiter::{DefaultLimiter, MAX_COOLDOWN};
 use crate::model::{
     parse_account_settings, patch_form, AccountSettings, Comment, Identity, Note, Pool, PoolQuery,
-    PopularScale, Post, PostPage, Tag, TagCategory, TagOrder, TagQuery,
+    PopularScale, Post, PostPage, Tag, TagCategory, TagOrder, TagQuery, User,
 };
 use crate::{AsyncError, AsyncRateLimiter, Auth};
 use reqwest::header::{HeaderValue, RETRY_AFTER};
@@ -318,6 +318,15 @@ impl AsyncClient {
         let req = self.http.get(format!("{}/pools/{id}.json", self.base_url));
         let value: serde_json::Value = self.json(req, auth).await?;
         Ok(serde_json::from_value(unwrap_envelope(value, "pool"))?)
+    }
+
+    /// Fetch a public user profile by numeric Site user ID.
+    pub async fn user(&self, id: u64, auth: Option<Auth<'_>>) -> Result<User, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self.http.get(format!("{}/users/{id}.json", self.base_url));
+        self.json(req, auth).await
     }
 
     /// Fetch active notes anchored to one post.

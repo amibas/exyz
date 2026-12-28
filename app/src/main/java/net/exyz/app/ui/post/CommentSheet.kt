@@ -68,6 +68,7 @@ internal fun CommentSheet(
     reload: () -> Unit,
     more: () -> Unit,
     send: (String) -> Unit,
+    openProfile: (Long, String) -> Unit,
 ) {
     val sending by rememberUpdatedState(state.sending)
     val sheetState = rememberBottomSheetState(
@@ -79,7 +80,7 @@ internal fun CommentSheet(
         onDismissRequest = { if (!state.sending) close() },
         sheetState = sheetState,
     ) {
-        CommentSheetContent(state, site, signedIn, close, login, reload, more, send)
+        CommentSheetContent(state, site, signedIn, close, login, reload, more, send, openProfile)
     }
 }
 
@@ -93,6 +94,7 @@ private fun CommentSheetContent(
     reload: () -> Unit,
     more: () -> Unit,
     send: (String) -> Unit,
+    openProfile: (Long, String) -> Unit,
 ) {
     var draft by rememberSaveable(site, state.postId) { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -156,7 +158,7 @@ private fun CommentSheetContent(
                             }
                         }
                     }
-                    items(comments, key = { it.id }) { comment -> CommentItem(comment, site) }
+                    items(comments, key = { it.id }) { comment -> CommentItem(comment, site, openProfile) }
                     if (state.hasMore) {
                         item(key = "more") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {

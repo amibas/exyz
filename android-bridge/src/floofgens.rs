@@ -12,7 +12,7 @@ use crate::adapter::{
 use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile,
 };
 
 pub(crate) struct FloofgensAdapter(pub AsyncClient);
@@ -113,6 +113,26 @@ impl SiteAdapter for FloofgensAdapter {
 
     async fn pool(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WirePool> {
         Ok(self.0.pool(id, auth.map(floofgens_auth)).await?.into())
+    }
+
+    async fn user_profile(
+        &self,
+        id: u64,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireUserProfile> {
+        let user = self.0.user(id, auth.map(floofgens_auth)).await?;
+        Ok(WireUserProfile {
+            id: user.id,
+            name: user.name,
+            created_at: user.created_at,
+            is_banned: user.is_banned,
+            avatar_id: None,
+            profile_about: user.profile_about.unwrap_or_default(),
+            profile_artinfo: user.profile_artinfo.unwrap_or_default(),
+            post_upload_count: user.post_upload_count,
+            comment_count: user.comment_count,
+            favorite_count: user.favorite_count,
+        })
     }
 
     async fn comments(
@@ -244,6 +264,7 @@ impl From<Pool> for WirePool {
             created_at: value.created_at,
             updated_at: value.updated_at,
             creator_name: value.creator_name,
+            creator_id: value.creator_id,
         }
     }
 }

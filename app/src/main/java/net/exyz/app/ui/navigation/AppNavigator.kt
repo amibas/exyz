@@ -99,6 +99,13 @@ internal class AppNavigator(
         }
     }
 
+    fun openUserProfile(userId: Long, displayName: String? = null) {
+        if (userId <= 0) return
+        if ((current as? AppRoute.UserProfile)?.userId != userId) {
+            backStack.add(AppRoute.UserProfile(userId, displayName))
+        }
+    }
+
     fun openPoolDetail(poolId: Long, fromBookmark: Boolean = false) {
         val next = AppRoute.PoolDetail(poolId, fromBookmark)
         if (current != next) {
@@ -153,29 +160,22 @@ internal class AppNavigator(
         if (!switched) return
         val top = current
         val dest = activeDestination()
+        val communityStart = backStack.indexOfFirst {
+            it is AppRoute.PostDetail || it is AppRoute.UserProfile || it is AppRoute.PoolDetail || it is AppRoute.PoolReader
+        }
+        if (communityStart >= 0) {
+            val keepLogin = top == AppRoute.Login && !signedIn
+            val root = backStack.subList(0, communityStart).lastOrNull { it.isTopLevel } ?: AppRoute.Browse
+            backStack.clear()
+            backStack.add(AppRoute.Browse)
+            if (root != AppRoute.Browse && (signedIn || root != AppRoute.Favorites)) backStack.add(root)
+            if (keepLogin) openLogin()
+            return
+        }
         if (!signedIn) {
             if (top == AppRoute.Login) return
-            if (dest == Destination.Favorites) {
-                openDestination(Destination.Browse)
-                return
-            }
-            if (dest == Destination.Account &&
-                (top == AppRoute.Account || top is AppRoute.Settings || top is AppRoute.GalleryDisplaySettings)
-            ) {
-                return
-            }
-            if (top is AppRoute.PostDetail || top is AppRoute.PoolDetail || top is AppRoute.PoolReader) {
-                popToTopLevelRoot()
-            }
-            return
-        }
-        if (top == AppRoute.Login) {
-            onSignedIn()
-            return
-        }
-        if (top is AppRoute.PostDetail || top is AppRoute.PoolDetail || top is AppRoute.PoolReader) {
-            popToTopLevelRoot()
-        }
+            if (dest == Destination.Favorites) openDestination(Destination.Browse)
+        } else if (top == AppRoute.Login) onSignedIn()
     }
 
     fun pop(): Boolean {
@@ -198,14 +198,6 @@ internal class AppNavigator(
         return idx
     }
 
-    private fun popToTopLevelRoot() {
-        while (backStack.size > 1 && !backStack.last().isTopLevel) {
-            backStack.removeAt(backStack.lastIndex)
-        }
-        if (backStack.isEmpty()) {
-            backStack.add(AppRoute.Browse)
-        }
-    }
 }
 
 internal fun AppRoute.visiblePostId(): Long? = (this as? AppRoute.PostDetail)?.postId

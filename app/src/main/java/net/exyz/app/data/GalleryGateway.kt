@@ -11,6 +11,7 @@ import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
+import net.exyz.app.model.UserProfile
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -100,6 +101,22 @@ internal class GalleryGateway(
                 note.isActive, note.body, note.creatorName)
         }
     }
+
+    suspend fun userProfile(id: Long, auth: Credentials, isCurrent: () -> Boolean = { true }): UserProfile =
+        withContext(Dispatchers.IO) {
+            require(id > 0)
+            val op = wireOperation("user_profile", wireFields("id" to JsonPrimitive(id)))
+            val user = BridgeJson.decodeFromJsonElement<WireUserProfileDto>(
+                nativeClient.request(site, op, auth.username, auth.key, isCurrent),
+            )
+            if (user.id != id || user.name.isBlank()) throw BridgeException.Decode("Invalid user profile")
+            UserProfile(
+                id = user.id, name = user.name, createdAt = user.createdAt, isBanned = user.isBanned,
+                avatarId = user.avatarId?.takeIf { site.capabilities.avatars && it > 0 },
+                about = user.about, artInfo = user.artInfo, uploadCount = user.uploadCount,
+                commentCount = user.commentCount, favoriteCount = user.favoriteCount,
+            )
+        }
 
     suspend fun poolSummary(
         id: Long,
@@ -213,6 +230,7 @@ internal fun WirePoolDto.toDomain() = PoolSummary(
     createdAt = createdAt,
     updatedAt = updatedAt,
     creatorName = creatorName,
+    creatorId = creatorId?.takeIf { it > 0 },
 )
 
 

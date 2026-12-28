@@ -37,6 +37,9 @@ pub(crate) enum WireOp {
     Pool {
         id: u64,
     },
+    UserProfile {
+        id: u64,
+    },
     Comments {
         post_id: u64,
         page: u32,
@@ -131,6 +134,7 @@ pub(crate) enum WireValue {
     Notes(Vec<WireNote>),
     Pools(Vec<WirePool>),
     Pool(WirePool),
+    UserProfile(WireUserProfile),
     Comments(Vec<WireComment>),
     Comment(WireComment),
     Suggestions(Vec<String>),
@@ -275,6 +279,21 @@ pub(crate) struct WirePool {
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub creator_name: Option<String>,
+    pub creator_id: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WireUserProfile {
+    pub id: u64,
+    pub name: String,
+    pub created_at: Option<String>,
+    pub is_banned: bool,
+    pub avatar_id: Option<u64>,
+    pub profile_about: String,
+    pub profile_artinfo: String,
+    pub post_upload_count: Option<i64>,
+    pub comment_count: Option<i64>,
+    pub favorite_count: Option<i64>,
 }
 
 #[derive(Serialize)]

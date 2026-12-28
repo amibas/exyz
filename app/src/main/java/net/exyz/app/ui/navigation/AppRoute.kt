@@ -68,6 +68,12 @@ internal sealed interface AppRoute : NavKey {
         val source: PostDetailSource = PostDetailSource.BROWSE,
     ) : AppRoute
 
+    @Serializable data class UserProfile(
+        val userId: Long,
+        @kotlinx.serialization.Transient val displayName: String? = null,
+        val entryId: String = java.util.UUID.randomUUID().toString(),
+    ) : AppRoute
+
     @Serializable data class PoolDetail(
         val poolId: Long,
         val fromBookmark: Boolean = false,
@@ -105,6 +111,7 @@ internal val AppRoute.isTopLevel: Boolean
         -> true
 
         is AppRoute.PostDetail,
+        is AppRoute.UserProfile,
         is AppRoute.PoolDetail,
         is AppRoute.PoolReader,
         is AppRoute.Settings,

@@ -383,6 +383,84 @@ fn error(code: &str, status: Option<u16>, retry_after_ms: Option<u64>) -> Value 
 }
 
 #[tokio::test]
+async fn profile_lookup_preserves_identity_and_unknown_counts_on_each_site() {
+    let server = StubServer::start(|request| {
+        if request.target == "/users/77.json" {
+            Reply::ok(json!({
+                "id": 77, "name": "Canonical", "profile_about": null, "profile_artinfo": null, "comment_count": 0
+            }))
+        } else {
+            Reply::status(404, vec![], "missing")
+        }
+    }).await;
+    let bridge = Bridge::with_clients(
+        e621_client(&server.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url), Duration::ZERO,
+    );
+    for (n, site) in ["e621", "blep", "floofgens"].iter().enumerate() {
+        let value = request(&bridge, n as i64 + 10, site, r#"{"op":"user_profile","id":77}"#, ("", "")).await;
+        assert_eq!(value["ok"]["id"], 77);
+        assert_eq!(value["ok"]["name"], "Canonical");
+        assert_eq!(value["ok"]["post_upload_count"], Value::Null);
+        assert_eq!(value["ok"]["comment_count"], 0);
+        assert_eq!(value["ok"]["profile_about"], "");
+        assert_eq!(value["ok"]["profile_artinfo"], "");
+    }
+    assert!(server.requests().iter().all(|r| r.authorization.is_none()));
+    let bad = request(&bridge, 20, "e621", r#"{"op":"user_profile","id":0}"#, ("", "")).await;
+    assert_eq!(bad, error("bad_request", None, None));
+}
+
+#[tokio::test]
+async fn profile_entry_ids_and_authenticated_profile_are_scoped_to_the_viewer() {
+    let server = StubServer::start(|request| {
+        if request.target.starts_with("/pools/9.json") {
+            Reply::ok(json!({"id":9,"name":"Series","creator_name":"Owner","creator_id":77}))
+        } else if request.target.starts_with("/pools/10.json") {
+            Reply::ok(json!({"id":10,"name":"Series","creator_name":"Legacy"}))
+        } else if request.target.starts_with("/comments.json") {
+            Reply::ok(json!([{"id":9,"post_id":4,"creator_name":"Legacy","created_at":"t","score":2,"is_hidden":false,"body":"Text"}]))
+        } else if request.target == "/users/77.json" && request.authorization.is_some() {
+            Reply::ok(json!({
+                "id":77, "name":"Owner", "avatar_id":42, "is_banned":true,
+                "post_upload_count":3, "favorite_count":7, "profile_artinfo":"Art",
+                "profile_about":"Bio", "level":50, "created_at":"2026-12-01T00:00:00Z"
+            }))
+        } else if request.target == "/users/78.json" {
+            Reply::ok(json!({"id":77,"name":"Wrong"}))
+        } else {
+            Reply::status(404, vec![], "missing")
+        }
+    }).await;
+    let bridge = Bridge::with_clients(
+        e621_client(&server.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url), Duration::ZERO,
+    );
+    for (index, site) in ["e621", "blep", "floofgens"].into_iter().enumerate() {
+        let n = index as i64 * 10 + 1;
+        let guest = ("", "");
+        let pool = request(&bridge, n, site, r#"{"op":"pool","id":9}"#, guest).await;
+        assert_eq!(pool["ok"]["creator_id"], 77, "{site} {pool}");
+        let legacy = request(&bridge, n + 1, site, r#"{"op":"pool","id":10}"#, guest).await;
+        assert_eq!(legacy["ok"]["creator_name"], "Legacy");
+        assert!(legacy["ok"]["creator_id"].is_null());
+        let comments = request(&bridge, n + 2, site, r#"{"op":"comments","post_id":4,"page":1}"#, guest).await;
+        assert_eq!(comments["ok"][0]["creator_id"], 0, "{site} {comments}");
+        let user = request(&bridge, n + 3, site, r#"{"op":"user_profile","id":77}"#, ("viewer", "test")).await;
+        assert_eq!(user["ok"]["favorite_count"], 7, "{site} {user}");
+        assert_eq!(user["ok"]["profile_artinfo"], "Art");
+        assert_eq!(user["ok"]["is_banned"], true);
+        assert_eq!(user["ok"]["avatar_id"].as_u64(), (site == "e621").then_some(42));
+        assert!(user["ok"].get("level").is_none());
+        let mismatch = request(&bridge, n + 4, site, r#"{"op":"user_profile","id":78}"#, guest).await;
+        assert_eq!(mismatch, error("decode", None, None));
+    }
+    assert_eq!(server.requests().len(), 15);
+}
+
+#[tokio::test]
 async fn validates_structured_requests_and_short_circuits_blank_artists() {
     let bridge = dead_bridge();
     for (id, (site, op, auth, expected)) in [

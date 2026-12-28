@@ -120,6 +120,7 @@ internal fun PostDetailScreen(
     onDownloadStarted: (List<Post>) -> Unit = {},
     chooseBookmarkFolder: (() -> Unit)? = null,
     onOpenPoolReader: ((poolId: Long, startPostId: Long) -> Unit)? = null,
+    openProfile: (Long, String) -> Unit,
 ) {
     val context = LocalContext.current
     val uri = LocalUriHandler.current
@@ -224,6 +225,7 @@ internal fun PostDetailScreen(
             reload = { thread.load(reset = true) },
             more = { thread.load(reset = false) },
             send = thread::send,
+            openProfile = openProfile,
         )
     }
     if (zoom) {
@@ -341,6 +343,10 @@ internal fun PostDetailScreen(
         DetailCard {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(displayArtists(post.artists).joinToString(", ").ifEmpty { stringResource(R.string.unknown) }, style = MaterialTheme.typography.headlineSmall)
+                ProfileLink(
+                    R.string.user_profile_uploader, post.uploaderId, post.uploaderName,
+                    openProfile.takeIf { post.site.capabilities.userProfiles },
+                )
                 Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (preferences.showStats) Text(stringResource(R.string.score, post.score) + "   ·   " +
