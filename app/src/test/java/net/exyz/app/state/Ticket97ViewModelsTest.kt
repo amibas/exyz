@@ -286,6 +286,37 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun publicFavoritesRejectLateResultsAfterReturningToTheSameAccount(): Unit = runBlocking {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val (session, settings) = newSession(fakeTransport {
+            started.countDown()
+            try {
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+                """{"ok":{"posts":[${samplePostJson(7)}],"raw_count":1}}"""
+            } finally {
+                finished.countDown()
+            }
+        })
+        val accountA = Credentials("A", "key")
+        session.switchAccount(accountA)
+        session.preferences.restoreGuest(SitePreferences())
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        try {
+            assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            session.switchAccount(Credentials("B", "key"))
+            session.switchAccount(accountA)
+            release.countDown()
+            assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(vm.state.value.posts.isEmpty())
+            assertEquals(0, vm.state.value.page)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
     fun publicFavoritesApplySafeModeAndDiscardRowsOnAccessDenial(): Unit = runBlocking {
         val denied = java.util.concurrent.atomic.AtomicBoolean(false)
         val (session, settings) = newSession(fakeTransport {
