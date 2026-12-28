@@ -176,6 +176,10 @@ impl SiteAdapter for BlepAdapter {
         Ok(self.0.comment(id, auth.map(blep_auth)).await?.into())
     }
 
+    async fn hide_comment(&self, id: u64, auth: Credentials<'_>) -> SiteResult<WireComment> {
+        Ok(self.0.hide_comment(id, blep_auth(auth)).await?.into())
+    }
+
     async fn comment_vote(
         &self,
         id: u64,
@@ -280,6 +284,22 @@ impl SiteAdapter for BlepAdapter {
         let posts = self
             .0
             .favorites(None, page, limit, Some(blep_auth(auth)))
+            .await?;
+        Ok(WireFavorites::new(
+            posts.into_iter().map(Into::into).collect(),
+        ))
+    }
+
+    async fn public_favorites(
+        &self,
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireFavorites> {
+        let posts = self
+            .0
+            .favorites(Some(owner_id), page, limit, auth.map(blep_auth))
             .await?;
         Ok(WireFavorites::new(
             posts.into_iter().map(Into::into).collect(),

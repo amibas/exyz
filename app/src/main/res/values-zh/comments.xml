@@ -2,6 +2,14 @@
     <string name="comments_title">评论</string>
     <string name="comment_rejected">站点无法确认评论是否发布。请检查评论内容及讨论，再决定是否重新发送。</string>
     <string name="comment_hidden">此评论已隐藏。</string>
+    <string name="comment_hide">隐藏</string>
+    <string name="comment_hide_author">隐藏 %1$s 的评论</string>
+    <string name="comment_hide_title">隐藏评论？</string>
+    <string name="comment_hide_warning">其他读者将无法再看到此评论。站点会保留评论及其历史记录，你无法自行恢复。</string>
+    <string name="comment_hide_pending">正在隐藏评论…</string>
+    <string name="comment_hide_check">检查状态</string>
+    <string name="comment_hide_unconfirmed">站点可能已隐藏此评论。再次尝试前请先检查状态。</string>
+    <string name="comment_hide_not_hidden">评论仍然可见。你可以再次尝试隐藏。</string>
     <string name="comment_empty">暂无评论，来发表第一条吧。</string>
     <string name="comment_load_more">加载更多评论</string>
     <string name="comment_sign_in">登录</string>

@@ -51,6 +51,9 @@ pub(crate) enum WireOp {
     Comment {
         id: u64,
     },
+    HideComment {
+        id: u64,
+    },
     CommentVote {
         id: u64,
         direction: i8,
@@ -79,6 +82,11 @@ pub(crate) enum WireOp {
         page: u32,
         limit: u32,
         safe_only: bool,
+    },
+    PublicFavorites {
+        owner_id: u64,
+        page: u32,
+        limit: u32,
     },
     SetFavorite {
         id: u64,

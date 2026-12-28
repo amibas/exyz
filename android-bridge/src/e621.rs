@@ -192,6 +192,10 @@ impl SiteAdapter for E621Adapter {
         Ok(self.0.comment(id, auth).await?.into())
     }
 
+    async fn hide_comment(&self, id: u64, auth: Credentials<'_>) -> SiteResult<WireComment> {
+        Ok(self.0.hide_comment(id, auth).await?.into())
+    }
+
     async fn comment_vote(
         &self,
         id: u64,
@@ -286,6 +290,19 @@ impl SiteAdapter for E621Adapter {
         self.search(&tags, page, limit, Some(auth))
             .await
             .map(WireFavorites::new)
+    }
+
+    async fn public_favorites(
+        &self,
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireFavorites> {
+        let posts = self.0.favorites(Some(owner_id), page, limit, auth).await?;
+        Ok(WireFavorites::new(
+            posts.into_iter().map(Into::into).collect(),
+        ))
     }
 
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {

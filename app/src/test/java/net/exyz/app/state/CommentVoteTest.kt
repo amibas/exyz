@@ -79,6 +79,120 @@ class CommentVoteTest {
     private fun row(id: Long = 9, owner: Long = 8, vote: String = "0", score: Int = 4, sticky: Boolean = false, hidden: Boolean = false) =
         """{"id":$id,"post_id":12,"creator_id":$owner,"creator_name":"reader","body":"Hi","created_at":"then","score":$score,"is_hidden":$hidden,"is_sticky":$sticky,"vote":$vote}"""
 
+    @Test fun hideConfirmsOwnershipAndSurvivesOlderRefreshWithoutRevealingText() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)},${row(10, owner = 8)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(10)
+        assertNull(thread.state.value.hideId)
+        thread.requestHide(9)
+        assertEquals(9L, thread.state.value.hideId)
+        thread.cancelHide()
+        assertTrue(calls.tryReceive().isFailure)
+        thread.requestHide(9)
+        thread.load(reset = true)
+        val old = next("comments")
+        thread.confirmHide()
+        val hide = next("hide_comment")
+        thread.confirmHide()
+        assertTrue(calls.tryReceive().isFailure)
+        hide.reply("""{"ok":${row(owner = 7, hidden = true)}}""")
+        thread.await { it.comments.first().hidden }
+        old.reply("""{"ok":[${row(owner = 7)},${row(10, owner = 8)}]}""")
+        val updated = thread.await { !it.loading }
+        assertTrue(updated.comments.first().hidden)
+        assertEquals("", updated.comments.first().body)
+        assertTrue(!updated.comments.first().canQuote)
+        thread.load(reset = true)
+        next("comments").reply("""{"ok":[${row(10, owner = 8)}]}""")
+        val absent = thread.await { !it.loading }
+        assertTrue(absent.comments.first().hidden)
+        assertEquals("", absent.comments.first().body)
+    }
+
+    @Test fun hideRequiresVerifiedOwnerAndRejectsWarnedOrHiddenComments() = runBlocking {
+        session.switchAccount(Credentials("reader", "key", "7"))
+        val thread = thread()
+        val requests = List(2) { withTimeout(3000) { calls.receive() } }.associateBy { it.kind }
+        val warned = row(id = 10, owner = 7).dropLast(1) + ",\"warning_type\":\"warning\"}"
+        requests.getValue("comments").reply("""{"ok":[${row(owner = 7)},$warned,${row(11, owner = 7, hidden = true)},${row(12, owner = 8)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        assertNull(thread.state.value.hideId)
+        requests.getValue("verify").reply("""{"ok":{"id":7,"name":"reader"}}""")
+        thread.await { it.viewerId == 7L }
+        for (id in 10L..12L) thread.requestHide(id)
+        assertNull(thread.state.value.hideId)
+        thread.requestHide(9)
+        assertEquals(9L, thread.state.value.hideId)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun hideRetryAfterAndUnconfirmedCheckNeverReplayWrite() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"limited","http_status":429,"retry_after_ms":120000}}""")
+        thread.await { it.hideWaitMs == 120000L }
+        thread.cancelHide()
+        thread.requestHide(9)
+        assertTrue(thread.state.value.hideWaitMs > 0)
+        thread.confirmHide()
+        assertTrue(calls.tryReceive().isFailure)
+        assertTrue(!thread.state.value.comments.single().hidden)
+    }
+
+    @Test fun unconfirmedHideRequiresReadEvenAfterCancelAndCanRetryOnlyIfStillVisible() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"decode"}}""")
+        thread.await { it.hideUncertain }
+        thread.cancelHide()
+        thread.reset()
+        thread.open(12)
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        assertTrue(thread.state.value.hideUncertain)
+        thread.confirmHide()
+        next("comment").reply("""{"ok":${row(owner = 7)}}""")
+        thread.await { !it.hidePending && !it.hideUncertain }
+        assertTrue(!thread.state.value.comments.single().hidden)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"denied","http_status":403}}""")
+        thread.await { it.hideError == R.string.denied }
+        assertTrue(!thread.state.value.comments.single().hidden)
+    }
+
+    @Test fun ambiguousHideChecksBeforeAnotherWriteAndSessionChangeDropsResult() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
+        thread.requestHide(9)
+        thread.confirmHide()
+        next("hide_comment").reply("""{"err":{"code":"network"}}""")
+        thread.await { it.hideUncertain }
+        assertTrue(!thread.state.value.comments.single().hidden)
+        thread.confirmHide()
+        val check = next("comment")
+        login(8, "other")
+        next("comments", "other").reply("""{"ok":[${row(owner = 8)}]}""")
+        thread.await { it.viewerId == 8L && it.page == 1 }
+        check.reply("""{"ok":${row(owner = 7, hidden = true)}}""")
+        assertTrue(!thread.state.value.comments.single().hidden)
+        assertNull(thread.state.value.hideId)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
     @Test fun legacyViewerUsesVerifiedIdEvenWhenCreatorNameMatches() = runBlocking {
         session.switchAccount(Credentials("reader", "key", "8"))
         val thread = thread()

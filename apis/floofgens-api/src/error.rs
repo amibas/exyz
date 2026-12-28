@@ -28,7 +28,7 @@ impl AsyncError {
         }
     }
 
-    /// Delay requested by a 429 or 503 response with a valid Retry-After header (capped at 60s).
+    /// Full delay requested by a 429 or 503 response with a valid Retry-After header.
     pub fn retry_after(&self) -> Option<Duration> {
         match self {
             Self::RateLimited { retry_after, .. } => Some(*retry_after),

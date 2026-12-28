@@ -145,6 +145,65 @@ class CommentEditTest {
         assertEquals("reply", thread.state.value.draft)
     }
 
+    @Test fun editAndHideExcludeEachOtherAcrossOpenDiscussions() = runBlocking {
+        login()
+        val editor = thread()
+        val hider = thread()
+        hider.requestHide(9)
+        hider.confirmHide()
+        val hide = next("hide_comment")
+        editor.edit(9)
+        assertNull(editor.state.value.editingId)
+        hide.reply("""{"err":{"code":"network"}}""")
+        hider.await { !it.hidePending && it.hideUncertain }
+        hider.cancelHide()
+        editor.edit(9)
+        assertNull(editor.state.value.editingId)
+        hider.requestHide(9)
+        hider.confirmHide()
+        next("comment").reply("""{"ok":${row()}}""")
+        hider.await { !it.hidePending && !it.hideUncertain }
+        hider.cancelHide()
+        editor.edit(9)
+        editor.updateDraft("new")
+        hider.requestHide(9)
+        editor.requestHide(9)
+        assertNull(editor.state.value.hideId)
+        editor.send()
+        val save = next("update_comment")
+        hider.confirmHide()
+        assertFalse(hider.state.value.hidePending)
+        hider.cancelHide()
+        hider.requestHide(9)
+        assertNull(hider.state.value.hideId)
+        assertTrue(calls.tryReceive().isFailure)
+        save.reply("""{"ok":{}}""")
+        next("comment").reply("""{"ok":${row(body = "new")}}""")
+        editor.await { !it.sending }
+        hider.requestHide(9)
+        assertEquals(9L, hider.state.value.hideId)
+    }
+
+    @Test fun hiddenResultDuringEditingDisablesSaveButRetainsBothDrafts() = runBlocking {
+        login()
+        val editor = thread()
+        val hider = thread()
+        editor.updateDraft("reply")
+        editor.edit(9)
+        editor.updateDraft("correction")
+        hider.requestHide(9)
+        hider.confirmHide()
+        next("hide_comment").reply("""{"ok":${row().replace("\"is_hidden\":false", "\"is_hidden\":true")}}""")
+        val hidden = editor.await { it.comments.single().hidden }
+        assertEquals("", hidden.comments.single().body)
+        assertEquals("correction", hidden.draft)
+        assertFalse(hidden.canSend)
+        editor.send()
+        assertTrue(calls.tryReceive().isFailure)
+        editor.cancelEdit()
+        assertEquals("reply", editor.state.value.draft)
+    }
+
     @Test fun pendingEditCannotBeDuplicatedFromAnotherOpenEntry() = runBlocking {
         login()
         val first = thread()

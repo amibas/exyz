@@ -2,6 +2,14 @@
     <string name="comments_title">Comments</string>
     <string name="comment_rejected">The Site could not confirm your comment. Check its content and the thread before sending again.</string>
     <string name="comment_hidden">This comment is hidden.</string>
+    <string name="comment_hide">Hide</string>
+    <string name="comment_hide_author">Hide comment by %1$s</string>
+    <string name="comment_hide_title">Hide comment?</string>
+    <string name="comment_hide_warning">Other readers will no longer see this comment. The Site keeps the comment and its history, and you cannot restore it yourself.</string>
+    <string name="comment_hide_pending">Hiding comment…</string>
+    <string name="comment_hide_check">Check status</string>
+    <string name="comment_hide_unconfirmed">The Site may have hidden this comment. Check its status before trying again.</string>
+    <string name="comment_hide_not_hidden">The comment is still visible. You can try hiding it again.</string>
     <string name="comment_empty">No comments yet. Start the conversation.</string>
     <string name="comment_load_more">Load more comments</string>
     <string name="comment_sign_in">Sign in</string>

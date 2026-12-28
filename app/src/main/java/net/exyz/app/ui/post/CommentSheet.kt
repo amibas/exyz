@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -149,6 +150,43 @@ private fun CommentSheetContent(
         keyboard?.show()
         scope.launch { bringIntoView.bringIntoView() }
     }
+    if (state.hideId != null) {
+        AlertDialog(
+            onDismissRequest = thread::cancelHide,
+            title = { Text(stringResource(R.string.comment_hide_title)) },
+            text = {
+                Column {
+                    Text(stringResource(R.string.comment_hide_warning), modifier = announcement)
+                    if (state.hideError != null) {
+                        Text(stringResource(state.hideError), modifier = announcement.padding(top = 12.dp),
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                    if (state.hideWaitMs > 0) {
+                        Text(stringResource(R.string.vote_wait, 1 + (state.hideWaitMs - 1) / 1000),
+                            modifier = announcement.padding(top = 8.dp))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = if (state.hideSignIn) login else thread::confirmHide,
+                    enabled = !state.hidePending && state.hideWaitMs == 0L,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(announcement)) {
+                    Text(stringResource(when {
+                        state.hideSignIn -> R.string.sign_in
+                        state.hidePending -> R.string.comment_hide_pending
+                        state.hideUncertain -> R.string.comment_hide_check
+                        else -> R.string.comment_hide
+                    }))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = thread::cancelHide, enabled = !state.hidePending,
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+        )
+    }
     val voteSnacks = remember { SnackbarHostState() }
     state.votes.forEach { (id, vote) ->
         androidx.compose.runtime.key(id) { VoteSnackbar(vote.problem, voteSnacks, login) }
@@ -213,8 +251,11 @@ private fun CommentSheetContent(
                             quoteEnabled = canChangeMode, quote = if (signedIn) { id -> thread.quote(id); focusComposer() } else null,
                             viewerId = state.viewerId.takeIf { signedIn }, vote = state.votes[comment.id],
                             onVote = thread::vote, retryVote = thread::retryVote,
-                            editEnabled = canChangeMode && comment.id !in state.pendingEdits,
-                            edit = if (signedIn) { id -> thread.edit(id); focusComposer() } else null)
+                            editEnabled = canChangeMode && comment.id !in state.pendingEdits &&
+                                comment.id !in state.blockedHides && state.hideId != comment.id,
+                            edit = if (signedIn) { id -> thread.edit(id); focusComposer() } else null,
+                            hide = if (signedIn) thread::requestHide else null,
+                            hideEnabled = !state.sending && state.editingId != comment.id && comment.id !in state.pendingEdits)
                     }
                     if (state.hasMore) {
                         item(key = "more") {

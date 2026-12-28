@@ -154,9 +154,13 @@ class CommentQuoteInteractionTest {
         compose.onNodeWithText("Editing comment #3").assertIsDisplayed()
         compose.onNodeWithText("Save").assertIsDisplayed()
         compose.onNodeWithContentDescription("Quote comment by Alice").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Hide comment by Alice").assertIsNotEnabled()
         compose.onNodeWithText("Cancel").assertHeightIsAtLeast(48.dp).performClick()
         field.assertTextContains("Reply")
         compose.onNodeWithText("Send").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Hide comment by Alice").performClick()
+        compose.onNodeWithText("Hide comment?").assertIsDisplayed()
+        compose.onNodeWithText("Cancel").performClick()
         assertEquals(0, writes.get())
     }
 

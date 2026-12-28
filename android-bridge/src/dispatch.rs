@@ -155,6 +155,15 @@ async fn run<A: SiteAdapter>(
             positive(id)?;
             WireValue::Comment(adapter.comment(id, auth).await?)
         }
+        WireOp::HideComment { id } => {
+            positive(id)?;
+            let mut comment = adapter.hide_comment(id, required_auth()?).await?;
+            if comment.id != id || comment.post_id == 0 || !comment.is_hidden {
+                return Err(ErrorCode::Decode.into());
+            }
+            comment.body.clear();
+            WireValue::Comment(comment)
+        }
         WireOp::CommentVote { id, direction } => {
             positive(id)?;
             let auth = required_auth()?;
@@ -220,6 +229,20 @@ async fn run<A: SiteAdapter>(
             WireValue::Favorites(
                 adapter
                     .favorites(page, limit, safe_only, required_auth()?)
+                    .await?,
+            )
+        }
+        WireOp::PublicFavorites {
+            owner_id,
+            page,
+            limit,
+        } => {
+            positive(owner_id)?;
+            positive(page)?;
+            positive(limit)?;
+            WireValue::Favorites(
+                adapter
+                    .public_favorites(owner_id, page, limit, auth)
                     .await?,
             )
         }

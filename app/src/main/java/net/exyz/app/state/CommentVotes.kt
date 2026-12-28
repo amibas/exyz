@@ -16,6 +16,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     private val changes = mutableMapOf<Long, VoteState>()
     private val details = mutableMapOf<Long, Comment>()
     private val editing = mutableMapOf<Long, CommentThread>()
+    private val hides = mutableMapOf<Long, HideStatus>()
     private val epoch = session.epoch.get()
 
     fun attach(thread: CommentThread) { threads.add(thread) }
@@ -23,7 +24,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     fun detach(thread: CommentThread): Boolean {
         threads.remove(thread)
         if (editing.values.removeAll { it === thread }) notifyEditing()
-        if (threads.isNotEmpty()) return false
+        if (threads.isNotEmpty() || hides.values.any { it.pending || it.uncertain || it.remainingMs() > 0 }) return false
         reset()
         return true
     }
@@ -39,14 +40,31 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         changes.clear()
         details.clear()
         editing.clear()
+        hides.clear()
     }
 
     fun snapshot() = changes.toMap()
 
+    data class HideStatus(val pending: Boolean = false, val uncertain: Boolean = false, val until: Long = 0) {
+        fun remainingMs(): Long = if (until == 0L) 0L else (until - System.nanoTime() / 1_000_000).coerceAtLeast(0)
+    }
+    fun hideStatus(id: Long) = hides[id] ?: HideStatus()
+    fun setHideStatus(id: Long, status: HideStatus) {
+        if (status == HideStatus()) hides.remove(id) else hides[id] = status
+        val blocked = blockedHides()
+        threads.forEach { it.applyHides(blocked) }
+    }
+    fun blockedHides(): Set<Long> = hides.filterValues { it.pending || it.uncertain }.keys.toSet()
+
+    fun publishHidden(row: Comment) {
+        val state = changes[row.id] ?: VoteState(confirmed = Vote(row.score, row.vote))
+        publish(row.id, state, row.copy(body = ""))
+    }
+
     // A list request that overlapped a write cannot supersede its result or cooldown.
     fun merge(row: Comment, start: Map<Long, VoteState>): VoteState {
         val prior = changes[row.id]
-        if (prior != null && (prior !== start[row.id] || prior.pending || prior.checking || prior.waiting)) return prior
+        if (prior != null && (details[row.id]?.hidden == true || prior !== start[row.id] || prior.pending || prior.checking || prior.waiting)) return prior
         val fresh = VoteState(confirmed = Vote(row.score, row.vote))
         if (prior != null) publish(row.id, fresh, row)
         return fresh
