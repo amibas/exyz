@@ -49,7 +49,6 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,14 +86,12 @@ internal fun CommentSheet(
     thread: CommentThread,
     openProfile: (Long, String) -> Unit,
 ) {
-    val sending by rememberUpdatedState(state.sending)
     val sheetState = rememberBottomSheetState(
         initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded),
-        confirmValueChange = { target -> target != SheetValue.Hidden || !sending },
     )
     ModalBottomSheet(
-        onDismissRequest = { if (!state.sending) close() },
+        onDismissRequest = close,
         sheetState = sheetState,
     ) {
         CommentSheetContent(state, site, signedIn, close, login, thread, openProfile)
@@ -131,6 +128,7 @@ private fun CommentSheetContent(
         }
     }
     val error = state.error
+    val canReload = !state.loading && state.listWaitMs == 0L && (!state.sending || state.edit != null)
     val comments = state.comments
     val count = state.characterCount
     val overLimit = count > COMMENT_LIMIT
@@ -199,10 +197,10 @@ private fun CommentSheetContent(
             Box(Modifier.weight(1f)) {
                 PageTitle(stringResource(R.string.comments_title), R.string.hint_comments)
             }
-            IconButton(onClick = reload, enabled = !state.loading && !state.sending) {
+            IconButton(onClick = reload, enabled = canReload) {
                 Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
             }
-            IconButton(onClick = close, enabled = !state.sending) {
+            IconButton(onClick = close) {
                 Icon(Icons.Default.Close, stringResource(R.string.close))
             }
         }
@@ -222,7 +220,7 @@ private fun CommentSheetContent(
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
             when {
-                comments.isEmpty() && error != null -> ErrorState(error, reload, Modifier.align(Alignment.Center))
+                comments.isEmpty() && error != null -> ErrorState(error, { thread.load(state.failedReset) }, state.listWaitMs, Modifier.align(Alignment.Center))
                 comments.isEmpty() && state.loading -> ExpressiveLoadingIndicator(Modifier.align(Alignment.Center))
                 comments.isEmpty() && state.hasMore -> OutlinedButton(more, Modifier.align(Alignment.Center), shape = appFullShape()) {
                     Text(stringResource(R.string.comment_load_more))
@@ -241,7 +239,7 @@ private fun CommentSheetContent(
                     if (error != null) {
                         item(key = "error") {
                             Box(Modifier.padding(bottom = 12.dp)) {
-                                InlineError(error, if (state.hasMore) more else reload)
+                                InlineError(error, { thread.load(state.failedReset) }, state.listWaitMs)
                             }
                         }
                     }
@@ -255,12 +253,12 @@ private fun CommentSheetContent(
                                 comment.id !in state.blockedHides && state.hideId != comment.id,
                             edit = if (signedIn) { id -> thread.edit(id); focusComposer() } else null,
                             hide = if (signedIn) thread::requestHide else null,
-                            hideEnabled = !state.sending && state.editingId != comment.id && comment.id !in state.pendingEdits)
+                            hideEnabled = state.editingId != comment.id && comment.id !in state.pendingEdits)
                     }
                     if (state.hasMore) {
                         item(key = "more") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                                OutlinedButton(onClick = more, enabled = !state.loading && !state.sending, shape = appFullShape()) {
+                                OutlinedButton(onClick = more, enabled = canReload, shape = appFullShape()) {
                                     Text(stringResource(R.string.comment_load_more))
                                 }
                             }
@@ -374,19 +372,20 @@ private fun CommentSheetContent(
 }
 
 @Composable
-private fun ErrorState(error: Int, retry: () -> Unit, modifier: Modifier = Modifier) {
+private fun ErrorState(error: Int, retry: () -> Unit, waitMs: Long, modifier: Modifier = Modifier) {
     Column(
         modifier.padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(stringResource(error), textAlign = TextAlign.Center)
-        Button(onClick = retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
+        Text(if (waitMs > 0) stringResource(R.string.vote_wait, 1 + (waitMs - 1) / 1000) else stringResource(error), textAlign = TextAlign.Center,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Button(onClick = retry, enabled = waitMs == 0L, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
     }
 }
 
 @Composable
-private fun InlineError(error: Int, retry: () -> Unit) {
+private fun InlineError(error: Int, retry: () -> Unit, waitMs: Long) {
     Surface(
         color = MaterialTheme.colorScheme.errorContainer,
         shape = MaterialTheme.shapes.medium,
@@ -397,13 +396,14 @@ private fun InlineError(error: Int, retry: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                stringResource(error),
-                modifier = Modifier.weight(1f),
+                if (waitMs > 0) stringResource(R.string.vote_wait, 1 + (waitMs - 1) / 1000) else stringResource(error),
+                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,
             )
             TextButton(
                 onClick = retry,
+                enabled = waitMs == 0L,
                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onErrorContainer),
             ) {
                 Text(stringResource(R.string.retry))

@@ -43,6 +43,8 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
 
     fun put(post: Post) = entries.put(post.id, post)
 
+    fun remove(postId: Long) = entries.mutate { it.remove(postId) }
+
     fun putAll(posts: Iterable<Post>) {
         entries.mutate { map ->
             for (post in posts) {

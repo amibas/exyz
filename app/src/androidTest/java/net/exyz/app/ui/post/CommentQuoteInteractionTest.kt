@@ -62,7 +62,8 @@ class CommentQuoteInteractionTest {
 
     @After fun close() = scope.cancel()
 
-    private fun show(locale: Locale, signedIn: Boolean = true, owner: Boolean = false) {
+    private fun show(locale: Locale, signedIn: Boolean = true, owner: Boolean = false,
+        releaseEdit: java.util.concurrent.CountDownLatch? = null) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val config = Configuration(context.resources.configuration).apply { setLocale(locale) }
         val localized = context.createConfigurationContext(config)
@@ -71,6 +72,7 @@ class CommentQuoteInteractionTest {
                 if (opJson.contains("verify")) return """{"ok":{"id":7,"name":"Alice"}}"""
                 if (opJson.contains("create_comment") || opJson.contains("update_comment")) {
                     writes.incrementAndGet()
+                    releaseEdit?.await(5, java.util.concurrent.TimeUnit.SECONDS)
                     return """{"err":{"code":"auth","http_status":401}}"""
                 }
                 return """{"ok":[{"id":3,"post_id":12,"creator_id":7,"creator_name":"Alice","body":"Hi","created_at":"2026-01-01","score":1,"is_hidden":false}]}"""
@@ -162,6 +164,23 @@ class CommentQuoteInteractionTest {
         compose.onNodeWithText("Hide comment?").assertIsDisplayed()
         compose.onNodeWithText("Cancel").performClick()
         assertEquals(0, writes.get())
+    }
+
+    @Test
+    fun pendingSaveAllowsClosingTheSheetWithoutResubmitting() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        try {
+            show(Locale.ENGLISH, owner = true, releaseEdit = release)
+            compose.onNodeWithContentDescription("Edit comment #3").performClick()
+            compose.onNode(hasSetTextAction()).performTextReplacement("Correction")
+            compose.onNodeWithText("Save").performClick()
+            compose.waitUntil(3000) { writes.get() == 1 }
+            compose.onNodeWithContentDescription("Close").performClick()
+            compose.runOnIdle { assertEquals(AppRoute.Browse, navigator.current) }
+            assertEquals(1, writes.get())
+        } finally {
+            release.countDown()
+        }
     }
 
     @Test

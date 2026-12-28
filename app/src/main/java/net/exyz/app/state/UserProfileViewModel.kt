@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -22,6 +21,7 @@ internal data class UserProfileState(
     val loading: Boolean = true,
     val error: Int? = null,
     val retryBlocked: Boolean = false,
+    val retryAfterMs: Long = 0,
 )
 
 internal class UserProfileViewModel(
@@ -30,7 +30,8 @@ internal class UserProfileViewModel(
     coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
     private val scope = coroutineScope ?: viewModelScope
-    private val epoch = session.epoch.get()
+    private var epoch = session.epoch.get()
+    private val accountGeneration = session.accountGeneration
     private val header = MutableStateFlow(UserProfileState())
     private var request: Job? = null
 
@@ -52,6 +53,10 @@ internal class UserProfileViewModel(
                 if (epoch != session.epoch.get()) {
                     request?.cancel()
                     header.value = UserProfileState()
+                    if (accountGeneration == session.accountGeneration) {
+                        epoch = session.epoch.get()
+                        reload()
+                    }
                 }
             }
         }
@@ -65,23 +70,27 @@ internal class UserProfileViewModel(
             return
         }
         header.value = UserProfileState()
+        val requestEpoch = epoch
         request = scope.launch {
             try {
                 val profile = session.galleryGateway.userProfile(userId, session.credentials.get()) {
-                    epoch == session.epoch.get()
+                    requestEpoch == session.epoch.get()
                 }
-                session.cacheIfCurrent(epoch) { header.value = UserProfileState(profile, loading = false) }
+                session.cacheIfCurrent(requestEpoch) { header.value = UserProfileState(profile, loading = false) }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (failure: Exception) {
-                val wait = (failure as? BridgeException.Limited)?.retryAfterMs?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
+                val wait = (failure as? BridgeException.Limited)?.waitMs ?: 0L
                 val message = if (failure is BridgeException.NotFound) R.string.user_profile_unavailable else userMessage(failure)
-                session.cacheIfCurrent(epoch) {
-                    header.value = UserProfileState(loading = false, error = message, retryBlocked = wait > 0)
+                session.cacheIfCurrent(requestEpoch) {
+                    header.value = UserProfileState(loading = false, error = message, retryBlocked = wait > 0, retryAfterMs = wait)
                 }
                 if (wait > 0) {
-                    delay(wait)
-                    session.cacheIfCurrent(epoch) { header.value = header.value.copy(retryBlocked = false) }
+                    retryCountdown(wait) { remaining ->
+                        session.cacheIfCurrent(requestEpoch) {
+                            header.value = header.value.copy(retryBlocked = remaining > 0, retryAfterMs = remaining)
+                        }
+                    }
                 }
             }
         }

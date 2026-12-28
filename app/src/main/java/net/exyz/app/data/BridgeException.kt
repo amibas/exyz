@@ -11,7 +11,9 @@ internal sealed class BridgeException(message: String, cause: Throwable? = null)
     class PageLimit : BridgeException("Site page limit reached")
     class BadRequest(message: String, val httpStatus: Int? = null) : BridgeException(message)
     class Limited(val httpStatus: Int?, val retryAfterMs: ULong?) :
-        BridgeException(if (httpStatus == null) "Site rate limit exceeded" else "Site rate limit exceeded (HTTP $httpStatus)")
+        BridgeException(if (httpStatus == null) "Site rate limit exceeded" else "Site rate limit exceeded (HTTP $httpStatus)") {
+        val waitMs get() = retryAfterMs?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
+    }
     class Network(message: String = "Site request failed") : BridgeException(message)
     class Decode(message: String, cause: Throwable? = null) : BridgeException(message, cause)
     class Unsupported : BridgeException("Operation is not supported by this Site")
