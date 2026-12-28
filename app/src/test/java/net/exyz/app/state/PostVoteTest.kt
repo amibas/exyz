@@ -188,6 +188,27 @@ class PostVoteTest {
         assertFalse(calls.tryReceive().isSuccess)
     }
 
+    @Test fun earlyDetailRetryKeepsTheErrorUntilAnotherReadIsAllowed() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().result.complete("""{"err":{"code":"limited","http_status":429,"retry_after_ms":500}}""")
+        val limited = vm.await { it.error == net.exyz.app.R.string.limited }
+        vm.retry()
+        assertEquals(limited.error, vm.state.value.error)
+        assertFalse(vm.state.value.loading)
+        assertTrue(limited.vote.waiting)
+        val reopened = PostDetailViewModel(session, 12, coroutineScope = scope)
+        assertEquals(limited.error, reopened.await { it.vote.waiting && !it.loading }.error)
+        val ready = vm.await { !it.vote.waiting }
+        assertEquals(limited.error, ready.error)
+        assertFalse(ready.loading)
+        assertFalse(calls.tryReceive().isSuccess)
+        vm.retry()
+        next().detail(0, 17)
+        assertEquals(17, vm.await { it.post != null }.post?.score)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
     @Test fun unavailableSiteBlocksReconciliationUntilRetryAfter() = runBlocking {
         val vm = openSignedIn()
         vm.vote(VoteDirection.Down)
@@ -292,6 +313,25 @@ class PostVoteTest {
         next().result.complete("""{"ok":{"id":12,"rating":"e","vote":0,"score":2}}""")
         vm.await { !it.loading && it.post == null }
         assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun staleNeighborAndBookmarkCannotRestoreDeniedPostBeforeSuccessfulDetail() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        val entry = SupervisorJob()
+        val first = PostDetailViewModel(session, 12, coroutineScope = CoroutineScope(entry + Dispatchers.Unconfined))
+        next().result.complete("""{"err":{"code":"denied","http_status":403}}""")
+        first.await { it.error == net.exyz.app.R.string.denied }
+        entry.cancel()
+        entry.join()
+
+        session.postCache.put(saved)
+        session.postCache.putAll(listOf(saved))
+        val reopened = PostDetailViewModel(session, 12, localPostLookup = { saved }, coroutineScope = scope)
+        val read = next()
+        assertEquals(null, reopened.state.value.post)
+        read.detail(0, 15)
+        assertEquals(15, reopened.await { it.post != null }.post?.score)
+        assertEquals(15, session.postCache.get(12)?.score)
     }
 
     @Test fun withdrawalReadDenialRevokesAllRemoteEntriesButKeepsDownload() = runBlocking {

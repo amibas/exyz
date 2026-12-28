@@ -132,6 +132,65 @@ class CommentVoteTest {
         assertTrue(calls.tryReceive().isFailure)
     }
 
+    @Test fun closingAfterDeniedPaginationRequiresStatusCheckForTheInterruptedHide() = runBlocking {
+        login(7)
+        val first = thread()
+        val rows = (1L..10L).joinToString { row(it, owner = 7) }
+        next("comments").reply("""{"ok":[$rows]}""")
+        first.await { it.hasMore }
+        first.load(reset = false)
+        val page = next("comments")
+        first.requestHide(9)
+        first.confirmHide()
+        val interrupted = next("hide_comment")
+        page.reply("""{"err":{"code":"denied","http_status":403}}""")
+        assertNull(first.await { it.error == R.string.denied }.hideId)
+        first.reset()
+        val reopened = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        reopened.await { it.page == 1 }
+        reopened.requestHide(9)
+        assertEquals(9L, reopened.state.value.hideId)
+        assertTrue(reopened.state.value.hideUncertain)
+        reopened.confirmHide()
+        val check = next("comment")
+        interrupted.reply("""{"ok":${row(owner = 7)}}""")
+        reopened.confirmHide()
+        check.reply("""{"ok":${row(owner = 7, hidden = true)}}""")
+        assertEquals("", reopened.await { it.comments.single().hidden }.comments.single().body)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
+    @Test fun onlyTheWritingEntryCanInterruptHideAfterAnotherThreadPublishesAWarning() = runBlocking {
+        login(7)
+        val author = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        author.await { it.page == 1 }
+        author.requestHide(9)
+        author.confirmHide()
+        val write = next("hide_comment")
+        val observer = thread()
+        val warned = row(owner = 7).dropLast(1) + ""","warning_type":"warning"}"""
+        next("comments").reply("""{"ok":[$warned]}""")
+        assertNull(author.await { it.comments.single().warningType == "warning" }.hideId)
+        observer.reset()
+
+        val reader = thread()
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        reader.await { it.page == 1 }
+        reader.requestHide(9)
+        assertNull(reader.state.value.hideId)
+        author.reset()
+        reader.requestHide(9)
+        assertTrue(reader.state.value.hideUncertain)
+        reader.confirmHide()
+        val status = next("comment")
+        write.reply("""{"ok":${row(owner = 7, hidden = true)}}""")
+        status.reply("""{"ok":${row(owner = 7)}}""")
+        assertEquals(R.string.comment_hide_not_hidden, reader.await { !it.hidePending }.hideError)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+
     @Test fun uncertainHideRemainsAReadbackAfterSameAccountRenewal() = runBlocking {
         login(7)
         val thread = thread()
