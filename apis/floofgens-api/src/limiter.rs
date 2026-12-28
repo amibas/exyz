@@ -10,12 +10,13 @@ pub trait AsyncRateLimiter: Send + Sync {
     /// Wait for one HTTP request to be allowed. The future may be dropped while waiting.
     fn acquire<'a>(&'a self, origin: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
-    /// Receives the parsed Retry-After delay (capped at 60s) from a 429 or 503 response.
+    /// Receives the full Retry-After delay from a 429 or 503 response.
+    /// The default limiter caps its own cooldown at 60 seconds.
     fn on_retry_after(&self, _origin: &str, _retry_after: Duration) {}
 }
 
 const SPACING: Duration = Duration::from_secs(1);
-pub(crate) const MAX_COOLDOWN: Duration = Duration::from_secs(60);
+const MAX_COOLDOWN: Duration = Duration::from_secs(60);
 
 pub(crate) struct DefaultLimiter {
     next: Mutex<Instant>,

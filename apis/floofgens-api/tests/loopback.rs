@@ -1206,7 +1206,11 @@ async fn settings_paces_every_hop_and_reports_cooldown_to_the_limiter() {
 
     for (method_path, status, headers) in [
         ("PATCH /api/users/42.json ", 204, &[][..]),
-        ("GET /api/users/me.json ", 503, &[("Retry-After", "23")][..]),
+        (
+            "GET /api/users/me.json ",
+            503,
+            &[("Retry-After", "120")][..],
+        ),
     ] {
         assert_eq!(
             timeout(DEADLINE, events.recv()).await.unwrap(),
@@ -1225,10 +1229,10 @@ async fn settings_paces_every_hop_and_reports_cooldown_to_the_limiter() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.status(), Some(503));
-    assert_eq!(error.retry_after(), Some(Duration::from_secs(23)));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(120)));
     assert_eq!(
         events.try_recv().unwrap(),
-        LimiterEvent::RetryAfter(origin, Duration::from_secs(23))
+        LimiterEvent::RetryAfter(origin, Duration::from_secs(120))
     );
 }
 
