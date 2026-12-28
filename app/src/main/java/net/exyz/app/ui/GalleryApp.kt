@@ -419,7 +419,7 @@ internal fun GalleryApp(
 
     var lastAccountUsername by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
     var lastAccountSignedIn by rememberSaveable(site.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(site.id, account.username, account.signedIn) {
+    LaunchedEffect(site.id, account.username, account.signedIn, sessionEpoch) {
         val prevUser = lastAccountUsername
         val prevSignedIn = lastAccountSignedIn
         lastAccountUsername = account.username

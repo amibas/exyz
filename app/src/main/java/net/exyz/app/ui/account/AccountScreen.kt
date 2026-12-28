@@ -135,13 +135,8 @@ internal fun AccountScreen(
         Column(Modifier.widthIn(max = 560.dp).fillMaxWidth()
             .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
             if (loginOnly || section == SettingsSection.Account) {
-                if (account.signedIn) {
-                    ListItem(content = { Text(account.username) }, trailingContent = {
-                        OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
-                    })
-                    if (!loginOnly) PreferenceSections(preferences, signedIn = true, profileOnly = true, site = site)
-                } else {
-                    SignInForm(account, login, site)
+                AccountCredentials(account, loginOnly, login, logout, site) {
+                    PreferenceSections(preferences, signedIn = true, profileOnly = true, site = site)
                 }
             } else when (section) {
                 null -> SettingsSection.entries.forEach { entry ->
@@ -234,6 +229,25 @@ internal fun AccountScreen(
         },
         dismissButton = { TextButton({ confirm = false }) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+@Composable
+internal fun AccountCredentials(
+    account: AccountUiState,
+    loginOnly: Boolean,
+    login: (String, String) -> Unit,
+    logout: () -> Unit,
+    site: Site,
+    profile: @Composable () -> Unit,
+) {
+    if (account.signedIn && !loginOnly) {
+        ListItem(content = { Text(account.username) }, trailingContent = {
+            OutlinedButton(logout, shape = appFullShape()) { Text(stringResource(R.string.sign_out)) }
+        })
+        profile()
+    } else {
+        SignInForm(account, login, site)
+    }
 }
 
 @Composable

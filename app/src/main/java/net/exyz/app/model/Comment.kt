@@ -9,4 +9,7 @@ internal data class Comment(
     val createdAt: String,
     val score: Int,
     val hidden: Boolean,
-)
+    val isSticky: Boolean = false,
+) {
+    val canQuote: Boolean get() = !hidden && !isSticky && authorId > 0 && author.isNotBlank()
+}

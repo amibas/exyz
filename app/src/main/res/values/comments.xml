@@ -1,6 +1,6 @@
 <resources>
     <string name="comments_title">Comments</string>
-    <string name="comment_rejected">Comment rejected. Check its content or your permissions.</string>
+    <string name="comment_rejected">The Site could not confirm your comment. Check its content and the thread before sending again.</string>
     <string name="comment_hidden">This comment is hidden.</string>
     <string name="comment_empty">No comments yet. Start the conversation.</string>
     <string name="comment_load_more">Load more comments</string>
@@ -8,6 +8,13 @@
     <string name="comment_sign_in_prompt">Sign in to join the conversation.</string>
     <string name="comment_hint">Write a comment</string>
     <string name="comment_send">Send</string>
+    <string name="comment_sending">Sending comment</string>
+    <string name="comment_sent">Comment posted.</string>
+    <string name="comment_unconfirmed">The Site may have received your comment. Refresh and check before sending again.</string>
+    <string name="comment_quote">Quote</string>
+    <string name="comment_quote_author">Quote comment by %1$s</string>
+    <string name="comment_count">%1$d / %2$d</string>
+    <string name="comment_too_long">Shorten your comment to 10,000 characters, including quotes.</string>
     <string name="comment_score">Score %1$d</string>
     <string name="comment_unknown_author">Unknown user</string>
 </resources>

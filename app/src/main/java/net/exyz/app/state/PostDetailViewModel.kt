@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.exyz.app.data.CommentGateway
@@ -67,16 +67,22 @@ internal class PostDetailViewModel(
     }.stateIn(vmScope, SharingStarted.Eagerly, baseState.value)
 
     init {
+        val initialEpoch = siteSession.epoch.get()
         hydrate()
         vmScope.launch {
             siteSession.sessionEpoch
-                .drop(1)
+                .dropWhile { it == initialEpoch }
                 .collect {
                     baseState.value = PostDetailUiState()
                     comments?.reset()
                     hydrate(forceRemote = true)
                 }
         }
+    }
+
+    override fun onCleared() {
+        comments?.reset()
+        super.onCleared()
     }
 
     fun hydrate(forceRemote: Boolean = false) {

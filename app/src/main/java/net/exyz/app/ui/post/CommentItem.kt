@@ -11,11 +11,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -28,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -48,7 +51,7 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun CommentItem(comment: Comment, site: Site) {
+internal fun CommentItem(comment: Comment, site: Site, quoteEnabled: Boolean, quote: ((Long) -> Unit)?) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
     val scoreLabel = stringResource(R.string.comment_score, comment.score)
     val locale = LocalConfiguration.current.locales[0]
@@ -104,6 +107,17 @@ internal fun CommentItem(comment: Comment, site: Site) {
                     HiddenCommentNotice()
                 } else {
                     RichText(comment.body, site)
+                    if (quote != null && comment.canQuote) {
+                        val label = stringResource(R.string.comment_quote_author, author)
+                        TextButton(
+                            onClick = { quote(comment.id) },
+                            enabled = quoteEnabled,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .semantics { contentDescription = label },
+                        ) {
+                            Text(stringResource(R.string.comment_quote))
+                        }
+                    }
                 }
             }
         }

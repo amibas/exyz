@@ -220,10 +220,8 @@ internal fun PostDetailScreen(
             site = post.site,
             signedIn = signedIn,
             close = { discussion = false },
-            login = { discussion = false; login() },
-            reload = { thread.load(reset = true) },
-            more = { thread.load(reset = false) },
-            send = thread::send,
+            login = login,
+            thread = thread,
         )
     }
     if (zoom) {

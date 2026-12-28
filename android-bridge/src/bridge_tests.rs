@@ -478,6 +478,80 @@ async fn validates_structured_requests_and_short_circuits_blank_artists() {
 }
 
 #[tokio::test]
+async fn quote_creates_one_authenticated_flat_comment_on_each_site() {
+    const BODY: &str = "[quote]\"A\":/users/7 said:\nHi & bye\n[/quote]\n\nReply";
+    let server = StubServer::start(|_| {
+        Reply::status(
+            201,
+            Vec::new(),
+            json!({"id": 41, "post_id": 12, "creator_id": 17, "creator_name": "Artist",
+                "created_at": "2026-01-01", "score": 0, "is_hidden": false, "is_sticky": false, "body": BODY})
+            .to_string(),
+        )
+    })
+    .await;
+    let bridge = Bridge::with_clients(
+        e621_client(&server.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url),
+        Duration::ZERO,
+    );
+    let create = |body: &str| json!({"op":"create_comment", "post_id":12, "body":body}).to_string();
+    let auth = ("Artist", "secret");
+    let quote = create(&BODY.replace('\n', "\r\n"));
+    let too_long = create(&"a".repeat(10_001));
+    for (id, site) in [(1, "e621"), (4, "blep"), (7, "floofgens")] {
+        assert_eq!(
+            request(&bridge, id, site, &quote, ("", "")).await,
+            error("auth", None, None)
+        );
+        assert_eq!(
+            request(&bridge, id + 1, site, &too_long, auth).await,
+            error("bad_request", None, None)
+        );
+        let created = request(&bridge, id + 2, site, &quote, auth).await;
+        assert_eq!(created["ok"]["body"], BODY, "{site}: {created}");
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for req in requests {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.target, "/comments.json");
+        assert!(req.authorization.is_some());
+        assert_eq!(
+            req.body,
+            concat!(
+                "comment%5Bpost_id%5D=12&comment%5Bbody%5D=%5Bquote%5D%22A%22%3A%2Fusers%2F7+said%3A",
+                "%0AHi+%26+bye%0A%5B%2Fquote%5D%0A%0AReply"
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_comment_create_does_not_replay() {
+    let server = StubServer::start(|_| Reply::status(200, Vec::new(), "not a comment")).await;
+    let bridge = Bridge::with_clients(
+        e621_client(&server.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url),
+        Duration::ZERO,
+    );
+    for (id, site) in [(1, "e621"), (2, "blep"), (3, "floofgens")] {
+        let result = request(
+            &bridge,
+            id,
+            site,
+            r#"{"op":"create_comment","post_id":12,"body":"once"}"#,
+            ("u", "k"),
+        )
+        .await;
+        assert_eq!(result["err"]["code"], "decode", "{site}: {result}");
+    }
+    assert_eq!(server.requests().len(), 3);
+}
+
+#[tokio::test]
 async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
     let main = StubServer::start(|req| {
         if req.target.starts_with("/posts.json") {
