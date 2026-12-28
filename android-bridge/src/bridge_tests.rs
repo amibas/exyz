@@ -668,6 +668,62 @@ async fn post_vote_retains_full_retry_after_without_replaying() {
     }
 }
 
+#[tokio::test]
+async fn comment_vote_and_authenticated_detail_on_each_site() {
+    let auth = ("member", "key");
+    let up = r#"{"op":"comment_vote","id":12,"direction":1}"#;
+    let down = r#"{"op":"comment_vote","id":12,"direction":-1}"#;
+    let undo = r#"{"op":"comment_vote","id":12,"direction":0}"#;
+    let detail = r#"{"op":"comment","id":12}"#;
+    for site in ["e621", "blep", "floofgens"] {
+        let mut row = json!({"id":12, "post_id":4, "creator_id":7, "creator_name":"Artist",
+            "body":"Hi", "created_at":"then", "score":4, "is_hidden":false, "is_sticky":true,
+            "warning_type":"warning", "updated_at":"now"});
+        let unknown = Reply::ok(row.clone());
+        row["vote"] = json!(0);
+        let server = StubServer::queued(vec![
+            Reply::ok(json!({"score":5,"our_score":1})),
+            Reply::ok(json!({"score":3,"our_score":-1})),
+            Reply::status(204, vec![], ""),
+            Reply::ok(row),
+            unknown,
+            Reply::status(422, vec![], "locked"),
+            Reply::status(503, vec![("Retry-After", "120".to_owned())], "limited"),
+        ]).await;
+        let bridge = vote_bridge(&server.base_url);
+        assert_eq!(request(&bridge, 1, site, up, auth).await["ok"], json!({"score":5,"direction":1}), "{site}");
+        assert_eq!(request(&bridge, 2, site, down, auth).await["ok"], json!({"score":3,"direction":-1}));
+        assert_eq!(request(&bridge, 3, site, undo, auth).await["ok"], json!({}));
+        let read = request(&bridge, 4, site, detail, auth).await;
+        assert_eq!(read["ok"]["vote"], 0, "{read}");
+        assert_eq!(read["ok"]["creator_id"], 7);
+        assert_eq!(read["ok"]["is_sticky"], true);
+        assert_eq!(read["ok"]["warning_type"], "warning");
+        assert_eq!(read["ok"]["updated_at"], "now");
+        let absent = request(&bridge, 5, site, detail, auth).await;
+        assert_eq!(absent["ok"]["id"], 12);
+        assert!(absent["ok"]["vote"].is_null());
+        assert_eq!(request(&bridge, 6, site, up, auth).await, error("bad_request", Some(422), None));
+        assert_eq!(request(&bridge, 7, site, undo, auth).await, error("limited", Some(503), Some(120_000)));
+        assert_eq!(request(&bridge, 8, site, undo, ("", "")).await, error("auth", None, None));
+        for invalid in [r#"{"op":"comment","id":0}"#, r#"{"op":"comment_vote","id":0,"direction":1}"#,
+            r#"{"op":"comment_vote","id":12,"direction":2}"#] {
+            assert_eq!(request(&bridge, 9, site, invalid, auth).await, error("bad_request", None, None));
+        }
+        let calls = server.requests();
+        assert_eq!(calls.len(), 7);
+        assert!(calls.iter().all(|call| call.authorization.is_some()));
+        for (call, score) in calls.iter().zip([1, -1]) {
+            assert_eq!(call.method, "POST");
+            assert!(call.target.starts_with("/comments/12/votes.json?"));
+            assert!(call.target.contains(&format!("score={score}")) && call.target.contains("no_unvote=true"));
+        }
+        assert_eq!(calls[2].method, "DELETE");
+        assert_eq!(calls[2].target, "/comments/12/votes.json");
+        assert_eq!(calls[3].method, "GET");
+        assert_eq!(calls[3].target, "/comments/12.json");
+    }
+}
 fn vote_bridge(url: &str) -> Bridge {
     Bridge::with_clients(
         e621_client(url),

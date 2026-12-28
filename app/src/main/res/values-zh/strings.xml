@@ -283,6 +283,11 @@
     <string name="vote_denied">本站不允许你在此投票。</string>
     <string name="vote_rejected">本站拒绝了这次投票，投票可能已被锁定。</string>
     <string name="vote_uncertain">无法确认投票结果，请先检查当前投票状态再重试。</string>
+    <string name="comment_upvote">赞评论 %1$d</string>
+    <string name="comment_downvote">踩评论 %1$d</string>
+    <string name="comment_undo_upvote">撤回对评论 %1$d 的赞</string>
+    <string name="comment_undo_downvote">撤回对评论 %1$d 的踩</string>
+    <string name="comment_updated">更新于 %1$s</string>
     <string name="post_upvote">赞作品 %1$d</string>
     <string name="post_downvote">踩作品 %1$d</string>
     <string name="post_undo_upvote">撤回对作品 %1$d 的赞</string>
