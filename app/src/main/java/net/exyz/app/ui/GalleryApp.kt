@@ -67,6 +67,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -126,6 +127,7 @@ import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.state.PoolDetailViewModel
 import net.exyz.app.state.UserProfileViewModel
+import net.exyz.app.state.ProfileUploadsViewModel
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostDetailViewModel
@@ -400,6 +402,11 @@ internal fun GalleryApp(
     val historyGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
     val subscriptionsGrid = rememberPostGridScrollStates()
+    val profileUploads = remember(siteSession, sessionEpoch) { mutableStateMapOf<String, ProfileUploadsViewModel>() }
+    LaunchedEffect(backStack.toList(), profileUploads) {
+        val activeProfiles = backStack.filterIsInstance<AppRoute.UserProfile>().mapTo(hashSetOf()) { it.entryId }
+        profileUploads.keys.retainAll(activeProfiles)
+    }
 
     var previousDestination by remember(site.id) { mutableStateOf(activeDestination) }
     LaunchedEffect(activeDestination) {
@@ -1283,9 +1290,31 @@ internal fun GalleryApp(
                                     factory = viewModelFactory { initializer { UserProfileViewModel(siteSession, route.userId) } },
                                 )
                                 val profileState by profileVm.state.collectAsStateWithLifecycle()
+                                val uploadsVm: ProfileUploadsViewModel = viewModel(
+                                    factory = viewModelFactory { initializer { ProfileUploadsViewModel(siteSession, route.userId, settingsStore) } },
+                                )
+                                val uploads by uploadsVm.state.collectAsStateWithLifecycle()
+                                val uploadGrid = rememberPostGridScrollStates()
+                                LaunchedEffect(route.entryId, uploadsVm) { profileUploads[route.entryId] = uploadsVm }
                                 UserProfileScreen(
                                     profileState, route.displayName, site,
                                     back = { navigator.pop() }, retry = profileVm::reload, login = navigator::openLogin,
+                                    uploads = {
+                                        PostGrid(
+                                            posts = uploads.posts, saved = savedIds, states = uploadGrid, display = displays.global,
+                                            loading = uploads.loading, page = uploads.page, ranked = false,
+                                            hasMore = !uploads.endReached, error = uploads.error,
+                                            empty = R.string.user_profile_uploads_empty, more = uploadsVm::loadMore,
+                                            previousPage = if (displays.global.paginated) uploadsVm::previousPage else null,
+                                            goToPage = if (displays.global.paginated) uploadsVm::goToPage else null,
+                                            pageChanging = uploads.loadingMore, refresh = uploadsVm::refresh,
+                                            open = { navigator.openPost(it.id, PostDetailSource.PROFILE) },
+                                            bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = { bookmarkPickerPost = it },
+                                            pendingFavorites = account.pendingFavoriteIds, showStats = prefs.showStats,
+                                            filtered = uploads.filtered,
+                                            favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
+                                        )
+                                    },
                                 )
                             }
                             entry<AppRoute.PostDetail> { route ->
@@ -1307,7 +1336,14 @@ internal fun GalleryApp(
                                 )
                                 val detailState by detailVm.state.collectAsStateWithLifecycle()
                                 val originDest = route.source.toDestination()
-                                val originPosts = visiblePostsFor(originDest)
+                                val profileOrigin = route.profileEntryId?.let(profileUploads::get)
+                                val profilePosts = profileOrigin?.state?.collectAsStateWithLifecycle()?.value?.posts.orEmpty()
+                                val originPosts = if (route.source == PostDetailSource.PROFILE) {
+                                    if (waiting) emptyList() else profilePosts.filter {
+                                        (!safe || it.rating == "s") && !rules.hides(it) &&
+                                            (!prefs.blockAuthors || !rules.hidesAuthor(it.uploaderId, it.uploaderName))
+                                    }
+                                } else visiblePostsFor(originDest)
                                 val targetPost = detailState.post?.takeIf {
                                     !waiting && it.site == site && (!safe || it.rating == "s") && !rules.hides(it)
                                 }

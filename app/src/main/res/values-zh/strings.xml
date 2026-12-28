@@ -277,4 +277,6 @@
     <string name="description_title">作品介绍</string>
     <string name="description_section">详情</string>
     <string name="rating">分级 %1$s</string>
+    <string name="user_profile_uploads">上传作品</string>
+    <string name="user_profile_uploads_empty">暂无上传作品</string>
 </resources>

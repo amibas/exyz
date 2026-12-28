@@ -200,17 +200,66 @@ class Ticket97ViewModelsTest {
 
     private fun newSession(
         transport: NativeBridgeTransport,
+        site: Site = Site.E621,
     ): Pair<SiteSession, SettingsRepository> {
         val native = NativeClient(transport = transport)
         val settings = SettingsRepository(InMemoryPreferencesDataStore(emptyPreferences()), scope)
         val session = SiteSession(
-            site = Site.E621,
+            site = site,
             scope = scope,
-            galleryGateway = GalleryGateway(Site.E621, native),
-            preferencesGateway = PreferencesGateway(Site.E621, settings, native),
+            galleryGateway = GalleryGateway(site, native),
+            preferencesGateway = PreferencesGateway(site, settings, native),
         )
         session.preferences.restoreGuest(SitePreferences(id = 1, name = "guest", safe = false, blocked = ""))
         return session to settings
+    }
+
+    @Test
+    fun uploadsRespectSafePreferencesAndKeepContentWhenOffline() = runBlocking {
+        for (site in Site.entries) {
+            val offline = java.util.concurrent.atomic.AtomicBoolean(false)
+            val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val (session, settings) = newSession(fakeTransport { op ->
+                requests.add(op)
+                if (offline.get()) throw IOException("offline")
+                val unsafe = samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"")
+                """{"ok":[$unsafe,${samplePostJson(2)}]}"""
+            }, site)
+            val vm = ProfileUploadsViewModel(session, 17, settings, scope)
+            assertEquals(listOf(1L, 2L), withTimeout(5000) { vm.state.first { it.page == 1 } }.posts.map { it.id })
+            session.safeOnly.value = true
+            val safe = withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 } }
+            assertEquals(listOf(2L), safe.posts.map { it.id })
+            assertTrue(requests.last().contains("rating:s"))
+            offline.set(true)
+            vm.refresh()
+            val failed = withTimeout(5000) { vm.state.first { it.error != null } }
+            assertEquals(listOf(2L), failed.posts.map { it.id })
+        }
+    }
+
+    @Test
+    fun uploadsKeepPagingAfterFilteredPageAndClearOnAccountSwitch(): Unit = runBlocking {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val (session, settings) = newSession(fakeTransport { op ->
+            requests.add(op)
+            if (op.contains("\"page\":1")) {
+                """{"ok":[${(1..40).joinToString(",") { samplePostJson(it.toLong()) }}]}"""
+            } else """{"ok":[${samplePostJson(99)}]}"""
+        })
+        session.preferences.restoreGuest(SitePreferences(blocked = (1..40).joinToString("\n") { "tag_$it" }))
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope)
+        val first = withTimeout(5000) { vm.state.first { it.page == 1 } }
+        assertTrue(first.posts.isEmpty())
+        assertTrue(first.filtered)
+        assertFalse(first.endReached)
+        assertTrue(requests.first().contains("user_id:17 order:id_desc"))
+        vm.loadMore()
+        val second = withTimeout(5000) { vm.state.first { it.page == 2 } }
+        assertEquals(listOf(99L), second.posts.map { it.id })
+        assertTrue(second.endReached)
+        session.switchAccount(Credentials("member", "key"))
+        withTimeout(5000) { vm.state.first { it.posts.isEmpty() && it.page == 0 } }
     }
 
     @Test
