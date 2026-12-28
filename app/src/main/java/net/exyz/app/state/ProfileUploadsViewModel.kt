@@ -25,6 +25,8 @@ internal data class ProfileUploadsState(
     val filtered: Boolean = false,
     val error: Int? = null,
     val retryBlocked: Boolean = false,
+    val visibilityDenied: Boolean = false,
+    val emptyRaw: Boolean = false,
 )
 
 internal class ProfileUploadsViewModel(
@@ -32,6 +34,7 @@ internal class ProfileUploadsViewModel(
     private val userId: Long,
     private val settings: SettingsRepository,
     coroutineScope: CoroutineScope? = null,
+    private val publicFavorites: Boolean = false,
 ) : ViewModel() {
     private val scope = coroutineScope ?: viewModelScope
     private val epoch = session.epoch.get()
@@ -69,7 +72,8 @@ internal class ProfileUploadsViewModel(
     }
 
     private fun load(reset: Boolean, target: Int? = null) {
-        if (epoch != session.epoch.get() || !session.isPreferencesReady() || userId <= 0 || current.value.retryBlocked) return
+        if (epoch != session.epoch.get() || !session.isPreferencesReady() || userId <= 0 || current.value.retryBlocked ||
+            (publicFavorites && !session.site.capabilities.publicFavorites)) return
         val requestGeneration = ++generation
         val ui = current.value
         val display = settings.settings.value.galleryDisplay
@@ -81,7 +85,10 @@ internal class ProfileUploadsViewModel(
         val query = "user_id:$userId order:id_desc" + if (safe) " rating:s" else ""
         pager.load(reset, display.pageSize, { epoch == session.epoch.get() },
             onStart = { current.update { if (reset) it.copy(loading = true, error = null) else it.copy(loadingMore = true, error = null) } },
-            fetch = { Page(session.galleryGateway.search(query, page, display.pageSize, auth) { epoch == session.epoch.get() }) },
+            fetch = {
+                if (publicFavorites) session.galleryGateway.publicFavorites(userId, page, display.pageSize, auth) { epoch == session.epoch.get() }
+                else Page(session.galleryGateway.search(query, page, display.pageSize, auth) { epoch == session.epoch.get() })
+            },
             onSuccess = { loaded, end, wasReset ->
                 val visible = loaded.items.filter { (!safe || it.rating == "s") && !rules.hides(it) &&
                     (!prefs.blockAuthors || !rules.hidesAuthor(it.uploaderId, it.uploaderName)) }
@@ -90,11 +97,15 @@ internal class ProfileUploadsViewModel(
                     posts = if (wasReset || display.paginated) visible else pager.merge(state.posts, visible),
                     page = page, endReached = end, loading = false, loadingMore = false,
                     filtered = visible.isEmpty() && (loaded.rawCount > 0 || (!wasReset && state.filtered)), error = null,
+                    visibilityDenied = false, emptyRaw = wasReset && loaded.rawCount == 0,
                 ) }
             },
             onFailure = { error ->
                 val wait = (error as? BridgeException.Limited)?.retryAfterMs?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
-                current.update { it.copy(loading = false, loadingMore = false, error = userMessage(error), retryBlocked = wait > 0) }
+                current.update { it.copy(loading = false, loadingMore = false,
+                    posts = if (publicFavorites && error is BridgeException.Denied) emptyList() else it.posts,
+                    visibilityDenied = publicFavorites && error is BridgeException.Denied,
+                    error = if (publicFavorites && error is BridgeException.Denied) null else userMessage(error), retryBlocked = wait > 0) }
                 if (wait > 0) scope.launch {
                     delay(wait)
                     if (requestGeneration == generation && epoch == session.epoch.get()) {

@@ -263,6 +263,49 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun publicFavoritesFilterWithoutLosingPagesOrChangingViewerHeart(): Unit = runBlocking {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val (session, settings) = newSession(fakeTransport { op ->
+            requests.add(op)
+            if (op.contains("\"page\":1")) {
+                """{"ok":{"posts":[${(1..40).joinToString(",") { samplePostJson(it.toLong()) }}],"raw_count":40}}"""
+            } else """{"ok":{"posts":[${samplePostJson(99, false)}],"raw_count":1}}"""
+        })
+        session.preferences.restoreGuest(SitePreferences(blocked = (1..40).joinToString("\n") { "tag_$it" }))
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        val first = withTimeout(5000) { vm.state.first { it.page == 1 } }
+        assertTrue(first.filtered)
+        assertFalse(first.endReached)
+        assertTrue(requests.first().contains("\"owner_id\":17"))
+        vm.loadMore()
+        val second = withTimeout(5000) { vm.state.first { it.page == 2 } }
+        assertEquals(listOf(99L), second.posts.map { it.id })
+        assertFalse(second.posts.single().favorited)
+        session.switchAccount(Credentials("member", "key"))
+        withTimeout(5000) { vm.state.first { it.posts.isEmpty() && it.page == 0 } }
+    }
+
+    @Test
+    fun publicFavoritesApplySafeModeAndDiscardRowsOnAccessDenial(): Unit = runBlocking {
+        val denied = java.util.concurrent.atomic.AtomicBoolean(false)
+        val (session, settings) = newSession(fakeTransport {
+            if (denied.get()) """{"err":{"code":"denied","http_status":403}}"""
+            else {
+                val unsafe = samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"")
+                """{"ok":{"posts":[$unsafe,${samplePostJson(2)}],"raw_count":2}}"""
+            }
+        })
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        assertEquals(listOf(1L, 2L), withTimeout(5000) { vm.state.first { it.page == 1 } }.posts.map { it.id })
+        session.safeOnly.value = true
+        assertEquals(listOf(2L), withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 } }.posts.map { it.id })
+        denied.set(true)
+        vm.refresh()
+        val state = withTimeout(5000) { vm.state.first { it.visibilityDenied } }
+        assertTrue(state.posts.isEmpty())
+    }
+
+    @Test
     fun userProfileRechecksCachedAvatarAndClearsPrivateCountsOnSessionChange(): Unit = runBlocking {
         val (session, _) = newSession(fakeTransport { op ->
             check("user_profile" in op)

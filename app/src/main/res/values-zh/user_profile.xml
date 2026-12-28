@@ -12,4 +12,7 @@
     <string name="user_profile_art_info">艺术信息</string>
     <string name="user_profile_uploader">上传者：%1$s</string>
     <string name="user_profile_creator">创建者：%1$s</string>
+    <string name="user_profile_public_favorites">公开收藏</string>
+    <string name="user_profile_favorites_unavailable">收藏可能是私密的或无法查看。</string>
+    <string name="user_profile_favorites_empty">暂无收藏</string>
 </resources>

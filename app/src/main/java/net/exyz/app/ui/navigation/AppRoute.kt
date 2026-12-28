@@ -45,6 +45,9 @@ internal enum class PostDetailSource {
     }
 }
 
+@Serializable
+internal enum class ProfileTab { UPLOADS, FAVORITES }
+
 /**
  * Lightweight, serializable Navigation 3 route keys for the entire app.
  *
@@ -69,6 +72,7 @@ internal sealed interface AppRoute : NavKey {
         val postId: Long,
         val source: PostDetailSource = PostDetailSource.BROWSE,
         val profileEntryId: String? = null,
+        val profileTab: ProfileTab = ProfileTab.UPLOADS,
     ) : AppRoute
 
     @Serializable data class UserProfile(

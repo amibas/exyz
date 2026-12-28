@@ -28,6 +28,21 @@ class AppNavigatorTest {
         assertEquals(profile, navigator.current)
     }
 
+    @Test
+    fun profileFavoritesOriginSurvivesSerializationAndTraversal() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openUserProfile(17, "Reader")
+        val profile = navigator.current as AppRoute.UserProfile
+        navigator.openPost(101, PostDetailSource.PROFILE, ProfileTab.FAVORITES)
+        val expected = AppRoute.PostDetail(101, PostDetailSource.PROFILE, profile.entryId, ProfileTab.FAVORITES)
+        assertEquals(expected, navigator.current)
+        assertEquals(expected, json.decodeFromString(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), expected)))
+        navigator.replaceTopPost(102)
+        navigator.openRelatedPost(103)
+        assertEquals(expected.copy(postId = 103), navigator.current)
+    }
+
     private val json = Json { encodeDefaults = true }
 
     @Test

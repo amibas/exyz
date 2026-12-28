@@ -34,6 +34,7 @@ import net.exyz.app.model.Comment
 import net.exyz.app.model.Site
 import net.exyz.app.model.UserProfile
 import net.exyz.app.state.UserProfileState
+import net.exyz.app.ui.navigation.ProfileTab
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -42,6 +43,28 @@ import java.util.Locale
 class UserProfileScreenTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test
+    fun profileTabsSwitchContentAndExposeSelectedState() {
+        var tab by mutableStateOf(ProfileTab.UPLOADS)
+        compose.setContent {
+            MaterialTheme {
+                UserProfileScreen(
+                    UserProfileState(profile = UserProfile(id = 17, name = "Reader"), loading = false),
+                    null, Site.E621, back = {}, retry = {}, login = {},
+                    tab = tab, selectTab = { tab = it },
+                    uploads = { Text("Upload grid") }, favorites = { Text("Favorites grid") },
+                )
+            }
+        }
+        compose.onNodeWithText(context.getString(R.string.user_profile_public_favorites)).performClick()
+        compose.onNodeWithText("Favorites grid").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.user_profile_public_favorites)).assert(
+            SemanticsMatcher.expectValue(SemanticsProperties.Selected, true),
+        )
+        compose.onNodeWithText(context.getString(R.string.user_profile_uploads)).performClick()
+        compose.onNodeWithText("Upload grid").assertIsDisplayed()
+    }
 
     @Test
     fun uploaderAndCommentTargetsUseIdsAndLeaveUnknownAccountsPassive() {

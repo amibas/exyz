@@ -719,6 +719,27 @@ async fn post_vote_rejects_invalid_directions_and_supports_bodyless_undo() {
 }
 
 #[tokio::test]
+async fn favorites_require_an_owner_or_authenticated_viewer() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    for owner in [Some(0), None] {
+        assert!(matches!(
+            client.favorites(owner, 1, 10, None).await,
+            Err(AsyncError::Invalid)
+        ));
+    }
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], "[]"),
+        timeout(DEADLINE, client.favorites(Some(77), 3, 10, None)),
+    );
+    assert_eq!(request.path(), "/favorites.json");
+    let query = request.query().unwrap();
+    assert!(query.contains("user_id=77") && query.contains("page=3"));
+    assert!(query.contains("mode=extended"));
+    assert!(result.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
@@ -727,7 +748,7 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
 
     let (request, result) = tokio::join!(
         stub.respond(200, &[], &body),
-        timeout(DEADLINE, client.favorites(2, 500, AUTH)),
+        timeout(DEADLINE, client.favorites(None, 2, 500, Some(AUTH))),
     );
     assert_eq!(request.path(), "/favorites.json");
     let q = request.query().unwrap();
@@ -743,7 +764,7 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
         let body = format!(r#"{{"{envelope}": [{}]}}"#, post_json);
         let (request, result) = tokio::join!(
             stub.respond(200, &[], &body),
-            timeout(DEADLINE, client.favorites(0, 10, AUTH)),
+            timeout(DEADLINE, client.favorites(None, 0, 10, Some(AUTH))),
         );
         assert!(request.query().unwrap().contains("page=1"));
         assert_eq!(result.unwrap().unwrap()[0].id, 201625);
@@ -792,7 +813,7 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
         Err(AsyncError::Invalid)
     ));
     assert!(matches!(
-        client.favorites(1, 10, empty_auth).await,
+        client.favorites(None, 1, 10, Some(empty_auth)).await,
         Err(AsyncError::Invalid)
     ));
 }

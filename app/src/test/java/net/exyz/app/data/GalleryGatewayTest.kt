@@ -71,6 +71,31 @@ class GalleryGatewayTest {
     }
 
     @Test
+    fun publicFavoritesSendOwnerIndependentlyFromViewer() = runBlocking {
+        var viewer = ""
+        val client = NativeClient(
+            transport = object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                    val op = Json.parseToJsonElement(opJson).jsonObject
+                    assertEquals("public_favorites", op.getValue("op").jsonPrimitive.content)
+                    assertEquals("77", op.getValue("owner_id").jsonPrimitive.content)
+                    assertEquals("2", op.getValue("page").jsonPrimitive.content)
+                    viewer = username
+                    return """{"ok":{"posts":[],"raw_count":40}}"""
+                }
+                override fun cancel(requestId: Long) = Unit
+            }, executor = Executor { it.run() },
+        )
+        for (site in Site.entries) {
+            val gateway = GalleryGateway(site, client)
+            assertEquals(40, gateway.publicFavorites(77, 2, 40, Credentials.ANONYMOUS).rawCount)
+            assertEquals("", viewer)
+            gateway.publicFavorites(77, 2, 40, Credentials("reader", "key", "4"))
+            assertEquals("reader", viewer)
+        }
+    }
+
+    @Test
     fun poolsKeepCreatorIdButNeverGuessFromNames() = runBlocking {
         val client = NativeClient(
             transport = object : NativeBridgeTransport {
