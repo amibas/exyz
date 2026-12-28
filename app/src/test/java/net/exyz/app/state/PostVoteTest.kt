@@ -17,6 +17,7 @@ import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.WirePostDto
 import net.exyz.app.data.toDomain
+import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.Site
 import net.exyz.app.model.VoteDirection
 import kotlinx.serialization.json.Json
@@ -271,6 +272,113 @@ class PostVoteTest {
         }
     }
 
+    @Test fun freshRestrictedDetailEvictsPreviousPermittedCacheEntry() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.preferences.restoreGuest(SitePreferences(safe = true))
+        val safe = saved.copy(rating = "s")
+        session.postCache.put(safe)
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().result.complete("""{"ok":{"id":12,"rating":"e","vote":0,"score":2}}""")
+        vm.await { !it.loading && it.post == null }
+        assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun withdrawalReadDenialRevokesAllRemoteEntriesButKeepsDownload() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.preferences.restoreGuest(SitePreferences())
+        val first = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().detail(1, 10)
+        first.await { it.vote.direction == VoteDirection.Up }
+        val second = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().detail(1, 10)
+        second.await { it.vote.direction == VoteDirection.Up }
+        val downloaded = PostDetailViewModel(session, 12, localPostLookup = { saved }, coroutineScope = scope, fromDownload = true)
+        next().detail(1, 10)
+        downloaded.await { it.vote.direction == VoteDirection.Up }
+        second.vote(VoteDirection.Up)
+        next("post_vote").result.complete("""{"ok":{}}""")
+        next().result.complete("""{"err":{"code":"denied","http_status":403}}""")
+        first.await { it.post == null }
+        second.await { it.post == null }
+        assertEquals(saved.description, downloaded.await { it.post?.description == "saved" }.post?.description)
+        assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun delayedWithdrawalReportsUnchangedSelectionWithoutReplaying() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Up)
+        next("post_vote").result.complete("""{"ok":{}}""")
+        next().result.complete("""{"err":{"code":"network"}}""")
+        vm.await { it.vote.direction == VoteDirection.Unknown && !it.vote.checking }
+        vm.retryVote()
+        next().detail(1, 10)
+        val vote = vm.await { it.vote.direction == VoteDirection.Up && it.vote.enabled }.vote
+        assertEquals(net.exyz.app.R.string.vote_rejected, vote.problem?.message)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    @Test fun aMissingSecondReadClearsTheFirstEntryButAnOfflineReadDoesNot() = runBlocking {
+        val first = openSignedIn()
+        val second = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().result.complete("""{"err":{"code":"network"}}""")
+        assertEquals(10, second.await { it.vote.problem != null }.post?.score)
+        assertEquals(10, first.state.value.post?.score)
+        second.retry()
+        next().result.complete("""{"err":{"code":"not_found","http_status":404}}""")
+        for (entry in listOf(first, second)) {
+            assertEquals(null, entry.await { it.error == net.exyz.app.R.string.not_found }.post)
+        }
+        assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun authenticatedWithdrawalReadAppliesChangedRatingBeforePublishing() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.preferences.restoreGuest(SitePreferences(safe = true))
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().result.complete("""{"ok":{"id":12,"rating":"s","vote":1,"score":9}}""")
+        vm.await { it.vote.enabled }
+        vm.vote(VoteDirection.Up)
+        next("post_vote").result.complete("""{"ok":{}}""")
+        next().result.complete("""{"ok":{"id":12,"rating":"e","vote":0,"score":8}}""")
+        assertEquals(null, vm.await { it.error == net.exyz.app.R.string.filtered_post }.post)
+        assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun missingUploaderUsesKnownUploadsOwnerForBothLocalAndFreshDetail() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.preferences.restoreGuest(SitePreferences(blocked = "userid:17", blockAuthors = true))
+        val vm = PostDetailViewModel(session, 12, localPostLookup = { saved }, coroutineScope = scope, uploadOwner = 17)
+        val read = next()
+        assertEquals(null, vm.state.value.post)
+        assertEquals(null, session.postCache.get(12))
+        read.detail(1, 11)
+        vm.await { it.error == net.exyz.app.R.string.filtered_post && !it.vote.checking }
+        assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun changedPreferencesRevokeVisiblePostWithKnownUploadsOwner() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.preferences.restoreGuest(SitePreferences())
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope, uploadOwner = 17)
+        next().detail(1, 12)
+        vm.await { it.post?.score == 12 }
+        session.preferences.restoreGuest(SitePreferences(blocked = "userid:17", blockAuthors = true))
+        assertEquals(null, vm.await { it.error == net.exyz.app.R.string.filtered_post }.post)
+        assertEquals(null, session.postCache.get(12))
+    }
+
+    @Test fun retryAfterRetainsWithdrawalIntentUntilAnAuthenticatedRead() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Up)
+        next("post_vote").result.complete("""{"err":{"code":"limited","http_status":503,"retry_after_ms":1}}""")
+        vm.await { it.vote.problem != null && !it.vote.waiting }
+        vm.retryVote()
+        next().detail(1, 11)
+        val vote = vm.await { it.vote.enabled }.vote
+        assertEquals(net.exyz.app.R.string.vote_rejected, vote.problem?.message)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
     @Test fun deniedRefreshRemovesCachedRemoteContent() = runBlocking {
         val vm = openSignedIn()
         vm.retry()
@@ -281,6 +389,7 @@ class PostVoteTest {
     }
 
     @Test fun guestDetailNeverEnablesVotingEvenWhenSiteReturnsNeutral() = runBlocking {
+        session.preferences.restoreGuest(SitePreferences())
         val vm = PostDetailViewModel(session, 12, coroutineScope = scope)
         next(viewer = "").detail(0, 7)
         val loaded = vm.await { it.post != null }

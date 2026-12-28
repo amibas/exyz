@@ -144,18 +144,26 @@ internal class SiteSession(
     }
 
     @Synchronized
-    fun attachPostVote(id: Long, entry: Job): PostVoteTarget {
+    fun attachPostVote(id: Long, entry: Job, uploadOwner: Long?): PostVoteTarget {
         val target = postVotes.getOrPut(id) { PostVoteTarget(this, id) }
+        if (uploadOwner != null) target.uploadOwner = uploadOwner
         target.readers++
         entry.invokeOnCompletion {
             synchronized(this) {
-                if (--target.readers == 0 && !target.state.value.waiting) {
+                if (--target.readers == 0 && !target.state.value.vote.waiting) {
                     target.reset()
-                    postVotes.remove(id)
+                    postVotes.remove(id, target)
                 }
             }
         }
         return target
+    }
+
+    /** An overlapping listing may predate a detail read or access denial. */
+    @Synchronized
+    fun currentPost(listed: Post): Post? {
+        val read = postVotes[listed.id]?.state?.value?.read ?: return listed
+        return read.post
     }
 
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
@@ -322,6 +330,7 @@ internal class SiteSession(
 
     private fun clearCaches(preserveCommunityWait: Boolean = false) {
         postVotes.values.forEach { it.reset(preserveCommunityWait) }
+        if (!preserveCommunityWait) postVotes.clear()
         if (preserveCommunityWait) commentVotes.values.forEach { it.reauthenticate() }
         else {
             commentVotes.values.forEach { it.reset() }

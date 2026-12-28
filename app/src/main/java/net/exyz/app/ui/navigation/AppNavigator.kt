@@ -72,6 +72,13 @@ internal class AppNavigator(
         }
     }
 
+    fun uploadOwner(route: AppRoute.PostDetail): Long? {
+        if (route.source != PostDetailSource.PROFILE || route.profileTab != ProfileTab.UPLOADS) return null
+        // A related Post inherits navigation context, but not the original uploader's identity.
+        val profile = backStack.getOrNull(backStack.indexOf(route) - 1) as? AppRoute.UserProfile ?: return null
+        return profile.userId.takeIf { profile.entryId == route.profileEntryId && it > 0 }
+    }
+
     fun openRelatedPost(postId: Long) {
         val trailingStart = trailingPostDetailStartIndex()
         if (trailingStart >= 0) {

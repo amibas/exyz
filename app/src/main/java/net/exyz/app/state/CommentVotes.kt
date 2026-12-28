@@ -2,6 +2,7 @@ package net.exyz.app.state
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.model.Comment
@@ -31,7 +32,15 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     fun detach(thread: CommentThread): Boolean {
         threads.remove(thread)
         if (editing.values.removeAll { it === thread }) notifyEditing()
-        if (threads.isNotEmpty() || listWaitMs() > 0 || changes.values.any { it.waiting } ||
+        if (threads.isNotEmpty()) return false
+        // A retained deadline must not keep a cancelled write or readback pending.
+        changes.replaceAll { id, state ->
+            if (!state.pending && !state.checking) state else {
+                jobs.remove(id)?.cancel()
+                VoteState(confirmed = state.confirmed?.copy(direction = VoteDirection.Unknown), requested = state.requested)
+            }
+        }
+        if (listWaitMs() > 0 || changes.values.any { it.waiting } ||
             hides.values.any { it.pending || it.uncertain || it.remainingMs() > 0 }) return false
         reset()
         return true
@@ -50,7 +59,10 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         hides.replaceAll { _, status -> if (status.pending) status.copy(pending = false, uncertain = true) else status }
         val waiting = changes.filterValues { it.waiting && it.problem != null }
         changes.clear()
-        waiting.forEach { (id, state) -> fail(id, (state.confirmed ?: Vote(0, VoteDirection.Unknown)).copy(direction = VoteDirection.Unknown), state.problem!!) }
+        waiting.forEach { (id, state) ->
+            val unknown = Vote(state.confirmed?.score ?: 0, VoteDirection.Unknown)
+            fail(id, unknown, state.problem!!, state.requested)
+        }
     }
 
     fun reset() {
@@ -94,7 +106,9 @@ internal class CommentVotes(private val session: SiteSession, private val postId
             else -> row
         }
         val vote = if (prior != null && (prior !== start.votes[id] || prior.pending || prior.checking || prior.waiting)) prior
-            else VoteState(confirmed = Vote(row.score, row.vote))
+            else VoteState(confirmed = Vote(row.score, row.vote),
+                requested = prior?.requested?.takeIf { row.vote == VoteDirection.Unknown },
+                problem = prior?.requested?.let { reconciledVoteProblem(null, it, row.vote) })
         if (prior != null || visible.hidden || visible.warningType != null) publish(id, vote, visible)
         return visible to vote
     }
@@ -144,9 +158,11 @@ internal class CommentVotes(private val session: SiteSession, private val postId
             if (row.isSticky && button != state.direction) return
             before.tap(button) ?: return
         }
-        publish(id, VoteState(confirmed = before, optimistic = next, checking = next == null))
+        val requested = next?.direction ?: state.requested
+        publish(id, VoteState(confirmed = before, optimistic = next, checking = next == null, requested = requested))
+        val requestEpoch = epoch
         jobs[id] = session.scope.launch {
-            val isCurrent = { epoch == session.epoch.get() && synchronized(session) { threads.isNotEmpty() } }
+            val isCurrent = { isActive && requestEpoch == session.epoch.get() && synchronized(session) { threads.isNotEmpty() } }
             var problem: VoteProblem? = null
             if (next != null) {
                 val result = try {
@@ -160,14 +176,15 @@ internal class CommentVotes(private val session: SiteSession, private val postId
                 synchronized(session) {
                     if (!isCurrent()) return@launch
                     if (problem != null && (problem.retryAfterMs > 0 || !problem.reconcile)) {
-                        fail(id, before, problem)
+                        fail(id, before, problem, requested.takeIf { problem.reconcile })
                         return@launch
                     }
                     if (result != null && result.direction == next.direction) {
                         publish(id, VoteState(confirmed = result))
                         return@launch
                     }
-                    publish(id, VoteState(confirmed = before.copy(direction = VoteDirection.Unknown), checking = true, problem = problem))
+                    publish(id, VoteState(confirmed = before.copy(direction = VoteDirection.Unknown), checking = true,
+                        problem = problem, requested = requested))
                 }
             }
             try {
@@ -175,22 +192,23 @@ internal class CommentVotes(private val session: SiteSession, private val postId
                 synchronized(session) {
                     if (isCurrent()) {
                         publish(id, VoteState(confirmed = Vote(read.score, read.vote),
-                            problem = reconciledVoteProblem(problem, next?.direction, read.vote)), read)
+                            requested = requested.takeIf { read.vote == VoteDirection.Unknown },
+                            problem = reconciledVoteProblem(problem, requested, read.vote)), read)
                     }
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
                 synchronized(session) {
-                    if (isCurrent()) fail(id, before.copy(direction = VoteDirection.Unknown), voteProblem(error))
+                    if (isCurrent()) fail(id, before.copy(direction = VoteDirection.Unknown), voteProblem(error), requested)
                 }
             }
         }
     }
 
-    private fun fail(id: Long, before: Vote, problem: VoteProblem) {
+    private fun fail(id: Long, before: Vote, problem: VoteProblem, requested: VoteDirection? = null) {
         val vote = if (problem.reconcile) before.copy(direction = VoteDirection.Unknown) else before
-        val state = VoteState(confirmed = vote, problem = problem, waiting = problem.retryAfterMs > 0)
+        val state = VoteState(confirmed = vote, problem = problem, waiting = problem.retryAfterMs > 0, requested = requested)
         publish(id, state)
         if (state.waiting) jobs[id] = session.scope.launch {
             retryCountdown(problem.retryAfterMs) { remaining ->

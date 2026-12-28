@@ -134,6 +134,7 @@ import net.exyz.app.state.UserProfileViewModel
 import net.exyz.app.state.ProfileUploadsViewModel
 import net.exyz.app.state.ProfileUploadsState
 import net.exyz.app.ui.gallery.PostGridScrollStates
+import net.exyz.app.state.permittedBy
 import net.exyz.app.state.withFavoriteOverrides
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
@@ -298,11 +299,11 @@ internal fun GalleryApp(
     downloads: DownloadCoordinator,
     updates: AppUpdateViewModel,
     backupActions: @Composable () -> Unit,
+    backStack: NavBackStack<AppRoute> = rememberSaveable(site.id, saver = AppRouteBackStackSaver) {
+        NavBackStack(AppRoute.Browse)
+    },
     selectSite: (Site) -> Unit,
 ) {
-    val backStack = rememberSaveable(site.id, saver = AppRouteBackStackSaver) {
-        NavBackStack(AppRoute.Browse)
-    }
     val navigator = remember(backStack) { AppNavigator(backStack) }
     val currentRoute = navigator.current
     val activeDestination = navigator.activeDestination()
@@ -465,7 +466,7 @@ internal fun GalleryApp(
     val historyGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
     val subscriptionsGrid = rememberPostGridScrollStates()
-    val profileUploads = remember(siteSession, sessionEpoch) { mutableStateMapOf<Pair<String, ProfileTab>, ProfileUploadsViewModel>() }
+    val profileUploads = remember(siteSession, siteSession.accountGeneration) { mutableStateMapOf<Pair<String, ProfileTab>, ProfileUploadsViewModel>() }
     LaunchedEffect(backStack.toList(), profileUploads) {
         val activeProfiles = backStack.filterIsInstance<AppRoute.UserProfile>().mapTo(hashSetOf()) { it.entryId }
         profileUploads.keys.retainAll { it.first in activeProfiles }
@@ -1371,6 +1372,7 @@ internal fun GalleryApp(
                                 )
                             }
                             entry<AppRoute.PostDetail> { route ->
+                                val uploadOwner = navigator.uploadOwner(route)
                                 val detailVm: PostDetailViewModel = viewModel(
                                     factory = viewModelFactory {
                                         initializer {
@@ -1378,11 +1380,17 @@ internal fun GalleryApp(
                                                 siteSession = siteSession,
                                                 postId = route.postId,
                                                 fromDownload = route.source == PostDetailSource.DOWNLOADS,
+                                                uploadOwner = uploadOwner,
                                                 commentGateway = session.commentGateway,
                                                 offlineNotesResolver = offlineNotesResolver,
                                                 localPostLookup = { id ->
-                                                    session.libraries.bookmarks.findBookmark(id)
-                                                        ?: downloads.loadRecord(id, site)?.takeIf { it.passesContentFilter(safe, rules) }?.toLocalPost()
+                                                    val bookmark = if (route.source == PostDetailSource.DOWNLOADS) null
+                                                        else session.libraries.bookmarks.findBookmark(id)
+                                                    bookmark ?: downloads.loadRecord(id, site)?.takeIf {
+                                                        val prefs = siteSession.preferences.state.value.value
+                                                        downloads.localRecord(id, site) != null &&
+                                                            it.passesContentFilter(siteSession.isEffectiveSafe(), Blacklist(prefs.blocked))
+                                                    }?.toLocalPost()?.copy(original = "")
                                                 },
                                             )
                                         }
@@ -1393,7 +1401,8 @@ internal fun GalleryApp(
                                 val profileOrigin = route.profileEntryId?.let { profileUploads[it to route.profileTab] }
                                 val profilePosts = profileOrigin?.state?.collectAsStateWithLifecycle()?.value?.posts.orEmpty()
                                 LaunchedEffect(profileOrigin, detailState.post, detailState.error) {
-                                    if (detailState.post != null || detailState.error == R.string.denied) {
+                                    if (detailState.post != null || detailState.error == R.string.denied ||
+                                        detailState.error == R.string.not_found || detailState.error == R.string.filtered_post) {
                                         profileOrigin?.applyDetail(route.postId, detailState.post)
                                     }
                                 }
@@ -1403,9 +1412,7 @@ internal fun GalleryApp(
                                     }
                                 } else visiblePostsFor(originDest)
                                 val targetPost = detailState.post?.takeIf {
-                                    !waiting && it.site == site && (profileOrigin?.permits(it, safe, rules, prefs.blockAuthors)
-                                        ?: ((!safe || it.rating == "s") && !rules.hides(it) &&
-                                            (!prefs.blockAuthors || !rules.hidesAuthor(it.uploaderId, it.uploaderName))))
+                                    !waiting && it.site == site && it.permittedBy(safe, rules, prefs.blockAuthors, uploadOwner)
                                 }
                                 LaunchedEffect(targetPost?.site, targetPost?.id, currentRoute) {
                                     if (targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
@@ -1498,11 +1505,14 @@ internal fun GalleryApp(
                                     )
                                 } else {
                                     RouteFallbackScreen(
-                                        loading = waiting || detailState.loading || (detailState.post == null && detailState.error == null),
-                                        errorText = stringResource(detailState.error ?: R.string.download_details_failed),
+                                        loading = if (waiting) prefState.error == null else detailState.loading ||
+                                            (detailState.post == null && detailState.error == null),
+                                        errorText = stringResource(if (waiting) prefState.error ?: R.string.network_error
+                                            else detailState.error ?: R.string.download_details_failed),
                                         onBack = { navigator.pop() },
-                                        onRetry = detailVm::retry,
-                                        onLogin = if (detailState.error == R.string.auth_error) navigator::openLogin else null,
+                                        onRetry = if (waiting) siteSession.preferences::refresh else detailVm::retry,
+                                        onLogin = if ((if (waiting) prefState.error else detailState.error) == R.string.auth_error)
+                                            navigator::openLogin else null,
                                     )
                                 }
                             }

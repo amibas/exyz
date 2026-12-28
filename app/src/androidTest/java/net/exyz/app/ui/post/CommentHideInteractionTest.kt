@@ -7,6 +7,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -82,7 +84,7 @@ class CommentHideInteractionTest {
             withTimeout(3_000) { thread.state.first { it.page == 1 } }
         }
         compose.setContent {
-            CompositionLocalProvider(LocalConfiguration provides config, LocalContext provides localized) {
+            CompositionLocalProvider(LocalConfiguration provides config, LocalContext provides localized, LocalResources provides localized.resources) {
                 MaterialTheme {
                     val state by thread.state.collectAsState()
                     CommentSheet(state, site, true, close = {}, login = {}, thread = thread, openProfile = { _, _ -> })
@@ -100,7 +102,7 @@ class CommentHideInteractionTest {
         assertEquals(0, writes.get())
         compose.onNodeWithText("Private text").assertIsDisplayed()
         compose.onNodeWithContentDescription("Hide comment by Alice").performClick()
-        compose.onNode(hasText("Hide") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(hasText("Hide") and !hasContentDescription("Hide comment by Alice") and hasAnyAncestor(isDialog())).performClick()
         compose.waitUntil(3_000) { compose.onAllNodes(hasText("This comment is hidden.")).fetchSemanticsNodes().isNotEmpty() }
         assertEquals(1, writes.get())
         compose.onNodeWithText("This comment is hidden.").assertIsDisplayed()
@@ -113,7 +115,7 @@ class CommentHideInteractionTest {
         show(Locale.SIMPLIFIED_CHINESE, rejected = true)
         compose.onNodeWithContentDescription("隐藏 Alice 的评论").performClick()
         compose.onNodeWithText("其他读者将无法再看到此评论。站点会保留评论及其历史记录，你无法自行恢复。").assertIsDisplayed()
-        compose.onNode(hasText("隐藏") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNode(hasText("隐藏") and !hasContentDescription("隐藏 Alice 的评论") and hasAnyAncestor(isDialog())).performClick()
         val error = hasText("站点不允许你隐藏此评论。请检查账号和评论状态。") and SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         compose.waitUntil(3_000) { compose.onAllNodes(error).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(error).assertIsDisplayed()

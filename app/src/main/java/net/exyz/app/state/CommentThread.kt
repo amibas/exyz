@@ -282,7 +282,9 @@ internal class CommentThread(
                 if (requestGeneration == generation && requestSession == session()) {
                     val wait = (e as? BridgeException.Limited)?.waitMs ?: 0L
                     current.update {
-                        if (e is BridgeException.Denied) it.copy(comments = emptyList(), votes = emptyMap(), loading = false, hasMore = false, error = userMessage(e), listWaitMs = wait, failedReset = reset)
+                        if (e is BridgeException.Denied) it.copy(comments = emptyList(), votes = emptyMap(), page = 0,
+                            loading = false, hasMore = false, error = userMessage(e), listWaitMs = wait, failedReset = true,
+                            hideId = null, hideError = null)
                         else it.copy(loading = false, error = userMessage(e), listWaitMs = wait, failedReset = reset)
                     }
                     if (wait > 0) {
@@ -347,7 +349,11 @@ internal class CommentThread(
                         current.update { it.copy(hideId = null, hidePending = false, hideUncertain = false, hideError = null) }
                     } else {
                         votes?.publishDetail(result)
-                        current.update { it.copy(hidePending = false, hideUncertain = false, hideError = R.string.comment_hide_not_hidden) }
+                        current.update {
+                            val eligible = result.canEditOrHide(it.viewerId)
+                            it.copy(hideId = it.hideId.takeIf { eligible }, hidePending = false, hideUncertain = false,
+                                hideError = R.string.comment_hide_not_hidden.takeIf { eligible })
+                        }
                     }
                 }
             } catch (cancel: CancellationException) {
@@ -421,7 +427,7 @@ internal class CommentThread(
                 else detail?.copy(avatarUrl = it.avatarUrl)?.withVote(vote) ?: it.withVote(vote)
             }
             val updated = state.copy(comments = rows, votes = state.votes + (id to vote))
-            if (detail?.hidden == true && state.hideId == id) {
+            if (state.hideId == id && detail != null && !detail.canEditOrHide(state.viewerId)) {
                 updated.copy(hideId = null, hidePending = false, hideUncertain = false, hideError = null)
             } else updated
         }
