@@ -673,8 +673,10 @@ async fn hide_comment_requires_member_post_and_confirmed_target_on_each_site() {
     let auth = ("member", "key");
     let hide = r#"{"op":"hide_comment","id":12}"#;
     for site in ["e621", "blep", "floofgens"] {
-        let row = |id, hidden| json!({"id":id, "post_id":4, "creator_id":7, "creator_name":"Artist",
-            "body":"Private", "created_at":"then", "score":4, "is_hidden":hidden, "vote":0});
+        let row = |id, hidden| {
+            json!({"id":id, "post_id":4, "creator_id":7, "creator_name":"Artist",
+            "body":"Private", "created_at":"then", "score":4, "is_hidden":hidden, "vote":0})
+        };
         let server = StubServer::queued(vec![
             Reply::ok(row(12, true)),
             Reply::ok(row(13, true)),
@@ -686,7 +688,10 @@ async fn hide_comment_requires_member_post_and_confirmed_target_on_each_site() {
         ])
         .await;
         let bridge = vote_bridge(&server.base_url);
-        assert_eq!(request(&bridge, 1, site, hide, ("", "")).await, error("auth", None, None));
+        assert_eq!(
+            request(&bridge, 1, site, hide, ("", "")).await,
+            error("auth", None, None)
+        );
         assert_eq!(
             request(&bridge, 2, site, r#"{"op":"hide_comment","id":0}"#, auth).await,
             error("bad_request", None, None)
@@ -699,7 +704,10 @@ async fn hide_comment_requires_member_post_and_confirmed_target_on_each_site() {
             let result = request(&bridge, id, site, hide, auth).await;
             assert!(result.get("err").is_some(), "{site}: {result}");
         }
-        assert_eq!(request(&bridge, 8, site, hide, auth).await, error("denied", Some(403), None));
+        assert_eq!(
+            request(&bridge, 8, site, hide, auth).await,
+            error("denied", Some(403), None)
+        );
         assert_eq!(
             request(&bridge, 9, site, hide, auth).await,
             error("limited", Some(429), Some(121_000))

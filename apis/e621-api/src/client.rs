@@ -1176,9 +1176,16 @@ impl AsyncClient {
         if id == 0 {
             return Err(AsyncError::RequestRejected);
         }
-        let request = self.http.post(format!("{}/comments/{id}/hide.json", self.destinations.base_url));
-        let body = self.send_checked(with_auth(request, Some(auth))).await?
-            .bytes().await.map_err(map_reqwest_error)?;
+        let request = self.http.post(format!(
+            "{}/comments/{id}/hide.json",
+            self.destinations.base_url
+        ));
+        let body = self
+            .send_checked(with_auth(request, Some(auth)))
+            .await?
+            .bytes()
+            .await
+            .map_err(map_reqwest_error)?;
         ensure_not_rejected(&body)?;
         parse_json(&body)
     }
