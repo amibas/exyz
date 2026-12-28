@@ -1,0 +1,260 @@
+package net.exyz.app.state
+
+import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import net.exyz.app.NativeBridgeTransport
+import net.exyz.app.NativeClient
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.WirePostDto
+import net.exyz.app.data.toDomain
+import net.exyz.app.model.Site
+import net.exyz.app.model.VoteDirection
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
+
+class PostVoteTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val calls = Channel<Call>(Channel.UNLIMITED)
+    private val transport = object : NativeBridgeTransport {
+        override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+            val op = Json.parseToJsonElement(opJson).jsonObject
+            if (op.getValue("op").jsonPrimitive.content == "settings") return """{"ok":{"id":1,"name":"member"}}"""
+            val call = Call(op, username)
+            calls.trySend(call).getOrThrow()
+            return call.result.get(20, TimeUnit.SECONDS)
+        }
+
+        override fun cancel(requestId: Long) = Unit
+    }
+    private val native = NativeClient(transport) { it.run() }
+    private val site = Site.BLEP
+    private val session = SiteSession(
+        site, scope, GalleryGateway(site, native),
+        PreferencesGateway(site, SettingsRepository(InMemoryPreferencesDataStore(emptyPreferences()), scope), native),
+    )
+    private val saved = WirePostDto(12, description = "saved", score = 9).toDomain(site)
+
+    private class Call(val op: JsonObject, val viewer: String) {
+        val result = CompletableFuture<String>()
+        fun detail(vote: Int?, score: Int) {
+            result.complete("""{"ok":{"id":12,"vote":$vote,"score":$score}}""")
+        }
+    }
+
+    private suspend fun next(op: String = "post", viewer: String = "member") = withTimeout(10_000) {
+        calls.receive().also {
+            assertEquals(op, it.op.getValue("op").jsonPrimitive.content)
+            assertEquals(12L, it.op.getValue("id").jsonPrimitive.long)
+            assertEquals(viewer, it.viewer)
+        }
+    }
+
+    private suspend fun PostDetailViewModel.await(predicate: (PostDetailUiState) -> Boolean) =
+        withTimeout(10_000) { state.first(predicate) }
+
+    @After fun tearDown() { scope.cancel() }
+
+    @Test fun twentyTapsAcrossEntriesProduceOneSwitchThenSelectedTapWithdrawsAndReadsBack() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        val first = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().detail(-1, 9)
+        first.await { it.vote.direction == VoteDirection.Down }
+        val second = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().detail(-1, 9)
+        second.await { it.vote.direction == VoteDirection.Down }
+        repeat(20) { (if (it % 2 == 0) first else second).vote(VoteDirection.Up) }
+        val write = next("post_vote")
+        assertEquals(1L, write.op.getValue("direction").jsonPrimitive.long)
+        val pending = second.await { it.vote.pending }
+        assertEquals(11, pending.vote.score)
+        assertEquals(VoteDirection.Up, pending.vote.direction)
+        assertEquals(9, pending.post?.score)
+        write.result.complete("""{"ok":{"direction":1,"score":18}}""")
+        first.await { it.post?.score == 18 && !it.vote.pending }
+        assertEquals(18, session.postCache.get(12)?.score)
+        second.vote(VoteDirection.Up)
+        val undo = next("post_vote")
+        assertEquals(0L, undo.op.getValue("direction").jsonPrimitive.long)
+        assertEquals(17, second.await { it.vote.pending }.vote.score)
+        undo.result.complete("""{"ok":{}}""")
+        next().detail(0, 20)
+        val settled = first.await { it.post?.score == 20 }
+        assertEquals(VoteDirection.None, settled.vote.direction)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    private suspend fun openSignedIn(): PostDetailViewModel {
+        session.switchAccount(Credentials("member", "key"))
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().detail(1, 10)
+        vm.await { it.vote.direction == VoteDirection.Up }
+        return vm
+    }
+
+    @Test fun blepZeroAndTimeoutRequireAuthenticatedReadBeforeAnyFurtherWrite() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"ok":{"direction":0,"score":8}}""")
+        val check = next()
+        vm.vote(VoteDirection.Down)
+        check.detail(-1, 14)
+        vm.await { it.vote.direction == VoteDirection.Down && it.post?.score == 14 }
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"network"}}""")
+        next().result.complete("""{"err":{"code":"network"}}""")
+        val unresolved = vm.await { it.vote.problem != null && !it.vote.checking }
+        assertEquals(14, unresolved.post?.score)
+        assertEquals(VoteDirection.Unknown, unresolved.vote.direction)
+        vm.vote(VoteDirection.Up)
+        vm.retryVote()
+        next().detail(0, 19)
+        vm.await { it.vote.direction == VoteDirection.None }
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    @Test fun denialRestoresSelectionAndScoreAndLockedVoteReconciles() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"denied","http_status":403}}""")
+        val rollback = vm.await { it.vote.problem != null }
+        assertEquals(10, rollback.vote.score)
+        assertEquals(VoteDirection.Up, rollback.vote.direction)
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"bad_request","http_status":422}}""")
+        next().detail(0, 10)
+        val locked = vm.await { it.vote.direction == VoteDirection.None && it.vote.problem != null }
+        assertEquals(10, locked.vote.score)
+    }
+
+    @Test fun expiredCredentialsAndCooldownAreActionableAndNeverReplay() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"auth","http_status":401}}""")
+        vm.await { it.vote.problem?.signIn == true }
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"limited","http_status":429,"retry_after_ms":120000}}""")
+        val limited = vm.await { it.vote.waiting }
+        assertFalse(limited.vote.enabled)
+        assertEquals(120000L, limited.vote.problem?.retryAfterMs)
+        vm.vote(VoteDirection.Down)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    @Test fun unavailableSiteBlocksReconciliationUntilRetryAfter() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"err":{"code":"limited","http_status":503,"retry_after_ms":10000}}""")
+        val limited = vm.await { it.vote.waiting || it.vote.checking }
+        assertTrue(limited.vote.waiting)
+        assertEquals(VoteDirection.Unknown, limited.vote.direction)
+        assertEquals(10, limited.post?.score)
+        vm.retryVote()
+        vm.vote(VoteDirection.Down)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    @Test fun downloadedPostKeepsLocalMediaOnReadFailureAndReusesOneOpeningRead() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.postCache.put(saved)
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope, fromDownload = true)
+        val read = next()
+        assertEquals(saved, vm.state.value.post)
+        read.result.complete("""{"err":{"code":"network"}}""")
+        val offline = vm.await { it.vote.problem != null }
+        assertEquals(saved, offline.post)
+        assertFalse(offline.vote.enabled)
+        vm.retryVote()
+        next().detail(1, 22)
+        vm.await { it.vote.direction == VoteDirection.Up && it.post?.score == 22 }
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    @Test fun earlierSameSessionReadCannotUndoASettledVote() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        session.postCache.put(saved)
+        val first = PostDetailViewModel(session, 12, coroutineScope = scope)
+        val stale = next()
+        val second = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next().detail(0, 22)
+        second.await { it.vote.direction == VoteDirection.None }
+        second.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"ok":{"direction":-1,"score":25}}""")
+        first.await { it.vote.direction == VoteDirection.Down && !it.vote.pending }
+        stale.detail(1, 8)
+        first.vote(VoteDirection.Down)
+        val undo = next("post_vote")
+        assertEquals(0L, undo.op.getValue("direction").jsonPrimitive.long)
+        undo.result.complete("""{"ok":{}}""")
+        next().detail(0, 26)
+        second.await { it.vote.direction == VoteDirection.None && it.vote.score == 26 }
+        assertEquals(26, session.postCache.get(12)?.score)
+    }
+
+    @Test fun previousLoginAndStaleReadsCannotOverwriteNewerVote() = runBlocking {
+        val vm = openSignedIn()
+        vm.vote(VoteDirection.Down)
+        val oldWrite = next("post_vote")
+        session.switchAccount(Credentials("second", "key"))
+        val oldRead = next(viewer = "second")
+        session.switchAccount(Credentials("member", "key"))
+        next().detail(0, 30)
+        vm.await { it.vote.direction == VoteDirection.None && it.post?.score == 30 }
+        vm.vote(VoteDirection.Down)
+        next("post_vote").result.complete("""{"ok":{"direction":-1,"score":29}}""")
+        vm.await { it.vote.direction == VoteDirection.Down && !it.vote.pending }
+        oldWrite.result.complete("""{"ok":{"direction":-1,"score":2}}""")
+        oldRead.detail(1, 8)
+        session.postCache.putAll(listOf(saved))
+        assertEquals(29, session.postCache.get(12)?.score)
+        assertEquals(29, vm.state.value.vote.score)
+    }
+
+    @Test fun guestDetailNeverEnablesVotingEvenWhenSiteReturnsNeutral() = runBlocking {
+        val vm = PostDetailViewModel(session, 12, coroutineScope = scope)
+        next(viewer = "").detail(0, 7)
+        val loaded = vm.await { it.post != null }
+        assertEquals(7, loaded.post?.score)
+        assertFalse(loaded.vote.enabled)
+        vm.vote(VoteDirection.Up)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+
+    @Test fun savedPostStaysVisibleUntilAuthenticatedDetailConfirmsVoteAndTotal() = runBlocking {
+        session.switchAccount(Credentials("member", "key"))
+        val vm = PostDetailViewModel(session, 12, localPostLookup = { saved }, coroutineScope = scope)
+        val read = next()
+        assertEquals(saved, vm.state.value.post)
+        assertEquals(VoteDirection.Unknown, vm.state.value.vote.direction)
+        vm.vote(VoteDirection.Up)
+        read.detail(null, 11)
+        val unknown = vm.await { it.post?.score == 11 }
+        assertEquals(VoteDirection.Unknown, unknown.vote.direction)
+        assertEquals("saved", unknown.post?.description)
+        vm.retryVote()
+        next().detail(0, 13)
+        val confirmed = vm.await { it.vote.direction == VoteDirection.None }
+        assertEquals(13, confirmed.post?.score)
+        assertEquals(9, saved.score)
+        assertFalse(calls.tryReceive().isSuccess)
+    }
+}

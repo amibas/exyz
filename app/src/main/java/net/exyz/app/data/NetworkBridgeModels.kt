@@ -50,6 +50,9 @@ internal data class WireFavoritesDto(
 )
 
 @Serializable
+internal data class WireVoteDto(val score: Int, val direction: Int)
+
+@Serializable
 internal data class WirePostDto(
     val id: Long,
     @SerialName("uploader_id") val uploaderId: Long = 0,
@@ -63,6 +66,7 @@ internal data class WirePostDto(
     val width: Int = 0,
     val height: Int = 0,
     val score: Int = 0,
+    val vote: Int? = null,
     val favorites: Int = 0,
     val rating: String = "",
     val artists: List<String> = emptyList(),

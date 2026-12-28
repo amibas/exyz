@@ -281,4 +281,20 @@
     <string name="description_title">Description</string>
     <string name="description_section">Section</string>
     <string name="rating">Rating %1$s</string>
+    <string name="vote_sign_in">Sign in again to vote.</string>
+    <string name="vote_denied">This site does not allow you to vote here.</string>
+    <string name="vote_rejected">The site rejected this vote. It may be locked.</string>
+    <string name="vote_uncertain">Could not confirm your vote. Check the current vote before trying again.</string>
+    <string name="post_upvote">Upvote post %1$d</string>
+    <string name="post_downvote">Downvote post %1$d</string>
+    <string name="post_undo_upvote">Withdraw upvote on post %1$d</string>
+    <string name="post_undo_downvote">Withdraw downvote on post %1$d</string>
+    <string name="vote_pending">Saving vote…</string>
+    <string name="vote_checking">Checking vote…</string>
+    <string name="vote_retry">Check vote</string>
+    <string name="vote_unknown">Vote unknown</string>
+    <string name="vote_up">Upvoted</string>
+    <string name="vote_down">Downvoted</string>
+    <string name="vote_neutral">No vote</string>
+    <string name="vote_wait">Wait %1$d seconds before trying again.</string>
 </resources>

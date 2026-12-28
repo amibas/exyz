@@ -11,7 +11,7 @@ use crate::adapter::{
 };
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource, WireUserProfile,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource, WireUserProfile, WireVote,
 };
 
 pub(crate) struct E621Adapter(pub AsyncClient);
@@ -78,6 +78,23 @@ impl SiteAdapter for E621Adapter {
 
     async fn post(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WirePost> {
         Ok(self.0.post(id, auth).await?.into())
+    }
+
+    async fn post_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self.0.vote(id, direction, true, auth).await?;
+        Ok(WireVote {
+            score: crate::media::clamp_i64(result.score),
+            direction: result.our_score,
+        })
+    }
+
+    async fn delete_post_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_vote(id, auth).await?)
     }
 
     async fn notes(
@@ -338,6 +355,7 @@ impl From<e621_api::Post> for WirePost {
             width: value.width,
             height: value.height,
             score: value.score,
+            vote: value.vote,
             favorites: value.favorites,
             rating: value.rating,
             artists: value.artists,

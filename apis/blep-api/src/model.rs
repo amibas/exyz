@@ -399,6 +399,8 @@ pub struct Post {
     pub flags: PostFlags,
     #[serde(default, deserialize_with = "null_default")]
     pub score: Score,
+    #[serde(default)]
+    pub vote: Option<i8>,
     #[serde(default, deserialize_with = "null_default")]
     pub fav_count: u64,
     #[serde(default, deserialize_with = "null_default")]

@@ -77,6 +77,22 @@ internal class SiteSession(
     val favoriteOverrides: StateFlow<Map<Long, Boolean>> = _favoriteOverrides.asStateFlow()
 
     private val favoriteMutationJobs = mutableMapOf<Long, Job>()
+    private val postVotes = mutableMapOf<Long, PostVoteTarget>()
+
+    @Synchronized
+    fun attachPostVote(id: Long, entry: Job): PostVoteTarget {
+        val target = postVotes.getOrPut(id) { PostVoteTarget(this, id) }
+        target.readers++
+        entry.invokeOnCompletion {
+            synchronized(this) {
+                if (--target.readers == 0) {
+                    target.reset()
+                    postVotes.remove(id)
+                }
+            }
+        }
+        return target
+    }
 
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
 
@@ -225,6 +241,7 @@ internal class SiteSession(
     }
 
     private fun clearCaches() {
+        postVotes.values.forEach { it.reset() }
         tagCountCache.clear()
         postCache.clear()
         poolCache.clear()

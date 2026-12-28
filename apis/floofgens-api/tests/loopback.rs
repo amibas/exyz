@@ -700,6 +700,19 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
 }
 
 #[tokio::test]
+async fn post_vote_rejects_invalid_directions_and_supports_bodyless_undo() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(client.vote(12, 0, true, AUTH).await, Err(AsyncError::Invalid)));
+    let (request, result) = tokio::join!(
+        stub.respond(204, &[], ""),
+        timeout(DEADLINE, client.delete_vote(12, AUTH)),
+    );
+    assert_eq!(request.request_line(), "DELETE /posts/12/votes.json HTTP/1.1");
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
@@ -1094,13 +1107,13 @@ async fn notes_filter_by_post_and_active_flag() {
 }
 
 #[tokio::test]
-async fn retry_after_keeps_http_status_and_caps_delay_at_60_seconds() {
+async fn retry_after_keeps_http_status_and_full_server_delay() {
     let stub = Stub::bind().await;
     let future_date = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(600));
     for (status, header, expected) in [
         (429, "17", Some(17..=17)),
-        (503, future_date.as_str(), Some(59..=60)),
-        (429, future_date.as_str(), Some(59..=60)),
+        (503, future_date.as_str(), Some(598..=600)),
+        (429, future_date.as_str(), Some(598..=600)),
         (429, "Sun, 06 Nov 1994 08:49:37 GMT", Some(0..=0)),
         (503, "0", Some(0..=0)),
         (503, "+2", None),
@@ -1340,7 +1353,7 @@ async fn search_requests_extended_v2_and_decodes_post_blueprint() {
     assert_eq!(post.stats.score.down, 2);
     assert_eq!(post.stats.fav_count, 15);
     assert!(post.stats.is_favorited);
-    assert_eq!(post.stats.vote, 1);
+    assert_eq!(post.stats.vote, Some(1));
     assert_eq!(post.stats.comment_count, 4);
     assert_eq!(post.stats.hotness, Some(12.25));
     assert!(post.flags.status_locked);

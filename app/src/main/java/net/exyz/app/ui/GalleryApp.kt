@@ -147,6 +147,7 @@ import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
 import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
+import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.ui.gallery.BookmarkFolderPicker
 import net.exyz.app.ui.gallery.BookmarkPostsContent
 import net.exyz.app.ui.gallery.DiscoveryFilters
@@ -383,7 +384,6 @@ internal fun GalleryApp(
         subscriptionsVm.clearArtistSuggestions()
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
-    var loadingDetails by remember { mutableStateOf(false) }
     val poolConnectionsCache = remember(scope, site, safe, sessionEpoch) { ArtworkConnectionsCache(scope) }
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
@@ -460,7 +460,6 @@ internal fun GalleryApp(
         }
     }
 
-    val detailsFailed = stringResource(R.string.download_details_failed)
 
     fun navigate(target: Destination) {
         if (target == Destination.Search) {
@@ -489,32 +488,11 @@ internal fun GalleryApp(
     }
 
     fun openDownloadDetails(record: DownloadRecord) {
-        if (loadingDetails || record.site != site.id || waiting) return
-        val cached = siteSession.postCache.get(record.postId)
-            ?.takeIf { it.site == site && (!safe || it.rating == "s") && !rules.hides(it) }
-        if (cached != null) {
-            navigator.openPost(cached.id, PostDetailSource.DOWNLOADS)
-            return
+        if (record.site != site.id || waiting || !record.passesContentFilter(safe, rules)) return
+        if (siteSession.postCache.get(record.postId) == null) {
+            siteSession.postCache.put(record.toLocalPost())
         }
-        loadingDetails = true
-        val requestSession = siteSession.epoch.get()
-        val auth = siteSession.credentials.get()
-        scope.launch {
-            val details = try {
-                siteSession.galleryGateway.post(record.postId, auth)
-                    .takeIf { it.site == site && (!safe || it.rating == "s") && !rules.hides(it) }
-            } catch (_: Exception) {
-                null
-            }
-            loadingDetails = false
-            if (requestSession != siteSession.epoch.get()) return@launch
-            if (details != null) {
-                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(details) }
-                navigator.openPost(details.id, PostDetailSource.DOWNLOADS)
-            } else {
-                snacks.showSnackbar(detailsFailed)
-            }
-        }
+        navigator.openPost(record.postId, PostDetailSource.DOWNLOADS)
     }
 
     PoolQuickReadEffect(
@@ -1295,11 +1273,12 @@ internal fun GalleryApp(
                                             PostDetailViewModel(
                                                 siteSession = siteSession,
                                                 postId = route.postId,
+                                                fromDownload = route.source == PostDetailSource.DOWNLOADS,
                                                 commentGateway = session.commentGateway,
                                                 offlineNotesResolver = offlineNotesResolver,
                                                 localPostLookup = { id ->
                                                     session.libraries.bookmarks.findBookmark(id)
-                                                        ?: downloads.loadRecord(id, site)?.toLocalPost()
+                                                        ?: downloads.loadRecord(id, site)?.takeIf { it.passesContentFilter(safe, rules) }?.toLocalPost()
                                                 },
                                             )
                                         }
@@ -1344,6 +1323,9 @@ internal fun GalleryApp(
                                         favoritePending = targetPost.id in account.pendingFavoriteIds,
                                         thread = commentsThread,
                                         signedIn = account.signedIn,
+                                        vote = detailState.vote,
+                                        onVote = detailVm::vote,
+                                        retryVote = detailVm::retryVote,
                                         login = { navigator.openLogin() },
                                         snacks = snacks,
                                         back = { navigator.pop() },
