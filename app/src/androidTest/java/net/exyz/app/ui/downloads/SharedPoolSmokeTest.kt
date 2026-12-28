@@ -221,7 +221,8 @@ class SharedPoolSmokeTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Forest").fetchSemanticsNodes().isEmpty() }
         assertNotNull(loadStoredOfflineNotes(database, Site.E621, 12))
         compose.onNodeWithText("Pool bookmarks").performClick()
-        compose.onNodeWithText(target.getString(R.string.pool_detail_start_reading)).performClick()
+        compose.onNodeWithText(target.getString(R.string.pool_bookmarks_progress, 1, 2)).assertIsDisplayed()
+        compose.onNodeWithText(target.getString(R.string.pool_bookmarks_continue)).performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(target.getString(R.string.note_item, 12)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription(target.getString(R.string.note_item, 12)).performClick()
         compose.onNodeWithText("Shared translation").assertIsDisplayed()
