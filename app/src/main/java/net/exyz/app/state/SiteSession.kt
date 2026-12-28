@@ -18,6 +18,10 @@ import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SessionLruCache
 import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
+import net.exyz.app.data.passesContentFilter
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -83,6 +87,12 @@ internal class SiteSession(
     fun isEffectiveSafe(): Boolean {
         val prefs = preferences.state.value
         return safeOnly.value || prefs.value.safe || !prefs.ready
+    }
+
+    fun canReadOffline(record: DownloadRecord): Boolean {
+        val prefs = preferences.state.value
+        return prefs.ready && record.state == DownloadState.DONE && !record.localUri.isNullOrBlank() &&
+            record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked))
     }
 
     fun isPreferencesReady(): Boolean = preferences.state.value.ready

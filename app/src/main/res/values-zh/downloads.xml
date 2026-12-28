@@ -87,6 +87,7 @@
         <item quantity="other">已加入 %1$d 个下载任务</item>
     </plurals>
     <string name="download_pool_reused">已加入 %1$d 个下载任务，复用 %2$d 页。</string>
+    <string name="download_pool_permission_denied">已加入 %1$d 个下载任务，复用 %2$d 页。%3$d 页因存储权限被拒绝，%4$d 页的元数据不可用。</string>
     <string name="download_pool_empty">作品集中没有可下载的作品。</string>
     <string name="download_pool_load_failed">无法加载作品集。</string>
     <string name="download_remove">移除</string>

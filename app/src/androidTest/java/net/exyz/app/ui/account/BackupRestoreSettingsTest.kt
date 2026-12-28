@@ -202,7 +202,7 @@ class BackupRestoreSettingsTest {
                 downloads.start(downloadPost)
                 assertEquals(DownloadLocation.PRIVATE, downloads.record(downloadPost)?.location)
             } finally {
-                downloads.cancel(net.exyz.app.data.downloadKey(downloadPost))
+                downloads.cancel(net.exyz.app.data.DownloadSelection.Single(net.exyz.app.data.downloadKey(downloadPost)))
             }
         }
     }

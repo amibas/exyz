@@ -162,6 +162,33 @@ class ArtworkPoolReaderOfflineNotesTest {
     }
 
     @Test
+    fun unavailableOfflinePageCannotAdvanceReadingProgress() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("missing_page", ".png", context.cacheDir)
+        file.delete()
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 7, filename = "7.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = Uri.fromFile(file).toString(), rating = "s", ext = "png",
+            poolId = 42, poolName = "comic", poolPosition = 0, poolPostCount = 1,
+        )
+        val settlements = mutableListOf<PoolPageSettlement>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7, offlineOnly = true,
+                safe = true, rules = Blacklist(""), media = MediaPreferences(),
+                cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
+                loadPool = { error("offline") }, loadRelated = { error("offline") }, loadNotes = { error("offline") },
+                showNotes = false, onToggleShowNotes = {}, close = {},
+                downloadRecords = remember { MutableStateFlow(mapOf(record.key to record)) },
+                resolveDisplayUri = { if (file.isFile) it.localUri else null },
+                onPageSettled = { settlements += it },
+            )
+        }
+        compose.onNodeWithText(context.getString(R.string.pool_bookmarks_pages_unavailable)).assertIsDisplayed()
+        compose.runOnIdle { assertTrue(settlements.isEmpty()) }
+    }
+    @Test
     fun offlinePoolReaderHydratesSavedNotesInPagedAndFullscreenViewsAndRefreshes() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

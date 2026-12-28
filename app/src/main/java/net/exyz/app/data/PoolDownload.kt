@@ -82,6 +82,10 @@ internal object PoolDownloads {
     }
 
     fun queuedFeedback(ready: PoolDownloadReady, permissionGranted: Boolean, result: PoolStartResult): PoolDownloadFeedback = when {
+        !permissionGranted && result.denied > 0 -> PoolDownloadFeedback(
+            R.string.download_pool_permission_denied,
+            listOf(result.queued, result.reused, result.denied, ready.failedCount),
+        )
         ready.failedCount > 0 -> PoolDownloadFeedback(
             R.plurals.download_pool_metadata_warning,
             listOf(ready.failedCount, result.queued, result.reused),

@@ -14,7 +14,9 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.PoolMetadataLoader
-import net.exyz.app.data.inPool
+import net.exyz.app.data.downloadedPoolRecords
+import net.exyz.app.data.inPoolOrder
+import net.exyz.app.data.poolPositions
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
@@ -25,17 +27,14 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.resolveResumeTarget
 import net.exyz.app.model.resolvePositionedResumeTarget
 import net.exyz.app.model.passesContentFilter
-import net.exyz.app.ui.downloads.passesContentFilter
+import net.exyz.app.data.passesContentFilter
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.SiteSessionContainer
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 
 internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Site, poolId: Long): List<DownloadRecord> =
-    records.mapNotNull { if (it.site == site.id) it.inPool(poolId) else null }.inPoolOrder()
-
-internal fun List<DownloadRecord>.inPoolOrder(): List<DownloadRecord> =
-    sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+    records.downloadedPoolRecords(site.id, poolId)
 
 internal fun DownloadRecord.hasDownloadedPoolPage(): Boolean =
     state == DownloadState.DONE && !localUri.isNullOrBlank()
@@ -104,6 +103,7 @@ internal data class OfflinePoolPages(
     val posts: List<Post>?,
     val allFiltered: Boolean = false,
     val positions: Map<Long, Int> = emptyMap(),
+    val displayUris: Map<Long, String> = emptyMap(),
     val loading: Boolean = false,
 )
 
@@ -122,11 +122,10 @@ internal fun rememberOfflinePoolPages(
         result = withContext(Dispatchers.IO) {
             val completed = records.filter { it.hasDownloadedPoolPage() }
             val eligible = completed.filter { it.isReadablePoolPage(safe, rules) }
-            val posts = eligible.mapNotNull { record ->
-                displayUri(record)?.let { record.toLocalPost().copy(preview = it) }
-            }
-            val positions = records.mapIndexed { index, record -> record.postId to (record.poolPosition ?: index) }.toMap()
-            OfflinePoolPages(posts, completed.isNotEmpty() && eligible.isEmpty(), positions)
+            val uris = eligible.mapNotNull { record -> displayUri(record)?.let { record.postId to it } }.toMap()
+            val posts = eligible.filter { it.postId in uris }.map { it.toLocalPost() }
+            val positions = records.poolPositions()
+            OfflinePoolPages(posts, completed.isNotEmpty() && eligible.isEmpty(), positions, uris)
         }
     }
     return result

@@ -9,6 +9,9 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -131,6 +134,29 @@ class PoolDetailScreenTest {
         composeRule.runOnIdle { assertEquals(1L, openedPost) }
     }
 
+    @Test
+    fun offlineThumbnailsDoNotEnterBookmarkOrFolderMetadata() {
+        val pool = PoolSummary(11, "offline", "", "series", true, 1, listOf(1))
+        val portable = post(1).copy(preview = "", sample = "", original = "https://example.org/1.jpg")
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { error("offline") })
+        var bookmarked: Post? = null
+        var picked: Post? = null
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool, Site.E621, controller, downloadAction(), back = {}, openPost = {},
+                    localPosts = listOf(portable), localDisplayUris = mapOf(1L to "content://local/private"),
+                    bookmark = { bookmarked = it }, chooseBookmarkFolder = { picked = it },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription(context.getString(R.string.save)).performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.save)).performTouchInput { longClick() }
+        composeRule.runOnIdle {
+            assertEquals(portable, bookmarked)
+            assertEquals(portable, picked)
+        }
+    }
     @Test
     fun showsFilteredEmptyStateAndLoadsNextBatchWhenMoreRemain() {
         val pool = PoolSummary(

@@ -119,6 +119,7 @@ private val PENDING_UPDATE_AWAITING_PERMISSION = booleanPreferencesKey("pending_
 private const val RECENT_SEARCHES_SCOPE = "recent_searches"
 private const val SAVED_SEARCHES_SCOPE = "saved_searches"
 private const val LOCAL_PREFERENCES_SCOPE = "local_preferences"
+private const val CONFIRMED_FILTERS_SCOPE = "confirmed_filters"
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "exyz_preferences",
@@ -663,6 +664,13 @@ internal class SettingsRepository internal constructor(
             val key = scopedKey(LOCAL_PREFERENCES_SCOPE, site, account)
             if (raw == null) preferences.remove(key) else preferences[key] = raw
         }
+    }
+
+    suspend fun confirmedFilters(site: Site, account: String): String? =
+        dataStore.data.first()[scopedKey(CONFIRMED_FILTERS_SCOPE, site, account)]
+
+    suspend fun setConfirmedFilters(site: Site, account: String, raw: String) {
+        dataStore.edit { it[scopedKey(CONFIRMED_FILTERS_SCOPE, site, account)] = raw }
     }
 
     suspend fun allBackupSavedSearches(site: Site): List<String> {

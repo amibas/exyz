@@ -14,7 +14,7 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteRoutes
 import net.exyz.app.state.Paginator
-import net.exyz.app.ui.downloads.passesContentFilter
+import net.exyz.app.data.passesContentFilter
 import net.exyz.app.ui.media.MediaCacheScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

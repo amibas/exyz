@@ -50,6 +50,16 @@ private fun publicPartKey(location: DownloadLocation, relativePath: String): Str
     return digest.joinToString("") { "%02x".format(it) }.take(32)
 }
 
+// Keep the actual destination beside the private part until Room acknowledges publication.
+internal fun commitReceipt(part: File) = File(part.parentFile, "${part.name}.commit")
+
+private fun recordDestination(part: File, uri: String) {
+    commitReceipt(part).outputStream().use { output ->
+        output.write("${part.length()}\n$uri".toByteArray())
+        output.fd.sync()
+    }
+}
+
 internal interface DownloadStorage {
     fun root(location: DownloadLocation): File
 
@@ -96,6 +106,7 @@ internal interface DownloadStorage {
     /** Atomically renames a validated Private Storage `.part` file to its final path. */
     fun commitPrivatePart(partFile: File, relativePath: String): String {
         val target = prepareDestination(DownloadLocation.PRIVATE, relativePath)
+        recordDestination(partFile, uriForFile(target))
         if (!relocate(partFile, target) || !isReadableFile(target)) {
             throw IOException("Cannot commit private download: $target")
         }
@@ -136,7 +147,15 @@ internal interface DownloadStorage {
 
     fun deleteUri(uri: String?)
 
-    fun deleteFile(file: File): Boolean = file.delete()
+    fun recoverCommit(part: File): String? {
+        val receipt = commitReceipt(part)
+        if (!receipt.isFile) return null
+        val lines = receipt.readLines()
+        val size = lines.firstOrNull()?.toLongOrNull() ?: return null
+        val uri = lines.getOrNull(1) ?: return null
+        if (fileFromUri(uri) != null && part.exists()) return null
+        return uri.takeIf { localSize(it) == size && hasValidMediaHeader(it) }
+    }
 
     fun fileFromUri(uri: String?): File?
 
@@ -193,15 +212,29 @@ internal open class LocalDownloadStorage(
         mime: String,
     ): String {
         val target = prepareDestination(location, relativePath)
-        if (!relocate(partFile, target) || !isReadableFile(target)) {
-            throw IOException("Cannot commit public download: $target")
+        var index = 0
+        while (true) {
+            val file = numberedFile(target, index++)
+            if (file.exists()) continue
+            recordDestination(partFile, uriForFile(file))
+            try {
+                Files.move(partFile.toPath(), file.toPath())
+            } catch (_: FileAlreadyExistsException) {
+                continue
+            }
+            partMetaFile(partFile).delete()
+            return uriForFile(file)
         }
-        partMetaFile(partFile).delete()
-        return uriForFile(target)
     }
 
     override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream) {
         copyToPublicFile("$directory/$filename", source)
+    }
+
+    private fun numberedFile(target: File, index: Int): File {
+        if (index == 0) return target
+        val extension = target.extension.let { if (it.isEmpty()) "" else ".$it" }
+        return File(target.parentFile, "${target.nameWithoutExtension} ($index)$extension")
     }
 
     protected fun copyToPublicFile(relativePath: String, source: InputStream): File {
@@ -210,10 +243,7 @@ internal open class LocalDownloadStorage(
         Files.createDirectories(directory.toPath())
         var index = 0
         while (true) {
-            val file = if (index == 0) target else {
-                val extension = target.extension.let { if (it.isEmpty()) "" else ".$it" }
-                File(directory, "${target.nameWithoutExtension} ($index)$extension")
-            }
+            val file = numberedFile(target, index)
             val output = try {
                 Files.newOutputStream(file.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
             } catch (_: FileAlreadyExistsException) {
@@ -378,13 +408,9 @@ internal class AndroidDownloadStorage(
     ): String {
         val mimeType = mime.ifBlank { "application/octet-stream" }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val target = prepareDestination(location, relativePath)
-            if (!relocate(partFile, target) || !isReadableFile(target)) {
-                throw IOException("Cannot commit public download: $target")
-            }
-            partMetaFile(partFile).delete()
-            MediaScannerConnection.scanFile(app, arrayOf(target.absolutePath), arrayOf(mimeType), null)
-            return uriForFile(target)
+            val uri = super.commitPublicPart(partFile, location, relativePath, filename, mime)
+            MediaScannerConnection.scanFile(app, arrayOf(requireNotNull(fileFromUri(uri)).absolutePath), arrayOf(mimeType), null)
+            return uri
         }
 
         val publicDir = location.publicDirectory ?: throw IOException("Not a public location: $location")
@@ -413,6 +439,7 @@ internal class AndroidDownloadStorage(
             output.use { dest ->
                 partFile.inputStream().use { src -> src.copyTo(dest) }
             }
+            recordDestination(partFile, uri.toString())
             values.clear()
             values.put(MediaStore.MediaColumns.IS_PENDING, 0)
             published = resolver.update(uri, values, null, null) == 1
@@ -428,6 +455,18 @@ internal class AndroidDownloadStorage(
                 }
             }
         }
+    }
+
+    override fun recoverCommit(part: File): String? {
+        val uri = super.recoverCommit(part) ?: return null
+        if (part.exists() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+            if (app.contentResolver.update(uri.toUri(), values, null, null) != 1) {
+                throw IOException("Cannot publish recovered download")
+            }
+            deletePartWithMeta(part)
+        }
+        return uri
     }
 
     override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream) {
