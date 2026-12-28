@@ -14,6 +14,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
     private val threads = mutableSetOf<CommentThread>()
     private val jobs = mutableMapOf<Long, Job>()
     private val changes = mutableMapOf<Long, VoteState>()
+    private val details = mutableMapOf<Long, Comment>()
     private val epoch = session.epoch.get()
 
     fun attach(thread: CommentThread) { threads.add(thread) }
@@ -34,6 +35,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         jobs.values.forEach { it.cancel() }
         jobs.clear()
         changes.clear()
+        details.clear()
     }
 
     fun snapshot() = changes.toMap()
@@ -43,12 +45,15 @@ internal class CommentVotes(private val session: SiteSession, private val postId
         val prior = changes[row.id]
         if (prior != null && (prior !== start[row.id] || prior.pending || prior.checking || prior.waiting)) return prior
         val fresh = VoteState(confirmed = Vote(row.score, row.vote))
-        if (prior != null) publish(row.id, fresh)
+        if (prior != null) publish(row.id, fresh, row)
         return fresh
     }
 
+    fun latestDetail(id: Long): Comment? = details[id]
+
     private fun publish(id: Long, vote: VoteState, detail: Comment? = null) {
         changes[id] = vote
+        if (detail != null) details[id] = detail
         threads.forEach { it.applyVote(id, vote, detail) }
     }
 

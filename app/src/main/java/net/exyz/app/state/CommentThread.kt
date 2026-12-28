@@ -174,7 +174,7 @@ internal class CommentThread(
                     val rows = batch.map { row ->
                         val state = votes?.merge(row, versions) ?: VoteState(confirmed = Vote(row.score, row.vote))
                         states[row.id] = state
-                        row.withVote(state)
+                        (votes?.latestDetail(row.id) ?: row).withVote(state)
                     }
                     val merged = if (reset) rows else (now.comments + rows).distinctBy { it.id }
                     current.update { it.copy(comments = withAvatars(merged), votes = states, page = page,

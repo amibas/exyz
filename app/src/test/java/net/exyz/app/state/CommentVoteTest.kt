@@ -115,6 +115,24 @@ class CommentVoteTest {
         assertTrue(calls.tryReceive().isFailure)
     }
 
+    @Test fun staleListCannotExposeHiddenBodyOrRestoreVotingAfterDetailReconciliation() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(vote = "1")}]}""")
+        thread.await { it.page == 1 }
+        thread.load(reset = true)
+        val old = next("comments")
+        thread.vote(9, VoteDirection.Up)
+        next("comment_vote").reply("""{"ok":{}}""")
+        next("comment").reply("""{"ok":${row(hidden = true)}}""")
+        thread.await { it.comments.single().hidden }
+        old.reply("""{"ok":[${row(vote = "1")}]}""")
+        val refreshed = thread.await { !it.loading }
+        assertTrue(refreshed.comments.single().hidden)
+        assertEquals("", refreshed.comments.single().body)
+        assertTrue(!refreshed.comments.single().canQuote)
+    }
+
     @Test fun stickyAllowsOnlyWithdrawalAndHiddenRefetchSuppressesFurtherActions() = runBlocking {
         login(7)
         val thread = thread()

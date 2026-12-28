@@ -175,13 +175,14 @@ internal class SiteSession(
         verification?.cancel()
         verification = null
         if (!sameViewer) accountGeneration++
-        _viewer.value = ViewerIdentity(verifiedId)
+        _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
         accountSession.switchAccount(auth, preferences) {
             clearCaches()
             onReset()
         }
+        _viewer.value = ViewerIdentity(verifiedId)
         _sessionEpoch.value = accountSession.epoch.get()
     }
 
