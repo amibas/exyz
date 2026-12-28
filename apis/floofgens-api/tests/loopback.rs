@@ -718,12 +718,18 @@ async fn comment_vote_rejects_invalid_inputs_and_preserves_explicit_rejection() 
 async fn post_vote_rejects_invalid_directions_and_supports_bodyless_undo() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
-    assert!(matches!(client.vote(12, 0, true, AUTH).await, Err(AsyncError::Invalid)));
+    assert!(matches!(
+        client.vote(12, 0, true, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
     let (request, result) = tokio::join!(
         stub.respond(204, &[], ""),
         timeout(DEADLINE, client.delete_vote(12, AUTH)),
     );
-    assert_eq!(request.request_line(), "DELETE /posts/12/votes.json HTTP/1.1");
+    assert_eq!(
+        request.request_line(),
+        "DELETE /posts/12/votes.json HTTP/1.1"
+    );
     result.unwrap().unwrap();
 }
 
@@ -810,9 +816,16 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
 async fn user_profile_reads_numeric_owner_and_preserves_missing_counts() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
-    assert!(matches!(client.user(0, None).await, Err(AsyncError::Invalid)));
+    assert!(matches!(
+        client.user(0, None).await,
+        Err(AsyncError::Invalid)
+    ));
     let (request, result) = tokio::join!(
-        stub.respond(200, &[], r#"{"id":77,"name":"Current","favorite_count":null,"comment_count":0}"#),
+        stub.respond(
+            200,
+            &[],
+            r#"{"id":77,"name":"Current","favorite_count":null,"comment_count":0}"#
+        ),
         timeout(DEADLINE, client.user(77, None)),
     );
     assert_eq!(request.path(), "/users/77.json");

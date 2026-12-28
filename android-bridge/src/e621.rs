@@ -11,7 +11,8 @@ use crate::adapter::{
 };
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource, WireUserProfile, WireVote,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile,
+    WireVideoSource, WireVote,
 };
 
 pub(crate) struct E621Adapter(pub AsyncClient);

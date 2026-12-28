@@ -211,6 +211,7 @@ class BrowsingHistoryRepositoryTest {
         assertTrue(repository.readSnapshot().isEmpty())
 
         open(AppRoute.PostDetail(postId = 2, source = PostDetailSource.BROWSE), post(2))
-        assertEquals(listOf(2L), repository.readSnapshot().map { it.postId })
+        open(AppRoute.PostDetail(postId = 7, source = PostDetailSource.PROFILE, profileEntryId = "entry"), post(7))
+        assertEquals(listOf(7L, 2L), repository.readSnapshot().map { it.postId })
     }
 }

@@ -165,7 +165,11 @@ async fn run<A: SiteAdapter>(
             };
             let body = normalized.trim();
             check(!body.is_empty() && body.chars().count() <= 10_000)?;
-            WireValue::Comment(adapter.create_comment(post_id, body, required_auth()?).await?)
+            WireValue::Comment(
+                adapter
+                    .create_comment(post_id, body, required_auth()?)
+                    .await?,
+            )
         }
         WireOp::Suggestions { prefix } => {
             WireValue::Suggestions(adapter.suggestions(&prefix).await?)

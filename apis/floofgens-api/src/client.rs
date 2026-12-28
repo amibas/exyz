@@ -380,7 +380,10 @@ impl AsyncClient {
         let req = self
             .http
             .post(format!("{}/posts/{post_id}/votes.json", self.base_url))
-            .query(&[("score", score.to_string()), ("no_unvote", no_unvote.to_string())]);
+            .query(&[
+                ("score", score.to_string()),
+                ("no_unvote", no_unvote.to_string()),
+            ]);
         self.json(req, Some(auth)).await
     }
 
@@ -391,7 +394,12 @@ impl AsyncClient {
         let req = self
             .http
             .delete(format!("{}/posts/{post_id}/votes.json", self.base_url));
-        let body = self.send(req, Some(auth)).await?.bytes().await.map_err(network)?;
+        let body = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
         ensure_not_rejected(&body)
     }
 

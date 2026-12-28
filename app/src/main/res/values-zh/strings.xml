@@ -277,6 +277,8 @@
     <string name="description_title">作品介绍</string>
     <string name="description_section">详情</string>
     <string name="rating">分级 %1$s</string>
+    <string name="user_profile_uploads">上传作品</string>
+    <string name="user_profile_uploads_empty">暂无上传作品</string>
     <string name="vote_sign_in">请重新登录后再投票。</string>
     <string name="vote_denied">本站不允许你在此投票。</string>
     <string name="vote_rejected">本站拒绝了这次投票，投票可能已被锁定。</string>

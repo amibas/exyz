@@ -12,7 +12,8 @@ use crate::adapter::{
 use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile, WireVote,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile,
+    WireVote,
 };
 
 pub(crate) struct BlepAdapter(pub AsyncClient);

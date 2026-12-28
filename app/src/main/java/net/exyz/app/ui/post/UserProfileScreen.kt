@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.rememberScrollState
@@ -71,6 +72,7 @@ internal fun UserProfileScreen(
     back: () -> Unit,
     retry: () -> Unit,
     login: () -> Unit,
+    uploads: @Composable () -> Unit = {},
 ) {
     Scaffold(topBar = {
         TopAppBar(
@@ -101,10 +103,11 @@ internal fun UserProfileScreen(
                 }
                 Button(onClick = retry, enabled = !state.retryBlocked) { Text(stringResource(R.string.retry)) }
             }
-            else -> Column(
-                content.verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
+            else -> Column(content) {
+                Column(
+                    Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     CommentAvatar(state.avatarUrl, profile.name, 64.dp)
                     Column {
@@ -137,6 +140,9 @@ internal fun UserProfileScreen(
                     Text(stringResource(R.string.user_profile_art_info), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
                     RichText(profile.artInfo, site)
                 }
+                }
+                Text(stringResource(R.string.user_profile_uploads), Modifier.padding(horizontal = 20.dp, vertical = 8.dp).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+                Box(Modifier.weight(1f)) { uploads() }
             }
         }
     }
