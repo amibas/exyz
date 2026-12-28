@@ -132,10 +132,10 @@ class DownloadEngineTest {
             firstRecord,
             firstRecord.copy(
                 postId = 120, filename = second.name, relativePath = "singles/${second.name}",
-                localUri = second.toURI().toString(), poolPosition = 1,
-            ),
-            firstRecord.copy(postId = 121, state = DownloadState.QUEUED, localUri = null, poolPosition = 2),
-            firstRecord.copy(postId = 122, location = DownloadLocation.PICTURES, poolPosition = 3),
+                localUri = second.toURI().toString(),
+            ).withSelections(false, listOf(PoolMembership(48, "森林", 1, 4))),
+            firstRecord.copy(postId = 121, state = DownloadState.QUEUED, localUri = null),
+            firstRecord.copy(postId = 122, location = DownloadLocation.PICTURES),
             firstRecord.copy(postId = 123, site = "blep"),
         )
         val store = MemoryStore(records)
@@ -164,9 +164,9 @@ class DownloadEngineTest {
             location = DownloadLocation.PRIVATE, poolId = 48, poolName = "Forest Walk", poolPosition = 0,
         )
         val missing = readable.copy(
-            postId = 120, filename = "002_e621_120_artist.jpg", relativePath = null, poolPosition = 1,
+            postId = 120, filename = "002_e621_120_artist.jpg", relativePath = null,
             localUri = File(source.parentFile, "002_e621_120_artist.jpg").toURI().toString(),
-        )
+        ).withSelections(false, listOf(PoolMembership(48, "Forest Walk", 1, 2)))
         val store = MemoryStore(listOf(missing, readable))
         val engine = DownloadEngine(store, storage, FakeTransfer())
 
@@ -200,6 +200,32 @@ class DownloadEngineTest {
     }
 
     @Test
+    fun exportUsesEachPoolsPositionAfterReorderingAndFiltering() = runBlocking {
+        val transfer = FakeTransfer { _, part, _, _ ->
+            part.writeBytes(validJpeg)
+            DownloadTransferOutcome.Completed(part, part.length(), part.length())
+        }
+        val engine = DownloadEngine(MemoryStore(emptyList()), storage, transfer)
+        val shared = post(12)
+        engine.startPool(1, "Forest", listOf(shared))
+        engine.startPool(2, "Lake", listOf(shared, post(14)))
+        engine.startPool(1, "Forest", listOf(post(11), shared), listOf(11, 12, 13))
+        engine.drainQueue()
+
+        assertEquals(DownloadExportResult.Copies(0, 0), engine.exportDownload(downloadKey(shared)))
+        assertEquals(DownloadExportResult.Copies(0, 0), engine.exportDownload(downloadKey(shared), poolId = 3))
+        assertEquals(DownloadExportResult.Copies(1, 0), engine.exportDownload(downloadKey(shared), poolId = 2))
+        assertEquals(
+            DownloadExportResult.Copies(1, 0),
+            engine.exportPool(DownloadPoolKey(Site.E621, 1), allowedPostIds = setOf(12L)),
+        )
+        assertEquals(
+            setOf("pools/e621_1_Forest/002_e621_12_artist.jpg", "pools/e621_2_Lake/001_e621_12_artist.jpg"),
+            filesUnder(DownloadLocation.DOWNLOADS),
+        )
+    }
+
+    @Test
     fun exportingAPoolMemberLeavesExistingPublicFilesAndOtherMembersAlone() = runBlocking {
         val directory = "pools/e621_48_Forest_Walk"
         val path = "$directory/001_e621_119_artist.jpg"
@@ -214,12 +240,12 @@ class DownloadEngineTest {
         )
         val second = first.copy(
             postId = 120, filename = otherSource.name, relativePath = otherPath,
-            localUri = otherSource.toURI().toString(), poolPosition = 1,
-        )
+            localUri = otherSource.toURI().toString(),
+        ).withSelections(false, listOf(PoolMembership(48, "Forest Walk", 1, 2)))
         val store = MemoryStore(listOf(first, second))
         val engine = DownloadEngine(store, storage, FakeTransfer())
 
-        assertEquals(DownloadExportResult.Copies(exported = 1, failed = 0), engine.exportDownload(first.key))
+        assertEquals(DownloadExportResult.Copies(exported = 1, failed = 0), engine.exportDownload(first.key, 48))
 
         val publicDirectory = File(root(DownloadLocation.DOWNLOADS), directory)
         assertEquals(
@@ -621,7 +647,7 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun activeSingleCompletesInThePoolFolderForEitherDownloadLocation() = runBlocking {
+    fun activeSingleCompletesInPlaceWhenAPoolIsAddedForEitherDownloadLocation() = runBlocking {
         for (location in listOf(DownloadLocation.PRIVATE, DownloadLocation.DOWNLOADS)) {
             val store = MemoryStore(emptyList(), DownloadPreferences(location = location))
             val started = CompletableDeferred<Unit>()
@@ -639,20 +665,21 @@ class DownloadEngineTest {
             val drainJob = launch(Dispatchers.IO) { engine.drainQueue() }
             withTimeout(3_000L) { started.await() }
             assertEquals(0, engine.startPool(48, "Forest Walk", listOf(post)))
-            assertEquals(48L, engine.record(post)?.poolId)
+            assertEquals(0, engine.record(post)?.inPool(48)?.poolPosition)
             release.complete(Unit)
             withTimeout(3_000L) { drainJob.join() }
 
             val completed = requireNotNull(engine.record(post))
-            val relativePath = "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg"
+            val relativePath = "singles/e621_119_artist.jpg"
             val target = File(root(location), relativePath)
             assertEquals(DownloadState.DONE, completed.state)
-            assertEquals("001_e621_119_artist.jpg", completed.filename)
+            assertEquals("e621_119_artist.jpg", completed.filename)
             assertEquals(relativePath, completed.relativePath)
             assertEquals(target.toURI().toString(), completed.localUri)
             assertNull(completed.downloadId)
             assertTrue(target.isFile)
-            assertFalse(File(root(location), "singles/e621_119_artist.jpg").exists())
+            assertEquals(completed.localUri, completed.inPool(48)?.localUri)
+            assertEquals(completed.localUri, completed.asSingle()?.localUri)
         }
     }
 
@@ -671,7 +698,7 @@ class DownloadEngineTest {
 
     @Test
     fun cancellingOrDeletingActiveDownloadAbortsTransferAndCleansUpPartFile() = runBlocking {
-        val operations: List<suspend (DownloadEngine, DownloadKey) -> Boolean> =
+        val operations: List<suspend (DownloadEngine, DownloadKey, Long?) -> Boolean> =
             listOf(DownloadEngine::cancel, DownloadEngine::delete)
         for (operation in operations) {
             val started = CompletableDeferred<Unit>()
@@ -694,7 +721,7 @@ class DownloadEngineTest {
 
             val drainJob = launch(Dispatchers.IO) { engine.drainQueue() }
             withTimeout(3_000L) { started.await() }
-            assertTrue(operation(engine, downloadKey(post)))
+            assertTrue(operation(engine, downloadKey(post), null))
             withTimeout(3_000L) { aborted.await() }
             withTimeout(3_000L) { drainJob.join() }
 
@@ -710,12 +737,13 @@ class DownloadEngineTest {
             postId = 119,
             filename = "e621_119_artist.jpg",
             relativePath = "singles/e621_119_artist.jpg",
-            state = DownloadState.FAILED,
-            localUri = null,
+            state = DownloadState.DONE,
+            localUri = "file:///missing.jpg",
             artists = listOf("Artist"),
         )
         val privateRecord = publicRecord.copy(
             postId = 120,
+            localUri = "file:///missing-private.jpg",
             filename = "e621_120_artist.jpg",
             relativePath = "singles/e621_120_artist.jpg",
             sourceUrl = "https://static.example.org/120.jpg",
@@ -761,66 +789,60 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun completedSingleIsRelocatedIntoItsPoolFolderWithPageIndex() = runBlocking {
-        val oldFile = file(DownloadLocation.DOWNLOADS, "singles/e621_119_artist.jpg", "image-bytes")
-        val completed = record(
-            postId = 119,
-            filename = "e621_119_artist.jpg",
-            relativePath = "singles/e621_119_artist.jpg",
-            state = DownloadState.DONE,
-            localUri = oldFile.toURI().toString(),
-            artists = listOf("Artist"),
-        )
-        val store = MemoryStore(listOf(completed), DownloadPreferences(location = DownloadLocation.DOWNLOADS))
-        val engine = DownloadEngine(store, storage, FakeTransfer())
+    fun sharedPageSurvivesRestartAndEitherPoolRemovalInBothStorageModes() = runBlocking {
+        val pools = listOf(1L to listOf(11L, 12L, 13L), 2L to listOf(12L, 14L))
+        val shared = post(12)
+        for (location in listOf(DownloadLocation.PRIVATE, DownloadLocation.DOWNLOADS)) {
+            for (order in listOf(pools, pools.reversed())) {
+                for (standalone in listOf(false, true)) {
+                    val store = MemoryStore(emptyList(), DownloadPreferences(location = location))
+                    val transfer = FakeTransfer { request, part, _, _ ->
+                        part.writeBytes(validJpeg + request.sourceUrl.toByteArray())
+                        DownloadTransferOutcome.Completed(part, part.length(), part.length())
+                    }
+                    fun engine() = DownloadEngine(store, storage, transfer)
+                    val first = engine()
+                    if (standalone) {
+                        assertTrue(first.start(shared))
+                        first.drainQueue()
+                    }
+                    val (initial, next) = order
+                    first.startPool(initial.first, "Initial", initial.second.map { post(it) })
+                    first.drainQueue()
+                    val original = requireNotNull(first.localRecord(shared))
+                    val file = requireNotNull(storage.fileFromUri(original.localUri))
+                    store.offlineNotes["e621" to 12L] = "Translation"
+                    first.startPool(next.first, "Next", next.second.map { post(it) })
+                    first.drainQueue()
+                    assertEquals(listOf(11L, 12L, 13L, 14L).map { post(it).original }, transfer.requests.map { it.sourceUrl }.sorted())
 
-        engine.initialize()
-        val queued = engine.startPool(48, "Forest Walk", listOf(post(119), post(120)))
-        assertEquals(1, queued)
-
-        val moved = engine.records.value.getValue(DownloadKey("e621", 119))
-        assertEquals(DownloadState.DONE, moved.state)
-        assertEquals("001_e621_119_artist.jpg", moved.filename)
-        assertEquals("pools/e621_48_Forest_Walk/001_e621_119_artist.jpg", moved.relativePath)
-        assertEquals(48L, moved.poolId)
-        assertEquals("Forest Walk", moved.poolName)
-        assertEquals(0, moved.poolPosition)
-        assertFalse(oldFile.exists())
-        val target = File(root(DownloadLocation.DOWNLOADS), "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg")
-        assertTrue(target.isFile)
-        assertEquals("image-bytes", target.readText())
-        assertEquals(target.toURI().toString(), moved.localUri)
-
-        val other = engine.records.value.getValue(DownloadKey("e621", 120))
-        assertEquals("pools/e621_48_Forest_Walk/002_e621_120_artist.jpg", other.relativePath)
-        assertEquals(DownloadState.QUEUED, other.state)
-    }
-
-    @Test
-    fun relocationFallsBackToCopyVerifyDeleteWhenMoveFails() = runBlocking {
-        val copyOnlyStorage = object : LocalDownloadStorage(roots) {
-            override fun moveFile(source: File, target: File): Boolean = false
+                    val restored = engine()
+                    restored.initialize()
+                    for ((poolId, ids) in pools) {
+                        val pages = restored.records.value.values.mapNotNull { it.inPool(poolId) }.sortedBy { it.poolPosition }
+                        assertEquals(ids, pages.map { it.postId })
+                        assertTrue(pages.all { it.poolPostCount == ids.size && it.state == DownloadState.DONE })
+                    }
+                    assertEquals(next.second.size, restored.deletePool(DownloadPoolKey(Site.E621, next.first)))
+                    val remaining = engine()
+                    remaining.initialize()
+                    assertEquals(initial.second, remaining.records.value.values.map { it.postId }.sorted())
+                    val page = requireNotNull(remaining.localRecord(shared)?.inPool(initial.first))
+                    assertEquals(initial.second.indexOf(12L), page.poolPosition)
+                    assertEquals(original.localUri, page.localUri)
+                    assertTrue(file.readBytes().contentEquals(validJpeg + shared.original.toByteArray()))
+                    assertEquals("Translation", store.offlineNotes["e621" to 12L])
+                    assertEquals(initial.second.size, remaining.deletePool(DownloadPoolKey(Site.E621, initial.first)))
+                    if (standalone) {
+                        assertEquals(original.localUri, remaining.localRecord(shared)?.asSingle()?.localUri)
+                        assertTrue(remaining.delete(original.key))
+                    }
+                    assertTrue(remaining.records.value.isEmpty())
+                    assertFalse(file.exists())
+                    assertTrue(store.offlineNotes.isEmpty())
+                }
+            }
         }
-        val oldFile = file(DownloadLocation.DOWNLOADS, "singles/e621_119_artist.jpg", "image-bytes")
-        val completed = record(
-            postId = 119,
-            filename = "e621_119_artist.jpg",
-            relativePath = "singles/e621_119_artist.jpg",
-            state = DownloadState.DONE,
-            localUri = oldFile.toURI().toString(),
-            artists = listOf("Artist"),
-        )
-        val engine = DownloadEngine(MemoryStore(listOf(completed)), copyOnlyStorage, FakeTransfer())
-
-        engine.initialize()
-        engine.startPool(48, "Forest Walk", listOf(post(119)))
-
-        val moved = engine.records.value.getValue(DownloadKey("e621", 119))
-        val target = File(root(DownloadLocation.DOWNLOADS), "pools/e621_48_Forest_Walk/001_e621_119_artist.jpg")
-        assertFalse(oldFile.exists())
-        assertTrue(target.isFile)
-        assertEquals("image-bytes", target.readText())
-        assertEquals(target.toURI().toString(), moved.localUri)
     }
 
     @Test
@@ -908,8 +930,7 @@ class DownloadEngineTest {
             filename = "002_e621_120_artist.jpg",
             relativePath = "pools/e621_48_Forest_Walk/002_e621_120_artist.jpg",
             localUri = secondFile.toURI().toString(),
-            poolPosition = 1,
-        )
+        ).withSelections(false, listOf(PoolMembership(48, "Forest Walk", 1, 2)))
         val single = record(
             postId = 121,
             filename = "e621_121.jpg",
@@ -1211,7 +1232,7 @@ class DownloadEngineTest {
         assertEquals(setOf("e621" to 119L), notesStore.rows.keys)
         assertEquals(setOf(path), filesUnder(DownloadLocation.PRIVATE))
 
-        assertEquals(DownloadExportResult.Copies(exported = 1, failed = 0), engine.exportDownload(record.key))
+        assertEquals(DownloadExportResult.Copies(exported = 1, failed = 0), engine.exportDownload(record.key, 48))
         assertEquals(setOf(path), filesUnder(DownloadLocation.DOWNLOADS))
         assertEquals("private page", File(root(DownloadLocation.DOWNLOADS), path).readText())
         assertTrue(filesUnder(DownloadLocation.PRIVATE).none { it.endsWith(".json") || it.contains(".notes") })
