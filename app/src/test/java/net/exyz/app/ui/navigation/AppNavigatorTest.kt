@@ -10,6 +10,24 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppNavigatorTest {
+    @Test
+    fun profileOriginSurvivesTraversalAndReturnsToTheSameEntry() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openUserProfile(17, "Reader")
+        val profile = navigator.current as AppRoute.UserProfile
+        navigator.openPost(101, PostDetailSource.PROFILE)
+        assertEquals(AppRoute.PostDetail(101, PostDetailSource.PROFILE, profile.entryId), navigator.current)
+        val restored = json.decodeFromString(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), navigator.current))
+        assertEquals(navigator.current, restored)
+        navigator.replaceTopPost(102)
+        navigator.openRelatedPost(103)
+        assertEquals(AppRoute.PostDetail(103, PostDetailSource.PROFILE, profile.entryId), navigator.current)
+        navigator.pop()
+        navigator.pop()
+        assertEquals(profile, navigator.current)
+    }
+
     private val json = Json { encodeDefaults = true }
 
     @Test

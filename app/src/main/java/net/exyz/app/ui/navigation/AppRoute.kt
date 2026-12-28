@@ -15,7 +15,8 @@ internal enum class PostDetailSource {
     BOOKMARKS,
     HISTORY,
     FAVORITES,
-    DOWNLOADS;
+    DOWNLOADS,
+    PROFILE;
 
     fun toDestination(): Destination = when (this) {
         BROWSE -> Destination.Browse
@@ -26,6 +27,7 @@ internal enum class PostDetailSource {
         HISTORY -> Destination.History
         FAVORITES -> Destination.Favorites
         DOWNLOADS -> Destination.Downloads
+        PROFILE -> Destination.Browse
     }
 
     companion object {
@@ -66,6 +68,7 @@ internal sealed interface AppRoute : NavKey {
     @Serializable data class PostDetail(
         val postId: Long,
         val source: PostDetailSource = PostDetailSource.BROWSE,
+        val profileEntryId: String? = null,
     ) : AppRoute
 
     @Serializable data class UserProfile(

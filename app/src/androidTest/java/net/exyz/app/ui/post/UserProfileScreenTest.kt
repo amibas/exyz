@@ -1,6 +1,14 @@
 package net.exyz.app.ui.post
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Button
+import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assert
@@ -14,6 +22,11 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
@@ -69,6 +82,34 @@ class UserProfileScreenTest {
         }
         compose.onNodeWithText(context.getString(R.string.user_profile_unavailable))
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+    }
+
+    @Test
+    fun uploadsReturnToScrolledPositionAfterOpeningPost() {
+        compose.setContent {
+            val holder = rememberSaveableStateHolder()
+            var detail by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+            MaterialTheme {
+                if (detail) Button(onClick = { detail = false }) { Text("Return") }
+                else holder.SaveableStateProvider("profile") {
+                    UserProfileScreen(
+                        UserProfileState(UserProfile(7, "Reader"), loading = false), null, Site.E621,
+                        back = {}, retry = {}, login = {}, uploads = {
+                            val scroll = rememberLazyListState()
+                            LazyColumn(state = scroll, modifier = Modifier.testTag("uploads")) {
+                                items((1..100).toList()) { id ->
+                                    Button(onClick = { detail = true }) { Text("Post $id") }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        compose.onNodeWithTag("uploads").performScrollToNode(hasText("Post 50"))
+        compose.onNodeWithText("Post 50").performClick()
+        compose.onNodeWithText("Return").performClick()
+        compose.onNodeWithText("Post 50").assertIsDisplayed()
     }
 
     @Test

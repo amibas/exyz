@@ -1120,6 +1120,36 @@ async fn e621_adapter_covers_structured_ops_and_safe_origin_stripping() {
 }
 
 #[tokio::test]
+async fn numeric_profile_uploads_use_search_on_all_sites() {
+    let server = StubServer::start(|req| {
+        if req.target.contains("mode=extended") {
+            Reply::ok(json!({"posts": [sample_floofgens_image(8, "s")]}))
+        } else {
+            Reply::ok(json!({"posts": [sample_blep_post(8, "s")]}))
+        }
+    }).await;
+    let e621 = StubServer::start(|_| Reply::ok(json!({"posts": [sample_e621_post(8, "s")]}))).await;
+    let bridge = Bridge::with_clients(
+        e621_client(&e621.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url), Duration::ZERO,
+    );
+    for (n, site) in ["e621", "blep", "floofgens"].iter().enumerate() {
+        let result = request(&bridge, n as i64 + 1, site,
+            r#"{"op":"search","tags":"user_id:17 order:id_desc rating:s","page":2,"limit":10}"#, ("", "")).await;
+        assert_eq!(result["ok"][0]["id"], 8, "{site}: {result}");
+    }
+    for request in e621.requests().into_iter().chain(server.requests()) {
+        let target = request.target.to_ascii_lowercase();
+        assert!(target.contains("user_id%3a17"));
+        assert!(target.contains("order%3aid_desc"));
+        assert!(target.contains("rating%3as"));
+        assert!(target.contains("page=2"));
+        assert!(request.authorization.is_none());
+    }
+}
+
+#[tokio::test]
 async fn blep_adapter_filters_safe_popular_and_flattens_posts() {
     let blep = StubServer::start(|req| {
         if req.target.starts_with("/posts.json") {
