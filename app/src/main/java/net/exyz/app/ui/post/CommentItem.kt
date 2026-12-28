@@ -18,6 +18,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -52,7 +53,7 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, String) -> Unit) {
+internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, String) -> Unit, quoteEnabled: Boolean, quote: ((Long) -> Unit)?) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
     val linked = site.capabilities.userProfiles && comment.authorId > 0
     val action = stringResource(R.string.user_profile_open, author)
@@ -117,6 +118,17 @@ internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, Strin
                     HiddenCommentNotice()
                 } else {
                     RichText(comment.body, site)
+                    if (quote != null && comment.canQuote) {
+                        val label = stringResource(R.string.comment_quote_author, author)
+                        TextButton(
+                            onClick = { quote(comment.id) },
+                            enabled = quoteEnabled,
+                            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                                .semantics { contentDescription = label },
+                        ) {
+                            Text(stringResource(R.string.comment_quote))
+                        }
+                    }
                 }
             }
         }

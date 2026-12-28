@@ -530,6 +530,14 @@ pub struct Score {
     pub total: i64,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct VoteResult {
+    pub score: i64,
+    pub up: i64,
+    pub down: i64,
+    pub our_score: i8,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct PostStats {
     #[serde(default)]
@@ -539,7 +547,7 @@ pub struct PostStats {
     #[serde(default)]
     pub is_favorited: bool,
     #[serde(default)]
-    pub vote: i8,
+    pub vote: Option<i8>,
     #[serde(default)]
     pub comment_count: u64,
     #[serde(default)]

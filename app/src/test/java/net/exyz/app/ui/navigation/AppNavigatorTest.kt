@@ -208,6 +208,19 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun expiredAccountLoginCanBeCancelledOrCompletedWithoutReplayingAction() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse, AppRoute.PostDetail(10L))
+        val navigator = AppNavigator(stack)
+        navigator.openLogin()
+        assertEquals(AppRoute.Login, navigator.current)
+        navigator.pop()
+        assertEquals(AppRoute.PostDetail(10L), navigator.current)
+        navigator.openLogin()
+        navigator.onSignedIn()
+        assertEquals(AppRoute.PostDetail(10L), navigator.current)
+    }
+
+    @Test
     fun accountSignInSignOutAndSwitchFallbackSafely() {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)

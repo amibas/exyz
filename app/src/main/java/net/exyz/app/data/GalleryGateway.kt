@@ -12,6 +12,8 @@ import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
 import net.exyz.app.model.UserProfile
+import net.exyz.app.model.Vote
+import net.exyz.app.model.VoteDirection
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -29,6 +31,8 @@ internal data class ArtworkPool(
 internal fun PoolSummary.toArtworkPool() = ArtworkPool(name, postIds, this)
 
 internal data class AccountIdentity(val id: Long, val name: String)
+
+internal data class PostDetail(val post: Post, val vote: VoteDirection)
 
 internal data class Page<T>(val items: List<T>, val rawCount: Int = items.size)
 
@@ -82,10 +86,34 @@ internal class GalleryGateway(
             ).map { it.toDomain(site) }
         }
 
-    suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
-        BridgeJson.decodeFromJsonElement<WirePostDto>(
-            nativeClient.request(site, wireOperation("post", wireFields("id" to JsonPrimitive(id))), auth.username, auth.key),
-        ).toDomain(site)
+    suspend fun post(id: Long, auth: Credentials): Post = postDetail(id, auth).post
+
+    suspend fun postDetail(id: Long, auth: Credentials, isCurrent: () -> Boolean = { true }): PostDetail =
+        withContext(Dispatchers.IO) {
+            require(id > 0)
+            val op = wireOperation("post", wireFields("id" to JsonPrimitive(id)))
+            val detail = BridgeJson.decodeFromJsonElement<WirePostDto>(
+                nativeClient.request(site, op, auth.username, auth.key, isCurrent),
+            )
+            if (detail.id != id) throw BridgeException.Decode("Wrong Post ID")
+            PostDetail(detail.toDomain(site), VoteDirection.from(detail.vote.takeIf { auth.isSignedIn }))
+        }
+
+    suspend fun postVote(
+        id: Long,
+        direction: VoteDirection,
+        auth: Credentials,
+        isCurrent: () -> Boolean,
+    ): Vote? = withContext(Dispatchers.IO) {
+        require(id > 0 && auth.isSignedIn && site.capabilities.postVoting)
+        val op = wireOperation("post_vote", wireFields(
+            "id" to JsonPrimitive(id),
+            "direction" to JsonPrimitive(requireNotNull(direction.value)),
+        ))
+        val result = nativeClient.request(site, op, auth.username, auth.key, isCurrent)
+        if (direction == VoteDirection.None) return@withContext null
+        val dto = BridgeJson.decodeFromJsonElement<WireVoteDto>(result)
+        Vote(dto.score, VoteDirection.from(dto.direction))
     }
 
     suspend fun notes(

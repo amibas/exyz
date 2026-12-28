@@ -1,6 +1,6 @@
 <resources>
     <string name="comments_title">评论</string>
-    <string name="comment_rejected">评论被拒绝，请检查内容或权限。</string>
+    <string name="comment_rejected">站点无法确认评论是否发布。请检查评论内容及讨论，再决定是否重新发送。</string>
     <string name="comment_hidden">此评论已隐藏。</string>
     <string name="comment_empty">暂无评论，来发表第一条吧。</string>
     <string name="comment_load_more">加载更多评论</string>
@@ -8,6 +8,13 @@
     <string name="comment_sign_in_prompt">登录后参与评论。</string>
     <string name="comment_hint">写下评论</string>
     <string name="comment_send">发送</string>
+    <string name="comment_sending">正在发送评论</string>
+    <string name="comment_sent">评论已发布。</string>
+    <string name="comment_unconfirmed">站点可能已收到你的评论。再次发送前，请先刷新确认。</string>
+    <string name="comment_quote">引用</string>
+    <string name="comment_quote_author">引用 %1$s 的评论</string>
+    <string name="comment_count">%1$d / %2$d</string>
+    <string name="comment_too_long">评论（含引用）不能超过 10,000 个字符，请缩短后再发送。</string>
     <string name="comment_score">分数 %1$d</string>
     <string name="comment_unknown_author">未知用户</string>
 </resources>

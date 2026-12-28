@@ -53,7 +53,7 @@ class UserProfileScreenTest {
                     ProfileLink(R.string.user_profile_uploader, 7, "Artist", open)
                     ProfileLink(R.string.user_profile_uploader, 0, "Unknown", open)
                     ProfileLink(R.string.user_profile_creator, 8, "Unsupported", null)
-                    CommentItem(Comment(1, "Reader", 9, body = "Text", createdAt = "", score = 0, hidden = false), Site.BLEP, open)
+                    CommentItem(Comment(1, "Reader", 9, body = "Text", createdAt = "", score = 0, hidden = false), Site.BLEP, open, quoteEnabled = false, quote = null)
                 }
             }
         }

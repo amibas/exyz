@@ -461,6 +461,90 @@ async fn profile_entry_ids_and_authenticated_profile_are_scoped_to_the_viewer() 
 }
 
 #[tokio::test]
+async fn post_vote_detail_distinguishes_unknown_from_neutral_on_each_site() {
+    for (site, mut post) in [
+        ("e621", sample_e621_post(12, "s")),
+        ("blep", sample_blep_post(12, "s")),
+        ("floofgens", sample_floofgens_image(12, "s")),
+    ] {
+        let wrap = |post: &Value| match site {
+            "blep" => json!({"post": post}),
+            _ => post.clone(),
+        };
+        let mut replies = vec![Reply::ok(wrap(&post))];
+        for vote in [0, -1, 1] {
+            if site == "blep" {
+                post["vote"] = json!(vote);
+            } else {
+                post["stats"]["vote"] = json!(vote);
+            }
+            replies.push(Reply::ok(wrap(&post)));
+        }
+        let server = StubServer::queued(replies).await;
+        let bridge = vote_bridge(&server.base_url);
+        for (id, vote) in [None, Some(0), Some(-1), Some(1)].into_iter().enumerate() {
+            let result = request(&bridge, id as i64 + 1, site, r#"{"op":"post","id":12}"#, ("member", "key")).await;
+            assert_eq!(result["ok"]["id"], 12, "{site}: {result}");
+            assert_eq!(result["ok"]["vote"], json!(vote), "{site}: {result}");
+        }
+        assert!(server.requests().iter().all(|req| req.authorization.is_some()));
+    }
+}
+
+#[tokio::test]
+async fn post_vote_writes_and_explicit_undo_use_authenticated_site_contracts() {
+    for site in ["e621", "blep", "floofgens"] {
+        let server = StubServer::queued(vec![
+            Reply::ok(json!({"score": 13, "up": 15, "down": -2, "our_score": 1})),
+            Reply::ok(json!({"score": 11, "up": 14, "down": -3, "our_score": -1})),
+            Reply::ok(json!({})),
+            Reply::status(429, vec![("Retry-After", "3".to_owned())], "limited"),
+        ]).await;
+        let bridge = vote_bridge(&server.base_url);
+        let auth = ("member", "key");
+        assert_eq!(request(&bridge, 1, site, r#"{"op":"post_vote","id":12,"direction":1}"#, auth).await["ok"], json!({"score":13,"direction":1}));
+        assert_eq!(request(&bridge, 2, site, r#"{"op":"post_vote","id":12,"direction":-1}"#, auth).await["ok"], json!({"score":11,"direction":-1}));
+        assert_eq!(request(&bridge, 3, site, r#"{"op":"post_vote","id":12,"direction":0}"#, auth).await["ok"], json!({}));
+        assert_eq!(request(&bridge, 4, site, r#"{"op":"post_vote","id":12,"direction":1}"#, auth).await, error("limited", Some(429), Some(3000)));
+        assert_eq!(request(&bridge, 5, site, r#"{"op":"post_vote","id":12,"direction":1}"#, ("", "")).await, error("auth", None, None));
+        assert_eq!(request(&bridge, 6, site, r#"{"op":"post_vote","id":0,"direction":1}"#, auth).await, error("bad_request", None, None));
+        assert_eq!(request(&bridge, 7, site, r#"{"op":"post_vote","id":12,"direction":2}"#, auth).await, error("bad_request", None, None));
+        let calls = server.requests();
+        assert_eq!(calls.len(), 4);
+        assert!(calls.iter().all(|call| call.authorization.is_some()));
+        assert_eq!(calls[0].method, "POST");
+        assert!(calls[0].target.contains("score=1") && calls[0].target.contains("no_unvote=true"));
+        assert!(calls[1].target.contains("score=-1") && calls[1].target.contains("no_unvote=true"));
+        assert_eq!(calls[2].method, "DELETE");
+        assert_eq!(calls[2].target, "/posts/12/votes.json");
+    }
+}
+
+#[tokio::test]
+async fn post_vote_retains_full_retry_after_without_replaying() {
+    for site in ["e621", "blep", "floofgens"] {
+        let server = StubServer::queued(vec![Reply::status(
+            503,
+            vec![("Retry-After", "120".to_owned())],
+            "unavailable",
+        )]).await;
+        let bridge = vote_bridge(&server.base_url);
+        let result = request(&bridge, 1, site, r#"{"op":"post_vote","id":12,"direction":-1}"#, ("member", "key")).await;
+        assert_eq!(result, error("limited", Some(503), Some(120_000)), "{site}");
+        assert_eq!(server.requests().len(), 1);
+    }
+}
+
+fn vote_bridge(url: &str) -> Bridge {
+    Bridge::with_clients(
+        e621_client(url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, url).unwrap(),
+        floofgens_client(url),
+        Duration::ZERO,
+    )
+}
+
+#[tokio::test]
 async fn validates_structured_requests_and_short_circuits_blank_artists() {
     let bridge = dead_bridge();
     for (id, (site, op, auth, expected)) in [
@@ -553,6 +637,80 @@ async fn validates_structured_requests_and_short_circuits_blank_artists() {
             "{site} {op}"
         );
     }
+}
+
+#[tokio::test]
+async fn quote_creates_one_authenticated_flat_comment_on_each_site() {
+    const BODY: &str = "[quote]\"A\":/users/7 said:\nHi & bye\n[/quote]\n\nReply";
+    let server = StubServer::start(|_| {
+        Reply::status(
+            201,
+            Vec::new(),
+            json!({"id": 41, "post_id": 12, "creator_id": 17, "creator_name": "Artist",
+                "created_at": "2026-01-01", "score": 0, "is_hidden": false, "is_sticky": false, "body": BODY})
+            .to_string(),
+        )
+    })
+    .await;
+    let bridge = Bridge::with_clients(
+        e621_client(&server.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url),
+        Duration::ZERO,
+    );
+    let create = |body: &str| json!({"op":"create_comment", "post_id":12, "body":body}).to_string();
+    let auth = ("Artist", "secret");
+    let quote = create(&BODY.replace('\n', "\r\n"));
+    let too_long = create(&"a".repeat(10_001));
+    for (id, site) in [(1, "e621"), (4, "blep"), (7, "floofgens")] {
+        assert_eq!(
+            request(&bridge, id, site, &quote, ("", "")).await,
+            error("auth", None, None)
+        );
+        assert_eq!(
+            request(&bridge, id + 1, site, &too_long, auth).await,
+            error("bad_request", None, None)
+        );
+        let created = request(&bridge, id + 2, site, &quote, auth).await;
+        assert_eq!(created["ok"]["body"], BODY, "{site}: {created}");
+    }
+    let requests = server.requests();
+    assert_eq!(requests.len(), 3);
+    for req in requests {
+        assert_eq!(req.method, "POST");
+        assert_eq!(req.target, "/comments.json");
+        assert!(req.authorization.is_some());
+        assert_eq!(
+            req.body,
+            concat!(
+                "comment%5Bpost_id%5D=12&comment%5Bbody%5D=%5Bquote%5D%22A%22%3A%2Fusers%2F7+said%3A",
+                "%0AHi+%26+bye%0A%5B%2Fquote%5D%0A%0AReply"
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_comment_create_does_not_replay() {
+    let server = StubServer::start(|_| Reply::status(200, Vec::new(), "not a comment")).await;
+    let bridge = Bridge::with_clients(
+        e621_client(&server.base_url),
+        blep_api::AsyncClient::with_test_base_url(crate::USER_AGENT, &server.base_url).unwrap(),
+        floofgens_client(&server.base_url),
+        Duration::ZERO,
+    );
+    for (id, site) in [(1, "e621"), (2, "blep"), (3, "floofgens")] {
+        let result = request(
+            &bridge,
+            id,
+            site,
+            r#"{"op":"create_comment","post_id":12,"body":"once"}"#,
+            ("u", "k"),
+        )
+        .await;
+        assert_eq!(result["err"]["code"], "decode", "{site}: {result}");
+    }
+    assert_eq!(server.requests().len(), 3);
 }
 
 #[tokio::test]
@@ -1480,6 +1638,7 @@ async fn floofgens_adapter_routes_endpoints_maps_media_and_filters_safe() {
             "width": 900,
             "height": 700,
             "score": 4,
+            "vote": null,
             "favorites": 6,
             "rating": "e",
             "artists": ["floof_artist"],

@@ -34,9 +34,11 @@ internal class CommentGateway(
                 "post_id" to JsonPrimitive(postId),
                 "body" to JsonPrimitive(body),
             ))
-            BridgeJson.decodeFromJsonElement<WireCommentDto>(
+            val posted = BridgeJson.decodeFromJsonElement<WireCommentDto>(
                 nativeClient.request(site, op, auth.username, auth.key),
-            ).toDomain()
+            )
+            if (posted.id <= 0 || posted.postId != postId) throw BridgeException.Decode("Unconfirmed comment")
+            posted.toDomain()
         }
 
     suspend fun avatars(ids: Set<Long>, safeOnly: Boolean): Map<Long, String?> {
@@ -60,4 +62,5 @@ private fun WireCommentDto.toDomain() = Comment(
     createdAt = createdAt,
     score = score,
     hidden = isHidden,
+    isSticky = isSticky,
 )

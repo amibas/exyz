@@ -136,6 +136,7 @@ fn validates_metadata_and_write_parameters_before_sending() {
         client.vote(1, 0, false, empty),
         Err(Error::Invalid)
     ));
+    assert!(matches!(client.delete_vote(0, empty), Err(Error::Invalid)));
     assert!(matches!(
         client.update_post(1, &PostUpdate::default(), empty),
         Err(Error::Invalid)

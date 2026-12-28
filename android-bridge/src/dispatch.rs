@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use crate::adapter::{Auth, SiteAdapter, SiteResult};
@@ -86,6 +88,18 @@ async fn run<A: SiteAdapter>(
             positive(id)?;
             WireValue::Post(adapter.post(id, auth).await?)
         }
+        WireOp::PostVote { id, direction } => {
+            positive(id)?;
+            let auth = required_auth()?;
+            match direction {
+                -1 | 1 => WireValue::Vote(adapter.post_vote(id, direction, auth).await?),
+                0 => {
+                    adapter.delete_post_vote(id, auth).await?;
+                    WireValue::Empty {}
+                }
+                _ => return Err(ErrorCode::BadRequest.into()),
+            }
+        }
         WireOp::Notes { post_id } => {
             positive(post_id)?;
             WireValue::Notes(adapter.notes(post_id, auth).await?)
@@ -116,12 +130,26 @@ async fn run<A: SiteAdapter>(
         }
         WireOp::CreateComment { post_id, body } => {
             positive(post_id)?;
-            check(!body.trim().is_empty())?;
-            WireValue::Comment(
-                adapter
-                    .create_comment(post_id, &body, required_auth()?)
-                    .await?,
-            )
+            let normalized = if body.contains('\r') {
+                let mut normalized = String::with_capacity(body.len());
+                let mut chars = body.chars().peekable();
+                while let Some(ch) = chars.next() {
+                    if ch == '\r' {
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                        normalized.push('\n');
+                    } else {
+                        normalized.push(ch);
+                    }
+                }
+                Cow::Owned(normalized)
+            } else {
+                Cow::Borrowed(body.as_str())
+            };
+            let body = normalized.trim();
+            check(!body.is_empty() && body.chars().count() <= 10_000)?;
+            WireValue::Comment(adapter.create_comment(post_id, body, required_auth()?).await?)
         }
         WireOp::Suggestions { prefix } => {
             WireValue::Suggestions(adapter.suggestions(&prefix).await?)
