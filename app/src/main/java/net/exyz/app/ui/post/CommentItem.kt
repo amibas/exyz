@@ -140,7 +140,7 @@ internal fun CommentItem(
                     HiddenCommentNotice()
                 } else {
                     RichText(comment.body, site)
-                    if (hide != null && site.capabilities.commentHiding && comment.canEditOrHide(viewerId)) {
+                    if (hide != null && comment.id > 0 && site.capabilities.commentHiding && comment.canEditOrHide(viewerId)) {
                         val label = stringResource(R.string.comment_hide_author, author)
                         TextButton(onClick = { hide(comment.id) }, enabled = hideEnabled,
                             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)

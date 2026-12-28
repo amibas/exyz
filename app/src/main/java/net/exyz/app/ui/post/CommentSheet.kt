@@ -150,7 +150,7 @@ private fun CommentSheetContent(
             title = { Text(stringResource(R.string.comment_hide_title)) },
             text = {
                 Column {
-                    Text(stringResource(R.string.comment_hide_warning))
+                    Text(stringResource(R.string.comment_hide_warning), modifier = announcement)
                     if (state.hideError != null) {
                         Text(stringResource(state.hideError), modifier = announcement.padding(top = 12.dp),
                             color = MaterialTheme.colorScheme.error)
@@ -164,7 +164,7 @@ private fun CommentSheetContent(
             confirmButton = {
                 TextButton(onClick = if (state.hideSignIn) login else thread::confirmHide,
                     enabled = !state.hidePending && state.hideWaitMs == 0L,
-                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+                    modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).then(announcement)) {
                     Text(stringResource(when {
                         state.hideSignIn -> R.string.sign_in
                         state.hidePending -> R.string.comment_hide_pending

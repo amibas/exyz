@@ -14,6 +14,8 @@ import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -98,8 +100,9 @@ class CommentHideInteractionTest {
         assertEquals(0, writes.get())
         compose.onNodeWithText("Private text").assertIsDisplayed()
         compose.onNodeWithContentDescription("Hide comment by Alice").performClick()
-        compose.onNodeWithText("Hide").performClick()
-        compose.waitUntil(3_000) { writes.get() == 1 }
+        compose.onNode(hasText("Hide") and hasAnyAncestor(isDialog())).performClick()
+        compose.waitUntil(3_000) { compose.onAllNodes(hasText("This comment is hidden.")).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(1, writes.get())
         compose.onNodeWithText("This comment is hidden.").assertIsDisplayed()
         compose.onNodeWithText("Private text").assertDoesNotExist()
         compose.onNodeWithContentDescription("Hide comment by Alice").assertDoesNotExist()
@@ -110,7 +113,7 @@ class CommentHideInteractionTest {
         show(Locale.SIMPLIFIED_CHINESE, rejected = true)
         compose.onNodeWithContentDescription("隐藏 Alice 的评论").performClick()
         compose.onNodeWithText("其他读者将无法再看到此评论。站点会保留评论及其历史记录，你无法自行恢复。").assertIsDisplayed()
-        compose.onNodeWithText("隐藏").performClick()
+        compose.onNode(hasText("隐藏") and hasAnyAncestor(isDialog())).performClick()
         val error = hasText("访问被拒绝，请检查账号权限或网络环境。") and SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         compose.waitUntil(3_000) { compose.onAllNodes(error).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(error).assertIsDisplayed()

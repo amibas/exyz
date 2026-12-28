@@ -22,7 +22,7 @@ internal class CommentVotes(private val session: SiteSession, private val postId
 
     fun detach(thread: CommentThread): Boolean {
         threads.remove(thread)
-        if (threads.isNotEmpty()) return false
+        if (threads.isNotEmpty() || hides.values.any { it.pending || it.uncertain || it.remainingMs() > 0 }) return false
         reset()
         return true
     }
@@ -42,9 +42,13 @@ internal class CommentVotes(private val session: SiteSession, private val postId
 
     fun snapshot() = changes.toMap()
 
-    data class HideStatus(val pending: Boolean = false, val uncertain: Boolean = false, val until: Long = 0)
+    data class HideStatus(val pending: Boolean = false, val uncertain: Boolean = false, val until: Long = 0) {
+        fun remainingMs(): Long = if (until == 0L) 0L else (until - System.nanoTime() / 1_000_000).coerceAtLeast(0)
+    }
     fun hideStatus(id: Long) = hides[id] ?: HideStatus()
-    fun setHideStatus(id: Long, status: HideStatus) { hides[id] = status }
+    fun setHideStatus(id: Long, status: HideStatus) {
+        if (status == HideStatus()) hides.remove(id) else hides[id] = status
+    }
 
     fun publishHidden(row: Comment) {
         val state = changes[row.id] ?: VoteState(confirmed = Vote(row.score, row.vote))

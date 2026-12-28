@@ -156,6 +156,10 @@ class CommentVoteTest {
         next("hide_comment").reply("""{"err":{"code":"decode"}}""")
         thread.await { it.hideUncertain }
         thread.cancelHide()
+        thread.reset()
+        thread.open(12)
+        next("comments").reply("""{"ok":[${row(owner = 7)}]}""")
+        thread.await { it.page == 1 }
         thread.requestHide(9)
         assertTrue(thread.state.value.hideUncertain)
         thread.confirmHide()

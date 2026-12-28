@@ -196,11 +196,19 @@ internal class CommentThread(
                     }
                     val merged = if (reset) rows.toMutableList().apply {
                         now.comments.forEachIndexed { index, old ->
-                            if (old.hidden && none { it.id == old.id }) add(index.coerceAtMost(size), old)
+                            if ((old.hidden || old.id == now.hideId) && none { it.id == old.id }) {
+                                add(index.coerceAtMost(size), old)
+                                now.votes[old.id]?.let { states[old.id] = it }
+                            }
                         }
                     } else (now.comments + rows).distinctBy { it.id }
-                    current.update { it.copy(comments = withAvatars(merged), votes = states, page = page,
-                        hasMore = batch.size == 10, loading = false, error = null) }
+                    current.update { state ->
+                        val loaded = state.copy(comments = withAvatars(merged), votes = states, page = page,
+                            hasMore = batch.size == 10, loading = false, error = null)
+                        if (state.hideId != null && !state.hidePending && merged.none {
+                                it.id == state.hideId && it.canEditOrHide(state.viewerId)
+                            }) loaded.copy(hideId = null, hideError = null) else loaded
+                    }
                 }
                 resolveAvatars()
             } catch (e: CancellationException) {
@@ -216,18 +224,18 @@ internal class CommentThread(
     fun requestHide(id: Long) = synchronized(siteSession ?: this) {
         val before = current.value
         val row = before.comments.firstOrNull { it.id == id } ?: return@synchronized
-        if (!gateway.supportsHiding || !credentials().isSignedIn || ownerEpoch != session() ||
+        if (id <= 0 || !gateway.supportsHiding || !credentials().isSignedIn || ownerEpoch != session() ||
             before.sending || before.hideId != null || !row.canEditOrHide(before.viewerId)) return@synchronized
         val status = votes?.hideStatus(id) ?: CommentVotes.HideStatus()
         if (status.pending) return@synchronized
-        val wait = (status.until - System.nanoTime() / 1_000_000).coerceAtLeast(0)
+        val wait = status.remainingMs()
         current.value = before.copy(hideId = id, hideUncertain = status.uncertain, hideWaitMs = wait,
             hideError = if (status.uncertain) R.string.comment_hide_unconfirmed else null, hideSignIn = false)
         if (wait > 0) scheduleHideCooldown(id, wait)
     }
 
-    fun cancelHide() {
-        if (!current.value.hidePending) current.update { it.copy(hideId = null, hideError = null) }
+    fun cancelHide() = synchronized(siteSession ?: this) {
+        if (!current.value.hidePending) current.update { it.copy(hideId = null, hideError = null, hideUncertain = false, hideWaitMs = 0, hideSignIn = false) }
     }
 
     fun confirmHide() = synchronized(siteSession ?: this) {
@@ -238,6 +246,12 @@ internal class CommentThread(
         val status = votes?.hideStatus(id) ?: CommentVotes.HideStatus()
         if (before.hidePending || before.hideWaitMs > 0 || status.pending || before.sending ||
             !auth.isSignedIn || ownerEpoch != session() || !row.canEditOrHide(before.viewerId)) return@synchronized
+        val remaining = status.remainingMs()
+        if (remaining > 0) {
+            current.value = before.copy(hideWaitMs = remaining)
+            scheduleHideCooldown(id, remaining)
+            return@synchronized
+        }
         val epoch = ownerEpoch
         val version = generation
         val uncertain = before.hideUncertain || status.uncertain
@@ -270,7 +284,11 @@ internal class CommentThread(
                     val wait = (error as? BridgeException.Limited)?.retryAfterMs
                         ?.coerceAtMost(Long.MAX_VALUE.toULong())?.toLong() ?: 0L
                     val now = System.nanoTime() / 1_000_000
-                    val until = if (wait > Long.MAX_VALUE - now) Long.MAX_VALUE else now + wait
+                    val until = when {
+                        wait == 0L -> 0L
+                        now > Long.MAX_VALUE - wait -> Long.MAX_VALUE
+                        else -> now + wait
+                    }
                     votes?.setHideStatus(id, CommentVotes.HideStatus(uncertain = unknown, until = until))
                     current.update { it.copy(hidePending = false, hideUncertain = unknown, hideWaitMs = wait,
                         hideError = if (unknown) R.string.comment_hide_unconfirmed else userMessage(error),
@@ -311,7 +329,10 @@ internal class CommentThread(
             val rows = if (detail == null && previous?.confirmed == vote.confirmed) state.comments else state.comments.map {
                 if (it.id != id) it else detail?.copy(avatarUrl = it.avatarUrl) ?: it.withVote(vote)
             }
-            state.copy(comments = rows, votes = state.votes + (id to vote))
+            val updated = state.copy(comments = rows, votes = state.votes + (id to vote))
+            if (detail?.hidden == true && state.hideId == id) {
+                updated.copy(hideId = null, hidePending = false, hideUncertain = false, hideError = null)
+            } else updated
         }
     }
 
