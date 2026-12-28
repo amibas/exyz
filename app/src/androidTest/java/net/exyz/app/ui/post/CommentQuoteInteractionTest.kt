@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -94,7 +95,7 @@ class CommentQuoteInteractionTest {
             withTimeout(3_000) { thread.state.first { !it.loading } }
         }
         compose.setContent {
-            CompositionLocalProvider(LocalConfiguration provides config, LocalContext provides localized) {
+            CompositionLocalProvider(LocalConfiguration provides config, LocalContext provides localized, LocalResources provides localized.resources) {
                 MaterialTheme {
                     val state by thread.state.collectAsState()
                     if (navigator.current is AppRoute.PostDetail) CommentSheet(

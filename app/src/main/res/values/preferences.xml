@@ -24,5 +24,6 @@
     <string name="pref_saved">Changes saved</string>
     <string name="pref_invalid">Enter a valid whole number.</string>
     <string name="filtered_page">All posts on this page were filtered.</string>
+    <string name="filtered_post">Your content preferences hide this post.</string>
     <string name="filtered_more">Load next page</string>
 </resources>

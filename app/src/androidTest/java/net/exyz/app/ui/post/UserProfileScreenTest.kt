@@ -43,6 +43,8 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -128,13 +130,13 @@ class UserProfileScreenTest {
         compose.onNodeWithText(context.getString(R.string.user_profile_uploader, "Reader")).performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("#101")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(10)
-        compose.onNodeWithText("#111").performClick()
+        compose.onNodeWithText("#111").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText("Detail 111").assertIsDisplayed()
         compose.onNodeWithText("Return").performClick()
         compose.onNodeWithText(context.getString(R.string.user_profile_public_favorites)).performClick()
         compose.waitUntil(5_000) { compose.onAllNodes(hasText("#201")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
-        compose.onNodeWithText("#208").performClick()
+        compose.onNodeWithText("#208").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText("Detail 208").assertIsDisplayed()
         compose.onNodeWithText("Return").performClick()
         compose.onNodeWithText("#208").assertIsDisplayed()
@@ -181,7 +183,6 @@ class UserProfileScreenTest {
         val settings = SettingsRepository(TestPreferencesDataStore(), scope)
         val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
         runBlocking { session.signIn("Reader", "old") {} }
-        session.preferences.restoreGuest(SitePreferences())
         val profile = UserProfileViewModel(session, 17, scope)
         val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
         val navigator = AppNavigator(mutableStateListOf(AppRoute.Browse, AppRoute.UserProfile(17)))
@@ -207,7 +208,6 @@ class UserProfileScreenTest {
         compose.onNodeWithText("Login required").assertIsDisplayed()
         val generation = session.accountGeneration
         runBlocking { session.signIn("Reader", "renewed") {} }
-        session.preferences.restoreGuest(SitePreferences())
         compose.runOnIdle { navigator.onAccountChanged(true, session.accountGeneration != generation) }
         compose.waitUntil(5000) { compose.onAllNodes(hasText("#202")).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(context.getString(R.string.user_profile_public_favorites)).assert(

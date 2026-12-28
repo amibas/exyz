@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -33,21 +34,22 @@ import org.junit.Test
 
 class CommentVoteTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
-    private class Call(val kind: String, val user: String, val direction: String?) {
+    private class Call(val kind: String, val user: String, val direction: String?, val page: String?) {
         val result = CompletableFuture<String>()
         fun reply(body: String) { result.complete(body) }
     }
     private val calls = Channel<Call>(Channel.UNLIMITED)
+    private var settingsId = 1L
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             val op = Json.parseToJsonElement(opJson).jsonObject
             val kind = op.getValue("op").jsonPrimitive.content
             when (kind) {
-                "settings" -> return """{"ok":{"id":1,"name":"viewer"}}"""
+                "settings" -> return """{"ok":{"id":$settingsId,"name":"viewer"}}"""
                 "post" -> return """{"ok":{"id":12,"vote":0,"score":1}}"""
                 "avatar_previews" -> return """{"ok":{}}"""
             }
-            val call = Call(kind, username, op["direction"]?.jsonPrimitive?.content)
+            val call = Call(kind, username, op["direction"]?.jsonPrimitive?.content, op["page"]?.jsonPrimitive?.content)
             calls.trySend(call).getOrThrow()
             return call.result.get(10, TimeUnit.SECONDS)
         }
@@ -112,6 +114,7 @@ class CommentVoteTest {
     }
 
     @Test fun hideRequiresVerifiedOwnerAndRejectsWarnedOrHiddenComments() = runBlocking {
+        settingsId = 7
         session.switchAccount(Credentials("reader", "key", "7"))
         val thread = thread()
         val requests = List(2) { withTimeout(3000) { calls.receive() } }.associateBy { it.kind }
@@ -162,7 +165,7 @@ class CommentVoteTest {
         val warned = row(owner = 7).dropLast(1) + ""","warning_type":"warning"}"""
         next("comment").reply("""{"ok":$warned}""")
         assertEquals("warning", thread.await { !it.hidePending }.comments.single().warningType)
-        thread.cancelHide()
+        assertNull(thread.state.value.hideId)
         thread.requestHide(9)
         assertNull(thread.state.value.hideId)
         assertTrue(calls.tryReceive().isFailure)
@@ -258,6 +261,21 @@ class CommentVoteTest {
         assertTrue(thread.await { !it.loading && it.error == R.string.denied }.comments.isEmpty())
     }
 
+    @Test fun deniedNextPageRetriesFromTheBeginning() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${(1L..10L).joinToString { row(id = it) }}]}""")
+        thread.await { it.page == 1 }
+        thread.load(reset = false)
+        next("comments").also { assertEquals("2", it.page) }.reply("""{"err":{"code":"denied","http_status":403}}""")
+        val denied = thread.await { it.error == R.string.denied }
+        assertTrue(denied.comments.isEmpty())
+        thread.load(denied.failedReset)
+        assertTrue(thread.state.value.loading)
+        next("comments").also { assertEquals("1", it.page) }.reply("""{"ok":[${row(12)}]}""")
+        assertEquals(12L, thread.await { !it.loading }.comments.single().id)
+    }
+
     @Test fun commentListRespectsFullRetryAfterAndRetriesTheFailedPage() = runBlocking {
         login(7)
         val thread = thread()
@@ -322,6 +340,7 @@ class CommentVoteTest {
     }
 
     @Test fun legacyViewerUsesVerifiedIdEvenWhenCreatorNameMatches() = runBlocking {
+        settingsId = 8
         session.switchAccount(Credentials("reader", "key", "8"))
         val thread = thread()
         val requests = List(2) { withTimeout(3000) { calls.receive() } }.associateBy { it.kind }
@@ -344,6 +363,7 @@ class CommentVoteTest {
     }
 
     @Test fun failedLegacyVerificationOffersLoginAndNeverTrustsStoredId() = runBlocking {
+        settingsId = 8
         session.switchAccount(Credentials("reader", "key", "8"))
         val thread = thread()
         val requests = List(2) { withTimeout(3000) { calls.receive() } }.associateBy { it.kind }
@@ -454,6 +474,65 @@ class CommentVoteTest {
         assertNull(saved)
         assertNull(session.viewerId)
         assertTrue(thread.state.value.comments.isEmpty())
+    }
+
+    @Test fun closingLastReaderDuringVoteDoesNotStrandItBehindAnotherCommentsCooldown() = runBlocking {
+        login(7)
+        val thread = thread()
+        val rows = """{"ok":[${row()},${row(10)}]}"""
+        next("comments").reply(rows)
+        thread.await { it.page == 1 }
+        val running = scope.coroutineContext.job.children.toSet()
+        thread.vote(9, VoteDirection.Up)
+        val delayed = next("comment_vote")
+        val inFlight = scope.coroutineContext.job.children.filterNot { it in running }.toList()
+        thread.vote(10, VoteDirection.Down)
+        next("comment_vote").reply("""{"err":{"code":"limited","http_status":429,"retry_after_ms":120000}}""")
+        thread.await { it.votes[10]?.waiting == true }
+        thread.reset()
+        delayed.reply("""{"ok":{"direction":1,"score":5}}""")
+        withTimeout(3000) { inFlight.forEach { it.join() } }
+        thread.open(12)
+        next("comments").reply("""{"ok":[${row(vote = "1", score = 5)},${row(10)}]}""")
+        val reopened = thread.await { it.page == 1 }
+        assertTrue(reopened.votes.getValue(10).waiting)
+        assertTrue(reopened.votes.getValue(9).enabled)
+        thread.vote(9, VoteDirection.Down)
+        next("comment_vote").reply("""{"ok":{"direction":-1,"score":3}}""")
+        assertEquals(3, thread.await { !it.votes.getValue(9).pending }.comments.first().score)
+    }
+
+    @Test fun delayedCommentWithdrawalReportsUnchangedSelectionWithoutReplaying() = runBlocking {
+        login(7)
+        val thread = thread()
+        next("comments").reply("""{"ok":[${row(vote = "1")}]}""")
+        thread.await { it.page == 1 }
+        thread.vote(9, VoteDirection.Up)
+        next("comment_vote").reply("""{"ok":{}}""")
+        next("comment").reply("""{"err":{"code":"network"}}""")
+        thread.await { !it.votes.getValue(9).checking && it.votes.getValue(9).problem != null }
+        thread.retryVote(9)
+        next("comment").reply("""{"ok":${row(vote = "1")}}""")
+        val vote = thread.await { it.votes.getValue(9).enabled }.votes.getValue(9)
+        assertEquals(VoteDirection.Up, vote.direction)
+        assertEquals(R.string.vote_rejected, vote.problem?.message)
+        assertTrue(calls.tryReceive().isFailure)
+    }
+    @Test fun delayedWithdrawalSurvivesACommentCooldownUntilTheNextListRead() = runBlocking {
+        login(7)
+        val thread = thread()
+        val selected = """{"ok":[${row(vote = "1")}]}"""
+        next("comments").reply(selected)
+        thread.await { it.page == 1 }
+        thread.vote(9, VoteDirection.Up)
+        next("comment_vote").reply("""{"err":{"code":"limited","http_status":503,"retry_after_ms":1}}""")
+        thread.await { it.votes[9]?.problem != null && it.votes[9]?.waiting == false }
+        thread.load(reset = true)
+        next("comments").reply(selected)
+        val vote = thread.await { !it.loading }.votes.getValue(9)
+        assertEquals(VoteDirection.Up, vote.direction)
+        assertEquals(R.string.vote_rejected, vote.problem?.message)
+        assertTrue(calls.tryReceive().isFailure)
     }
 
     @Test fun olderRefreshCannotOverwriteSettledVoteOrRemoveRetryLimit() = runBlocking {

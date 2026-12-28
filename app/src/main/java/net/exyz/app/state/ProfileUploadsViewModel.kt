@@ -15,6 +15,13 @@ import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 
+internal fun Post.permittedBy(safe: Boolean, rules: Blacklist, blockAuthors: Boolean, uploadOwner: Long? = null): Boolean {
+    if (safe && rating != "s") return false
+    if (rules.isEmpty) return true
+    val subject = if (uploaderId <= 0 && uploadOwner != null) copy(uploaderId = uploadOwner) else this
+    return !rules.hides(subject) && (!blockAuthors || !rules.hidesAuthor(subject.uploaderId, subject.uploaderName))
+}
+
 internal data class ProfileUploadsState(
     val posts: List<Post> = emptyList(),
     val page: Int = 0,
@@ -43,30 +50,36 @@ internal class ProfileUploadsViewModel(
     private var generation = 0L
     private var failedPage: Int? = null
     private var failedRefresh = true
+    private var renewalPage: Int? = null
     private val current = MutableStateFlow(ProfileUploadsState())
     val state = current.asStateFlow()
 
     init {
         scope.launch {
-            combine(session.sessionEpoch, session.safeOnly, session.preferences.state, settings.settings) { generation, safe, prefs, app ->
-                listOf(generation, safe, prefs.ready, prefs.value.safe, prefs.value.blocked, prefs.value.blockAuthors,
-                    app.galleryDisplay.pageSize, app.galleryDisplay.paginated)
-            }.distinctUntilChanged().collect {
-                if (accountGeneration == session.accountGeneration) epoch = session.epoch.get()
+            combine(session.sessionEpoch, session.safeOnly, session.preferences.state, settings.settings) { version, safe, prefs, app ->
+                GridRequest(version, safe || prefs.value.safe, prefs.ready, prefs.error.takeUnless { prefs.ready },
+                    prefs.value.blocked, prefs.value.blockAuthors, app.galleryDisplay.pageSize, app.galleryDisplay.paginated)
+            }.distinctUntilChanged().collect { request ->
+                if (request.epoch != session.epoch.get()) return@collect
                 generation++
                 pager.invalidate()
-                current.value = ProfileUploadsState()
-                if (epoch == session.epoch.get() && session.isPreferencesReady() && userId > 0) refresh()
+                if (accountGeneration != session.accountGeneration) {
+                    current.value = ProfileUploadsState()
+                    return@collect
+                }
+                if (epoch != request.epoch && request.paginated) renewalPage = current.value.page.takeIf { it > 1 }
+                epoch = request.epoch
+                current.value = ProfileUploadsState(error = request.error)
+                if (request.ready) {
+                    load(reset = true, target = renewalPage.takeIf { request.paginated })
+                    renewalPage = null
+                }
             }
         }
     }
 
-    fun permits(post: Post, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean {
-        if (safe && post.rating != "s") return false
-        if (rules.isEmpty) return true
-        val subject = if (!publicFavorites && post.uploaderId <= 0) post.copy(uploaderId = userId) else post
-        return !rules.hides(subject) && (!blockAuthors || !rules.hidesAuthor(subject.uploaderId, subject.uploaderName))
-    }
+    fun permits(post: Post, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean =
+        post.permittedBy(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
 
     fun applyDetail(id: Long, post: Post?) {
         if (epoch != session.epoch.get()) return
@@ -79,8 +92,16 @@ internal class ProfileUploadsViewModel(
         }
     }
 
+    private data class GridRequest(
+        val epoch: Long, val safe: Boolean, val ready: Boolean, val error: Int?,
+        val blocked: String, val blockAuthors: Boolean, val pageSize: Int, val paginated: Boolean,
+    )
+
     fun refresh() = load(true)
-    fun retry() = if (failedRefresh) load(true) else load(false, failedPage)
+    fun retry() {
+        if (epoch != session.epoch.get()) return
+        if (!session.isPreferencesReady()) session.preferences.refresh() else load(failedRefresh, failedPage)
+    }
     fun loadMore() {
         val ui = current.value
         if (!ui.loading && !ui.loadingMore && !ui.endReached && ui.page > 0) load(false)
@@ -101,7 +122,7 @@ internal class ProfileUploadsViewModel(
         val requestEpoch = epoch
         val ui = current.value
         val display = settings.settings.value.galleryDisplay
-        val page = if (reset) 1 else target ?: ui.page + 1
+        val page = target ?: if (reset) 1 else ui.page + 1
         val safe = session.isEffectiveSafe()
         val prefs = session.preferences.state.value.value
         val rules = Blacklist(prefs.blocked)
@@ -114,14 +135,16 @@ internal class ProfileUploadsViewModel(
                 else Page(session.galleryGateway.search(query, page, display.pageSize, auth) { requestEpoch == session.epoch.get() })
             },
             onSuccess = { loaded, end, wasReset ->
-                val visible = loaded.items.filter { permits(it, safe, rules, prefs.blockAuthors) }
+                val visible = loaded.items.mapNotNull { listed ->
+                    session.currentPost(listed)?.takeIf { permits(it, safe, rules, prefs.blockAuthors) }
+                }
                 session.cacheIfCurrent(requestEpoch) { session.postCache.putAll(visible) }
                 failedPage = null
                 current.update { state -> state.copy(
                     posts = if (wasReset || display.paginated) visible else pager.merge(state.posts, visible),
                     page = page, endReached = end, loading = false, loadingMore = false,
                     filtered = visible.isEmpty() && (loaded.rawCount > 0 || (!wasReset && state.filtered)), error = null,
-                    visibilityDenied = false, emptyRaw = wasReset && loaded.rawCount == 0,
+                    visibilityDenied = false, emptyRaw = page == 1 && loaded.rawCount == 0,
                 ) }
             },
             onFailure = { error ->

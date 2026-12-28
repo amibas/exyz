@@ -375,6 +375,54 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun sameViewerRenewsNumberedUploadsOnTheSelectedPage(): Unit = runBlocking {
+        val pages = java.util.concurrent.CopyOnWriteArrayList<Int>()
+        val (session, settings) = newSession(fakeTransport { op ->
+            if ("settings" in op || "verify" in op) """{"ok":{"id":7,"name":"reader"}}""" else {
+                val page = if ("\"page\":3" in op) 3 else 1
+                pages.add(page)
+                """{"ok":[${samplePostJson(pages.size.toLong())}]}"""
+            }
+        })
+        settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(paginated = true)) }
+        withTimeout(3000) { settings.settings.first { it.galleryDisplay.paginated } }
+        session.signIn("reader", "first") {}
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(3000) { vm.state.first { it.page == 1 } }
+        vm.goToPage(3)
+        withTimeout(3000) { vm.state.first { it.page == 3 } }
+        session.signIn("reader", "renewed") {}
+        val refreshed = withTimeout(3000) { vm.state.first { it.posts.singleOrNull()?.id == 3L } }
+        assertEquals(3, refreshed.page)
+        assertEquals(listOf(1, 3, 3), pages)
+    }
+
+    @Test
+    fun failedRenewalSettingsOfferRetryBeforeAnyNewUploads(): Unit = runBlocking {
+        val reads = AtomicInteger()
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "settings" in op && reads.incrementAndGet() == 2 -> """{"err":{"code":"network"}}"""
+                "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
+                "user_profile" in op -> """{"ok":{"id":17,"name":"Owner"}}"""
+                else -> """{"ok":[${samplePostJson(reads.get().toLong())}]}"""
+            }
+        })
+        session.signIn("reader", "old") {}
+        val profile = UserProfileViewModel(session, 17, scope)
+        val grid = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(3000) { grid.state.first { it.page == 1 } }
+        session.signIn("reader", "renewed") {}
+        withTimeout(3000) { profile.state.first { it.profile?.name == "Owner" } }
+        withTimeout(3000) { session.preferences.state.first { it.error != null } }
+        val failed = withTimeout(3000) { grid.state.first { it.error != null } }
+        assertEquals(net.exyz.app.R.string.network_error, failed.error)
+        assertTrue(failed.posts.isEmpty())
+        grid.retry()
+        assertEquals(3L, withTimeout(3000) { grid.state.first { it.page == 1 } }.posts.single().id)
+    }
+
+    @Test
     fun sameVerifiedAccountRenewalReloadsProfileAndUploads(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { op ->
             when {
@@ -678,6 +726,7 @@ class Ticket97ViewModelsTest {
         val (session, _) = newSession(transport)
         val first = Credentials("first", "key")
         session.switchAccount(first)
+        session.preferences.restoreGuest(SitePreferences())
         session.postCache.put(samplePost(401))
         val vm = PostDetailViewModel(
             siteSession = session,
