@@ -155,6 +155,7 @@ internal class FavoritesViewModel(
         val ui = current.value
         val display = currentDisplay()
         val requestSession = siteSession.epoch.get()
+        val cacheVersion = siteSession.postCache.revocationVersion()
         val page = when {
             reset -> 1
             targetPage != null -> targetPage
@@ -196,7 +197,7 @@ internal class FavoritesViewModel(
             },
             onSuccess = { loaded, endReached, wasReset ->
                 val visible = if (safeOnly) loaded.items.filter { it.rating == "s" } else loaded.items
-                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(visible) }
+                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(visible, cacheVersion) }
                 current.update {
                     if (display.paginated && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {
                         it.copy(endReached = true, loadingMore = false)

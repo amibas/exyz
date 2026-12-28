@@ -163,7 +163,7 @@ internal class SiteSession(
     @Synchronized
     fun currentPost(listed: Post): Post? {
         val read = postVotes[listed.id]?.state?.value?.read ?: return listed
-        return read.post
+        return read.post ?: listed.takeIf { read.error == net.exyz.app.R.string.filtered_post && listed.id !in postCache.revokedIds.value }
     }
 
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)

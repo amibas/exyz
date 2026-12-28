@@ -42,11 +42,12 @@ internal class PoolDetailViewModel(
         scope = vmScope,
         loadBatch = { tags ->
             val requestSession = siteSession.epoch.get()
+            val cacheVersion = siteSession.postCache.revocationVersion()
             val auth = siteSession.credentials.get()
             val loaded = gateway.search(tags, page = 1, limit = 40, credentials = auth) {
                 requestSession == siteSession.epoch.get()
             }
-            siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(loaded) }
+            siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(loaded, cacheVersion) }
             loaded
         },
     )

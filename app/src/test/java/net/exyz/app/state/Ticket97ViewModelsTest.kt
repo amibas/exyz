@@ -30,6 +30,7 @@ import net.exyz.app.data.ReadingProgressRepository
 import net.exyz.app.data.ReadingProgressStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.BrowsingHistoryEntry
+import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
@@ -429,6 +430,144 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun relaxingSafeModeRestoresFilteredDetailToBothProfileTabs(): Unit = runBlocking {
+        val row = samplePostJson(42).replace("\"rating\":\"s\"", "\"rating\":\"q\"")
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "owner_id" in op -> """{"ok":{"posts":[$row],"raw_count":1}}"""
+                "\"op\":\"search\"" in op -> """{"ok":[$row]}"""
+                else -> """{"err":{"code":"network"}}"""
+            }
+        })
+        val tabs = listOf(ProfileUploadsViewModel(session, 17, settings, scope),
+            ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true))
+        suspend fun rows() = tabs.map { tab ->
+            withTimeout(5000) { tab.state.first { it.page == 1 && !it.loading } }.posts.map { it.id }
+        }
+        val allowed = listOf(listOf(42L), listOf(42L))
+        assertEquals(allowed, rows())
+        val entry = SupervisorJob()
+        try {
+            val detail = PostDetailViewModel(session, 42, coroutineScope = CoroutineScope(entry + Dispatchers.Unconfined))
+            assertEquals("q", withTimeout(5000) { detail.state.first { it.post != null } }.post?.rating)
+            session.safeOnly.value = true
+            withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.filtered_post } }
+            assertTrue(rows().all { it.isEmpty() })
+        } finally {
+            entry.cancel()
+            entry.join()
+        }
+        session.safeOnly.value = false
+        assertEquals(allowed, rows())
+    }
+
+    @Test
+    fun removingBlacklistRestoresRowsWhileDetailRemainsOpen(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { op ->
+            if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+            else """{"ok":[${samplePostJson(42)}]}"""
+        })
+        val tabs = listOf(ProfileUploadsViewModel(session, 17, settings, scope),
+            ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true))
+        for (tab in tabs) withTimeout(5000) { tab.state.first { it.posts.singleOrNull()?.id == 42L } }
+        val detail = PostDetailViewModel(session, 42, coroutineScope = scope)
+        withTimeout(5000) { detail.state.first { it.post?.id == 42L } }
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_42"))
+        withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.filtered_post } }
+        for (tab in tabs) withTimeout(5000) { tab.state.first { it.page == 1 && it.posts.isEmpty() } }
+        session.preferences.restoreGuest(SitePreferences())
+        for (tab in tabs) withTimeout(5000) { tab.state.first { it.posts.singleOrNull()?.id == 42L } }
+    }
+
+    @Test
+    fun relaxingPreferencesDoesNotUndoAnAccessDenial(): Unit = runBlocking {
+        val pages = AtomicInteger()
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
+                "\"op\":\"post\"" in op -> """{"err":{"code":"denied","http_status":403}}"""
+                else -> {
+                    pages.incrementAndGet()
+                    """{"ok":[${samplePostJson(42)}]}"""
+                }
+            }
+        })
+        session.signIn("reader", "key") {}
+        val tab = ProfileUploadsViewModel(session, 17, settings, scope)
+        withTimeout(5000) { tab.state.first { it.posts.singleOrNull()?.id == 42L } }
+        val detail = PostDetailViewModel(session, 42, coroutineScope = scope)
+        withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.denied } }
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_42"))
+        withTimeout(5000) { tab.state.first { pages.get() >= 2 && it.page == 1 && !it.loading && it.posts.isEmpty() } }
+        session.preferences.restoreGuest(SitePreferences())
+        val reloaded = withTimeout(5000) { tab.state.first { pages.get() >= 3 && it.page == 1 && !it.loading } }
+        assertTrue(reloaded.posts.isEmpty())
+    }
+
+    @Test
+    fun delayedBrowseCannotReplaceReauthorizedAvatar() = staleAvatarAfterRetry(GalleryPage.BROWSE)
+
+    @Test
+    fun delayedFavoritesCannotReplaceReauthorizedAvatar() = staleAvatarAfterRetry(GalleryPage.FAVORITES)
+
+    @Test
+    fun browseStartedDuringDenialCannotReplaceReauthorizedAvatar() = staleAvatarAfterRetry(GalleryPage.BROWSE, duringDenial = true)
+
+    @Test
+    fun retainedBookmarkCannotReplaceReauthorizedAvatar() = staleAvatarAfterRetry(GalleryPage.BOOKMARKS)
+
+    private fun staleAvatarAfterRetry(source: GalleryPage, duringDenial: Boolean = false): Unit = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val details = AtomicInteger()
+        val fresh = "https://example.com/current.jpg"
+        val (session, settings) = newSession(fakeTransport { op ->
+            when {
+                "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
+                "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
+                "\"op\":\"post\"" in op -> if (details.incrementAndGet() == 1)
+                    """{"err":{"code":"denied","http_status":403}}"""
+                    else """{"ok":{"id":42,"rating":"s","preview":"$fresh","vote":0}}"""
+                else -> {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    val rows = "${samplePostJson(42)},${samplePostJson(41)}"
+                    if ("favorites" in op) """{"ok":{"posts":[$rows],"raw_count":2}}""" else """{"ok":[$rows]}"""
+                }
+            }
+        })
+        session.signIn("reader", "key") {}
+        var browse = if (source == GalleryPage.BROWSE && !duringDenial) FeedViewModel(session, settings, page = source, coroutineScope = scope) else null
+        val favorites = if (source == GalleryPage.FAVORITES) FavoritesViewModel(session, settings, coroutineScope = scope) else null
+        val library = if (source == GalleryPage.BOOKMARKS) library(session, settings) else null
+        val saved = samplePost(42)
+        library?.toggleBookmark(saved)
+        val entry = SupervisorJob()
+        try {
+            if (library == null && !duringDenial) withTimeout(5000) { started.await() }
+            val detail = PostDetailViewModel(session, 42, coroutineScope = CoroutineScope(entry + Dispatchers.Unconfined))
+            withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.denied } }
+            if (duringDenial) {
+                browse = FeedViewModel(session, settings, page = source, coroutineScope = scope)
+                withTimeout(5000) { started.await() }
+            }
+            detail.retry()
+            withTimeout(5000) { detail.state.first { it.post?.preview == fresh } }
+        } finally {
+            entry.cancel()
+            entry.join()
+            release.complete(Unit)
+        }
+        withTimeout(5000) {
+            browse?.state?.first { it.page == 1 }
+            favorites?.state?.first { it.page == 1 }
+            library?.toggleBookmark(library.bookmarks.first { it.isNotEmpty() }.single())
+        }
+        val profile = UserProfileViewModel(session, 17, scope)
+        assertEquals(fresh, withTimeout(5000) { profile.state.first { !it.loading } }.avatarUrl)
+    }
+
+    @Test
     fun oldProfilePageCannotOverwriteAReadAuthorizedAfterRevocation(): Unit = runBlocking {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -618,9 +757,7 @@ class Ticket97ViewModelsTest {
         assertEquals("Renamed", ready.profile?.name)
     }
 
-    @Test
-    fun libraryViewModelOverlaysFavoriteOverridesAndPersistsPoolBookmarksAndProgress(): Unit = runBlocking {
-        val (session, settings) = newSession(fakeTransport { """{"ok":[]}""" })
+    private fun library(session: SiteSession, settings: SettingsRepository): LibraryViewModel {
         val bookmarkRepo = BookmarkRepository(
             store = FakeBookmarkStore(),
             site = Site.E621,
@@ -634,7 +771,7 @@ class Ticket97ViewModelsTest {
         val poolBookmarkRepo = PoolBookmarkRepository(FakePoolBookmarkStore(), Site.E621)
         val progressRepo = ReadingProgressRepository(FakeReadingProgressStore(), Site.E621)
 
-        val vm = LibraryViewModel(
+        return LibraryViewModel(
             siteSession = session,
             bookmarkRepository = bookmarkRepo,
             browsingHistoryRepository = historyRepo,
@@ -644,6 +781,12 @@ class Ticket97ViewModelsTest {
             coroutineScope = scope,
         )
 
+    }
+
+    @Test
+    fun libraryViewModelOverlaysFavoriteOverridesAndPersistsPoolBookmarksAndProgress(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { """{"ok":[]}""" })
+        val vm = library(session, settings)
         val post = samplePost(42L, favorited = false)
         vm.toggleBookmark(post)
         withTimeout(2_000) { vm.bookmarks.first { it.any { p -> p.id == 42L } } }

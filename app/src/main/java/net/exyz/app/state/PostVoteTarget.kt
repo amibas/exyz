@@ -75,7 +75,7 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
     }
 
     fun revoke(error: Int) {
-        session.postCache.revoke(id)
+        session.postCache.revoke(id, preference = error == R.string.filtered_post)
         state.value = PostSnapshot(PostRead(error = error))
     }
 
