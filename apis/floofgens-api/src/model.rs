@@ -538,6 +538,12 @@ pub struct VoteResult {
     pub our_score: i8,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct CommentVoteResult {
+    pub score: i64,
+    pub our_score: i8,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 pub struct PostStats {
     #[serde(default)]

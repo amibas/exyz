@@ -35,6 +35,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SheetValue
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -141,6 +143,10 @@ private fun CommentSheetContent(
         keyboard?.show()
         scope.launch { bringIntoView.bringIntoView() }
     }
+    val voteSnacks = remember { SnackbarHostState() }
+    state.votes.forEach { (id, vote) ->
+        androidx.compose.runtime.key(id) { VoteSnackbar(vote.problem, voteSnacks, login) }
+    }
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).imePadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp),
@@ -154,6 +160,17 @@ private fun CommentSheetContent(
             }
             IconButton(onClick = close, enabled = !state.sending) {
                 Icon(Icons.Default.Close, stringResource(R.string.close))
+            }
+        }
+        if (signedIn && state.viewerProblem != null) {
+            val problem = state.viewerProblem
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (problem.retryAfterMs > 0) stringResource(R.string.vote_wait, 1 + (problem.retryAfterMs - 1) / 1000)
+                    else stringResource(problem.message), Modifier.weight(1f).then(announcement))
+                TextButton(onClick = if (problem.signIn) login else thread::retryVerification,
+                    enabled = problem.retryAfterMs == 0L, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                    Text(stringResource(if (problem.signIn) R.string.sign_in else R.string.retry))
+                }
             }
         }
         if (state.loading && comments.isNotEmpty()) {
@@ -185,7 +202,8 @@ private fun CommentSheetContent(
                         }
                     }
                     items(comments, key = { it.id }) { comment ->
-                        CommentItem(comment, site, openProfile, quoteEnabled = !state.sending, quote = if (signedIn) ::quote else null)
+                        CommentItem(comment, site, openProfile, quoteEnabled = !state.sending, quote = if (signedIn) ::quote else null,
+                            viewerId = state.viewerId.takeIf { signedIn }, vote = state.votes[comment.id], onVote = thread::vote, retryVote = thread::retryVote)
                     }
                     if (state.hasMore) {
                         item(key = "more") {
@@ -198,6 +216,7 @@ private fun CommentSheetContent(
                     }
                 }
             }
+            SnackbarHost(voteSnacks, Modifier.align(Alignment.BottomCenter))
         }
         HorizontalDivider()
         if (signedIn) {
@@ -257,7 +276,7 @@ private fun CommentSheetContent(
                 } else if (state.sentId != null && state.draft.isEmpty()) {
                     Text(stringResource(R.string.comment_sent), modifier = announcement, style = MaterialTheme.typography.bodySmall)
                 }
-                if (state.sendError == R.string.auth_error || error == R.string.auth_error) {
+                if (state.viewerProblem?.signIn != true && (state.sendError == R.string.auth_error || error == R.string.auth_error)) {
                     TextButton(onClick = login, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
                         Text(stringResource(R.string.comment_sign_in))
                     }

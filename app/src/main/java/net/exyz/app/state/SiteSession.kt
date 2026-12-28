@@ -3,6 +3,8 @@ package net.exyz.app.state
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import net.exyz.app.data.BridgeException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +26,8 @@ import net.exyz.app.model.Site
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+
+internal data class ViewerIdentity(val id: Long? = null, val problem: VoteProblem? = null)
 
 /**
  * Slim per-[Site] session core owning cross-destination state:
@@ -49,6 +53,56 @@ internal class SiteSession(
 
     private val _sessionEpoch = MutableStateFlow(accountSession.epoch.get())
     val sessionEpoch: StateFlow<Long> = _sessionEpoch.asStateFlow()
+
+    private val _viewer = MutableStateFlow(ViewerIdentity())
+    val viewer = _viewer.asStateFlow()
+    val viewerId: Long? get() = viewer.value.id
+    @Volatile var accountGeneration: Long = 0
+        private set
+    private var verification: Job? = null
+
+    @Synchronized
+    fun verifyViewer() {
+        val auth = credentials.get()
+        if (!auth.isSignedIn || viewerId != null || verification?.isActive == true) return
+        val requestEpoch = epoch.get()
+        _viewer.value = ViewerIdentity()
+        verification = scope.launch {
+            val result = try {
+                val identity = galleryGateway.verify(auth.username, auth.key)
+                if (identity.id <= 0) throw BridgeException.Auth()
+                ViewerIdentity(identity.id)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                ViewerIdentity(problem = VoteProblem(userMessage(error), signIn = error is BridgeException.Auth,
+                    retryAfterMs = voteProblem(error).retryAfterMs))
+            }
+            synchronized(this@SiteSession) {
+                if (requestEpoch != epoch.get()) return@launch
+                _viewer.value = result
+            }
+            val problem = result.problem ?: return@launch
+            if (problem.retryAfterMs > 0) {
+                delay(problem.retryAfterMs)
+                synchronized(this@SiteSession) {
+                    if (requestEpoch == epoch.get()) _viewer.value = ViewerIdentity(problem = problem.copy(retryAfterMs = 0))
+                }
+            }
+        }
+    }
+
+    suspend fun signIn(username: String, key: String, save: (Credentials) -> Unit) {
+        val requestEpoch = epoch.get()
+        val identity = galleryGateway.verify(username, key)
+        if (identity.id <= 0) throw BridgeException.Auth()
+        val auth = site.verifiedCredentials(username, key, identity)
+        synchronized(this) {
+            if (epoch.get() != requestEpoch) throw CancellationException()
+            save(auth)
+            activate(auth, identity.id) {}
+        }
+    }
 
     private val _savedSearchesEpoch = MutableStateFlow(0L)
     val savedSearchesEpoch: StateFlow<Long> = _savedSearchesEpoch.asStateFlow()
@@ -78,6 +132,16 @@ internal class SiteSession(
 
     private val favoriteMutationJobs = mutableMapOf<Long, Job>()
     private val postVotes = mutableMapOf<Long, PostVoteTarget>()
+    private val commentVotes = mutableMapOf<Long, CommentVotes>()
+
+    @Synchronized
+    fun attachCommentVotes(postId: Long, thread: CommentThread): CommentVotes =
+        commentVotes.getOrPut(postId) { CommentVotes(this, postId) }.also { it.attach(thread) }
+
+    @Synchronized
+    fun detachCommentVotes(postId: Long, thread: CommentThread) {
+        if (commentVotes[postId]?.detach(thread) == true) commentVotes.remove(postId)
+    }
 
     @Synchronized
     fun attachPostVote(id: Long, entry: Job): PostVoteTarget {
@@ -104,7 +168,14 @@ internal class SiteSession(
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
 
     @Synchronized
-    fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) {
+    fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset)
+
+    private fun activate(auth: Credentials, verifiedId: Long?, onReset: () -> Unit) {
+        val sameViewer = verifiedId != null && verifiedId == viewerId
+        verification?.cancel()
+        verification = null
+        if (!sameViewer) accountGeneration++
+        _viewer.value = ViewerIdentity(verifiedId)
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
         accountSession.switchAccount(auth, preferences) {
@@ -235,6 +306,11 @@ internal class SiteSession(
     @Synchronized
     fun release() {
         epoch.incrementAndGet()
+        accountGeneration++
+        commentVotes.values.toList().forEach { it.closeThreads() }
+        verification?.cancel()
+        verification = null
+        _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
         clearCaches()
@@ -242,6 +318,8 @@ internal class SiteSession(
 
     private fun clearCaches() {
         postVotes.values.forEach { it.reset() }
+        commentVotes.values.forEach { it.reset() }
+        commentVotes.clear()
         tagCountCache.clear()
         postCache.clear()
         poolCache.clear()

@@ -10,12 +10,15 @@ import kotlinx.serialization.json.jsonPrimitive
 import net.exyz.app.NativeClient
 import net.exyz.app.model.Comment
 import net.exyz.app.model.Site
+import net.exyz.app.model.Vote
+import net.exyz.app.model.VoteDirection
 
 internal class CommentGateway(
     private val site: Site,
     private val nativeClient: NativeClient,
 ) {
     val supportsAvatars: Boolean get() = site.capabilities.avatars
+    val supportsVoting: Boolean get() = site.capabilities.commentVoting
 
     suspend fun list(postId: Long, page: Int, auth: Credentials): List<Comment> =
         withContext(Dispatchers.IO) {
@@ -25,7 +28,7 @@ internal class CommentGateway(
             ))
             BridgeJson.decodeFromJsonElement<List<WireCommentDto>>(
                 nativeClient.request(site, op, auth.username, auth.key),
-            ).map(WireCommentDto::toDomain)
+            ).map { it.toDomain(auth.isSignedIn) }
         }
 
     suspend fun send(postId: Long, body: String, auth: Credentials): Comment =
@@ -38,8 +41,29 @@ internal class CommentGateway(
                 nativeClient.request(site, op, auth.username, auth.key),
             )
             if (posted.id <= 0 || posted.postId != postId) throw BridgeException.Decode("Unconfirmed comment")
-            posted.toDomain()
+            posted.toDomain(auth.isSignedIn)
         }
+
+    suspend fun detail(id: Long, postId: Long, auth: Credentials, isCurrent: () -> Boolean): Comment = withContext(Dispatchers.IO) {
+        require(id > 0 && auth.isSignedIn)
+        val op = wireOperation("comment", wireFields("id" to JsonPrimitive(id)))
+        val row = BridgeJson.decodeFromJsonElement<WireCommentDto>(
+            nativeClient.request(site, op, auth.username, auth.key, isCurrent),
+        )
+        if (row.id != id || row.postId != postId) throw BridgeException.Decode("Unconfirmed comment")
+        row.toDomain(true)
+    }
+
+    suspend fun vote(id: Long, direction: VoteDirection, auth: Credentials, isCurrent: () -> Boolean): Vote? = withContext(Dispatchers.IO) {
+        require(id > 0 && auth.isSignedIn && supportsVoting)
+        val op = wireOperation("comment_vote", wireFields(
+            "id" to JsonPrimitive(id), "direction" to JsonPrimitive(requireNotNull(direction.value)),
+        ))
+        val result = nativeClient.request(site, op, auth.username, auth.key, isCurrent)
+        if (direction == VoteDirection.None) return@withContext null
+        val dto = BridgeJson.decodeFromJsonElement<WireVoteDto>(result)
+        Vote(dto.score, VoteDirection.from(dto.direction))
+    }
 
     suspend fun avatars(ids: Set<Long>, safeOnly: Boolean): Map<Long, String?> {
         if (!supportsAvatars || ids.isEmpty()) return emptyMap()
@@ -54,13 +78,16 @@ internal class CommentGateway(
     }
 }
 
-private fun WireCommentDto.toDomain() = Comment(
+private fun WireCommentDto.toDomain(signedIn: Boolean) = Comment(
     id = id,
     author = creatorName,
-    authorId = creatorId,
+    authorId = creatorId.takeIf { it > 0 } ?: 0,
     body = body,
     createdAt = createdAt,
     score = score,
     hidden = isHidden,
     isSticky = isSticky,
+    warningType = warningType,
+    updatedAt = updatedAt,
+    vote = VoteDirection.from(vote.takeIf { signedIn }),
 )

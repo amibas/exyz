@@ -14,6 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.FilledTonalIconToggleButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -32,6 +37,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +51,8 @@ import coil.request.ImageRequest
 import net.exyz.app.R
 import net.exyz.app.model.Comment
 import net.exyz.app.model.Site
+import net.exyz.app.model.VoteDirection
+import net.exyz.app.state.VoteState
 import net.exyz.app.ui.media.LocalMediaCacheScope
 import net.exyz.app.ui.media.scopedMedia
 import java.time.DateTimeException
@@ -53,13 +64,17 @@ import java.time.format.FormatStyle
 import java.util.Locale
 
 @Composable
-internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, String) -> Unit, quoteEnabled: Boolean, quote: ((Long) -> Unit)?) {
+internal fun CommentItem(
+    comment: Comment, site: Site, openProfile: (Long, String) -> Unit, quoteEnabled: Boolean, quote: ((Long) -> Unit)?,
+    viewerId: Long? = null, vote: VoteState? = null, onVote: ((Long, VoteDirection) -> Unit)? = null,
+    retryVote: ((Long) -> Unit)? = null,
+) {
     val author = comment.author.ifBlank { stringResource(R.string.comment_unknown_author) }
     val linked = site.capabilities.userProfiles && comment.authorId > 0
     val action = stringResource(R.string.user_profile_open, author)
     val link = if (linked) Modifier.clickable(onClickLabel = action) { openProfile(comment.authorId, comment.author) }
         else Modifier
-    val scoreLabel = stringResource(R.string.comment_score, comment.score)
+    val scoreLabel = stringResource(R.string.comment_score, vote?.score ?: comment.score)
     val locale = LocalConfiguration.current.locales[0]
     val time = remember(comment.createdAt, locale) { formatCommentTime(comment.createdAt, locale) }
     Column(Modifier.fillMaxWidth().padding(top = 14.dp)) {
@@ -113,6 +128,13 @@ internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, Strin
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!comment.updatedAt.isNullOrBlank() && comment.updatedAt != comment.createdAt) {
+                    Text(stringResource(R.string.comment_updated, formatCommentTime(comment.updatedAt, locale)),
+                        style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (site.capabilities.commentVoting && comment.canVote(viewerId) && vote != null && onVote != null && retryVote != null) {
+                    CommentVoteControls(comment.id, comment.isSticky, vote, { onVote(comment.id, it) }, { retryVote(comment.id) })
+                }
                 Spacer(Modifier.height(6.dp))
                 if (comment.hidden) {
                     HiddenCommentNotice()
@@ -136,6 +158,42 @@ internal fun CommentItem(comment: Comment, site: Site, openProfile: (Long, Strin
             modifier = Modifier.padding(top = 14.dp),
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
         )
+    }
+}
+
+@Composable
+private fun CommentVoteControls(id: Long, undoOnly: Boolean, vote: VoteState, onVote: (VoteDirection) -> Unit, retry: () -> Unit) {
+    val status = stringResource(when {
+        vote.pending -> R.string.vote_pending
+        vote.checking -> R.string.vote_checking
+        vote.direction == VoteDirection.Up -> R.string.vote_up
+        vote.direction == VoteDirection.Down -> R.string.vote_down
+        vote.direction == VoteDirection.None -> R.string.vote_neutral
+        else -> R.string.vote_unknown
+    })
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (direction in listOf(VoteDirection.Up, VoteDirection.Down)) {
+            val up = direction == VoteDirection.Up
+            val checked = vote.direction == direction
+            if (undoOnly && direction != vote.confirmed?.direction) continue
+            val label = when {
+                up && checked -> R.string.comment_undo_upvote
+                checked -> R.string.comment_undo_downvote
+                up -> R.string.comment_upvote
+                else -> R.string.comment_downvote
+            }
+            FilledTonalIconToggleButton(checked = checked, onCheckedChange = { onVote(direction) }, enabled = vote.enabled,
+                modifier = Modifier.size(48.dp).semantics { selected = checked; stateDescription = status }) {
+                Icon(if (up) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, stringResource(label, id))
+            }
+        }
+        if (vote.direction == VoteDirection.Unknown && !vote.checking) {
+            TextButton(onClick = retry, enabled = !vote.waiting, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
+                Text(stringResource(R.string.vote_retry))
+            }
+        } else if (vote.pending || vote.checking) {
+            Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 

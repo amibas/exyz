@@ -187,6 +187,19 @@ impl SiteAdapter for E621Adapter {
             .collect())
     }
 
+    async fn comment(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WireComment> {
+        Ok(self.0.comment(id, auth).await?.into())
+    }
+
+    async fn comment_vote(&self, id: u64, direction: i8, auth: Credentials<'_>) -> SiteResult<WireVote> {
+        let result = self.0.vote_comment(id, direction, true, auth).await?;
+        Ok(WireVote { score: crate::media::clamp_i64(result.score), direction: result.our_score })
+    }
+
+    async fn delete_comment_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_comment_vote(id, auth).await?)
+    }
+
     async fn create_comment(
         &self,
         post_id: u64,
