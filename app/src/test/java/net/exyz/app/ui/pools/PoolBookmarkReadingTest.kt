@@ -1,11 +1,18 @@
 package net.exyz.app.ui.pools
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.PoolMembership
 import net.exyz.app.data.withSelections
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolOnlineEvidence
+import net.exyz.app.model.PoolPageReason
+import net.exyz.app.model.PoolPageStatus
+import net.exyz.app.model.PoolReadingDecision
+import net.exyz.app.state.PoolDetailController
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
@@ -21,6 +28,75 @@ class PoolBookmarkReadingTest {
     private val progress = ReadingProgress(Site.E621, 42, 11, 1, 4, false, 100)
     private val rules = Blacklist("blocked")
 
+    @Test
+    fun detailAndQuickReadAgreeOnPage65AcrossOmissionsFiltersAndOutages() = runBlocking {
+        val hundred = pool.copy(postCount = 100, postIds = (1L..100L).toList())
+        val saved = progress.copy(lastPostId = 65, lastPageIndex = 64, totalPosts = 100)
+        val copy = download(65, 64).copy(poolPostCount = 100)
+        val targetBatch = (61L..72L).toList()
+        suspend fun checkCase(
+            expected: Long?,
+            reason: PoolPageReason,
+            confirmation: PoolOnlineEvidence? = null,
+            hidden: LongRange = LongRange.EMPTY,
+            timeout: Boolean = false,
+        ) {
+            val batches = mutableListOf<List<Long>>()
+            val singles = mutableListOf<Long>()
+            fun fetch(ids: List<Long>): List<Post> {
+                batches += ids
+                if (timeout && 65L in ids) throw java.net.SocketTimeoutException()
+                return ids.reversed().filterNot { it == 65L && confirmation != null }
+                    .map { post(it, rating = if (it in hidden) "e" else "s") }
+            }
+            fun confirm(id: Long): PoolOnlineEvidence {
+                singles += id
+                return requireNotNull(confirmation)
+            }
+            fun verify(start: Long?, decision: PoolReadingDecision) {
+                assertEquals(reason.name, expected, start)
+                assertEquals(reason, decision.decisionFor(65)?.reason)
+                assertEquals(64, decision.decisionFor(65)?.page?.slot)
+                assertEquals(if (confirmation == null) emptyList<Long>() else listOf(65L), singles)
+                assertEquals(targetBatch, batches.first())
+                if (expected == 64L) assertEquals(listOf(61L, 73L, 85L, 97L), batches.map { it.first() })
+                else assertEquals(1, batches.size)
+                if (expected == null) {
+                    assertEquals(PoolPageStatus.UNKNOWN, decision.decisionFor(65)?.status)
+                    assertEquals(65L, decision.unresolvedTarget?.postId)
+                    assertEquals(66L, decision.alternative?.postId)
+                }
+            }
+            val detail = PoolDetailController(
+                CoroutineScope(Dispatchers.Unconfined),
+                loadBatch = { fetch(it.removePrefix("id:").split(',').map(String::toLong)) },
+                confirmSinglePost = { id, _ -> confirm(id) },
+                loadLocalEvidence = { mapOf(65L to copy.toPoolLocalEvidence(true)) },
+            )
+            detail.setContentFilter(true, rules)
+            detail.open(hundred, Site.E621)
+            assertEquals((1L..12L).toList(), detail.state.value.visiblePosts.map(Post::id))
+            batches.clear()
+            val start = detail.resolveStart(saved)
+            verify(start, (detail.state.value.startDecision ?: detail.state.value.decision)!!)
+            batches.clear()
+            singles.clear()
+            lateinit var decision: PoolReadingDecision
+            val quick = resolvePoolBookmarkStart(
+                hundred, listOf(copy), saved, true, rules, confirmSinglePost = ::confirm,
+                onDecision = { decision = it }, loadPosts = ::fetch,
+            )
+            verify(quick?.startPostId, decision)
+        }
+        checkCase(65, PoolPageReason.ONLINE_MEDIA)
+        checkCase(65, PoolPageReason.ONLINE_MEDIA, PoolOnlineEvidence.Available(post(65)))
+        checkCase(null, PoolPageReason.OMITTED_IN_BATCH, PoolOnlineEvidence.TransientError("timeout"))
+        checkCase(66, PoolPageReason.ACCESS_DENIED, PoolOnlineEvidence.AccessDenied())
+        checkCase(66, PoolPageReason.CONFIRMED_ABSENT, PoolOnlineEvidence.ConfirmedAbsent)
+        checkCase(66, PoolPageReason.FILTERED_SAFE_MODE, hidden = 65L..65L)
+        checkCase(64, PoolPageReason.FILTERED_SAFE_MODE, hidden = 65L..100L)
+        checkCase(65, PoolPageReason.LOCAL_FALLBACK, timeout = true)
+    }
     @Test
     fun quickReadRequestsOnlyTheSavedBatchAndStopsAtTheFirstPermittedPost() = runBlocking {
         val hundred = pool.copy(postCount = 100, postIds = (1L..100L).toList())

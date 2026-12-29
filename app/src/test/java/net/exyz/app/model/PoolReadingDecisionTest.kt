@@ -238,6 +238,7 @@ class PoolReadingDecisionTest {
 
         val omitted = evaluatePoolReading(snapshot, evidence, PoolReadingPolicy(false, Blacklist("")), progress)
         assertEquals(PoolReadOutcome.PARTIAL, omitted.outcome)
+        assertEquals("omitted saved page", PoolPageStatus.UNKNOWN, omitted.decisionFor(65)?.status)
         assertNull(omitted.selected)
         assertEquals(PoolPageRef(65L, 64), omitted.unresolvedTarget)
         assertEquals(PoolPageRef(66L, 65), omitted.alternative)
@@ -259,7 +260,7 @@ class PoolReadingDecisionTest {
             ReadingProgress(Site.E621, 7L, 30L, 29, 100, false, 1L),
         )
         assertEquals(PoolPageRef(30L, 29), partial.selected)
-        assertFalse(partial.canCompleteSelected)
+        assertFalse("30 downloaded pages cannot prove the end of 100", partial.canCompleteSelected)
     }
 
     @Test

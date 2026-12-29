@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import net.exyz.app.model.PoolSummary
@@ -94,7 +95,8 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
         (writeVersions[postId] ?: 0L) > version
     }
 
-    fun acceptDetail(post: Post) = entries.mutate { map ->
+    fun acceptDetail(post: Post, version: Long = Long.MAX_VALUE) = entries.mutate { map ->
+        if ((writeVersions[post.id] ?: 0L) > version) throw CancellationException("Stale Post confirmation")
         map[post.id] = post
         if (post.id in revoked.value) {
             revocationVersions[post.id] = ++revocationVersion

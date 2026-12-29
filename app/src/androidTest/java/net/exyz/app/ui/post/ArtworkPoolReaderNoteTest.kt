@@ -7,6 +7,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.geometry.Offset
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +45,39 @@ class ArtworkPoolReaderNoteTest {
     @org.junit.After
     fun removeImage() { image.delete() }
 
+    @Test
+    fun delayedSettlementOfThePreviousJumpCannotOverwriteTheNewPage() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+        val committed = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        compose.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 65, safe = true, rules = Blacklist(""),
+                media = MediaPreferences(), cache = androidx.compose.runtime.remember { ArtworkConnectionsCache(scope) },
+                noteCache = androidx.compose.runtime.remember { NotesCache() },
+                loadPool = { ArtworkPool("comic", (1L..100L).toList()) },
+                loadRelated = { (61L..72L).map(::post) }, loadNotes = { emptyList() },
+                showNotes = false, onToggleShowNotes = {}, close = {},
+                onPageSettled = { settlement ->
+                    if (settlement.postId == 65L) withContext(NonCancellable) {
+                        entered.complete(Unit)
+                        withTimeout(10_000) { release.await() }
+                        if (stillReadable()) committed += settlement.postId
+                        finished.complete(Unit)
+                    } else if (stillReadable()) committed += settlement.postId
+                },
+            )
+        }
+        compose.waitUntil(5_000) { entered.isCompleted }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) { 66L in committed }
+        release.complete(Unit)
+        compose.waitUntil(5_000) { finished.isCompleted }
+        assertEquals(listOf(66L), committed)
+    }
     @Test
     fun decodeFailureKeepsProgressAndDeliberateBackwardReadingUsesOriginalSlot() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext

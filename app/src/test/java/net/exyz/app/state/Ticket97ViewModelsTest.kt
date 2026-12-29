@@ -3,6 +3,7 @@ package net.exyz.app.state
 import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -836,7 +837,11 @@ class Ticket97ViewModelsTest {
         assertEquals("Renamed", ready.profile?.name)
     }
 
-    private fun library(session: SiteSession, settings: SettingsRepository): LibraryViewModel {
+    private fun library(
+        session: SiteSession,
+        settings: SettingsRepository,
+        progressRepo: ReadingProgressRepository = ReadingProgressRepository(FakeReadingProgressStore(), Site.E621),
+    ): LibraryViewModel {
         val bookmarkRepo = BookmarkRepository(
             store = FakeBookmarkStore(),
             site = Site.E621,
@@ -848,7 +853,6 @@ class Ticket97ViewModelsTest {
         )
         val historyRepo = BrowsingHistoryRepository(FakeHistoryStore(), Site.E621)
         val poolBookmarkRepo = PoolBookmarkRepository(FakePoolBookmarkStore(), Site.E621)
-        val progressRepo = ReadingProgressRepository(FakeReadingProgressStore(), Site.E621)
 
         return LibraryViewModel(
             siteSession = session,
@@ -862,6 +866,57 @@ class Ticket97ViewModelsTest {
 
     }
 
+    @Test
+    fun supersededJumpAndDeletedFileCannotReplaceDurableProgress(): Unit = runBlocking {
+        val calls = AtomicInteger()
+        val (session, settings) = newSession(fakeTransport { calls.incrementAndGet(); throw IOException("offline") })
+        val progress = ReadingProgressRepository(FakeReadingProgressStore(), session.site)
+        val library = library(session, settings, progress)
+        val order = PoolOrderSnapshot(session.site, 7, 0, (1L..100L).toList())
+        val active = AtomicInteger(65)
+        suspend fun settle(id: Int, readable: () -> Boolean) {
+            val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(id.toLong(), id - 1), readable)
+            library.recordPoolReadingProgress(request, PoolPageSettlement(id.toLong(), id - 1, 100, false))
+        }
+        settle(65) { true }
+        val file = java.io.File.createTempFile("page66", ".png")
+        try {
+            val storage = net.exyz.app.data.LocalDownloadStorage(requireNotNull(file.parentFile))
+            val record = net.exyz.app.data.DownloadRecord(
+                site = session.site.id, postId = 66, filename = file.name, mime = "image/png", sourceUrl = "",
+                state = net.exyz.app.data.DownloadState.DONE, localUri = storage.uriForFile(file), rating = "s",
+                poolId = 7, poolPosition = 65, poolPostCount = 100,
+            )
+            fun offlineTarget() = net.exyz.app.ui.pools.resolveDownloadedPoolPost(
+                listOf(record), null, true, net.exyz.app.model.Blacklist(""),
+            ) { storage.isReadable(it.localUri) }
+            assertEquals(66L, offlineTarget())
+            assertTrue(file.delete())
+            assertNull(offlineTarget())
+            settle(66) { storage.isReadable(record.localUri) }
+            assertEquals(65L, progress.load().single().lastPostId)
+            active.set(67)
+            val checking = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val jump = async {
+                settle(67) {
+                    checking.complete(Unit)
+                    runBlocking { withTimeout(5_000) { release.await() } }
+                    active.get() == 67
+                }
+            }
+            withTimeout(2_000) { checking.await() }
+            active.set(68)
+            release.complete(Unit)
+            jump.await()
+            assertEquals(65L, progress.load().single().lastPostId)
+            settle(68) { active.get() == 68 }
+            assertEquals(68L, progress.load().single().lastPostId)
+            assertEquals(0, calls.get())
+        } finally {
+            file.delete()
+        }
+    }
     @Test
     fun revokedPageCannotReplaceCommittedProgress(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { error("No Site request") })
@@ -953,6 +1008,66 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun resumeJoinsTheSequentialGridBatchWithoutRestartingIt(): Unit = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val (session, _) = newSession(fakeTransport { op ->
+            val ids = Regex("id:([0-9,]+)").find(op)!!.groupValues[1].split(',').map(String::toLong)
+            if (65L in ids) {
+                calls.incrementAndGet()
+                entered.complete(Unit)
+                runBlocking { withTimeout(5_000) { release.await() } }
+            }
+            """{"ok":[${ids.joinToString { samplePostJson(it) }}]}"""
+        })
+        session.poolCache.put(PoolSummary(7, "Hundred", "", "series", true, 100, (1L..100L).toList()))
+        val detail = PoolDetailViewModel(session, 7, coroutineScope = scope)
+        withTimeout(3_000) {
+            for (last in 12..60 step 12) {
+                detail.state.first { it.visiblePosts.size == last }
+                detail.loadMore()
+            }
+            entered.await()
+            val resume = async(start = CoroutineStart.UNDISPATCHED) {
+                detail.detailController.resolveStart(ReadingProgress(session.site, 7, 65, 64, 100, false, 1))
+            }
+            release.complete(Unit)
+            assertEquals(65L, resume.await())
+            assertEquals("grid and resume must share pages 61–72", 1, calls.get())
+            assertEquals((1L..72L).toList(), detail.state.first { !it.loadingMore }.visiblePosts.map(Post::id))
+        }
+    }
+    @Test
+    fun reenteringDetailRelocatesTheSavedPostOnlyOnTheNextVisit(): Unit = runBlocking {
+        var remote = (1L..100L).toList()
+        val (session, _) = newSession(fakeTransport { op ->
+            if ("\"pool\"" in op) """{"ok":${samplePoolJson(7, remote)}}"""
+            else {
+                val ids = Regex("id:([0-9,]+)").find(op)!!.groupValues[1].split(',')
+                """{"ok":[${ids.joinToString { samplePostJson(it.toLong()) }}]}"""
+            }
+        })
+        val store = FakePoolBookmarkStore().apply {
+            items += PoolBookmarkEntity(session.site.id, 7, "Saved", "", "series", 100, null, 1, 1)
+        }
+        val bookmarks = PoolBookmarkRepository(store, session.site)
+        val mark = ReadingProgress(session.site, 7, 65, 64, 100, false, 1)
+        suspend fun visit(): PoolDetailController {
+            val vm = PoolDetailViewModel(session, 7, bookmarks, scope)
+            withTimeout(3_000) { vm.state.first { it.visiblePosts.size == 12 } }
+            return vm.detailController
+        }
+        val first = visit()
+        remote = remote.toMutableList().apply { add(67, removeAt(64)) }
+        assertEquals(65L, first.resolveStart(mark))
+        assertEquals(64, first.state.value.decision?.decisionFor(65)?.page?.slot)
+        first.close()
+        val next = visit()
+        assertEquals(65L, next.resolveStart(mark))
+        assertEquals(67, next.state.value.decision?.decisionFor(65)?.page?.slot)
+    }
+    @Test
     fun closingDetailDoesNotCancelReaderWaitingOnSameBatch(): Unit = runBlocking {
         val batch65Started = CompletableDeferred<Unit>()
         val batch65Release = CompletableDeferred<Unit>()
@@ -985,10 +1100,9 @@ class Ticket97ViewModelsTest {
                 vm.detailController.resolveStart(progress)
             }
             batch65Started.await()
-            val readerJob = async(Dispatchers.Default) {
+            val readerJob = async(start = CoroutineStart.UNDISPATCHED) {
                 session.poolCoordinator.loadPosts((61L..72L).toList(), poolId = 7L)
             }
-            kotlinx.coroutines.delay(50)
             assertEquals(1, batch65Calls.get())
 
             vm.detailController.close()

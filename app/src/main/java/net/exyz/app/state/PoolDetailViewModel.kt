@@ -134,7 +134,12 @@ internal class PoolDetailViewModel(
         vmScope.launch {
             try {
                 if (!forceRemote) {
-                    val saved = cached ?: poolBookmarkRepository?.findBookmark(poolId)?.toPoolSummary()
+                    // A browser result can seed the first visit, but a previous visit's order is stale.
+                    val saved = when {
+                        cached == null -> poolBookmarkRepository?.findBookmark(poolId)?.toPoolSummary()
+                        coordinator.currentOrderSnapshot(poolId) != null -> cached.copy(postIds = emptyList(), summaryOnly = true)
+                        else -> cached
+                    }
                     if (requestSession != siteSession.epoch.get()) return@launch
                     if (saved != null) {
                         val snapshot = coordinator.freezeOrderSnapshot(saved, forceRefresh = true)

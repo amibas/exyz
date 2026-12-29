@@ -18,6 +18,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
+import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolDownloadReady
@@ -43,6 +45,31 @@ class PoolDetailScreenTest {
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test
+    fun coldDetailKeepsPage65UntilTheReaderChoosesAndSettlesPage66() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.seedDownloads(includeSaved = false)
+            gallery.timeout = true
+            composeRule.setContent { gallery.Show(AppRoute.PoolDetail(42)) }
+            val loading = context.getString(R.string.pool_detail_loading)
+            composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(loading).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onAllNodesWithText("Saved chapter").onFirst().assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.pool_detail_empty)).assertDoesNotExist()
+            gallery.orderReady.complete(Unit)
+            val resume = context.getString(R.string.pool_detail_continue_reading, 65, 100)
+            composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(resume).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithText(resume).performClick()
+            val alternative = context.getString(R.string.pool_detail_open_alternative, 66)
+            composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(alternative).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.onNodeWithText(context.getString(R.string.pool_detail_target_failed, 65)).assertIsDisplayed()
+            assertEquals(65L, gallery.progress().lastPostId)
+            composeRule.onNodeWithText(alternative).performClick()
+            composeRule.waitUntil(8_000) { gallery.progress().lastPostId == 66L }
+            composeRule.onNodeWithText(context.getString(R.string.artwork_page_number, 66, 100)).assertIsDisplayed()
+            assertEquals(65, gallery.progress().lastPageIndex)
+            assertFalse(gallery.progress().completed)
+        }
+    }
     @Test
     fun unresolvedBookmarkSummaryShowsSavedDetailsInsteadOfEmptyPool() {
         val summary = PoolSummary(19, "Saved hundred", "", "series", true, 100, emptyList(), summaryOnly = true)

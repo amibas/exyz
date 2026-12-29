@@ -21,6 +21,18 @@ class PoolDetailResumeTest {
     )
 
     @Test
+    fun distantTargetRemainsRequestedWhenItsNeighborIsAvailableAfterTimeout() {
+        val hundred = pool.copy(postCount = 100, postIds = (1L..100L).toList())
+        val saved = ReadingProgress(Site.E621, 7, 65, 64, 100, false, 1)
+        val first = state(*(1L..12L).toList().toLongArray(), endReached = false).copy(pool = hundred)
+        assertEquals(65L, resolvePoolResumeTarget(hundred, first, saved))
+        val partial = first.copy(
+            visiblePosts = first.visiblePosts + post(66), loadedPosts = first.loadedPosts + post(66),
+            failedIds = setOf(65),
+        )
+        assertEquals(65L, resolvePoolResumeTarget(hundred, partial, saved))
+    }
+    @Test
     fun unfinishedProgressResumesAtSavedLoadedPost() {
         val state = state(1, 2, 3, 4)
         val progress = ReadingProgress(Site.E621, 7, 3, 2, 4, false, 10)

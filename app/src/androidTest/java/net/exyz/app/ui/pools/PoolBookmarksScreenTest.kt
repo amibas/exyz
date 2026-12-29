@@ -11,6 +11,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -19,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.launch
 import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
+import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.Blacklist
@@ -49,6 +53,31 @@ class PoolBookmarksScreenTest {
     private val posts = listOf(savedPoolPost(7), savedPoolPost(8), savedPoolPost(9))
     private val pool = PoolSummary(42, "chapter_one", "Online description", "series", true, 3, posts.map { it.id })
 
+    @Test
+    fun bookmarkCardAndQuickReadReachTheSameDistantPageInGallery() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.orderReady.complete(Unit)
+            compose.setContent { gallery.Show(AppRoute.Bookmarks) }
+            fun tap(text: String) {
+                val nodes = compose.onAllNodesWithText(text)
+                fun displayed() = nodes.fetchSemanticsNodes().indices.firstOrNull { nodes[it].isDisplayed() }
+                compose.waitUntil(8_000) { displayed() != null }
+                nodes[checkNotNull(displayed())].performClick()
+            }
+            tap(label(R.string.pools))
+            tap("Saved chapter")
+            tap(context.getString(R.string.pool_detail_continue_reading, 65, 100))
+            val page = context.getString(R.string.artwork_page_number, 65, 100)
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(page).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(page).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+            tap(label(R.string.pool_bookmarks_continue))
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(page).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(page).assertIsDisplayed()
+            org.junit.Assert.assertEquals(1, gallery.requests.count { "id:61,62,63,64,65,66,67,68,69,70,71,72" in it })
+        }
+    }
     @Test
     fun poolsTabHidesPostGridSettingsAndShowsItsOwnEmptyState() {
         var pools by mutableStateOf(false)

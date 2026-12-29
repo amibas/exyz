@@ -99,6 +99,27 @@ class SiteSessionTest {
     }
 
     @Test
+    fun revocationDuringIndividualConfirmationCannotBeUndoneByTheOlderSuccess() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                entered.complete(Unit)
+                runBlocking { withTimeout(5_000) { release.await() } }
+                return """{"ok":{"id":65,"rating":"s","original":"https://example.test/65.png"}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val confirmation = async { session.poolCoordinator.confirmSinglePost(65) }
+        withTimeout(2_000) { entered.await() }
+        session.postCache.revoke(65)
+        release.complete(Unit)
+        val result = withTimeout(2_000) { runCatching { confirmation.await() } }
+        assertTrue("delayed confirmation restored a revoked Post", 65L in session.postCache.revokedIds.value)
+        assertNull(session.postCache.get(65))
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
+    @Test
     fun favoriteOverridesPropagateOptimisticallyAndRollbackOnFailure() = runBlocking {
         var shouldFail = false
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

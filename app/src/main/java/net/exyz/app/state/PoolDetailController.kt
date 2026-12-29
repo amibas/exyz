@@ -228,14 +228,20 @@ internal class PoolDetailController(
         val current = _state.value
         if (current.resolvingStart) return null
         val token = generation
-        if (current.loadingMore) {
-            job?.cancel()
-            job = null
-            _state.value = current.copy(loadingMore = false, resolvingStart = true)
-        } else {
-            _state.value = current.copy(resolvingStart = true)
-        }
+        _state.value = current.copy(resolvingStart = true)
         try {
+            if (current.loadingMore) {
+                val gridBatch = failedBatches.keys.firstOrNull() ?: nextBatch
+                val target = readingDecision(snapshot, progress, localPositions).unresolvedTarget
+                if (target != null && target.postId in batches[gridBatch]) {
+                    job?.join()
+                    if (generation != token) return null
+                } else {
+                    job?.cancel()
+                    job = null
+                    _state.value = _state.value.copy(loadingMore = false)
+                }
+            }
             val explicitTargetId = progress?.takeUnless { it.completed }?.lastPostId
             if (retryUnresolved) {
                 val pending = current.startDecision

@@ -1,0 +1,126 @@
+package net.exyz.app.ui
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.navigation3.runtime.NavBackStack
+import androidx.room3.Room
+import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import net.exyz.app.NativeBridgeTransport
+import net.exyz.app.NativeClient
+import net.exyz.app.SiteSessionContainer
+import net.exyz.app.data.*
+import net.exyz.app.model.*
+import net.exyz.app.state.AppUpdateViewModel
+import net.exyz.app.state.GalleryAccountSession
+import net.exyz.app.ui.about.TestPreferencesDataStore
+import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.theme.ExyzTheme
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.ConcurrentLinkedQueue
+
+/** Real navigation, adapters and Room. Only Site responses and media are synthetic. */
+internal class PoolGalleryFixture : AutoCloseable {
+    private val target = InstrumentationRegistry.getInstrumentation().targetContext
+    private val name = "gallery-${System.nanoTime()}"
+    private val context = object : ContextWrapper(target) {
+        override fun getApplicationContext(): Context = this
+        override fun getFilesDir(): File = target.cacheDir.resolve(name).also { it.mkdirs() }
+        override fun getSharedPreferences(key: String, mode: Int) = target.getSharedPreferences(name, mode)
+    }
+    private val image = context.filesDir.resolve("page.png").also { file ->
+        file.outputStream().use { output ->
+            Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, output)
+        }
+    }
+    private val site = Site.E621
+    private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+    private val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
+    private val ids = (1L..100L).toList()
+    private val pool = """{"id":42,"name":"Online chapter","category":"series","post_count":100,"post_ids":$ids}"""
+    val requests = ConcurrentLinkedQueue<String>()
+    val orderReady = CompletableDeferred<Unit>()
+    var timeout = false
+    private val native = NativeClient(object : NativeBridgeTransport {
+        override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+            requests += opJson
+            check(username.isEmpty() && apiKey.isEmpty())
+            val op = Json.parseToJsonElement(opJson).jsonObject
+            return when (op.getValue("op").jsonPrimitive.content) {
+                "pool" -> {
+                    runBlocking { withTimeout(10_000) { orderReady.await() } }
+                    """{"ok":$pool}"""
+                }
+                "pools" -> """{"ok":[$pool]}"""
+                "search" -> {
+                    val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
+                    if (!tags.startsWith("id:")) return """{"ok":[]}"""
+                    val batch = tags.removePrefix("id:").split(',')
+                    if (timeout && "65" in batch) throw java.net.SocketTimeoutException()
+                    val posts = batch.joinToString { id ->
+                        """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8}"""
+                    }
+                    """{"ok":[$posts]}"""
+                }
+                "avatar_previews", "tag_counts" -> """{"ok":{}}"""
+                else -> """{"ok":[]}"""
+            }
+        }
+        override fun cancel(requestId: Long) = Unit
+    })
+    private val libraries = SiteLibraryRepositories(context, db, site)
+    private val session = SiteSessionContainer(
+        site, CredentialStore(context, site), libraries, GalleryGateway(site, native), CommentGateway(site, native),
+        PreferencesGateway(site, settings, native), OfflineNotesRepository(RoomOfflineNotesStore(db.offlineNoteDao()), site),
+        NotesCache(), accountSession = GalleryAccountSession(), scope = scope,
+    )
+    private val downloads by lazy { DownloadCoordinator(context, db, settings, OkHttpClient(), native, scope) }
+
+    init {
+        session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = ""))
+        runBlocking {
+            libraries.poolBookmarks.toggle(PoolSummary(42, "Saved chapter", "", "series", true, 100, ids), null, null)
+            libraries.readingProgress.save(ReadingProgress(site, 42, 65, 64, 100, false, 1))
+        }
+    }
+
+    fun seedDownloads(includeSaved: Boolean = true) = runBlocking {
+        val records = (if (includeSaved) 65L..66L else 66L..66L).map { id ->
+            DownloadRecord(
+                site = site.id, postId = id, filename = "$id.png", mime = "image/png", sourceUrl = "",
+                state = DownloadState.DONE, localUri = image.toURI().toString(), rating = "s", ext = "png",
+                width = 8, height = 8, hasNotes = true,
+            ).withSelections(false, listOf(PoolMembership(42, "Local chapter", id.toInt() - 1, 100)))
+        }
+        check(AndroidDownloadStore(context, db, settings).save(records))
+        session.offlineNotesRepository.save(65, listOf(Note(65, 65, 1, 1, 5, 5, true, "Saved translation")))
+    }
+
+    fun progress() = runBlocking {
+        ReadingProgressRepository(RoomReadingProgressStore(db.readingProgressDao()), site).load(42)!!
+    }
+
+    @Composable fun Show(route: AppRoute) {
+        val stack = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse, route) }
+        ExyzTheme {
+            GalleryApp(site, session, settings, db, downloads, updates, {}, stack) {}
+        }
+    }
+
+    override fun close() {
+        orderReady.complete(Unit)
+        session.release()
+        db.close()
+        context.filesDir.deleteRecursively()
+        target.deleteSharedPreferences(name)
+    }
+}
