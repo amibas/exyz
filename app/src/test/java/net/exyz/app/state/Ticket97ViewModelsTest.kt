@@ -546,10 +546,13 @@ class Ticket97ViewModelsTest {
 
     @Test
     fun removingBlacklistRestoresRowsWhileDetailRemainsOpen(): Unit = runBlocking {
+        val pages = AtomicInteger()
         val (session, settings) = newSession(fakeTransport { op ->
-            if ("tag_counts" in op) """{"ok":{}}"""
-            else if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
-            else """{"ok":[${samplePostJson(42)}]}"""
+            if ("tag_counts" in op) """{"ok":{}}""" else {
+                pages.incrementAndGet()
+                if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+                else """{"ok":[${samplePostJson(42)}]}"""
+            }
         })
         val tabs = listOf(ProfileUploadsViewModel(session, 17, settings, scope),
             ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true))
@@ -561,6 +564,7 @@ class Ticket97ViewModelsTest {
         for (tab in tabs) withTimeout(5000) { tab.state.first { it.page == 1 && it.posts.isEmpty() } }
         session.preferences.restoreGuest(SitePreferences())
         for (tab in tabs) withTimeout(5000) { tab.state.first { it.posts.singleOrNull()?.id == 42L } }
+        assertEquals(2, pages.get())
     }
 
     @Test
@@ -583,10 +587,10 @@ class Ticket97ViewModelsTest {
         val detail = PostDetailViewModel(session, 42, coroutineScope = scope)
         withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.denied } }
         session.preferences.restoreGuest(SitePreferences(blocked = "tag_42"))
-        withTimeout(5000) { tab.state.first { pages.get() >= 2 && it.page == 1 && !it.loading && it.posts.isEmpty() } }
+        assertTrue(tab.state.value.posts.isEmpty())
         session.preferences.restoreGuest(SitePreferences())
-        val reloaded = withTimeout(5000) { tab.state.first { pages.get() >= 3 && it.page == 1 && !it.loading } }
-        assertTrue(reloaded.posts.isEmpty())
+        assertTrue(tab.state.value.posts.isEmpty())
+        assertEquals(1, pages.get())
     }
 
     @Test
@@ -961,6 +965,32 @@ class Ticket97ViewModelsTest {
         val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(2, 1), { true }) { true }
         vm.recordPoolReadingProgress(request, PoolPageSettlement(postId = 2L, pageIndex = 1, totalPosts = 2, completed = true))
         withTimeout(2_000) { vm.readingProgress.first { it.any { p -> p.poolId == 7L && p.completed } } }
+    }
+
+    @Test
+    fun poolCoversFollowLocalRulesWithoutRefetchingTheListOrProbingMoreCandidates(): Unit = runBlocking {
+        val calls = AtomicInteger()
+        val (session, _) = newSession(fakeTransport { op ->
+            calls.incrementAndGet()
+            if ("\"pools\"" in op) """{"ok":[${samplePoolJson(11, (1L..8L).toList())}]}"""
+            else """{"ok":[${samplePostJson(1)},${samplePostJson(2)}]}"""
+        })
+        val vm = PoolsViewModel(session, coroutineScope = scope)
+        vm.load()
+        suspend fun cover(id: Long) = withTimeout(5000) {
+            vm.state.first { it.covers[11L] == "https://example.com/p$id.jpg" }
+        }
+        cover(1)
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_1"))
+        cover(2)
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_1", blockAuthors = true))
+        assertEquals("https://example.com/p2.jpg", vm.state.value.covers[11L])
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_*", blockAuthors = true))
+        assertEquals(11L, vm.state.value.pools.single().id)
+        assertTrue(vm.state.value.covers.isEmpty())
+        session.preferences.restoreGuest(SitePreferences())
+        cover(1)
+        assertEquals(2, calls.get())
     }
 
     @Test

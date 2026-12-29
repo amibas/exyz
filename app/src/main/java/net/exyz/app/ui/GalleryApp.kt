@@ -105,6 +105,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import net.exyz.app.R
 import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.downloadKey
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.Blacklist
@@ -136,7 +137,7 @@ import net.exyz.app.state.UserProfileViewModel
 import net.exyz.app.state.ProfileUploadsViewModel
 import net.exyz.app.state.ProfileUploadsState
 import net.exyz.app.ui.gallery.PostGridScrollStates
-import net.exyz.app.state.permittedBy
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.state.withFavoriteOverrides
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
@@ -434,17 +435,21 @@ internal fun GalleryApp(
     val waiting = !prefState.filterReady
     val safe = safeOnly || prefs.safe || waiting
     val knownFavorites = remember(favoritesState.posts) { favoritesState.posts.mapTo(HashSet()) { it.id } }
-    val historyPosts = remember(browsingHistory, safe, rules, waiting, knownFavorites, historyFavoriteChanges) {
-        if (waiting) emptyList() else visibleHistoryPosts(browsingHistory, safe, rules).map { post ->
+    val revokedIds by siteSession.postCache.revokedIds.collectAsStateWithLifecycle()
+    val historyPosts = remember(browsingHistory, safe, rules, prefs.blockAuthors, waiting, revokedIds, knownFavorites, historyFavoriteChanges) {
+        if (waiting) emptyList() else visibleHistoryPosts(browsingHistory, safe, rules, prefs.blockAuthors, revokedIds).map { post ->
             if (historyFavoriteChanges[post.id] ?: (post.id in knownFavorites)) post.copy(favorited = true) else post
         }
     }
-    val coverFilterKey = remember(safe, rules, waiting) { if (waiting) null else poolCoverFilterKey(safe, rules) }
-    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefState.filterReady) {
+    val coverFilterKey = remember(safe, rules, prefs.blockAuthors, waiting) {
+        if (waiting) null else poolCoverFilterKey(safe, rules, prefs.blockAuthors)
+    }
+    fun visible(post: Post) = post.site == site && post.id !in revokedIds && post.passesContentFilter(safe, rules, prefs.blockAuthors)
+    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
         if (!prefState.filterReady) {
             SubscriptionUnreadState()
         } else {
-            val visibleObserved = observedSubscriptionPosts.values.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            val visibleObserved = observedSubscriptionPosts.values.filter(::visible)
             computeSubscriptionUnread(subscriptions, visibleObserved, sessionSeenSubscriptionPosts)
         }
     }
@@ -499,12 +504,12 @@ internal fun GalleryApp(
         subscriptionsVm.clearArtistSuggestions()
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
-    val revokedIds by siteSession.postCache.revokedIds.collectAsStateWithLifecycle()
     val deniedIds by siteSession.poolCoordinator.deniedIds.collectAsStateWithLifecycle()
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
         loadRelated = ::poolPosts,
         safe = safe,
+        blockAuthors = prefs.blockAuthors,
         rules = rules,
         downloads = downloads,
     )
@@ -565,12 +570,11 @@ internal fun GalleryApp(
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
     }
 
-    fun visiblePostsFor(target: Destination): List<Post> {
-        val raw = sourceFor(target)
+    fun visiblePostsFor(target: Destination, raw: List<Post> = sourceFor(target)): List<Post> {
         return when {
             target == Destination.History -> raw
             !prefState.filterReady -> emptyList()
-            else -> raw.filter { (!safe || it.rating == "s") && !rules.hides(it) }
+            else -> raw.filter(::visible)
         }
     }
 
@@ -598,7 +602,8 @@ internal fun GalleryApp(
     }
 
     fun openDownloadDetails(record: DownloadRecord) {
-        if (record.site != site.id || waiting || !record.passesContentFilter(safe, rules)) return
+        if (record.site != site.id || waiting || record.postId in revokedIds || record.postId in deniedIds ||
+            !record.passesContentFilter(safe, rules, prefs.blockAuthors)) return
         if (siteSession.postCache.get(record.postId) == null) {
             siteSession.postCache.put(record.toLocalPost())
         }
@@ -754,12 +759,8 @@ internal fun GalleryApp(
             else -> null
         }
         val rawPosts = if (searchPage) searchStateValue.posts else sourceFor(target)
-        val visiblePosts = remember(target, rawPosts, historyPosts, safe, rules, prefState.filterReady) {
-            when {
-                target == Destination.History -> historyPosts
-                !prefState.filterReady -> emptyList()
-                else -> rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
-            }
+        val visiblePosts = remember(target, rawPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
+            visiblePostsFor(target, rawPosts)
         }
         val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
         val barOnPage = !useRail && appSettings.showBottomBar &&
@@ -822,11 +823,14 @@ internal fun GalleryApp(
                     bottomBarHeight = bottomBarHeight,
                     interactive = true,
                 )
+            } else if (target == Destination.Pools && waiting) {
+                preferenceStatus()
             } else if (target == Destination.Pools) {
                 PoolBrowserScreen(
                     poolsVm.controller,
                     safe = safe,
                     rules = rules,
+                    blockAuthors = prefs.blockAuthors,
                     bookmarkedIds = bookmarkedPoolIds,
                     onToggleBookmark = libraryVm::togglePoolBookmark,
                     onOpenPool = { openDetail(it, fromBookmark = false) },
@@ -1085,7 +1089,7 @@ internal fun GalleryApp(
                         chooseBookmarkFolder = { bookmarkPickerPost = it },
                         pendingFavorites = account.pendingFavoriteIds,
                         showStats = showStats,
-                        filtered = visiblePosts.isEmpty() && (rawPosts.isNotEmpty() || when {
+                        filtered = visiblePosts.size < rawPosts.size || (visiblePosts.isEmpty() && when {
                             hasGallery -> galleryState.page > 0 && !galleryState.endReached
                             remotePage -> favoritesState.page > 0 && !favoritesState.endReached
                             else -> false
@@ -1455,7 +1459,7 @@ internal fun GalleryApp(
                                 val profilePosts = profileOrigin?.state?.collectAsStateWithLifecycle()?.value?.posts.orEmpty()
                                 LaunchedEffect(profileOrigin, detailState.post, detailState.error) {
                                     if (detailState.post != null || detailState.error == R.string.denied ||
-                                        detailState.error == R.string.not_found || detailState.error == R.string.filtered_post) {
+                                        detailState.error == R.string.not_found) {
                                         profileOrigin?.applyDetail(route.postId, detailState.post)
                                     }
                                 }
@@ -1465,10 +1469,15 @@ internal fun GalleryApp(
                                     }
                                 } else visiblePostsFor(originDest)
                                 val targetPost = detailState.post?.takeIf {
-                                    !waiting && it.site == site && it.permittedBy(safe, rules, prefs.blockAuthors, uploadOwner)
+                                    !waiting && it.site == site && it.id !in revokedIds &&
+                                        it.passesContentFilter(safe, rules, prefs.blockAuthors, uploadOwner) &&
+                                        (route.source != PostDetailSource.DOWNLOADS || it.id !in deniedIds &&
+                                            downloadRecords[downloadKey(it)]?.passesContentFilter(safe, rules, prefs.blockAuthors) == true)
                                 }
+                                var recorded by rememberSaveable(route) { mutableStateOf(false) }
                                 LaunchedEffect(targetPost?.site, targetPost?.id, currentRoute) {
-                                    if (targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
+                                    if (!recorded && targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
+                                        recorded = true
                                         libraryVm.recordBrowsingHistory(targetPost)
                                     }
                                 }
@@ -1492,6 +1501,7 @@ internal fun GalleryApp(
                                         post = targetPost,
                                         openProfile = { id, name -> navigator.openUserProfile(id, name) },
                                         downloads = downloads,
+                                        canReadOffline = siteSession::canReadOffline,
                                         defaultDownloadLocation = appSettings.downloadPreferences.location,
                                         playbackVolume = appSettings.playbackVolume,
                                         playbackLoop = appSettings.playbackLoop,
@@ -1609,7 +1619,7 @@ internal fun GalleryApp(
                                             .takeIf { it.isNotEmpty() } else null
                                     }
                                     val useLocal = localRecords != null
-                                    val local = rememberOfflinePoolPages(localRecords, safe, rules, downloads::displayUri)
+                                    val local = rememberOfflinePoolPages(localRecords, safe, rules, prefs.blockAuthors, downloads::displayUri)
                                     LaunchedEffect(local.posts, site, detail) {
                                         if (useLocal && !local.loading && poolDetailVm.detailController.state.value.pool == detail) {
                                             poolDetailVm.detailController.open(detail, site, localPosts = local.posts)
@@ -1631,6 +1641,7 @@ internal fun GalleryApp(
                                         showStats = showStats,
                                         safe = safe,
                                         rules = rules,
+                                        blockAuthors = prefs.blockAuthors,
                                         pendingFavorites = account.pendingFavoriteIds,
                                         back = { navigator.pop() },
                                         openPost = { tapped ->

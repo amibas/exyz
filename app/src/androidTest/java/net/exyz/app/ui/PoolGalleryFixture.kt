@@ -80,6 +80,13 @@ internal class PoolGalleryFixture : AutoCloseable {
                 "pools" -> """{"ok":[$pool]}"""
                 "search" -> {
                     val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
+                    if (tags.substringBefore(' ') == "comic" && op["page"]?.jsonPrimitive?.content == "1") {
+                        val rows = (65..104).joinToString { id ->
+                            val tag = if (id == 66) "source" else "comic_page"
+                            """{"id":$id,"rating":"s","original":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8,"tags":["comic","$tag"],"has_notes":${id == 65}}"""
+                        }
+                        return """{"ok":[$rows]}"""
+                    }
                     if (!tags.startsWith("id:")) return """{"ok":[]}"""
                     val batch = tags.removePrefix("id:").split(',')
                     if (timeout && timeoutId in batch) throw java.net.SocketTimeoutException()
@@ -90,6 +97,7 @@ internal class PoolGalleryFixture : AutoCloseable {
                     if (confirmationTimeout) throw java.net.SocketTimeoutException()
                     """{"ok":${post(op.getValue("id").jsonPrimitive.content)}}"""
                 }
+                "notes" -> """{"ok":[{"id":65,"post_id":65,"x":1,"y":1,"width":5,"height":5,"is_active":true,"body":"Live translation"}]}"""
                 "avatar_previews", "tag_counts" -> """{"ok":{}}"""
                 else -> """{"ok":[]}"""
             }
@@ -135,6 +143,39 @@ internal class PoolGalleryFixture : AutoCloseable {
         }
         check(AndroidDownloadStore(context, db, settings).save(records))
         session.offlineNotesRepository.save(65, listOf(Note(65, 65, 1, 1, 5, 5, true, "Saved translation")))
+    }
+
+    fun disableSafeMode() = runBlocking {
+        settings.edit { it.updateContent(site) { content -> content.copy(safeOnly = false) } }
+        withTimeout(5000) { settings.settings.first { !it.contentFor(site).safeOnly } }
+        setFilter(safe = false)
+    }
+
+    fun setFilter(blocked: String = "", blockAuthors: Boolean = false, safe: Boolean = true) {
+        session.session.preferences.restoreGuest(SitePreferences(1, "guest", blocked = blocked, blockAuthors = blockAuthors, safe = safe))
+    }
+
+    fun seedSingle(rating: String? = "s", tags: List<String> = listOf("comic")) = runBlocking {
+        val record = DownloadRecord(
+            site = site.id, postId = 65, filename = "65.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = image.toURI().toString(), rating = rating, ext = "png",
+            width = 8, height = 8, hasNotes = true, tags = tags,
+        )
+        check(AndroidDownloadStore(context, db, settings).save(listOf(record)))
+        session.offlineNotesRepository.save(65, listOf(Note(65, 65, 1, 1, 5, 5, true, "Saved translation")))
+        val post = record.toLocalPost().copy(original = image.toURI().toString())
+        val folder = libraries.bookmarks.createFolder("Reading") as BookmarkFolderResult.Created
+        check(libraries.bookmarks.bookmarkInFolder(post, folder.folder.folderId))
+        libraries.browsingHistory.record(post)
+    }
+
+    fun librarySnapshot() = runBlocking {
+        check(image.length() > 0)
+        listOf(
+            libraries.bookmarks.readSnapshot(), libraries.browsingHistory.readSnapshot(),
+            libraries.poolBookmarks.readSnapshot(), libraries.readingProgress.readSnapshot(),
+            AndroidDownloadStore(context, db, settings).load(), session.offlineNotesRepository.load(65),
+        )
     }
 
     fun progress() = runBlocking {

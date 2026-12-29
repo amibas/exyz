@@ -23,16 +23,22 @@ internal class PoolCoverResolver(
     private val posts = ConcurrentHashMap<Long, Post>()
     private val fetchedIds = ConcurrentHashMap.newKeySet<Long>()
 
+    fun clear() {
+        posts.clear()
+        fetchedIds.clear()
+    }
+
     suspend fun resolve(
         pools: List<PoolSummary>,
         safe: Boolean,
         rules: Blacklist,
+        blockAuthors: Boolean = false,
     ): Map<Long, String?> {
         val attempted = HashSet<Long>()
         while (true) {
             val toFetch = ArrayList<Long>()
             for (pool in pools) {
-                if (coveringPost(pool, safe, rules) != null) continue
+                if (coveringPost(pool, safe, rules, blockAuthors) != null) continue
                 val candidates = pool.postIds.distinct().take(maxCandidatesPerPool)
                 val batch = candidates
                     .asSequence()
@@ -60,9 +66,13 @@ internal class PoolCoverResolver(
             }
             if (failed) break
         }
+        return cachedCovers(pools, safe, rules, blockAuthors)
+    }
+
+    fun cachedCovers(pools: List<PoolSummary>, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Map<Long, String?> {
         val covers = LinkedHashMap<Long, String?>()
         for (pool in pools) {
-            val cover = coveringPost(pool, safe, rules)
+            val cover = coveringPost(pool, safe, rules, blockAuthors)
             if (cover != null || pool.postIds.asSequence().distinct().take(maxCandidatesPerPool).all { it in fetchedIds }) {
                 covers[pool.id] = cover
             }
@@ -70,11 +80,11 @@ internal class PoolCoverResolver(
         return covers
     }
 
-    private fun coveringPost(pool: PoolSummary, safe: Boolean, rules: Blacklist): String? {
+    private fun coveringPost(pool: PoolSummary, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): String? {
         val candidates = pool.postIds.distinct().take(maxCandidatesPerPool)
         for (id in candidates) {
             val post = posts[id] ?: continue
-            if (!post.passesContentFilter(safe, rules)) continue
+            if (!post.passesContentFilter(safe, rules, blockAuthors)) continue
             val url = poolCoverUrl(post) ?: continue
             return url
         }

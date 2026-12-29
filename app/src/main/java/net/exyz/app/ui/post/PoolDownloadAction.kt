@@ -51,6 +51,7 @@ internal class PoolDownloadAction(
     private val report: (PoolDownloadFeedback) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val onPoolStarted: (List<Post>) -> Unit = {},
+    private val blockAuthors: () -> Boolean = { false },
 ) {
     var loading by mutableStateOf(false)
         private set
@@ -68,6 +69,7 @@ internal class PoolDownloadAction(
                         loadRelated = loadRelated,
                         safe = safe(),
                         rules = rules(),
+                        blockAuthors = blockAuthors(),
                     )
                 }
                 when (preparation) {
@@ -122,6 +124,7 @@ internal fun rememberPoolDownloadAction(
     downloads: DownloadCoordinator? = null,
     report: ((PoolDownloadFeedback) -> Unit)? = null,
     onPoolStarted: (List<Post>) -> Unit = {},
+    blockAuthors: Boolean = false,
 ): PoolDownloadAction {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -136,6 +139,7 @@ internal fun rememberPoolDownloadAction(
     val currentLoadRelated by rememberUpdatedState(loadRelated)
     val currentSafe by rememberUpdatedState(safe)
     val currentRules by rememberUpdatedState(rules)
+    val currentBlockAuthors by rememberUpdatedState(blockAuthors)
     val currentReport by rememberUpdatedState(report)
     val currentOnPoolStarted by rememberUpdatedState(onPoolStarted)
     return remember(scope, context, resources, downloads) {
@@ -145,6 +149,7 @@ internal fun rememberPoolDownloadAction(
             loadRelated = { currentLoadRelated(it) },
             safe = { currentSafe },
             rules = { currentRules },
+            blockAuthors = { currentBlockAuthors },
             needsStoragePermission = { posts -> downloads?.poolNeedsStoragePermission(posts) ?: false },
             startPool = { ready ->
                 downloads?.startPool(ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds) ?: PoolStartResult(0, 0)

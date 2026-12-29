@@ -79,12 +79,13 @@ internal fun PoolBrowserScreen(
     controller: PoolBrowserController,
     safe: Boolean = false,
     rules: Blacklist = remember { Blacklist("") },
+    blockAuthors: Boolean = false,
     bookmarkedIds: Set<Long> = emptySet(),
     onToggleBookmark: ((PoolSummary, String?, String) -> Unit)? = null,
     onOpenPool: (PoolSummary) -> Unit,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    val filterKey = remember(safe, rules) { poolCoverFilterKey(safe, rules) }
+    val filterKey = remember(safe, rules, blockAuthors) { poolCoverFilterKey(safe, rules, blockAuthors) }
     val covers = if (state.coverFilterKey == filterKey) state.covers else emptyMap()
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
@@ -94,7 +95,7 @@ internal fun PoolBrowserScreen(
             state.pools.isNotEmpty() && last >= state.pools.lastIndex - 2
         }
     }
-    LaunchedEffect(safe, rules) { controller.setCoverFilter(safe, rules) }
+    LaunchedEffect(safe, rules, blockAuthors) { controller.setCoverFilter(safe, rules, blockAuthors) }
     LaunchedEffect(Unit) { controller.load() }
     LaunchedEffect(nearEnd, state.loadingMore, state.endReached, state.error) {
         if (nearEnd && !state.loadingMore && !state.endReached && state.error == null) controller.loadMore()

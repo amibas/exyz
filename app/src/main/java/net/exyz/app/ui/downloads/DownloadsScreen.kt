@@ -236,7 +236,7 @@ internal fun DownloadsScreenContent(
 
     fun mediaAllowed(record: DownloadRecord): Boolean = !policy.siteAccessDenied &&
         record.postId !in policy.revokedIds && record.postId !in policy.deniedIds &&
-        record.passesContentFilter(policy.safe, policy.rules)
+        record.passesContentFilter(policy.safe, policy.rules, policy.blockAuthors)
 
     fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
         if (exporting) return
@@ -524,8 +524,10 @@ internal fun DownloadsScreenContent(
     }
 
     viewingRecord?.let { initial ->
-        val record = allRecords[initial.key] ?: initial
-        if (mediaAllowed(record)) {
+        val record = allRecords[initial.key]
+        if (record == null || !mediaAllowed(record)) {
+            SideEffect { viewingRecord = null }
+        } else {
             DownloadedImageViewer(
                 record = record,
                 resolveDisplayUri = resolveDisplayUri,

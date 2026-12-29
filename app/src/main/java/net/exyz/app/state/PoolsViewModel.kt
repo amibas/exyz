@@ -6,8 +6,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.model.Blacklist
@@ -20,8 +18,7 @@ import net.exyz.app.model.PoolSummary
 
 /**
  * Pure Navigation 3 entry-scoped [ViewModel] backing the **Pools** browser destination.
- * Wraps [PoolBrowserController] and autonomously refreshes on [SiteSession.sessionEpoch],
- * effective safe mode, and `Blacklist` changes.
+ * Pool queries do not include Post rules. Only the cover candidates need re-filtering.
  */
 internal class PoolsViewModel(
     val siteSession: SiteSession,
@@ -53,30 +50,23 @@ internal class PoolsViewModel(
     val state: StateFlow<PoolBrowserUiState> = controller.state
 
     init {
+        var epoch = siteSession.epoch.get()
+        var reload = false
         vmScope.launch {
-            siteSession.sessionEpoch
-                .drop(1)
-                .collect {
+            combine(siteSession.sessionEpoch, siteSession.safeOnly, siteSession.preferences.state) { version, local, prefs ->
+                version to prefs.filterPolicy?.let { it.copy(safe = local || it.safe) }
+            }.distinctUntilChanged().collect { (version, policy) ->
+                if (version != epoch) {
+                    epoch = version
+                    reload = state.value.loading || state.value.pools.isNotEmpty() || state.value.error != null
                     controller.resetForSite()
-                    if (siteSession.isFilterPolicyReady()) {
-                        controller.refresh(keepContent = false)
-                        resolveCovers()
-                    }
                 }
-        }
-        vmScope.launch {
-            combine(
-                siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.filterReady to it.value.blocked }.distinctUntilChanged(),
-            ) { safe, (ready, blocked) -> Triple(safe, ready, blocked) }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect { (_, ready, _) ->
-                    if (ready) {
-                        controller.refresh(keepContent = false)
-                        resolveCovers()
-                    }
+                if (policy != null) {
+                    controller.setCoverFilter(policy.safe, Blacklist(policy.blocked), policy.blockAuthors)
+                    if (reload) controller.load()
+                    reload = false
                 }
+            }
         }
     }
 
@@ -135,6 +125,7 @@ internal class PoolsViewModel(
         controller.setCoverFilter(
             safe = siteSession.isEffectiveSafe(),
             rules = Blacklist(prefs.value.blocked),
+            blockAuthors = prefs.value.blockAuthors,
         )
     }
 }

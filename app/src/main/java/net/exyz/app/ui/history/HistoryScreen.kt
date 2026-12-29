@@ -48,9 +48,11 @@ internal fun visibleHistoryPosts(
     entries: List<BrowsingHistoryEntry>,
     safe: Boolean,
     rules: Blacklist,
+    blockAuthors: Boolean = false,
+    revokedIds: Set<Long> = emptySet(),
 ): List<Post> = buildList {
     for (entry in entries) {
-        if (entry.post.passesContentFilter(safe, rules)) add(entry.post)
+        if (entry.postId !in revokedIds && entry.post.passesContentFilter(safe, rules, blockAuthors)) add(entry.post)
     }
 }
 

@@ -416,6 +416,10 @@ class PostVoteTest {
         session.preferences.restoreGuest(SitePreferences(blocked = "userid:17", blockAuthors = true))
         assertEquals(null, vm.await { it.error == net.exyz.app.R.string.filtered_post }.post)
         assertEquals(null, session.postCache.get(12))
+        session.preferences.restoreGuest(SitePreferences())
+        assertEquals(12L, vm.await { it.post != null }.post?.id)
+        assertEquals(VoteDirection.Up, vm.state.value.vote.direction)
+        assertFalse(calls.tryReceive().isSuccess)
     }
 
     @Test fun retryAfterRetainsWithdrawalIntentUntilAnAuthenticatedRead() = runBlocking {

@@ -47,8 +47,8 @@ internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Si
 internal fun DownloadRecord.hasDownloadedPoolPage(): Boolean =
     state == DownloadState.DONE && !localUri.isNullOrBlank()
 
-internal fun DownloadRecord.isReadablePoolPage(safe: Boolean, rules: Blacklist): Boolean =
-    hasDownloadedPoolPage() && passesContentFilter(safe, rules)
+internal fun DownloadRecord.isReadablePoolPage(safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean =
+    hasDownloadedPoolPage() && passesContentFilter(safe, rules, blockAuthors)
 
 internal fun DownloadRecord.toPoolLocalEvidence(fileReadable: Boolean): PoolLocalEvidence =
     if (state != DownloadState.DONE) PoolLocalEvidence.NotDone
@@ -217,16 +217,17 @@ internal fun rememberOfflinePoolPages(
     records: List<DownloadRecord>?,
     safe: Boolean,
     rules: Blacklist,
+    blockAuthors: Boolean,
     displayUri: (DownloadRecord) -> String?,
 ): OfflinePoolPages {
-    var result by remember(records, safe, rules) {
+    var result by remember(records, safe, rules, blockAuthors) {
         mutableStateOf(OfflinePoolPages(records?.let { emptyList() }, loading = !records.isNullOrEmpty()))
     }
-    LaunchedEffect(records, safe, rules) {
+    LaunchedEffect(records, safe, rules, blockAuthors) {
         if (records == null) return@LaunchedEffect
         result = withContext(Dispatchers.IO) {
             val completed = records.filter { it.hasDownloadedPoolPage() }
-            val eligible = completed.filter { it.isReadablePoolPage(safe, rules) }
+            val eligible = completed.filter { it.isReadablePoolPage(safe, rules, blockAuthors) }
             val uris = eligible.mapNotNull { record -> displayUri(record)?.let { record.postId to it } }.toMap()
             val posts = eligible.filter { it.postId in uris }.map { it.toLocalPost() }
             val positions = records.poolPositions()
