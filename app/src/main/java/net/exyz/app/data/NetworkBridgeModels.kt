@@ -156,7 +156,7 @@ internal data class WirePoolDto(
     val category: String,
     @SerialName("is_active") val isActive: Boolean = true,
     @SerialName("post_count") val postCount: Long = 0,
-    @SerialName("post_ids") val postIds: List<Long> = emptyList(),
+    @SerialName("post_ids") val postIds: List<Long>? = null,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("creator_name") val creatorName: String? = null,

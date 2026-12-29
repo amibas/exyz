@@ -14,6 +14,10 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
+import net.exyz.app.model.PoolPageReason
+import net.exyz.app.model.PoolPageStatus
+import net.exyz.app.model.PoolReadOutcome
+import net.exyz.app.model.PoolReadingPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -134,7 +138,7 @@ class PoolDetailControllerTest {
             CoroutineScope(Dispatchers.Unconfined),
             loadBatch = { query ->
                 queries += query
-                query.removePrefix("id:").split(",").map { post(it.toLong(), rating = "e") }
+                query.removePrefix("id:").split(",").map { post(it.toLong(), rating = "e").copy(site = Site.BLEP) }
             },
             batchSize = 2,
         )
@@ -224,7 +228,7 @@ class PoolDetailControllerTest {
                         secondStarted.complete(Unit)
                         withContext(NonCancellable) { secondResult.await() }
                     }
-                    else -> listOf(post(4), post(3))
+                    else -> listOf(post(4).copy(site = Site.BLEP), post(3).copy(site = Site.BLEP))
                 }
             },
             batchSize = 2,
@@ -295,6 +299,57 @@ class PoolDetailControllerTest {
         controller.open(pool(listOf(1)), Site.E621)
         assertEquals(R.string.not_found, controller.state.value.error)
         assertFalse(controller.state.value.loading)
+    }
+
+    @Test
+    fun tracksTriStateOmissionsFailuresAndPolicyInsideFrozenOrder() {
+        var calls = 0
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                calls++
+                val ids = query.removePrefix("id:").split(",").map(String::toLong)
+                if (ids.contains(3L)) throw IOException("timeout")
+                listOf(
+                    post(1L, rating = "s").copy(site = Site.E621, uploaderId = 7L, uploaderName = "authorA"),
+                    post(1L, rating = "e").copy(site = Site.E621), // duplicate in response; first must win
+                    post(99L, rating = "s").copy(site = Site.E621), // unrequested; must be ignored
+                    post(2L, rating = "s").copy(site = Site.BLEP), // wrong site; must be ignored as omitted
+                )
+            },
+            batchSize = 2,
+        )
+        controller.open(pool(listOf(1L, 2L, 3L, 4L)), Site.E621)
+        val afterFirst = controller.state.value
+        assertEquals(listOf(1L), afterFirst.loadedPosts.map { it.id })
+        assertEquals(PoolReadOutcome.PARTIAL, afterFirst.outcome)
+        assertEquals(PoolPageStatus.READABLE, afterFirst.decision?.decisionFor(1L)?.status)
+        assertEquals(PoolPageStatus.UNKNOWN, afterFirst.decision?.decisionFor(2L)?.status)
+        assertEquals(PoolPageReason.OMITTED_IN_BATCH, afterFirst.decision?.decisionFor(2L)?.reason)
+
+        // Calling open with a reordered Pool preserves the frozen reading-session order.
+        val versionBefore = afterFirst.orderVersion
+        controller.open(pool(listOf(4L, 3L, 2L, 1L)), Site.E621, keepFrozenOrder = true)
+        assertEquals(versionBefore, controller.state.value.orderVersion)
+        assertEquals(listOf(1L, 2L, 3L, 4L), controller.state.value.decision?.orderedIds)
+
+        // Policy/revocation changes take effect immediately with zero extra batch fetches.
+        val callsBeforePolicy = calls
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = Blacklist("username:authorA"), blockAuthors = true))
+        assertEquals(PoolPageReason.FILTERED_AUTHOR, controller.state.value.decision?.decisionFor(1L)?.reason)
+        assertTrue(controller.state.value.visiblePosts.isEmpty())
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = Blacklist(""), revokedIds = setOf(1L)))
+        assertEquals(PoolPageReason.REVOKED, controller.state.value.decision?.decisionFor(1L)?.reason)
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = Blacklist("")))
+        assertEquals(callsBeforePolicy, calls)
+
+        // Later batch failure coexists with already-loaded readable page 1.
+        controller.loadMore()
+        val afterFail = controller.state.value
+        assertEquals(PoolReadOutcome.PARTIAL, afterFail.outcome)
+        assertEquals(listOf(1L), afterFail.visiblePosts.map { it.id })
+        assertEquals(PoolPageReason.TRANSIENT_FAILURE, afterFail.decision?.decisionFor(3L)?.reason)
+        assertEquals(R.string.network_error, afterFail.error)
     }
 
     @Test

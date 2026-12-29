@@ -17,7 +17,9 @@ data class PoolSummary(
     val updatedAt: String? = null,
     val creatorName: String? = null,
     val creatorId: Long? = null,
+    val summaryOnly: Boolean = false,
 ) {
+    val orderKnown: Boolean get() = postIds.isNotEmpty() || (!summaryOnly && postCount == 0L)
     val displayName: String get() = name.replace('_', ' ')
 
     val categoryKind: PoolKind get() = when (category.trim().lowercase()) {

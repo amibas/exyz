@@ -172,6 +172,7 @@ internal class SiteSession(
     }
 
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
+    val poolCoordinator = PoolSessionCoordinator(this, scope)
 
     fun isEffectiveSafe(): Boolean {
         val prefs = preferences.state.value
@@ -292,11 +293,8 @@ internal class SiteSession(
         write()
     }
 
-    suspend fun loadPool(id: Long, requestSession: Long = epoch.get()): PoolSummary {
-        val pool = galleryGateway.poolSummary(id, credentials.get()) { requestSession == epoch.get() }
-        cacheIfCurrent(requestSession) { poolCache.put(pool) }
-        return pool
-    }
+    suspend fun loadPool(id: Long, requestSession: Long = epoch.get()): PoolSummary =
+        poolCoordinator.loadPoolSummary(id, requestSession, forceRefresh = true)
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> {
         val requestSession = epoch.get()
@@ -356,6 +354,7 @@ internal class SiteSession(
         postCache.clear()
         poolCache.clear()
         notesCache.clearAll()
+        poolCoordinator.clear()
     }
 
     private companion object {
