@@ -107,6 +107,7 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.toArtworkPool
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolBookmark
@@ -771,8 +772,11 @@ internal fun GalleryApp(
                     openingPool = quickReadBookmark?.poolId,
                     onOpenPool = { openDetail(it.toPoolSummary(), fromBookmark = true) },
                     onQuickRead = { quickReadBookmark = it },
-                    recovery = quickRecovery?.takeUnless {
-                        it.second.alternative?.postId in deniedIds || it.second.alternative?.postId in revokedIds
+                    recovery = quickRecovery?.let { (id, decision) ->
+                        val alternative = decision.alternative?.takeUnless { it.postId in deniedIds || it.postId in revokedIds }
+                        if (siteSession.poolCoordinator.currentOrderVersion(id) == decision.orderVersion) {
+                            id to decision.copy(alternative = alternative)
+                        } else null
                     },
                     onOpenAlternative = { poolId, postId ->
                         quickRecovery = null
@@ -820,15 +824,12 @@ internal fun GalleryApp(
                     site = site,
                     downloadCoordinator = downloads,
                     filter = downloadFilter,
-                    safeOnly = safe,
-                    rules = rules,
+                    policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors, offlineOnly = true,
+                        revokedIds = revokedIds, deniedIds = deniedIds, siteAccessDenied = !prefState.ready || progressItems == null),
                     snackbar = snacks,
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
                     readingProgress = readingProgress,
-                    revokedIds = revokedIds + deniedIds,
-                    preferencesReady = prefState.ready && progressItems != null,
-                    blockAuthors = prefs.blockAuthors,
                     noteActions = DownloadNoteActions(
                         refreshPost = { record -> downloads.refreshOfflineNotesSingle(site, record.postId) },
                         refreshPool = { key -> downloads.refreshOfflineNotesPool(site, key.poolId) },
@@ -1675,7 +1676,7 @@ internal fun GalleryApp(
                                         site = site,
                                         poolId = route.poolId,
                                         currentPost = route.startPostId,
-                                        policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, prefs.blockAuthors,
+                                        policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors,
                                             offlineOnly = route.offlineOnly, revokedIds = revokedIds, deniedIds = deniedIds),
                                         media = mediaPreferences,
                                         cache = cache,
@@ -1690,7 +1691,6 @@ internal fun GalleryApp(
                                         onRefreshNotes = { postId -> downloads.refreshOfflineNotesSingle(site, postId) },
                                         showNotes = appSettings.showNotes,
                                         onToggleShowNotes = settingsStore::setShowNotes,
-                                        loadRelated = ::poolPosts,
                                         sessionEpoch = epoch,
                                         orderVersion = version ?: 0L,
                                         policyCurrent = {
@@ -1702,7 +1702,7 @@ internal fun GalleryApp(
                                                 siteSession.postCache.revokedIds.value == displayedRevocations &&
                                                 siteSession.poolCoordinator.deniedIds.value == displayedDenials
                                         },
-                                        loadBatchResult = { ids -> siteSession.poolCoordinator.loadPosts(ids, route.poolId, version, epoch) },
+                                        loadBatch = { ids -> coordinator.loadPosts(ids, route.poolId, version, epoch) },
                                         confirmSinglePost = { id -> siteSession.poolCoordinator.confirmSinglePost(id, epoch, route.poolId, version) },
                                         onPageSettled = libraryVm::recordPoolReadingProgress,
                                         loadProgress = session.libraries.readingProgress::load,

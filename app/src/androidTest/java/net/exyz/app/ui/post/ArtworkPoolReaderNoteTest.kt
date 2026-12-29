@@ -1,5 +1,6 @@
 package net.exyz.app.ui.post
 
+import net.exyz.app.state.PoolBatchFetchResult
 import net.exyz.app.model.PoolReadingPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +61,7 @@ class ArtworkPoolReaderNoteTest {
                 media = MediaPreferences(), cache = androidx.compose.runtime.remember { ArtworkConnectionsCache(scope) },
                 noteCache = androidx.compose.runtime.remember { NotesCache() },
                 loadPool = { ArtworkPool("comic", (1L..100L).toList()) },
-                loadRelated = { (61L..72L).map(::post) }, loadNotes = { emptyList() },
+                loadBatch = { PoolBatchFetchResult.from(it, (61L..72L).map(::post), Site.E621) }, loadNotes = { emptyList() },
                 showNotes = false, onToggleShowNotes = {}, close = {},
                 onPageSettled = { settlement ->
                     if (settlement.postId == 65L) withContext(NonCancellable) {
@@ -90,7 +91,7 @@ class ArtworkPoolReaderNoteTest {
                 site = Site.E621, poolId = 42, currentPost = 9, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
                 loadPool = { ArtworkPool("comic", listOf(7L, 7L, 8L, 9L)) },
-                loadRelated = { listOf(post(7), post(8), post(9).copy(sample = missing, original = missing, preview = missing)) },
+                loadBatch = { PoolBatchFetchResult.from(it, listOf(post(7), post(8), post(9).copy(sample = missing, original = missing, preview = missing)), Site.E621) },
                 loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
                 onPageSettled = { settlements += it }, close = {},
             )
@@ -124,7 +125,7 @@ class ArtworkPoolReaderNoteTest {
                 cache = cache,
                 noteCache = NotesCache(),
                 loadPool = { ArtworkPool("comic", posts.map(Post::id)) },
-                loadRelated = { posts },
+                loadBatch = { PoolBatchFetchResult.from(it, posts, Site.E621) },
                 loadNotes = { post ->
                     loads.incrementAndGet()
                     listOf(Note(post.id, post.id, 20, 20, 80, 80, true, "page ${post.id}"))
@@ -193,7 +194,7 @@ class ArtworkPoolReaderNoteTest {
             ArtworkPoolReader(
                 site = Site.E621, poolId = 42, currentPost = 7, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
-                loadPool = { throw java.io.IOException("Offline") }, loadRelated = { error("Offline") },
+                loadPool = { throw java.io.IOException("Offline") }, loadBatch = { error("Offline") },
                 loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
                 onPageSettled = { settlements += it }, close = {},
                 onTogglePoolBookmark = { bookmark = it },
@@ -227,13 +228,14 @@ class ArtworkPoolReaderNoteTest {
                 site = Site.E621, poolId = 42, currentPost = 12, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
                 loadPool = { ArtworkPool("comic", ids) },
-                loadRelated = { query ->
+                loadBatch = { ids ->
+                    val query = ids.joinToString(",", prefix = "id:")
                     if (query == "id:13") {
                         laterRequested.set(true)
                         failLater.await()
                         throw java.io.IOException("Offline")
                     }
-                    (1L..12L).map(::post)
+                    PoolBatchFetchResult((1L..12L).associateWith(::post))
                 },
                 loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
                 onPageSettled = { settlements += it }, close = {},
@@ -272,7 +274,7 @@ class ArtworkPoolReaderNoteTest {
                 cache = cache,
                 noteCache = NotesCache(),
                 loadPool = { ArtworkPool("comic", posts.map(Post::id)) },
-                loadRelated = { listOf(post(7), post(9)) },
+                loadBatch = { PoolBatchFetchResult.from(it, listOf(post(7), post(9)), Site.E621) },
                 loadNotes = { emptyList() },
                 showNotes = false,
                 onToggleShowNotes = {},

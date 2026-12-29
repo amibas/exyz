@@ -112,7 +112,7 @@ internal fun ArtworkPoolReader(
     cache: ArtworkConnectionsCache,
     noteCache: NotesCache,
     loadPool: suspend (Long) -> ArtworkPool,
-    loadRelated: suspend (String) -> List<Post>,
+    loadBatch: suspend (List<Long>) -> PoolBatchFetchResult,
     loadNotes: suspend (Post) -> List<Note>,
     loadOfflineNotes: suspend (Post) -> List<Note>? = { null },
     onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult() },
@@ -129,7 +129,6 @@ internal fun ArtworkPoolReader(
     sessionEpoch: Long = 0L,
     orderVersion: Long = 0L,
     policyCurrent: () -> Boolean = { true },
-    loadBatchResult: (suspend (List<Long>) -> PoolBatchFetchResult)? = null,
     confirmSinglePost: (suspend (Long) -> PoolOnlineEvidence)? = null,
 ) {
     val context = LocalContext.current
@@ -213,10 +212,6 @@ internal fun ArtworkPoolReader(
     }
     fun readableRecord(id: Long): DownloadRecord? = if (offlineOnly) localPages[id] else downloads[downloadKey(id, site)]
         ?.takeIf { id !in missingFiles && !policy.siteAccessDenied && id !in policy.deniedIds && id !in policy.revokedIds && it.isReadablePoolPage(safe, rules) }
-    val loadBatch: suspend (List<Long>) -> PoolBatchFetchResult = loadBatchResult ?: { ids ->
-        val posts = loadRelated(ids.joinToString(",", prefix = "id:"))
-        PoolBatchFetchResult.from(ids, posts, site)
-    }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
@@ -313,7 +308,7 @@ internal fun ArtworkPoolReader(
                                     policy = policy,
                                     displayUri = resolveDisplayUri,
                                     onDecision = { unresolved = it.unresolvedTarget?.postId },
-                                    loadBatchResult = { batch -> cache.poolBatches.await(batch, loadBatch).getOrThrow() },
+                                    loadBatch = { batch -> cache.poolBatches.await(batch, loadBatch).getOrThrow() },
                                 )
                                 startPost = start?.startPostId ?: unresolved
                                 restoring = false
@@ -323,7 +318,7 @@ internal fun ArtworkPoolReader(
                         }
                         val anchor = settledPostId ?: startPost
                         val target = anchor?.let(snapshot::denseIndexOf) ?: if (offline) {
-                            val mark = ReadingProgress(site, poolId, anchor, lastPosition, offlineCount, false, 0)
+                            val mark = ReadingProgress(site, poolId, anchor, localPositions[anchor] ?: lastPosition, offlineCount, false, 0)
                             evaluateDownloadedPool(localPages.values.toList(), mark, policy) { true }
                                 ?.selected?.postId?.let(snapshot::denseIndexOf) ?: -1
                         } else -1
@@ -458,7 +453,7 @@ internal fun ArtworkPoolReader(
                                             )
                                         }
                                         !active -> Unit
-                                        (failed || omitted) && pageDecision.status == PoolPageStatus.UNKNOWN -> {
+                                        pageDecision.status == PoolPageStatus.UNKNOWN -> {
                                             val alternative = snapshot.knownAlternative(page, cache, policy, refusals, localPages)
                                             PoolStartRecoveryCard(
                                                 message = if (omitted) stringResource(R.string.pool_detail_target_inconclusive, slot + 1)

@@ -52,6 +52,12 @@ internal class PoolGalleryFixture : AutoCloseable {
     val requests = ConcurrentLinkedQueue<String>()
     val orderReady = CompletableDeferred<Unit>()
     @Volatile var timeout = false
+    @Volatile var timeoutId = "65"
+    fun hideTargetBatch() {
+        val blocked = (61..72).joinToString("\n") { "id:$it" }
+        session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = blocked))
+    }
+    @Volatile var summaryOnly = false
     @Volatile var omitSaved = false
     @Volatile var confirmationTimeout = false
     private fun post(id: String) =
@@ -64,14 +70,15 @@ internal class PoolGalleryFixture : AutoCloseable {
             return when (op.getValue("op").jsonPrimitive.content) {
                 "pool" -> {
                     runBlocking { withTimeout(10_000) { orderReady.await() } }
-                    """{"ok":$pool}"""
+                    if (summaryOnly) """{"ok":{"id":42,"name":"Online chapter","post_count":100}}"""
+                    else """{"ok":$pool}"""
                 }
                 "pools" -> """{"ok":[$pool]}"""
                 "search" -> {
                     val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
                     if (!tags.startsWith("id:")) return """{"ok":[]}"""
                     val batch = tags.removePrefix("id:").split(',')
-                    if (timeout && "65" in batch) throw java.net.SocketTimeoutException()
+                    if (timeout && timeoutId in batch) throw java.net.SocketTimeoutException()
                     val posts = batch.filterNot { omitSaved && it == "65" }.joinToString(transform = ::post)
                     """{"ok":[$posts]}"""
                 }

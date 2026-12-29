@@ -743,6 +743,27 @@ class PoolDetailControllerTest {
     }
 
     @Test
+    fun retryAfterBatchRefusalCanConfirmAnOmittedTargetWithoutSkippingIt() = runBlocking {
+        var denied = true
+        var confirmations = 0
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            postBatch { if (denied) throw net.exyz.app.data.BridgeException.Denied() else listOf(post(66)) },
+            confirmSinglePost = { id, _ ->
+                confirmations++
+                net.exyz.app.model.PoolOnlineEvidence.Available(post(id))
+            },
+        )
+        controller.open(pool(listOf(65, 66)), Site.E621)
+        val saved = ReadingProgress(Site.E621, 1, 65, 0, 2, false, 1)
+        assertNull(controller.resolveStart(saved))
+        assertEquals(65L, controller.state.value.startDecision?.unresolvedTarget?.postId)
+        denied = false
+        assertEquals(65L, controller.resolveStart(saved, retryUnresolved = true))
+        assertEquals(1, confirmations)
+    }
+
+    @Test
     fun singleElementBatchNotFoundAndPageLimitAreNotTreatedAsConfirmedDeletion() = runBlocking {
         var nextError: Throwable = net.exyz.app.data.BridgeException.NotFound()
         val controller = PoolDetailController(

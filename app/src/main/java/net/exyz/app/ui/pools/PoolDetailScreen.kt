@@ -194,8 +194,7 @@ internal fun PoolDetailScreen(
                             controller.resolveStart(readingProgress, localPositions)?.let(onStartReading)
                         }
                     },
-                    readingEnabled = progressReady && !waitingForOpen && !state.resolvingStart && !state.loading &&
-                        resumePostId != null,
+                    readingEnabled = progressReady && !waitingForOpen && !state.resolvingStart && resumePostId != null,
                     resolvingStart = state.resolvingStart,
                     continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
                         val index = if (localPosts != null) localPositions[resumePostId]

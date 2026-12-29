@@ -1,5 +1,6 @@
 package net.exyz.app.ui.downloads
 
+import net.exyz.app.model.PoolReadingPolicy
 import android.text.format.Formatter
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.remember
@@ -183,10 +184,9 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, DownloadFilter(query = "Shared"), true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, DownloadFilter(query = "Shared"), PoolReadingPolicy(true, Blacklist(""), offlineOnly = true, revokedIds = revoked), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
                     readingProgress = emptyMap(), allRecords = records, speeds = emptyMap(),
-                    revokedIds = revoked,
                     displayUri = { item ->
                         check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
                         item.localUri.takeIf { item.postId != 101L }
@@ -217,7 +217,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, filter, true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, filter, PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
                     readingProgress = mapOf(48L to ReadingProgress(Site.E621, 48, 103, 2, 3, false, 10)),
                     allRecords = records, speeds = emptyMap(),
@@ -252,7 +252,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, filter, true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, filter, PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
                     readingProgress = emptyMap(), allRecords = mapOf(shared.key to shared), speeds = emptyMap(),
                 )
@@ -281,7 +281,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, DownloadFilter(), true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, DownloadFilter(), PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { _, _ -> error("Hidden page opened") },
                     readingProgress = emptyMap(), allRecords = mapOf(shared.key to shared), speeds = emptyMap(),
                 )
@@ -312,7 +312,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, DownloadFilter(), true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, DownloadFilter(), PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { _, _ -> error("No readable post") },
                     readingProgress = emptyMap(), allRecords = records, speeds = emptyMap(),
                 )
@@ -522,8 +522,7 @@ class DownloadsPoolTest {
                 DownloadsScreenContent(
                     site = Site.E621,
                     filter = DownloadFilter(),
-                    safeOnly = false,
-                    rules = Blacklist(""),
+                    policy = PoolReadingPolicy(false, Blacklist(""), offlineOnly = true),
                     snackbar = remember { SnackbarHostState() },
                     onOpenDetails = {},
                     onOpenPool = { _, _ -> },

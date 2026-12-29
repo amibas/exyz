@@ -1,5 +1,6 @@
 package net.exyz.app.ui.pools
 
+import net.exyz.app.state.PoolBatchFetchResult
 import net.exyz.app.model.PoolReadingPolicy
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
@@ -92,7 +93,7 @@ class PoolBookmarkToggleTest {
                     Surface.Reader -> ArtworkPoolReader(
                         site = Site.E621, poolId = pool.id, currentPost = 8, policy = PoolReadingPolicy(false, rules),
                         media = MediaPreferences(), cache = cache, noteCache = noteCache, loadPool = { pool.toArtworkPool() },
-                        loadRelated = { posts }, loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
+                        loadBatch = { PoolBatchFetchResult.from(it, posts, Site.E621) }, loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
                         close = {}, poolBookmarked = pool.id in ids, onTogglePoolBookmark = { toggle(it, null, null) },
                     )
                 }

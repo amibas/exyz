@@ -306,7 +306,7 @@ internal class SiteSession(
     }
 
     suspend fun loadPool(id: Long, requestSession: Long = epoch.get()): PoolSummary =
-        poolCoordinator.loadPoolSummary(id, requestSession, forceRefresh = true)
+        poolCoordinator.loadPoolSummary(id, requestSession)
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> {
         val requestSession = epoch.get()

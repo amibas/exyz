@@ -1,6 +1,5 @@
 package net.exyz.app.ui.downloads
 
-import net.exyz.app.model.PoolReadingPolicy
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -87,7 +86,7 @@ private fun SharedPoolSmokeHost() {
                             Button(onClick = { filter = DownloadFilter(query = "shared") }) { Text("Search shared") }
                             Button(onClick = { navigator.openDestination(net.exyz.app.ui.navigation.Destination.Bookmarks) }) { Text("Pool bookmarks") }
                             DownloadsScreen(
-                                Site.E621, downloads, filter, true, Blacklist("blocked"), remember { SnackbarHostState() },
+                                Site.E621, downloads, filter, PoolReadingPolicy(true, Blacklist("blocked"), offlineOnly = true), remember { SnackbarHostState() },
                                 onOpenDetails = {},
                                 onOpenPool = { pool, post -> navigator.openPoolReader(pool, post, offlineOnly = true) },
                                 readingProgress = progressList.associateBy { it.poolId },
@@ -109,7 +108,7 @@ private fun SharedPoolSmokeHost() {
                         policy = PoolReadingPolicy(true, Blacklist("blocked"), offlineOnly = route.offlineOnly), media = MediaPreferences(),
                         cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
                         loadPool = { gateway.poolSummary(it, Credentials.ANONYMOUS).toArtworkPool() },
-                        loadRelated = { gateway.search(it, 1, 12, Credentials.ANONYMOUS) },
+                        loadBatch = { error("Offline reader requested Posts") },
                         loadNotes = { gateway.notes(it.id, Credentials.ANONYMOUS) },
                         loadOfflineNotes = resolver::loadOffline,
                         onRefreshNotes = { downloads.refreshOfflineNotesSingle(Site.E621, it) },

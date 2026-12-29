@@ -22,6 +22,7 @@ import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.state.PoolBatchFetchResult
 import net.exyz.app.state.postBatch
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.navigation.AppRoute
@@ -109,7 +110,7 @@ class PoolReadingCharacterizationTest {
         val result = resolvePoolBookmarkStart(pool, local, progress, PoolReadingPolicy(true, Blacklist(""))) { batchIds ->
             queries += batchIds
             if (65L in batchIds) throw IOException("timeout")
-            batchIds.map(::post)
+            PoolBatchFetchResult(batchIds.associateWith(::post))
         }
 
         assertEquals(AppRoute.PoolReader(7, 65L, offlineOnly = false), result)
@@ -158,7 +159,7 @@ class PoolReadingCharacterizationTest {
         val pool = PoolSummary(7, "Dup", "", "series", true, 3, listOf(10L, 10L, 13L))
         val progress = ReadingProgress(Site.E621, 7, lastPostId = 10L, lastPageIndex = 0, totalPosts = 3, false, 1)
         // Current behavior: returns null when successful batch omits every ID.
-        assertNull(resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(true, Blacklist(""))) { emptyList() })
+        assertNull(resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(true, Blacklist(""))) { PoolBatchFetchResult(emptyMap(), it.toSet()) })
         // Oracle contract: omitted IDs stay UNKNOWN with individual confirmation suggested.
         val oracle = PoolReadingOracle(
             listOf(10L, 10L, 13L),

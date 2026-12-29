@@ -1,5 +1,6 @@
 package net.exyz.app.ui.pools
 
+import net.exyz.app.state.PoolBatchFetchResult
 import net.exyz.app.model.PoolReadingPolicy
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -184,7 +185,7 @@ class PoolBookmarksScreenTest {
                 resolve = {
                     attempts.incrementAndGet()
                     if (cancel) throw kotlinx.coroutines.CancellationException("Session changed")
-                    resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(false, rules)) { posts }
+                    resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(false, rules)) { PoolBatchFetchResult.from(it, posts, Site.E621) }
                 },
                 onResolved = { _, route -> opened = route?.startPostId },
                 onFinished = { if (request === it) request = null },
@@ -239,7 +240,7 @@ class PoolBookmarksScreenTest {
                     page != null -> ArtworkPoolReader(
                         site = Site.E621, poolId = pool.id, currentPost = page, policy = PoolReadingPolicy(false, rules),
                         media = MediaPreferences(), cache = cache, noteCache = noteCache,
-                        loadPool = { pool.toArtworkPool() }, loadRelated = loadPosts, loadNotes = { emptyList() },
+                        loadPool = { pool.toArtworkPool() }, loadBatch = { PoolBatchFetchResult.from(it, posts, Site.E621) }, loadNotes = { emptyList() },
                         showNotes = false, onToggleShowNotes = {}, close = { readerPage = null },
                     )
                     else -> PoolBookmarksScreen(
@@ -248,7 +249,7 @@ class PoolBookmarksScreenTest {
                         onOpenPool = { showDetail = true },
                         onQuickRead = {
                             scope.launch {
-                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, PoolReadingPolicy(false, rules)) { posts }?.startPostId
+                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, PoolReadingPolicy(false, rules)) { PoolBatchFetchResult.from(it, posts, Site.E621) }?.startPostId
                             }
                         },
                     )

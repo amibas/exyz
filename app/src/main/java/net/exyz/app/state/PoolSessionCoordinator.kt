@@ -114,11 +114,7 @@ internal class PoolSessionCoordinator(
     suspend fun loadPoolSummary(
         poolId: Long,
         requestSession: Long = session.epoch.get(),
-        forceRefresh: Boolean = false,
     ): PoolSummary {
-        if (!forceRefresh) {
-            session.poolCache.get(poolId)?.takeIf { it.orderKnown }?.let { return it }
-        }
         val auth = session.credentials.get()
         val origin = currentOrderVersion(poolId)
         val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.POOL_SUMMARY, poolId.toString(), poolId, origin)
@@ -132,9 +128,8 @@ internal class PoolSessionCoordinator(
     suspend fun loadPosts(
         ids: List<Long>,
         poolId: Long? = null,
-        expectedOrderVersion: Long? = null,
+        expectedOrderVersion: Long? = poolId?.let(::currentOrderVersion),
         requestSession: Long = session.epoch.get(),
-        bypassCache: Boolean = false,
     ): PoolBatchFetchResult {
         val orderedDistinct = ids.distinct()
         if (orderedDistinct.isEmpty()) return PoolBatchFetchResult(emptyMap())
@@ -153,7 +148,7 @@ internal class PoolSessionCoordinator(
         val missing = ArrayList<Long>()
         val revoked = session.postCache.revokedIds.value
         for (id in orderedDistinct) {
-            val hit = if (!bypassCache && id !in revoked && id !in deniedIds.value) {
+            val hit = if (id !in revoked && id !in deniedIds.value) {
                 session.postCache.get(id, requireSite = true)?.takeIf { it.site == session.site }
             } else {
                 null
@@ -214,7 +209,7 @@ internal class PoolSessionCoordinator(
         postId: Long,
         requestSession: Long = session.epoch.get(),
         poolId: Long? = null,
-        expectedOrderVersion: Long? = null,
+        expectedOrderVersion: Long? = poolId?.let(::currentOrderVersion),
     ): PoolOnlineEvidence {
         verifyCurrent(requestSession, poolId, expectedOrderVersion)
         val auth = session.credentials.get()
@@ -258,7 +253,7 @@ internal class PoolSessionCoordinator(
         if (requestSession != session.epoch.get()) {
             throw CancellationException("Stale Site session")
         }
-        if (poolId != null && expectedOrderVersion != null && currentOrderVersion(poolId) != expectedOrderVersion) {
+        if (poolId != null && currentOrderVersion(poolId) != expectedOrderVersion) {
             throw CancellationException("Stale Pool order snapshot")
         }
     }

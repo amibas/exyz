@@ -394,6 +394,7 @@ class Ticket97ViewModelsTest {
             val rows = "${samplePostJson(42)},${samplePostJson(41)}"
             val (session, settings) = newSession(fakeTransport { op ->
                 when {
+                    "tag_counts" in op -> """{"ok":{}}"""
                     "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader","safe":true}}"""
                     "\"op\":\"post\"" in op -> response
                     "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
@@ -516,6 +517,7 @@ class Ticket97ViewModelsTest {
             when {
                 "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
                 "owner_id" in op -> """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+                "tag_counts" in op -> """{"ok":{}}"""
                 else -> """{"ok":[${samplePostJson(42)}]}"""
             }
         })
@@ -545,7 +547,8 @@ class Ticket97ViewModelsTest {
     @Test
     fun removingBlacklistRestoresRowsWhileDetailRemainsOpen(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { op ->
-            if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+            if ("tag_counts" in op) """{"ok":{}}"""
+            else if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
             else """{"ok":[${samplePostJson(42)}]}"""
         })
         val tabs = listOf(ProfileUploadsViewModel(session, 17, settings, scope),
@@ -565,6 +568,7 @@ class Ticket97ViewModelsTest {
         val pages = AtomicInteger()
         val (session, settings) = newSession(fakeTransport { op ->
             when {
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "\"op\":\"post\"" in op -> """{"err":{"code":"denied","http_status":403}}"""
                 else -> {
@@ -604,6 +608,7 @@ class Ticket97ViewModelsTest {
         val fresh = "https://example.com/current.jpg"
         val (session, settings) = newSession(fakeTransport { op ->
             when {
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
                 "\"op\":\"post\"" in op -> if (details.incrementAndGet() == 1)
@@ -655,6 +660,7 @@ class Ticket97ViewModelsTest {
         val details = AtomicInteger()
         val (session, settings) = newSession(fakeTransport { op ->
             when {
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "\"op\":\"post\"" in op -> if (details.incrementAndGet() == 1)
                     """{"err":{"code":"denied","http_status":403}}"""
@@ -714,6 +720,7 @@ class Ticket97ViewModelsTest {
         val (session, settings) = newSession(fakeTransport { op ->
             when {
                 "settings" in op && reads.incrementAndGet() == 2 -> """{"err":{"code":"network"}}"""
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "user_profile" in op -> """{"ok":{"id":17,"name":"Owner"}}"""
                 else -> """{"ok":[${samplePostJson(reads.get().toLong())}]}"""
@@ -1102,7 +1109,7 @@ class Ticket97ViewModelsTest {
             }
             batch65Started.await()
             val readerJob = async(start = CoroutineStart.UNDISPATCHED) {
-                session.poolCoordinator.loadPosts((61L..72L).toList(), poolId = 7L, expectedOrderVersion = vm.state.value.orderVersion)
+                session.poolCoordinator.loadPosts((61L..72L).toList(), poolId = 7L)
             }
             assertEquals(1, batch65Calls.get())
 
@@ -1168,9 +1175,9 @@ class Ticket97ViewModelsTest {
             progress = progress,
             PoolReadingPolicy(true, net.exyz.app.model.Blacklist("")),
         ) { batch ->
-            batch.map { id ->
+            PoolBatchFetchResult(batch.associateWith { id ->
                 samplePost(id).copy(rating = if (id == 65L) "e" else "s")
-            }
+            })
         }?.startPostId
 
         // Saved page 65 is filtered under safe mode -> all routes land on page 66.

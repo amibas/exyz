@@ -193,7 +193,10 @@ internal fun PostDetailScreen(
             cache = artworkConnectionsCache,
             noteCache = noteCache,
             loadPool = loadPool,
-            loadRelated = loadRelated,
+            loadBatch = { ids ->
+                val posts = loadRelated(ids.joinToString(",", prefix = "id:"))
+                net.exyz.app.state.PoolBatchFetchResult.from(ids, posts, post.site)
+            },
             loadNotes = loadNotes,
             loadOfflineNotes = loadOfflineNotes,
             onRefreshNotes = onRefreshNotes,

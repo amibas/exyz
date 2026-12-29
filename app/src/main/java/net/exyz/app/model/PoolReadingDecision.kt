@@ -296,10 +296,8 @@ internal fun evaluatePage(
     }
     val resolved = evidence ?: PoolPageEvidence()
     // A refused batch or an earlier omission withholds copies, but cannot prove this page absent.
-    if (policy.offlineOnly && page.postId in policy.deniedIds) {
-        return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.LOCAL_MISSING_FILE)
-    }
-    if (page.postId in policy.deniedIds && resolved.online != PoolOnlineEvidence.NotLoaded && resolved.online != PoolOnlineEvidence.Omitted) {
+    if (page.postId in policy.deniedIds && (policy.offlineOnly ||
+            resolved.online != PoolOnlineEvidence.NotLoaded && resolved.online != PoolOnlineEvidence.Omitted)) {
         return PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.ACCESS_DENIED)
     }
     if (policy.offlineOnly) {

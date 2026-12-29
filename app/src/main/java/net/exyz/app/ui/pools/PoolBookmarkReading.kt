@@ -120,8 +120,7 @@ internal suspend fun resolvePoolBookmarkStart(
     onDecision: (PoolReadingDecision) -> Unit = {},
     retryTargetId: Long? = null,
     currentPolicy: () -> PoolReadingPolicy = { policy },
-    loadBatchResult: (suspend (List<Long>) -> PoolBatchFetchResult)? = null,
-    loadPosts: suspend (List<Long>) -> List<Post> = { emptyList() },
+    loadBatch: suspend (List<Long>) -> PoolBatchFetchResult,
 ): AppRoute.PoolReader? {
     suspend fun offlineStart() = withContext(Dispatchers.IO) {
         val poolId = downloads.firstOrNull()?.poolId ?: return@withContext null
@@ -148,7 +147,7 @@ internal suspend fun resolvePoolBookmarkStart(
         fetch = { range ->
             val batch = snapshot.orderedIds.subList(range.first, range.last + 1)
             val result = try {
-                loadBatchResult?.invoke(batch) ?: PoolBatchFetchResult.from(batch, loadPosts(batch), snapshot.site)
+                loadBatch(batch)
             } catch (error: IOException) {
                 PoolBatchFetchResult(emptyMap(), failedIds = batch.toSet(), error = error)
             }
@@ -247,7 +246,7 @@ internal suspend fun resolveQuickRead(
     val siteSession = session.session
     val requestSession = siteSession.epoch.get()
     val pool = try {
-        siteSession.poolCoordinator.loadPoolSummary(bookmark.poolId, requestSession, forceRefresh = true)
+        siteSession.poolCoordinator.loadPoolSummary(bookmark.poolId, requestSession)
     } catch (ce: CancellationException) {
         throw ce
     } catch (error: IOException) {
@@ -281,7 +280,7 @@ internal suspend fun resolveQuickRead(
             )
         },
         onDecision = onDecision,
-        loadBatchResult = { ids ->
+        loadBatch = { ids ->
             siteSession.poolCoordinator.loadPosts(
                 ids = ids,
                 poolId = bookmark.poolId,

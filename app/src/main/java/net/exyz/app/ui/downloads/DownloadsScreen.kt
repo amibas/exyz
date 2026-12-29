@@ -65,7 +65,7 @@ import net.exyz.app.data.selection
 import net.exyz.app.data.loadStoredOfflineNotes
 import net.exyz.app.data.runOfflineNotesRefresh
 import net.exyz.app.data.toLocalPost
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.ImageQuality
 import net.exyz.app.model.Note
 import net.exyz.app.model.ReadingProgress
@@ -108,16 +108,12 @@ internal fun DownloadsScreen(
     site: Site,
     downloadCoordinator: DownloadCoordinator,
     filter: DownloadFilter,
-    safeOnly: Boolean,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
     snackbar: SnackbarHostState,
     onOpenDetails: (DownloadRecord) -> Unit,
     onOpenPool: (Long, Long) -> Unit,
     readingProgress: Map<Long, ReadingProgress> = emptyMap(),
     noteActions: DownloadNoteActions = DownloadNoteActions(),
-    revokedIds: Set<Long> = emptySet(),
-    preferencesReady: Boolean = true,
-    blockAuthors: Boolean = false,
 ) {
     val records by downloadCoordinator.records.collectAsStateWithLifecycle()
     val speeds by downloadCoordinator.speeds.collectAsStateWithLifecycle()
@@ -125,8 +121,7 @@ internal fun DownloadsScreen(
     DownloadsScreenContent(
         site,
         filter,
-        safeOnly,
-        rules,
+        policy,
         snackbar,
         onOpenDetails,
         onOpenPool,
@@ -135,9 +130,6 @@ internal fun DownloadsScreen(
         speeds,
         downloadCoordinator = downloadCoordinator,
         noteActions = noteActions,
-        revokedIds = revokedIds,
-        preferencesReady = preferencesReady,
-        blockAuthors = blockAuthors,
     )
 }
 
@@ -145,8 +137,7 @@ internal fun DownloadsScreen(
 internal fun DownloadsScreenContent(
     site: Site,
     filter: DownloadFilter,
-    safeOnly: Boolean,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
     snackbar: SnackbarHostState,
     onOpenDetails: (DownloadRecord) -> Unit,
     onOpenPool: (Long, Long) -> Unit,
@@ -155,9 +146,6 @@ internal fun DownloadsScreenContent(
     speeds: Map<DownloadKey, Long>,
     downloadCoordinator: DownloadCoordinator? = null,
     noteActions: DownloadNoteActions = DownloadNoteActions(),
-    revokedIds: Set<Long> = emptySet(),
-    preferencesReady: Boolean = true,
-    blockAuthors: Boolean = false,
     displayUri: ((DownloadRecord) -> String?)? = null,
 ) {
     val onRefreshNotes = noteActions.refreshPost
@@ -205,7 +193,7 @@ internal fun DownloadsScreenContent(
     var pendingRetry by remember { mutableStateOf<DownloadKey?>(null) }
     var pendingPoolRetry by remember { mutableStateOf<DownloadPoolKey?>(null) }
     var detailsPoolId by rememberSaveable(site.id) { mutableStateOf<Long?>(null) }
-    var requestedPool by remember(pools, filter, safeOnly, rules, revokedIds, preferencesReady, blockAuthors) {
+    var requestedPool by remember(pools, filter, policy) {
         mutableStateOf<Long?>(null)
     }
     fun selectPoolPost(poolId: Long): Long? {
@@ -213,8 +201,7 @@ internal fun DownloadsScreenContent(
         return resolveDownloadedPoolPost(
             if (filter.active) records.filter(filter::matches) else records,
             readingProgress[poolId].takeUnless { filter.active },
-            net.exyz.app.model.PoolReadingPolicy(safeOnly, rules, blockAuthors, offlineOnly = true,
-                revokedIds = revokedIds, siteAccessDenied = !preferencesReady),
+            policy,
             fileReadable = { resolveDisplayUri(it) != null },
         )
     }
@@ -247,8 +234,9 @@ internal fun DownloadsScreenContent(
         }
     }
 
-    fun mediaAllowed(record: DownloadRecord): Boolean = preferencesReady && record.postId !in revokedIds &&
-        record.passesContentFilter(safeOnly, rules)
+    fun mediaAllowed(record: DownloadRecord): Boolean = !policy.siteAccessDenied &&
+        record.postId !in policy.revokedIds && record.postId !in policy.deniedIds &&
+        record.passesContentFilter(policy.safe, policy.rules)
 
     fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
         if (exporting) return
@@ -389,7 +377,7 @@ internal fun DownloadsScreenContent(
         val detailsTitle = detailsRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }
             ?.replace('_', ' ')
             ?: stringResource(R.string.artwork_pool_id, detailsId)
-        val startPostId by key(detailsRecords, filter, safeOnly, rules, revokedIds, preferencesReady, blockAuthors, readingProgress) {
+        val startPostId by key(detailsRecords, filter, policy, readingProgress) {
             produceState<Long?>(null, resolveDisplayUri) {
                 value = withContext(Dispatchers.IO) { selectPoolPost(detailsId) }
             }

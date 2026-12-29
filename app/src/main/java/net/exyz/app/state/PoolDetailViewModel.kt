@@ -107,14 +107,14 @@ internal class PoolDetailViewModel(
     }
 
     private suspend fun loadBatchInternal(ids: List<Long>, expectedOrderVersion: Long?) =
-        siteSession.poolCoordinator.loadPosts(ids, poolId, expectedOrderVersion)
+        siteSession.poolCoordinator.loadPosts(ids, poolId, expectedOrderVersion).also { applyContentFilter() }
 
     private suspend fun confirmSinglePostInternal(postId: Long, expectedOrderVersion: Long?) =
         siteSession.poolCoordinator.confirmSinglePost(
             postId = postId,
             poolId = poolId,
             expectedOrderVersion = expectedOrderVersion,
-        )
+        ).also { applyContentFilter() }
 
     private fun hydrate(forceRemote: Boolean = false) {
         val requestSession = siteSession.epoch.get()
@@ -139,7 +139,7 @@ internal class PoolDetailViewModel(
                         if (saved.orderKnown) return@launch
                     }
                 }
-                val loaded = coordinator.loadPoolSummary(poolId, requestSession, forceRefresh = true)
+                val loaded = coordinator.loadPoolSummary(poolId, requestSession)
                 if (requestSession != siteSession.epoch.get()) return@launch
                 if (!loaded.orderKnown) {
                     if (controller.state.value.pool == null) controller.open(loaded, siteSession.site)

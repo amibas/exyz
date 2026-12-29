@@ -683,6 +683,24 @@ class PoolDetailScreenTest {
     }
 
     @Test
+    fun firstBatchTimeoutOffersTheVerifiedLocalTargetEvenWithoutGridResults() {
+        val pool = PoolSummary(44, "Only", "", "series", true, 1, listOf(65))
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined), postBatch { throw java.net.SocketTimeoutException() },
+            loadLocalEvidence = { mapOf(65L to net.exyz.app.model.PoolLocalEvidence.Complete("s", setOf("comic"))) },
+        )
+        var opened: Long? = null
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = {}, onStartReading = { opened = it })
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_partial)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading)).assertIsEnabled().performClick()
+        composeRule.runOnIdle { assertEquals(65L, opened) }
+    }
+
+    @Test
     fun omittedOnlyPageStillSupportsContinueAndExplicitRetry() {
         val pool = PoolSummary(44, "Only", "", "series", true, 1, listOf(65))
         val progress = net.exyz.app.model.ReadingProgress(Site.E621, 44, 65, 0, 1, false, 1)

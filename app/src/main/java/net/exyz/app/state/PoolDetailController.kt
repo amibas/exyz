@@ -243,11 +243,8 @@ internal class PoolDetailController(
                 val pending = current.startDecision
                 val unresolved = pending?.unresolvedTarget
                 if (unresolved != null && pending.decisionFor(unresolved.postId)?.reason != PoolPageReason.OMITTED_IN_BATCH) {
-                    val index = snapshot.denseIndexOf(unresolved.postId)
-                    if (index != null) {
-                        fetch(token, index / batchSize, targeted = true)
-                        if (generation != token) return null
-                    }
+                    fetch(token, checkNotNull(pending.targetBatch).first / batchSize, targeted = true)
+                    if (generation != token) return null
                 }
             }
             if (failed.isNotEmpty()) {
@@ -413,7 +410,7 @@ internal class PoolDetailController(
                 }
             }
             for (id in result.omittedIds) {
-                if (id in requestedSet && id !in fetched && failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) {
+                if (id in requestedSet && id !in fetched && id !in confirmedEvidence) {
                     omitted += id
                     failed.remove(id)
                     failedEvidence.remove(id)

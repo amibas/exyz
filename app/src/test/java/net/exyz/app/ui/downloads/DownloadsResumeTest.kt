@@ -97,10 +97,11 @@ class DownloadsResumeTest {
             11L,
             resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist(""), revokedIds = setOf(10L))),
         )
-        assertEquals(
-            11L,
-            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist(""), deniedIds = setOf(10L))),
-        )
+        val withheld = PoolReadingPolicy(true, Blacklist(""), deniedIds = setOf(10L))
+        val decision = evaluateDownloadedPool(records, progress, withheld) { true }
+        assertEquals(PoolPageStatus.UNKNOWN, decision?.decisionFor(10)?.status)
+        assertNull(decision?.selected)
+        assertEquals(11L, decision?.alternative?.postId)
         // Missing score/favorites/uploader fields must fail closed instead of comparing against 0/empty.
         assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("score:>10"))))
         assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("favcount:>5"))))
