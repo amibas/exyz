@@ -8,8 +8,6 @@ use tokio::sync::Mutex;
 use tokio::time::{sleep_until, Instant};
 use tokio_util::sync::CancellationToken;
 
-const MAX_COOLDOWN: Duration = Duration::from_secs(60);
-
 tokio::task_local! {
     pub(crate) static REQUEST_CANCEL: CancellationToken;
 }
@@ -42,7 +40,7 @@ struct Bucket {
     interval: Duration,
     next_allowed: Mutex<Instant>,
     // The protocol hooks report response headers synchronously, even while a waiter holds the FIFO gate.
-    cooldown: SyncMutex<Instant>,
+    cooldown: SyncMutex<(Instant, Duration)>,
 }
 
 impl Bucket {
@@ -51,7 +49,7 @@ impl Bucket {
         Self {
             interval,
             next_allowed: Mutex::new(now),
-            cooldown: SyncMutex::new(now),
+            cooldown: SyncMutex::new((now, Duration::ZERO)),
         }
     }
 
@@ -61,7 +59,9 @@ impl Bucket {
             let deadline = {
                 let cooldown = self.cooldown.lock().unwrap();
                 let now = Instant::now();
-                let deadline = (*next_allowed).max(*cooldown);
+                let remaining = cooldown.1.saturating_sub(now - cooldown.0);
+                // Recheck very long delays in chunks to avoid overflowing Instant.
+                let deadline = (*next_allowed).max(now + remaining.min(Duration::from_secs(86400)));
                 if deadline <= now {
                     if token.is_cancelled() {
                         return false;
@@ -77,7 +77,10 @@ impl Bucket {
 
     fn cooldown(&self, retry_after: Duration) {
         let mut cooldown = self.cooldown.lock().unwrap();
-        *cooldown = (*cooldown).max(Instant::now() + retry_after.min(MAX_COOLDOWN));
+        let now = Instant::now();
+        if retry_after > cooldown.1.saturating_sub(now - cooldown.0) {
+            *cooldown = (now, retry_after);
+        }
     }
 }
 

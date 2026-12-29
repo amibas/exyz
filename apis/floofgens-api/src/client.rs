@@ -1,7 +1,8 @@
-use crate::limiter::{DefaultLimiter, MAX_COOLDOWN};
+use crate::limiter::DefaultLimiter;
 use crate::model::{
-    parse_account_settings, patch_form, AccountSettings, Comment, Identity, Note, Pool, PoolQuery,
-    PopularScale, Post, PostPage, Tag, TagCategory, TagOrder, TagQuery,
+    parse_account_settings, patch_form, AccountSettings, Comment, CommentVoteResult, Identity,
+    Note, Pool, PoolQuery, PopularScale, Post, PostPage, Tag, TagCategory, TagOrder, TagQuery,
+    User, VoteResult,
 };
 use crate::{AsyncError, AsyncRateLimiter, Auth};
 use reqwest::header::{HeaderValue, RETRY_AFTER};
@@ -85,7 +86,7 @@ fn retry_after(response: &Response) -> Option<Duration> {
         let date = httpdate::parse_http_date(value).ok()?;
         date.duration_since(SystemTime::now()).unwrap_or_default()
     };
-    Some(delay.min(MAX_COOLDOWN))
+    Some(delay)
 }
 
 /// Native async Floofgens API client. Clones share HTTP connections and rate limiting.
@@ -320,6 +321,15 @@ impl AsyncClient {
         Ok(serde_json::from_value(unwrap_envelope(value, "pool"))?)
     }
 
+    /// Fetch a public user profile by numeric Site user ID.
+    pub async fn user(&self, id: u64, auth: Option<Auth<'_>>) -> Result<User, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self.http.get(format!("{}/users/{id}.json", self.base_url));
+        self.json(req, auth).await
+    }
+
     /// Fetch active notes anchored to one post.
     pub async fn notes(
         &self,
@@ -340,13 +350,17 @@ impl AsyncClient {
         self.list(req, auth, &["notes"]).await
     }
 
-    /// List the authenticated account's favorites with `?mode=extended`.
+    /// List an owner's favorites, or the authenticated viewer's when owner is absent.
     pub async fn favorites(
         &self,
+        user_id: Option<u64>,
         page: u32,
         limit: u32,
-        auth: Auth<'_>,
+        auth: Option<Auth<'_>>,
     ) -> Result<Vec<Post>, AsyncError> {
+        if user_id == Some(0) || (user_id.is_none() && auth.is_none()) {
+            return Err(AsyncError::Invalid);
+        }
         let req = self
             .http
             .get(format!("{}/favorites.json", self.base_url))
@@ -355,7 +369,47 @@ impl AsyncClient {
                 ("limit", limit.clamp(1, MAX_SEARCH_LIMIT).to_string()),
                 ("mode", "extended".to_owned()),
             ]);
-        self.list(req, Some(auth), &["posts", "favorites"]).await
+        let req = match user_id {
+            Some(id) => req.query(&[("user_id", id)]),
+            None => req,
+        };
+        self.list(req, auth, &["posts", "favorites"]).await
+    }
+
+    pub async fn vote(
+        &self,
+        post_id: u64,
+        score: i8,
+        no_unvote: bool,
+        auth: Auth<'_>,
+    ) -> Result<VoteResult, AsyncError> {
+        if post_id == 0 || !matches!(score, -1 | 1) {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{}/posts/{post_id}/votes.json", self.base_url))
+            .query(&[
+                ("score", score.to_string()),
+                ("no_unvote", no_unvote.to_string()),
+            ]);
+        self.json(req, Some(auth)).await
+    }
+
+    pub async fn delete_vote(&self, post_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+        if post_id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{}/posts/{post_id}/votes.json", self.base_url));
+        let body = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
+        ensure_not_rejected(&body)
     }
 
     /// Add or remove a favorite (`POST /favorites.json` / `DELETE /favorites/{id}.json`).
@@ -461,6 +515,86 @@ impl AsyncClient {
                 ("limit", limit.clamp(1, 100).to_string()),
             ]);
         self.list(req, auth, &["comments"]).await
+    }
+
+    pub async fn comment(&self, id: u64, auth: Option<Auth<'_>>) -> Result<Comment, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .get(format!("{}/comments/{id}.json", self.base_url));
+        let value = self.json(req, auth).await?;
+        parse_comment_value(value)
+    }
+
+    pub async fn hide_comment(&self, id: u64, auth: Auth<'_>) -> Result<Comment, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{}/comments/{id}/hide.json", self.base_url));
+        let value = self.json(req, Some(auth)).await?;
+        parse_comment_value(value)
+    }
+
+    pub async fn vote_comment(
+        &self,
+        id: u64,
+        score: i8,
+        no_unvote: bool,
+        auth: Auth<'_>,
+    ) -> Result<CommentVoteResult, AsyncError> {
+        if id == 0 || !matches!(score, -1 | 1) {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{}/comments/{id}/votes.json", self.base_url))
+            .query(&[
+                ("score", score.to_string()),
+                ("no_unvote", no_unvote.to_string()),
+            ]);
+        self.json(req, Some(auth)).await
+    }
+
+    pub async fn delete_comment_vote(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{}/comments/{id}/votes.json", self.base_url));
+        let body = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
+        ensure_not_rejected(&body)
+    }
+
+    pub async fn update_comment(
+        &self,
+        id: u64,
+        body: &str,
+        auth: Auth<'_>,
+    ) -> Result<(), AsyncError> {
+        if id == 0 || body.trim().is_empty() {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .patch(format!("{}/comments/{id}.json", self.base_url))
+            .form(&[("comment[body]", body.trim())]);
+        let bytes = self
+            .send(req, Some(auth))
+            .await?
+            .bytes()
+            .await
+            .map_err(network)?;
+        ensure_not_rejected(&bytes)
     }
 
     /// Create a comment on a post (`POST /comments.json`).

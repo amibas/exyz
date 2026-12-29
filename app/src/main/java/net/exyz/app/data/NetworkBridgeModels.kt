@@ -50,6 +50,9 @@ internal data class WireFavoritesDto(
 )
 
 @Serializable
+internal data class WireVoteDto(val score: Int, val direction: Int)
+
+@Serializable
 internal data class WirePostDto(
     val id: Long,
     @SerialName("uploader_id") val uploaderId: Long = 0,
@@ -63,6 +66,7 @@ internal data class WirePostDto(
     val width: Int = 0,
     val height: Int = 0,
     val score: Int = 0,
+    val vote: Int? = null,
     val favorites: Int = 0,
     val rating: String = "",
     val artists: List<String> = emptyList(),
@@ -115,7 +119,7 @@ internal data class WireIdentityDto(val id: Long, val name: String)
 internal data class WireCommentDto(
     val id: Long,
     @SerialName("post_id") val postId: Long,
-    @SerialName("creator_id") val creatorId: Long,
+    @SerialName("creator_id") val creatorId: Long = 0,
     @SerialName("creator_name") val creatorName: String,
     @SerialName("created_at") val createdAt: String,
     val score: Int,
@@ -156,6 +160,21 @@ internal data class WirePoolDto(
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("creator_name") val creatorName: String? = null,
+    @SerialName("creator_id") val creatorId: Long? = null,
+)
+
+@Serializable
+internal data class WireUserProfileDto(
+    val id: Long,
+    val name: String,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("is_banned") val isBanned: Boolean = false,
+    @SerialName("avatar_id") val avatarId: Long? = null,
+    @SerialName("profile_about") val about: String = "",
+    @SerialName("profile_artinfo") val artInfo: String = "",
+    @SerialName("post_upload_count") val uploadCount: Long? = null,
+    @SerialName("comment_count") val commentCount: Long? = null,
+    @SerialName("favorite_count") val favoriteCount: Long? = null,
 )
 
 @Serializable

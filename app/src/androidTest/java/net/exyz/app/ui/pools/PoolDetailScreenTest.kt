@@ -40,6 +40,21 @@ class PoolDetailScreenTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun creatorOpensTheNumericAccountEvenWithAnOldName() {
+        val pool = PoolSummary(9, "Pool", "", "series", true, 0, emptyList(), creatorName = "Old", creatorId = 77)
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })
+        var opened: Long? = null
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = {},
+                    openProfile = { id, _ -> opened = id })
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.user_profile_creator, "Old")).performClick()
+        composeRule.runOnIdle { assertEquals(77L, opened) }
+    }
+
+    @Test
     fun rendersHeaderMetadataAndCollapsibleRichDescription() {
         val pool = PoolSummary(
             id = 9,

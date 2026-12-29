@@ -10,6 +10,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppNavigatorTest {
+    @Test
+    fun profileOriginSurvivesTraversalAndReturnsToTheSameEntry() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openUserProfile(17, "Reader")
+        val profile = navigator.current as AppRoute.UserProfile
+        navigator.openPost(101, PostDetailSource.PROFILE)
+        assertEquals(AppRoute.PostDetail(101, PostDetailSource.PROFILE, profile.entryId), navigator.current)
+        val restored = json.decodeFromString(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), navigator.current))
+        assertEquals(navigator.current, restored)
+        navigator.replaceTopPost(102)
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = false)
+        assertEquals(17L, navigator.uploadOwner(navigator.current as AppRoute.PostDetail))
+        navigator.openRelatedPost(103)
+        assertEquals(AppRoute.PostDetail(103, PostDetailSource.PROFILE, profile.entryId), navigator.current)
+        assertNull(navigator.uploadOwner(navigator.current as AppRoute.PostDetail))
+        navigator.pop()
+        navigator.pop()
+        assertEquals(profile, navigator.current)
+    }
+
+    @Test
+    fun profileFavoritesOriginSurvivesSerializationAndTraversal() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openUserProfile(17, "Reader")
+        val profile = navigator.current as AppRoute.UserProfile
+        navigator.openPost(101, PostDetailSource.PROFILE, ProfileTab.FAVORITES)
+        val expected = AppRoute.PostDetail(101, PostDetailSource.PROFILE, profile.entryId, ProfileTab.FAVORITES)
+        assertEquals(expected, navigator.current)
+        assertEquals(expected, json.decodeFromString(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), expected)))
+        assertNull(navigator.uploadOwner(expected))
+        navigator.replaceTopPost(102)
+        navigator.openRelatedPost(103)
+        assertEquals(expected.copy(postId = 103), navigator.current)
+    }
+
     private val json = Json { encodeDefaults = true }
 
     @Test
@@ -92,6 +130,75 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun reauthenticationReturnsToDiscussionButSwitchUnderLoginDropsCommunityHistory() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openDestination(Destination.Favorites)
+        navigator.openUserProfile(7, "Author")
+        navigator.openPost(9)
+        val discussion = stack.toList()
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = false)
+        assertEquals(discussion, stack)
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = true)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Favorites), stack)
+    }
+
+    @Test
+    fun profileRoutesUseIdsAndClearOnAccountChanges() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openPost(5)
+        navigator.openUserProfile(0, "unknown")
+        assertEquals(AppRoute.PostDetail(5), navigator.current)
+        navigator.openUserProfile(8, "old name")
+        assertEquals(8L, (navigator.current as AppRoute.UserProfile).userId)
+        assertEquals("old name", (navigator.current as AppRoute.UserProfile).displayName)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.PostDetail(5), navigator.current)
+        navigator.openUserProfile(8, "old name")
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = true)
+        assertEquals(listOf(AppRoute.Browse), stack)
+    }
+
+    @Test
+    fun nestedVisitsHaveIndependentEntriesAndRestoreWithoutProfileMetadata() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openUserProfile(5, "Name")
+        val first = navigator.current
+        navigator.openPost(8)
+        navigator.openUserProfile(5, "Name")
+        assertFalse(first == navigator.current)
+        val saved = json.encodeToString(AppRoute.serializer(), navigator.current)
+        val restored = json.decodeFromString(AppRoute.serializer(), saved) as AppRoute.UserProfile
+        assertEquals(5L, restored.userId)
+        assertNull(restored.displayName)
+        assertFalse(restored.isTopLevel)
+        navigator.pop()
+        navigator.pop()
+        assertEquals(first, navigator.current)
+        navigator.resetForSite()
+        assertEquals(listOf(AppRoute.Browse), stack)
+    }
+
+    @Test
+    fun logoutFromProfileLoginRemovesInaccessibleFavorites() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openDestination(Destination.Favorites)
+        navigator.openPost(1)
+        navigator.openUserProfile(8, "old name")
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = false, switched = true)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Login), stack)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Browse, navigator.current)
+    }
+
+    @Test
     fun poolAndSettingsSubFlowsPreserveBackOrder() {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)
@@ -134,6 +241,19 @@ class AppNavigatorTest {
         assertNull(AppRoute.PoolDetail(99L).visiblePostId())
         assertNull(AppRoute.Downloads.visiblePostId())
         assertNull(AppRoute.About.visiblePostId())
+    }
+
+    @Test
+    fun expiredAccountLoginCanBeCancelledOrCompletedWithoutReplayingAction() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse, AppRoute.PostDetail(10L))
+        val navigator = AppNavigator(stack)
+        navigator.openLogin()
+        assertEquals(AppRoute.Login, navigator.current)
+        navigator.pop()
+        assertEquals(AppRoute.PostDetail(10L), navigator.current)
+        navigator.openLogin()
+        navigator.onSignedIn()
+        assertEquals(AppRoute.PostDetail(10L), navigator.current)
     }
 
     @Test

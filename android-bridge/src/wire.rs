@@ -30,6 +30,10 @@ pub(crate) enum WireOp {
     Post {
         id: u64,
     },
+    PostVote {
+        id: u64,
+        direction: i8,
+    },
     Notes {
         post_id: u64,
     },
@@ -37,9 +41,26 @@ pub(crate) enum WireOp {
     Pool {
         id: u64,
     },
+    UserProfile {
+        id: u64,
+    },
     Comments {
         post_id: u64,
         page: u32,
+    },
+    Comment {
+        id: u64,
+    },
+    HideComment {
+        id: u64,
+    },
+    CommentVote {
+        id: u64,
+        direction: i8,
+    },
+    UpdateComment {
+        id: u64,
+        body: String,
     },
     CreateComment {
         post_id: u64,
@@ -61,6 +82,11 @@ pub(crate) enum WireOp {
         page: u32,
         limit: u32,
         safe_only: bool,
+    },
+    PublicFavorites {
+        owner_id: u64,
+        page: u32,
+        limit: u32,
     },
     SetFavorite {
         id: u64,
@@ -125,12 +151,14 @@ pub(crate) enum WireValue {
     Posts(Vec<WirePost>),
     Favorites(WireFavorites),
     Post(WirePost),
+    Vote(WireVote),
     Avatar(Option<String>),
     AvatarPreviews(HashMap<u64, String>),
     TagCounts(HashMap<String, u64>),
     Notes(Vec<WireNote>),
     Pools(Vec<WirePool>),
     Pool(WirePool),
+    UserProfile(WireUserProfile),
     Comments(Vec<WireComment>),
     Comment(WireComment),
     Suggestions(Vec<String>),
@@ -207,6 +235,12 @@ pub(crate) enum ErrorCode {
 }
 
 #[derive(Serialize)]
+pub(crate) struct WireVote {
+    pub score: i32,
+    pub direction: i8,
+}
+
+#[derive(Serialize)]
 pub(crate) struct WirePost {
     pub id: u64,
     pub uploader_id: u64,
@@ -220,6 +254,7 @@ pub(crate) struct WirePost {
     pub width: i32,
     pub height: i32,
     pub score: i32,
+    pub vote: Option<i8>,
     pub favorites: i32,
     pub rating: String,
     pub artists: Vec<String>,
@@ -275,6 +310,21 @@ pub(crate) struct WirePool {
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
     pub creator_name: Option<String>,
+    pub creator_id: Option<u64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WireUserProfile {
+    pub id: u64,
+    pub name: String,
+    pub created_at: Option<String>,
+    pub is_banned: bool,
+    pub avatar_id: Option<u64>,
+    pub profile_about: String,
+    pub profile_artinfo: String,
+    pub post_upload_count: Option<i64>,
+    pub comment_count: Option<i64>,
+    pub favorite_count: Option<i64>,
 }
 
 #[derive(Serialize)]

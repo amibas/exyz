@@ -67,6 +67,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
@@ -80,6 +81,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -125,6 +130,12 @@ import net.exyz.app.data.SettingsRepository
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.state.PoolDetailViewModel
+import net.exyz.app.state.UserProfileViewModel
+import net.exyz.app.state.ProfileUploadsViewModel
+import net.exyz.app.state.ProfileUploadsState
+import net.exyz.app.ui.gallery.PostGridScrollStates
+import net.exyz.app.state.permittedBy
+import net.exyz.app.state.withFavoriteOverrides
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostDetailViewModel
@@ -133,7 +144,6 @@ import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.state.SortMode
 import net.exyz.app.state.adjacentPosts
-import net.exyz.app.state.verifiedCredentials
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.StartupUpdateSheet
@@ -146,6 +156,7 @@ import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
 import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
+import net.exyz.app.ui.downloads.passesContentFilter
 import net.exyz.app.ui.gallery.BookmarkFolderPicker
 import net.exyz.app.ui.gallery.BookmarkPostsContent
 import net.exyz.app.ui.gallery.DiscoveryFilters
@@ -172,6 +183,7 @@ import net.exyz.app.ui.navigation.ImmersiveUiState
 import net.exyz.app.ui.navigation.LibraryDrawer
 import net.exyz.app.ui.navigation.LocalImmersiveUiState
 import net.exyz.app.ui.navigation.PostDetailSource
+import net.exyz.app.ui.navigation.ProfileTab
 import net.exyz.app.ui.navigation.RouteFallbackScreen
 import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.backdropBlurSupported
@@ -191,6 +203,7 @@ import net.exyz.app.ui.pools.resolveQuickRead
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
+import net.exyz.app.ui.post.UserProfileScreen
 import net.exyz.app.ui.post.rememberPoolDownloadAction
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
@@ -222,6 +235,62 @@ private val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>> 
 )
 
 @Composable
+internal fun ProfileGrid(
+    vm: ProfileUploadsViewModel,
+    state: ProfileUploadsState,
+    posts: List<Post>,
+    scroll: PostGridScrollStates,
+    display: GalleryDisplaySettings,
+    tab: ProfileTab,
+    favoriteCount: Long?,
+    waiting: Boolean,
+    saved: Set<Long>,
+    pendingFavorites: Set<Long>,
+    showStats: Boolean,
+    login: () -> Unit,
+    open: (Post) -> Unit,
+    bookmark: (Post) -> Unit,
+    chooseBookmarkFolder: (Post) -> Unit,
+    favorite: (Post) -> Unit,
+) {
+    Column {
+        ProfileGridError(state.error, state.retryAfterMs, vm::retry, login)
+        if (state.error != null && posts.isEmpty()) return@Column
+        PostGrid(
+            posts = posts, saved = saved, states = scroll, display = display,
+            loading = state.loading || waiting || (state.page == 0 && !state.visibilityDenied),
+            page = state.page, ranked = false, hasMore = !state.endReached && state.error == null, error = null,
+            empty = when {
+                tab == ProfileTab.UPLOADS -> R.string.user_profile_uploads_empty
+                state.visibilityDenied || (state.emptyRaw && favoriteCount != 0L) -> R.string.user_profile_favorites_unavailable
+                state.emptyRaw -> R.string.user_profile_favorites_empty
+                else -> R.string.user_profile_end_page
+            },
+            more = vm::loadMore,
+            previousPage = if (display.paginated) vm::previousPage else null,
+            goToPage = if (display.paginated) vm::goToPage else null,
+            pageChanging = state.loadingMore, refresh = if (state.retryBlocked) null else vm::refresh,
+            open = open, bookmark = bookmark, chooseBookmarkFolder = chooseBookmarkFolder,
+            pendingFavorites = pendingFavorites, showStats = showStats,
+            filtered = state.filtered || (posts.isEmpty() && state.posts.isNotEmpty()), favorite = favorite,
+        )
+    }
+}
+
+@Composable
+private fun ProfileGridError(error: Int?, waitMs: Long, retry: () -> Unit, login: () -> Unit) {
+    if (error == null) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (waitMs > 0) stringResource(R.string.vote_wait, 1 + (waitMs - 1) / 1000) else stringResource(error),
+            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        TextButton(onClick = if (error == R.string.auth_error) login else retry, enabled = waitMs == 0L,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+            Text(stringResource(if (error == R.string.auth_error) R.string.sign_in else R.string.retry))
+        }
+    }
+}
+
+@Composable
 internal fun GalleryApp(
     site: Site,
     session: SiteSessionContainer,
@@ -230,11 +299,11 @@ internal fun GalleryApp(
     downloads: DownloadCoordinator,
     updates: AppUpdateViewModel,
     backupActions: @Composable () -> Unit,
+    backStack: NavBackStack<AppRoute> = rememberSaveable(site.id, saver = AppRouteBackStackSaver) {
+        NavBackStack(AppRoute.Browse)
+    },
     selectSite: (Site) -> Unit,
 ) {
-    val backStack = rememberSaveable(site.id, saver = AppRouteBackStackSaver) {
-        NavBackStack(AppRoute.Browse)
-    }
     val navigator = remember(backStack) { AppNavigator(backStack) }
     val currentRoute = navigator.current
     val activeDestination = navigator.activeDestination()
@@ -381,7 +450,6 @@ internal fun GalleryApp(
         subscriptionsVm.clearArtistSuggestions()
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
-    var loadingDetails by remember { mutableStateOf(false) }
     val poolConnectionsCache = remember(scope, site, safe, sessionEpoch) { ArtworkConnectionsCache(scope) }
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
@@ -398,6 +466,11 @@ internal fun GalleryApp(
     val historyGrid = rememberPostGridScrollStates()
     val favoritesGrid = rememberPostGridScrollStates()
     val subscriptionsGrid = rememberPostGridScrollStates()
+    val profileUploads = remember(siteSession, siteSession.accountGeneration) { mutableStateMapOf<Pair<String, ProfileTab>, ProfileUploadsViewModel>() }
+    LaunchedEffect(backStack.toList(), profileUploads) {
+        val activeProfiles = backStack.filterIsInstance<AppRoute.UserProfile>().mapTo(hashSetOf()) { it.entryId }
+        profileUploads.keys.retainAll { it.first in activeProfiles }
+    }
 
     var previousDestination by remember(site.id) { mutableStateOf(activeDestination) }
     LaunchedEffect(activeDestination) {
@@ -417,22 +490,18 @@ internal fun GalleryApp(
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
 
-    var lastAccountUsername by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
-    var lastAccountSignedIn by rememberSaveable(site.id) { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(site.id, account.username, account.signedIn) {
-        val prevUser = lastAccountUsername
-        val prevSignedIn = lastAccountSignedIn
-        lastAccountUsername = account.username
-        lastAccountSignedIn = account.signedIn
-        if (prevSignedIn == null) return@LaunchedEffect
-        val switched = prevSignedIn != account.signedIn || prevUser != account.username
+    var lastAccountEpoch by remember(siteSession) { mutableStateOf(sessionEpoch) }
+    var lastAccountGeneration by remember(siteSession) { mutableStateOf(siteSession.accountGeneration) }
+    LaunchedEffect(siteSession, sessionEpoch) {
+        if (lastAccountEpoch == sessionEpoch) return@LaunchedEffect
+        lastAccountEpoch = sessionEpoch
+        val switched = lastAccountGeneration != siteSession.accountGeneration
+        lastAccountGeneration = siteSession.accountGeneration
         if (switched) {
             quickReadBookmark = null
             manageSubscriptions = false
-            navigator.onAccountChanged(signedIn = account.signedIn, switched = true)
-        } else if (account.signedIn && navigator.current == AppRoute.Login) {
-            navigator.onSignedIn()
         }
+        navigator.onAccountChanged(signedIn = siteSession.credentials.get().isSignedIn, switched = switched)
     }
 
     fun sourceFor(target: Destination) = when (target) {
@@ -455,7 +524,6 @@ internal fun GalleryApp(
         }
     }
 
-    val detailsFailed = stringResource(R.string.download_details_failed)
 
     fun navigate(target: Destination) {
         if (target == Destination.Search) {
@@ -484,32 +552,11 @@ internal fun GalleryApp(
     }
 
     fun openDownloadDetails(record: DownloadRecord) {
-        if (loadingDetails || record.site != site.id || waiting) return
-        val cached = siteSession.postCache.get(record.postId)
-            ?.takeIf { it.site == site && (!safe || it.rating == "s") && !rules.hides(it) }
-        if (cached != null) {
-            navigator.openPost(cached.id, PostDetailSource.DOWNLOADS)
-            return
+        if (record.site != site.id || waiting || !record.passesContentFilter(safe, rules)) return
+        if (siteSession.postCache.get(record.postId) == null) {
+            siteSession.postCache.put(record.toLocalPost())
         }
-        loadingDetails = true
-        val requestSession = siteSession.epoch.get()
-        val auth = siteSession.credentials.get()
-        scope.launch {
-            val details = try {
-                siteSession.galleryGateway.post(record.postId, auth)
-                    .takeIf { it.site == site && (!safe || it.rating == "s") && !rules.hides(it) }
-            } catch (_: Exception) {
-                null
-            }
-            loadingDetails = false
-            if (requestSession != siteSession.epoch.get()) return@launch
-            if (details != null) {
-                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(details) }
-                navigator.openPost(details.id, PostDetailSource.DOWNLOADS)
-            } else {
-                snacks.showSnackbar(detailsFailed)
-            }
-        }
+        navigator.openPost(record.postId, PostDetailSource.DOWNLOADS)
     }
 
     PoolQuickReadEffect(
@@ -786,14 +833,15 @@ internal fun GalleryApp(
                             if (username.isEmpty() || key.isEmpty()) {
                                 siteSession.account.value = siteSession.account.value.copy(error = R.string.missing_login)
                             } else {
+                                val loginEpoch = siteSession.epoch.get()
                                 siteSession.account.value = siteSession.account.value.copy(busy = true, error = null)
                                 scope.launch {
                                     try {
-                                        val identity = siteSession.galleryGateway.verify(username, key)
-                                        val creds = site.verifiedCredentials(username, key, identity)
-                                        session.credentialStore.save(creds)
-                                        siteSession.switchAccount(creds)
+                                        siteSession.signIn(username, key, session.credentialStore::save)
+                                    } catch (e: kotlinx.coroutines.CancellationException) {
+                                        throw e
                                     } catch (e: Exception) {
+                                        if (loginEpoch != siteSession.epoch.get()) return@launch
                                         siteSession.account.value = siteSession.account.value.copy(
                                             busy = false,
                                             error = net.exyz.app.state.userMessage(e),
@@ -1273,18 +1321,76 @@ internal fun GalleryApp(
                             entry<AppRoute.About> {
                                 AboutScreen(updates) { navigator.pop() }
                             }
+                            entry<AppRoute.UserProfile> { route ->
+                                val profileVm: UserProfileViewModel = viewModel(
+                                    factory = viewModelFactory { initializer { UserProfileViewModel(siteSession, route.userId) } },
+                                )
+                                val profileState by profileVm.state.collectAsStateWithLifecycle()
+                                val uploadsVm: ProfileUploadsViewModel = viewModel(
+                                    factory = viewModelFactory { initializer { ProfileUploadsViewModel(siteSession, route.userId, settingsStore) } },
+                                )
+                                val favoritesVm: ProfileUploadsViewModel = viewModel(
+                                    key = "profile-favorites",
+                                    factory = viewModelFactory { initializer { ProfileUploadsViewModel(siteSession, route.userId, settingsStore, publicFavorites = true) } },
+                                )
+                                val uploads by uploadsVm.state.collectAsStateWithLifecycle()
+                                val favorites by favoritesVm.state.collectAsStateWithLifecycle()
+                                val favoriteOverrides by siteSession.favoriteOverrides.collectAsStateWithLifecycle()
+                                fun visible(posts: List<Post>, vm: ProfileUploadsViewModel) = if (waiting) emptyList() else posts.filter {
+                                    vm.permits(it, safe, rules, prefs.blockAuthors)
+                                }.withFavoriteOverrides(favoriteOverrides)
+                                val visibleUploads = visible(uploads.posts, uploadsVm)
+                                val visibleFavorites = visible(favorites.posts, favoritesVm)
+                                val uploadGrid = rememberPostGridScrollStates()
+                                val favoriteGrid = rememberPostGridScrollStates()
+                                var profileTab by rememberSaveable(route.entryId) { mutableStateOf(ProfileTab.UPLOADS) }
+                                LaunchedEffect(route.entryId, uploadsVm, favoritesVm) {
+                                    profileUploads[route.entryId to ProfileTab.UPLOADS] = uploadsVm
+                                    profileUploads[route.entryId to ProfileTab.FAVORITES] = favoritesVm
+                                }
+                                @Composable
+                                fun grid(tab: ProfileTab) {
+                                    val favoritesTab = tab == ProfileTab.FAVORITES
+                                    ProfileGrid(
+                                        vm = if (favoritesTab) favoritesVm else uploadsVm,
+                                        state = if (favoritesTab) favorites else uploads,
+                                        posts = if (favoritesTab) visibleFavorites else visibleUploads,
+                                        scroll = if (favoritesTab) favoriteGrid else uploadGrid,
+                                        display = displays.global, tab = tab, favoriteCount = profileState.profile?.favoriteCount,
+                                        waiting = waiting, saved = savedIds, pendingFavorites = account.pendingFavoriteIds,
+                                        showStats = prefs.showStats, login = navigator::openLogin,
+                                        open = { navigator.openPost(it.id, PostDetailSource.PROFILE, tab) },
+                                        bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = { bookmarkPickerPost = it },
+                                        favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
+                                    )
+                                }
+                                UserProfileScreen(
+                                    profileState, route.displayName, site,
+                                    back = { navigator.pop() }, retry = profileVm::reload, login = navigator::openLogin,
+                                    tab = profileTab, selectTab = { profileTab = it },
+                                    favorites = { grid(ProfileTab.FAVORITES) }, uploads = { grid(ProfileTab.UPLOADS) },
+                                )
+                            }
                             entry<AppRoute.PostDetail> { route ->
+                                val uploadOwner = navigator.uploadOwner(route)
                                 val detailVm: PostDetailViewModel = viewModel(
                                     factory = viewModelFactory {
                                         initializer {
                                             PostDetailViewModel(
                                                 siteSession = siteSession,
                                                 postId = route.postId,
+                                                fromDownload = route.source == PostDetailSource.DOWNLOADS,
+                                                uploadOwner = uploadOwner,
                                                 commentGateway = session.commentGateway,
                                                 offlineNotesResolver = offlineNotesResolver,
                                                 localPostLookup = { id ->
-                                                    session.libraries.bookmarks.findBookmark(id)
-                                                        ?: downloads.loadRecord(id, site)?.toLocalPost()
+                                                    val bookmark = if (route.source == PostDetailSource.DOWNLOADS) null
+                                                        else session.libraries.bookmarks.findBookmark(id)
+                                                    bookmark ?: downloads.loadRecord(id, site)?.takeIf {
+                                                        val prefs = siteSession.preferences.state.value.value
+                                                        downloads.localRecord(id, site) != null &&
+                                                            it.passesContentFilter(siteSession.isEffectiveSafe(), Blacklist(prefs.blocked))
+                                                    }?.toLocalPost()?.copy(original = "")
                                                 },
                                             )
                                         }
@@ -1292,9 +1398,21 @@ internal fun GalleryApp(
                                 )
                                 val detailState by detailVm.state.collectAsStateWithLifecycle()
                                 val originDest = route.source.toDestination()
-                                val originPosts = visiblePostsFor(originDest)
+                                val profileOrigin = route.profileEntryId?.let { profileUploads[it to route.profileTab] }
+                                val profilePosts = profileOrigin?.state?.collectAsStateWithLifecycle()?.value?.posts.orEmpty()
+                                LaunchedEffect(profileOrigin, detailState.post, detailState.error) {
+                                    if (detailState.post != null || detailState.error == R.string.denied ||
+                                        detailState.error == R.string.not_found || detailState.error == R.string.filtered_post) {
+                                        profileOrigin?.applyDetail(route.postId, detailState.post)
+                                    }
+                                }
+                                val originPosts = if (route.source == PostDetailSource.PROFILE) {
+                                    if (waiting || profileOrigin == null) emptyList() else profilePosts.filter {
+                                        profileOrigin.permits(it, safe, rules, prefs.blockAuthors)
+                                    }
+                                } else visiblePostsFor(originDest)
                                 val targetPost = detailState.post?.takeIf {
-                                    !waiting && it.site == site && (!safe || it.rating == "s") && !rules.hides(it)
+                                    !waiting && it.site == site && it.permittedBy(safe, rules, prefs.blockAuthors, uploadOwner)
                                 }
                                 LaunchedEffect(targetPost?.site, targetPost?.id, currentRoute) {
                                     if (targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
@@ -1319,6 +1437,7 @@ internal fun GalleryApp(
                                     val (previousPost, nextPost) = adjacentPosts(navigationPosts, targetPost.id)
                                     PostDetailScreen(
                                         post = targetPost,
+                                        openProfile = { id, name -> navigator.openUserProfile(id, name) },
                                         downloads = downloads,
                                         defaultDownloadLocation = appSettings.downloadPreferences.location,
                                         playbackVolume = appSettings.playbackVolume,
@@ -1328,6 +1447,9 @@ internal fun GalleryApp(
                                         favoritePending = targetPost.id in account.pendingFavoriteIds,
                                         thread = commentsThread,
                                         signedIn = account.signedIn,
+                                        vote = detailState.vote,
+                                        onVote = detailVm::vote,
+                                        retryVote = detailVm::retryVote,
                                         login = { navigator.openLogin() },
                                         snacks = snacks,
                                         back = { navigator.pop() },
@@ -1363,7 +1485,8 @@ internal fun GalleryApp(
                                         },
                                         previousPost = previousPost,
                                         nextPost = nextPost,
-                                        openPost = { neighbor ->
+                                        openPost = open@{ neighbor ->
+                                            if (route.source == PostDetailSource.PROFILE && neighbor.id in siteSession.postCache.revokedIds.value) return@open
                                             siteSession.postCache.put(neighbor)
                                             navigator.replaceTopPost(neighbor.id)
                                             if (route.source == PostDetailSource.SUBSCRIPTIONS) {
@@ -1382,10 +1505,23 @@ internal fun GalleryApp(
                                         },
                                     )
                                 } else {
+                                    val retryAfter = if (waiting) 0L else detailState.vote.problem?.retryAfterMs ?: 0L
                                     RouteFallbackScreen(
-                                        loading = waiting || detailState.loading || (detailState.post == null && detailState.error == null),
-                                        errorText = stringResource(detailState.error ?: R.string.download_details_failed),
+                                        loading = if (waiting) prefState.error == null else detailState.loading ||
+                                            (detailState.post == null && detailState.error == null),
+                                        errorText = when {
+                                            waiting -> stringResource(prefState.error ?: R.string.network_error)
+                                            retryAfter > 0 -> stringResource(R.string.vote_wait, 1 + (retryAfter - 1) / 1000)
+                                            else -> stringResource(detailState.error ?: R.string.download_details_failed)
+                                        },
                                         onBack = { navigator.pop() },
+                                        onRetry = when {
+                                            waiting -> siteSession.preferences::refresh
+                                            retryAfter > 0 -> null
+                                            else -> detailVm::retry
+                                        },
+                                        onLogin = if ((if (waiting) prefState.error else detailState.error) == R.string.auth_error)
+                                            navigator::openLogin else null,
                                     )
                                 }
                             }
@@ -1431,6 +1567,7 @@ internal fun GalleryApp(
                                     PoolDetailScreen(
                                         pool = detail,
                                         site = site,
+                                        openProfile = { id, name -> navigator.openUserProfile(id, name) },
                                         controller = poolDetailVm.detailController,
                                         downloadAction = poolDownloadAction,
                                         saved = savedIds,

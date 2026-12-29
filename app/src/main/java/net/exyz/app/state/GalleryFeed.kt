@@ -21,7 +21,8 @@ internal class GalleryFeed(
     private val session: () -> Long,
     private val safeOnly: () -> Boolean,
     private val ready: () -> Boolean,
-    private val onLoaded: (Long, List<Post>) -> Unit,
+    private val cacheVersion: () -> Long,
+    private val onLoaded: (Long, Long, List<Post>) -> Unit,
     private val queryRequired: Boolean,
 ) {
     private val pager = Paginator<Post>(scope) { it.id }
@@ -95,6 +96,7 @@ internal class GalleryFeed(
         val state = current.value
         if ((queryRequired && !state.hasSearch) || !ready()) return
         val requestSession = session()
+        val version = cacheVersion()
         val page = when {
             reset -> 1
             targetPage != null -> targetPage
@@ -138,7 +140,7 @@ internal class GalleryFeed(
                         )
                     }
                 }
-                onLoaded(requestSession, visible)
+                onLoaded(requestSession, version, visible)
             },
             onFailure = { error ->
                 current.update { it.copy(loading = false, loadingMore = false, error = userMessage(error)) }

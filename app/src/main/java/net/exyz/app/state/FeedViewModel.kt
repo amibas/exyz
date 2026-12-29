@@ -60,7 +60,8 @@ internal class FeedViewModel(
         session = siteSession.epoch::get,
         safeOnly = siteSession::isEffectiveSafe,
         ready = siteSession::isPreferencesReady,
-        onLoaded = { epoch, posts -> siteSession.cacheIfCurrent(epoch) { siteSession.postCache.putAll(posts) } },
+        cacheVersion = siteSession.postCache::revocationVersion,
+        onLoaded = { epoch, version, posts -> siteSession.cacheIfCurrent(epoch) { siteSession.postCache.putAll(posts, version) } },
         queryRequired = queryRequired,
     )
 

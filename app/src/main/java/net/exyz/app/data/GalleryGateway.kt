@@ -11,6 +11,9 @@ import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Site
+import net.exyz.app.model.UserProfile
+import net.exyz.app.model.Vote
+import net.exyz.app.model.VoteDirection
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -28,6 +31,8 @@ internal data class ArtworkPool(
 internal fun PoolSummary.toArtworkPool() = ArtworkPool(name, postIds, this)
 
 internal data class AccountIdentity(val id: Long, val name: String)
+
+internal data class PostDetail(val post: Post, val vote: VoteDirection)
 
 internal data class Page<T>(val items: List<T>, val rawCount: Int = items.size)
 
@@ -69,6 +74,25 @@ internal class GalleryGateway(
         Page(result.posts.map { it.toDomain(site) }, result.rawCount)
     }
 
+    suspend fun publicFavorites(
+        ownerId: Long,
+        page: Int,
+        limit: Int,
+        credentials: Credentials,
+        isCurrent: () -> Boolean = { true },
+    ): Page<Post> = withContext(Dispatchers.IO) {
+        require(ownerId > 0)
+        val op = wireOperation("public_favorites", wireFields(
+            "owner_id" to JsonPrimitive(ownerId),
+            "page" to JsonPrimitive(page.coerceAtLeast(1)),
+            "limit" to JsonPrimitive(limit.coerceAtLeast(1)),
+        ))
+        val result = BridgeJson.decodeFromJsonElement<WireFavoritesDto>(
+            nativeClient.request(site, op, credentials.username, credentials.key, isCurrent),
+        )
+        Page(result.posts.map { it.toDomain(site) }, result.rawCount)
+    }
+
     suspend fun popular(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials): List<Post> =
         withContext(Dispatchers.IO) {
             val op = wireOperation("popular", wireFields(
@@ -81,10 +105,34 @@ internal class GalleryGateway(
             ).map { it.toDomain(site) }
         }
 
-    suspend fun post(id: Long, auth: Credentials): Post = withContext(Dispatchers.IO) {
-        BridgeJson.decodeFromJsonElement<WirePostDto>(
-            nativeClient.request(site, wireOperation("post", wireFields("id" to JsonPrimitive(id))), auth.username, auth.key),
-        ).toDomain(site)
+    suspend fun post(id: Long, auth: Credentials): Post = postDetail(id, auth).post
+
+    suspend fun postDetail(id: Long, auth: Credentials, isCurrent: () -> Boolean = { true }): PostDetail =
+        withContext(Dispatchers.IO) {
+            require(id > 0)
+            val op = wireOperation("post", wireFields("id" to JsonPrimitive(id)))
+            val detail = BridgeJson.decodeFromJsonElement<WirePostDto>(
+                nativeClient.request(site, op, auth.username, auth.key, isCurrent),
+            )
+            if (detail.id != id) throw BridgeException.Decode("Wrong Post ID")
+            PostDetail(detail.toDomain(site), VoteDirection.from(detail.vote.takeIf { auth.isSignedIn }))
+        }
+
+    suspend fun postVote(
+        id: Long,
+        direction: VoteDirection,
+        auth: Credentials,
+        isCurrent: () -> Boolean,
+    ): Vote? = withContext(Dispatchers.IO) {
+        require(id > 0 && auth.isSignedIn && site.capabilities.postVoting)
+        val op = wireOperation("post_vote", wireFields(
+            "id" to JsonPrimitive(id),
+            "direction" to JsonPrimitive(requireNotNull(direction.value)),
+        ))
+        val result = nativeClient.request(site, op, auth.username, auth.key, isCurrent)
+        if (direction == VoteDirection.None) return@withContext null
+        val dto = BridgeJson.decodeFromJsonElement<WireVoteDto>(result)
+        Vote(dto.score, VoteDirection.from(dto.direction))
     }
 
     suspend fun notes(
@@ -100,6 +148,22 @@ internal class GalleryGateway(
                 note.isActive, note.body, note.creatorName)
         }
     }
+
+    suspend fun userProfile(id: Long, auth: Credentials, isCurrent: () -> Boolean = { true }): UserProfile =
+        withContext(Dispatchers.IO) {
+            require(id > 0)
+            val op = wireOperation("user_profile", wireFields("id" to JsonPrimitive(id)))
+            val user = BridgeJson.decodeFromJsonElement<WireUserProfileDto>(
+                nativeClient.request(site, op, auth.username, auth.key, isCurrent),
+            )
+            if (user.id != id || user.name.isBlank()) throw BridgeException.Decode("Invalid user profile")
+            UserProfile(
+                id = user.id, name = user.name, createdAt = user.createdAt, isBanned = user.isBanned,
+                avatarId = user.avatarId?.takeIf { site.capabilities.avatars && it > 0 },
+                about = user.about, artInfo = user.artInfo, uploadCount = user.uploadCount,
+                commentCount = user.commentCount, favoriteCount = user.favoriteCount,
+            )
+        }
 
     suspend fun poolSummary(
         id: Long,
@@ -213,6 +277,7 @@ internal fun WirePoolDto.toDomain() = PoolSummary(
     createdAt = createdAt,
     updatedAt = updatedAt,
     creatorName = creatorName,
+    creatorId = creatorId?.takeIf { it > 0 },
 )
 
 

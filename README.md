@@ -112,7 +112,7 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 
 - [ ] Browse user profiles, uploads and public favorites. Keep artist galleries separate from uploader profiles.
 - [ ] Vote on posts and comments, see your current vote and undo it.
-- [ ] Quote comments in replies and edit or delete your own comments.
+- [ ] Quote comments in replies and edit or hide your own comments.
 
 ### Tags and search
 

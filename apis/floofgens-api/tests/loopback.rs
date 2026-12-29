@@ -363,6 +363,25 @@ async fn comments_use_grouped_endpoint_not_html_post_comments() {
 }
 
 #[tokio::test]
+async fn update_comment_rejects_negative_acknowledgement() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], r#"{"success":false}"#),
+        timeout(DEADLINE, client.update_comment(9002, "  new text  ", AUTH)),
+    );
+    assert_eq!(request.request_line(), "PATCH /comments/9002.json HTTP/1.1");
+    assert_eq!(request.body(), "comment%5Bbody%5D=new+text");
+    assert!(matches!(result.unwrap(), Err(AsyncError::Rejected)));
+    for (id, body) in [(0, "text"), (1, " \n")] {
+        assert!(matches!(
+            client.update_comment(id, body, AUTH).await,
+            Err(AsyncError::Invalid)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn create_comment_posts_form_and_decodes_created_comment() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
@@ -700,6 +719,104 @@ async fn update_settings_patches_only_whitelisted_fields_then_refetches() {
 }
 
 #[tokio::test]
+async fn hide_comment_accepts_enveloped_result_and_rejects_empty_body() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(
+        client.hide_comment(0, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    let (request, result) = tokio::join!(
+        stub.respond(
+            200,
+            &[],
+            r#"{"comment":{"id":12,"post_id":4,"is_hidden":true}}"#
+        ),
+        timeout(DEADLINE, client.hide_comment(12, AUTH)),
+    );
+    assert_eq!(
+        request.request_line(),
+        "POST /comments/12/hide.json HTTP/1.1"
+    );
+    assert!(request.body().is_empty());
+    let row = result.unwrap().unwrap();
+    assert_eq!(row.id, 12);
+    assert!(row.is_hidden);
+    let (_, result) = tokio::join!(
+        stub.respond(204, &[], ""),
+        timeout(DEADLINE, client.hide_comment(12, AUTH)),
+    );
+    assert!(matches!(result.unwrap(), Err(AsyncError::Decode(_))));
+}
+
+#[tokio::test]
+async fn comment_vote_rejects_invalid_inputs_and_preserves_explicit_rejection() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(
+        client.comment(0, None).await,
+        Err(AsyncError::Invalid)
+    ));
+    assert!(matches!(
+        client.vote_comment(12, 0, true, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    assert!(matches!(
+        client.delete_comment_vote(0, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], r#"{"success":false}"#),
+        timeout(DEADLINE, client.delete_comment_vote(12, AUTH)),
+    );
+    assert_eq!(
+        request.request_line(),
+        "DELETE /comments/12/votes.json HTTP/1.1"
+    );
+    assert!(matches!(result.unwrap(), Err(AsyncError::Rejected)));
+}
+
+#[tokio::test]
+async fn post_vote_rejects_invalid_directions_and_supports_bodyless_undo() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(
+        client.vote(12, 0, true, AUTH).await,
+        Err(AsyncError::Invalid)
+    ));
+    let (request, result) = tokio::join!(
+        stub.respond(204, &[], ""),
+        timeout(DEADLINE, client.delete_vote(12, AUTH)),
+    );
+    assert_eq!(
+        request.request_line(),
+        "DELETE /posts/12/votes.json HTTP/1.1"
+    );
+    result.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn favorites_require_an_owner_or_authenticated_viewer() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    for owner in [Some(0), None] {
+        assert!(matches!(
+            client.favorites(owner, 1, 10, None).await,
+            Err(AsyncError::Invalid)
+        ));
+    }
+    let (request, result) = tokio::join!(
+        stub.respond(200, &[], "[]"),
+        timeout(DEADLINE, client.favorites(Some(77), 3, 10, None)),
+    );
+    assert_eq!(request.path(), "/favorites.json");
+    let query = request.query().unwrap();
+    assert!(query.contains("user_id=77") && query.contains("page=3"));
+    assert!(query.contains("mode=extended"));
+    assert!(result.unwrap().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints() {
     let stub = Stub::bind().await;
     let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
@@ -708,7 +825,7 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
 
     let (request, result) = tokio::join!(
         stub.respond(200, &[], &body),
-        timeout(DEADLINE, client.favorites(2, 500, AUTH)),
+        timeout(DEADLINE, client.favorites(None, 2, 500, Some(AUTH))),
     );
     assert_eq!(request.path(), "/favorites.json");
     let q = request.query().unwrap();
@@ -724,7 +841,7 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
         let body = format!(r#"{{"{envelope}": [{}]}}"#, post_json);
         let (request, result) = tokio::join!(
             stub.respond(200, &[], &body),
-            timeout(DEADLINE, client.favorites(0, 10, AUTH)),
+            timeout(DEADLINE, client.favorites(None, 0, 10, Some(AUTH))),
         );
         assert!(request.query().unwrap().contains("page=1"));
         assert_eq!(result.unwrap().unwrap()[0].id, 201625);
@@ -773,11 +890,34 @@ async fn favorites_requests_extended_posts_and_mutations_use_favorite_endpoints(
         Err(AsyncError::Invalid)
     ));
     assert!(matches!(
-        client.favorites(1, 10, empty_auth).await,
+        client.favorites(None, 1, 10, Some(empty_auth)).await,
         Err(AsyncError::Invalid)
     ));
 }
 
+#[tokio::test]
+async fn user_profile_reads_numeric_owner_and_preserves_missing_counts() {
+    let stub = Stub::bind().await;
+    let client = AsyncClient::with_test_base_url("floofgens-api test", &stub.origin()).unwrap();
+    assert!(matches!(
+        client.user(0, None).await,
+        Err(AsyncError::Invalid)
+    ));
+    let (request, result) = tokio::join!(
+        stub.respond(
+            200,
+            &[],
+            r#"{"id":77,"name":"Current","favorite_count":null,"comment_count":0}"#
+        ),
+        timeout(DEADLINE, client.user(77, None)),
+    );
+    assert_eq!(request.path(), "/users/77.json");
+    let user = result.unwrap().unwrap();
+    assert_eq!(user.name, "Current");
+    assert_eq!(user.favorite_count, None);
+    assert_eq!(user.post_upload_count, None);
+    assert_eq!(user.comment_count, Some(0));
+}
 #[tokio::test]
 async fn pools_and_pool_decode_series_and_collection_metadata() {
     let stub = Stub::bind().await;
@@ -1078,13 +1218,13 @@ async fn notes_filter_by_post_and_active_flag() {
 }
 
 #[tokio::test]
-async fn retry_after_keeps_http_status_and_caps_delay_at_60_seconds() {
+async fn retry_after_keeps_http_status_and_full_server_delay() {
     let stub = Stub::bind().await;
     let future_date = httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(600));
     for (status, header, expected) in [
         (429, "17", Some(17..=17)),
-        (503, future_date.as_str(), Some(59..=60)),
-        (429, future_date.as_str(), Some(59..=60)),
+        (503, future_date.as_str(), Some(598..=600)),
+        (429, future_date.as_str(), Some(598..=600)),
         (429, "Sun, 06 Nov 1994 08:49:37 GMT", Some(0..=0)),
         (503, "0", Some(0..=0)),
         (503, "+2", None),
@@ -1137,7 +1277,11 @@ async fn settings_paces_every_hop_and_reports_cooldown_to_the_limiter() {
 
     for (method_path, status, headers) in [
         ("PATCH /api/users/42.json ", 204, &[][..]),
-        ("GET /api/users/me.json ", 503, &[("Retry-After", "23")][..]),
+        (
+            "GET /api/users/me.json ",
+            503,
+            &[("Retry-After", "120")][..],
+        ),
     ] {
         assert_eq!(
             timeout(DEADLINE, events.recv()).await.unwrap(),
@@ -1156,10 +1300,10 @@ async fn settings_paces_every_hop_and_reports_cooldown_to_the_limiter() {
         .unwrap()
         .unwrap_err();
     assert_eq!(error.status(), Some(503));
-    assert_eq!(error.retry_after(), Some(Duration::from_secs(23)));
+    assert_eq!(error.retry_after(), Some(Duration::from_secs(120)));
     assert_eq!(
         events.try_recv().unwrap(),
-        LimiterEvent::RetryAfter(origin, Duration::from_secs(23))
+        LimiterEvent::RetryAfter(origin, Duration::from_secs(120))
     );
 }
 
@@ -1324,7 +1468,7 @@ async fn search_requests_extended_v2_and_decodes_post_blueprint() {
     assert_eq!(post.stats.score.down, 2);
     assert_eq!(post.stats.fav_count, 15);
     assert!(post.stats.is_favorited);
-    assert_eq!(post.stats.vote, 1);
+    assert_eq!(post.stats.vote, Some(1));
     assert_eq!(post.stats.comment_count, 4);
     assert_eq!(post.stats.hotness, Some(12.25));
     assert!(post.flags.status_locked);
