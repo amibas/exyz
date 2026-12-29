@@ -18,6 +18,7 @@ import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolPageStatus
 import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.model.PoolReadingPolicy
+import net.exyz.app.model.ReadingProgress
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -53,6 +54,18 @@ class PoolDetailControllerTest {
         description = "",
         favorited = false,
     )
+
+    @Test
+    fun availableDownloadsDoNotReplaceUnresolvedPoolOrder() {
+        val summary = pool(emptyList()).copy(postCount = 100, summaryOnly = true)
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), { error("offline") })
+        controller.open(summary, Site.E621, localPosts = listOf(post(65)))
+        val state = controller.state.value
+        assertEquals(summary, state.pool)
+        assertFalse(state.poolEmpty)
+        assertEquals(listOf(65L), state.visiblePosts.map(Post::id))
+        assertFalse(state.decision!!.canCompleteSelected)
+    }
 
     @Test
     fun loadsBatchesIncrementallyAndReordersPostsToPoolOrder() {
@@ -350,6 +363,78 @@ class PoolDetailControllerTest {
         assertEquals(listOf(1L), afterFail.visiblePosts.map { it.id })
         assertEquals(PoolPageReason.TRANSIENT_FAILURE, afterFail.decision?.decisionFor(3L)?.reason)
         assertEquals(R.string.network_error, afterFail.error)
+    }
+
+    @Test
+    fun startReadingSearchesPastFilteredFirstBatchAndStopsAtFirstReadableBatch() = runBlocking {
+        val queries = mutableListOf<String>()
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                query.removePrefix("id:").split(",").map { raw ->
+                    val id = raw.toLong()
+                    post(id, rating = if (id >= 5L) "s" else "e")
+                }
+            },
+            batchSize = 2,
+        )
+        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.open(pool((1L..8L).toList()), Site.E621)
+
+        assertTrue(controller.state.value.visiblePosts.isEmpty())
+        assertTrue(controller.state.value.filteredEmpty)
+        assertTrue(controller.state.value.hasMore)
+
+        val start = controller.resolveStart(progress = null)
+        assertEquals(5L, start)
+        assertEquals(listOf("id:1,2", "id:3,4", "id:5,6"), queries)
+        assertEquals(listOf(5L, 6L), controller.state.value.visiblePosts.map(Post::id))
+        assertTrue(controller.state.value.hasMore)
+        assertFalse(controller.state.value.resolvingStart)
+    }
+
+    @Test
+    fun userRequestedStartCancelsSpeculativeLoadMoreAndPreservesCursor() = runBlocking {
+        val batch1Started = CompletableDeferred<Unit>()
+        val batch1Canceled = CompletableDeferred<Boolean>()
+        val queries = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val controller = PoolDetailController(
+            scope,
+            loadBatch = { query ->
+                queries += query
+                if (query == "id:13,14,15,16,17,18,19,20,21,22,23,24" && !batch1Canceled.isCompleted) {
+                    batch1Started.complete(Unit)
+                    try {
+                        CompletableDeferred<List<Post>>().await()
+                    } catch (ce: CancellationException) {
+                        batch1Canceled.complete(true)
+                        throw ce
+                    }
+                }
+                query.removePrefix("id:").split(",").map { post(it.toLong()) }
+            },
+            batchSize = 12,
+        )
+        controller.open(pool((1L..100L).toList()), Site.E621)
+        assertEquals((1L..12L).toList(), controller.state.value.visiblePosts.map(Post::id))
+
+        controller.loadMore()
+        assertTrue(batch1Started.isCompleted)
+        assertTrue(controller.state.value.loadingMore)
+
+        val start = controller.resolveStart(ReadingProgress(Site.E621, 1L, 65L, 64, 100, false, 1L))
+        assertEquals(65L, start)
+        assertTrue(batch1Canceled.isCompleted)
+        assertFalse(controller.state.value.loadingMore)
+        assertFalse(controller.state.value.resolvingStart)
+        assertEquals("id:61,62,63,64,65,66,67,68,69,70,71,72", queries[2])
+
+        // Sequential cursor stayed at batch 1 (13..24).
+        controller.loadMore()
+        assertEquals("id:13,14,15,16,17,18,19,20,21,22,23,24", queries.last())
+        assertEquals((1L..24L) + (61L..72L), controller.state.value.visiblePosts.map(Post::id))
     }
 
     @Test

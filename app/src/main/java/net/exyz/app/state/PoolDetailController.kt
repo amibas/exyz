@@ -14,14 +14,33 @@ import net.exyz.app.model.PoolLocalEvidence
 import net.exyz.app.model.PoolOnlineEvidence
 import net.exyz.app.model.PoolOrderSnapshot
 import net.exyz.app.model.PoolPageEvidence
+import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolPageStatus
 import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.model.PoolReadingDecision
 import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.evaluatePoolReading
+import net.exyz.app.model.poolBatchRangeFor
+
+/** Only an unrequested page advances the search. An omitted or failed target needs a user decision. */
+internal suspend inline fun PoolOrderSnapshot.resolveReadingStart(
+    batchSize: Int = PoolMetadataLoader.BATCH_SIZE,
+    decide: () -> PoolReadingDecision,
+    fetch: (IntRange) -> Unit,
+): PoolReadingDecision {
+    while (true) {
+        val decision = decide()
+        val target = decision.unresolvedTarget ?: return decision
+        val index = checkNotNull(denseIndexOf(target.postId))
+        if (decision.decisions[index].reason != PoolPageReason.NOT_LOADED) return decision
+        val range = checkNotNull(poolBatchRangeFor(index, orderedIds.size, batchSize))
+        fetch(range)
+    }
+}
 
 internal data class PoolDetailUiState(
     val pool: PoolSummary? = null,
@@ -31,6 +50,7 @@ internal data class PoolDetailUiState(
     val visiblePosts: List<Post> = emptyList(),
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
+    val resolvingStart: Boolean = false,
     val error: Int? = null,
     val endReached: Boolean = false,
     val decision: PoolReadingDecision? = null,
@@ -96,7 +116,11 @@ internal class PoolDetailController(
         currentSite = site
         currentLocalPosts = localPosts
         val version = orderVersionOverride ?: ++nextOrderVersion
-        val snapshot = PoolOrderSnapshot.from(pool, site, version)
+        val snapshot = if (localPosts != null && !pool.orderKnown) {
+            PoolOrderSnapshot(site, pool.id, version, localPosts.map(Post::id), declaredCount = pool.postCount)
+        } else {
+            PoolOrderSnapshot.from(pool, site, version)
+        }
         orderSnapshot = snapshot
         batches = if (localPosts == null && snapshot.orderKnown) snapshot.orderedIds.chunked(batchSize) else emptyList()
         nextBatch = 0
@@ -135,9 +159,34 @@ internal class PoolDetailController(
         }
     }
 
+    suspend fun resolveStart(progress: ReadingProgress?, localPositions: Map<Long, Int> = emptyMap()): Long? {
+        val snapshot = orderSnapshot ?: return null
+        val current = _state.value
+        if (current.resolvingStart) return null
+        val token = generation
+        if (current.loadingMore) {
+            job?.cancel()
+            job = null
+            _state.value = current.copy(loadingMore = false, resolvingStart = true)
+        } else {
+            _state.value = current.copy(resolvingStart = true)
+        }
+        try {
+            val decision = snapshot.resolveReadingStart(batchSize, decide = {
+                readingDecision(snapshot, progress, localPositions)
+            }) { range ->
+                fetch(token, range.first / batchSize, targeted = true)
+                if (generation != token) return null
+            }
+            return decision.selected?.postId
+        } finally {
+            if (generation == token) _state.value = _state.value.copy(resolvingStart = false)
+        }
+    }
+
     fun loadMore() {
         val current = _state.value
-        if (!current.hasMore || current.loading || current.loadingMore || current.error != null) return
+        if (!current.hasMore || current.loading || current.loadingMore || current.resolvingStart || current.error != null) return
         val batch = nextBatch
         if (batch >= batches.size) {
             _state.value = current.copy(endReached = true)
@@ -198,7 +247,7 @@ internal class PoolDetailController(
         _state.value = PoolDetailUiState()
     }
 
-    private suspend fun fetch(token: Long, batchIndex: Int) {
+    private suspend fun fetch(token: Long, batchIndex: Int, targeted: Boolean = false) {
         val batchIds = batches[batchIndex]
         val requestedSet = batchIds.toHashSet()
         val activeSite = currentSite
@@ -246,12 +295,13 @@ internal class PoolDetailController(
                 publish(error = userMessage(batchError))
                 return
             }
-            nextBatch = batchIndex + 1
-            failedBatch = null
-            publish()
+            // A jump may fill a later batch. Only advance over a contiguous loaded prefix.
+            while (nextBatch < batches.size && batches[nextBatch].all { it in fetched || it in omitted }) nextBatch++
+            if (batchIndex == failedBatch) failedBatch = null
+            publish(keepFlags = targeted)
         } catch (error: Throwable) {
             if (error is CancellationException) {
-                if (token == generation) {
+                if (token == generation && !targeted) {
                     _state.value = _state.value.copy(loading = false, loadingMore = false)
                 }
                 throw error
@@ -269,8 +319,11 @@ internal class PoolDetailController(
         }
     }
 
-    private fun publish(keepFlags: Boolean = false, error: Int? = null) {
-        val snapshot = orderSnapshot ?: return
+    private fun readingDecision(
+        snapshot: PoolOrderSnapshot,
+        progress: ReadingProgress? = null,
+        localPositions: Map<Long, Int> = emptyMap(),
+    ): PoolReadingDecision {
         val localMode = currentLocalPosts != null
         val effectivePolicy = if (localMode) policy.copy(offlineOnly = true) else policy
         val evidence = HashMap<Long, PoolPageEvidence>(snapshot.orderedIds.size)
@@ -298,7 +351,13 @@ internal class PoolDetailController(
                 else -> PoolPageEvidence(online = PoolOnlineEvidence.NotLoaded)
             }
         }
-        val decision = evaluatePoolReading(snapshot, evidence, effectivePolicy)
+        return evaluatePoolReading(snapshot, evidence, effectivePolicy, progress, localPositions, batchSize)
+    }
+
+    private fun publish(keepFlags: Boolean = false, error: Int? = null) {
+        val snapshot = orderSnapshot ?: return
+        val localMode = currentLocalPosts != null
+        val decision = readingDecision(snapshot)
         val ordered = snapshot.orderedIds.mapNotNull(fetched::get)
         val accept = customAccept
         val visible = if (accept != null) {

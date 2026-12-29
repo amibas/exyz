@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -34,6 +35,7 @@ import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
 import org.junit.After
@@ -927,6 +929,194 @@ class Ticket97ViewModelsTest {
             val pool = poolVm.state.first { it.pool != null || it.error != null }.pool
             assertEquals("Saved pool", pool?.name)
             assertEquals(3L, pool?.postCount)
+        }
+    }
+
+    @Test
+    fun closingDetailDoesNotCancelReaderWaitingOnSameBatch(): Unit = runBlocking {
+        val batch65Started = CompletableDeferred<Unit>()
+        val batch65Release = CompletableDeferred<Unit>()
+        val batch65Calls = AtomicInteger(0)
+        val ids = (1L..100L).toList()
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                "\"pool\"" in op -> """{"ok":${samplePoolJson(7, ids)}}"""
+                "id:61,62,63,64,65,66,67,68,69,70,71,72" in op -> {
+                    batch65Calls.incrementAndGet()
+                    batch65Started.complete(Unit)
+                    runBlocking { withTimeout(5_000) { batch65Release.await() } }
+                    val posts = (61L..72L).joinToString { samplePostJson(it) }
+                    """{"ok":[$posts]}"""
+                }
+                else -> {
+                    val query = Regex("id:[0-9,]+").find(op)!!.value
+                    val posts = query.removePrefix("id:").split(',').joinToString { samplePostJson(it.toLong()) }
+                    """{"ok":[$posts]}"""
+                }
+            }
+        })
+        session.poolCache.put(PoolSummary(7, "Hundred", "", "series", true, 100, ids))
+        val vm = PoolDetailViewModel(session, 7, coroutineScope = scope)
+        val progress = ReadingProgress(session.site, 7, 65, 64, 100, false, 1)
+
+        withTimeout(3_000) {
+            vm.state.first { it.visiblePosts.size == 12 }
+            val detailJob = async(Dispatchers.Default) {
+                vm.detailController.resolveStart(progress)
+            }
+            batch65Started.await()
+            val readerJob = async(Dispatchers.Default) {
+                session.poolCoordinator.loadPosts((61L..72L).toList(), poolId = 7L)
+            }
+            kotlinx.coroutines.delay(50)
+            assertEquals(1, batch65Calls.get())
+
+            vm.detailController.close()
+            batch65Release.complete(Unit)
+
+            assertNull(detailJob.await())
+            val readerResult = readerJob.await()
+            assertNull(readerResult.error)
+            assertEquals(65L, readerResult.postsById[65L]?.id)
+            assertEquals(1, batch65Calls.get())
+        }
+    }
+
+    @Test
+    fun browseBookmarkAndRestoredRoutesAgreeOnReadableTarget(): Unit = runBlocking {
+        val ids = (1L..100L).toList()
+        val progress = ReadingProgress(Site.E621, 7, 65, 64, 100, false, 1)
+        val transport = fakeTransport { op ->
+            if ("\"pool\"" in op) {
+                """{"ok":${samplePoolJson(7, ids)}}"""
+            } else {
+                val query = Regex("id:[0-9,]+").find(op)!!.value
+                val posts = query.removePrefix("id:").split(',').joinToString { raw ->
+                    val id = raw.toLong()
+                    val rating = if (id == 65L) "e" else "s"
+                    """{"id":$id,"preview":"","sample":"","original":"https://example.com/o$id.jpg","video":"","ext":"jpg","width":800,"height":600,"rating":"$rating","score":1,"favorites":0,"artists":[],"tags":[],"description":"","favorited":false}"""
+                }
+                """{"ok":[$posts]}"""
+            }
+        }
+        val poolSummary = PoolSummary(7, "Hundred", "", "series", true, 100, ids)
+
+        // 1. Browse route (hot poolCache)
+        val (browseSession, _) = newSession(transport)
+        browseSession.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = ""))
+        browseSession.poolCache.put(poolSummary)
+        val browseVm = PoolDetailViewModel(browseSession, 7, coroutineScope = scope)
+        browseVm.state.first { it.visiblePosts.size == 12 }
+        val browseTarget = browseVm.detailController.resolveStart(progress)
+
+        // 2. Bookmark route (summary-only bookmark)
+        val (bookmarkSession, _) = newSession(transport)
+        bookmarkSession.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = ""))
+        val store = FakePoolBookmarkStore().apply {
+            items += PoolBookmarkEntity(Site.E621.id, 7, "Saved", "", "series", 100, null, 1, 1)
+        }
+        val bookmarkVm = PoolDetailViewModel(bookmarkSession, 7, PoolBookmarkRepository(store, Site.E621), coroutineScope = scope)
+        bookmarkVm.state.first { it.visiblePosts.size == 12 }
+        val bookmarkTarget = bookmarkVm.detailController.resolveStart(progress)
+
+        // 3. Restored cold route (empty poolCache, no bookmark summary)
+        val (restoredSession, _) = newSession(transport)
+        restoredSession.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = ""))
+        val restoredVm = PoolDetailViewModel(restoredSession, 7, coroutineScope = scope)
+        restoredVm.state.first { it.visiblePosts.size == 12 }
+        val restoredTarget = restoredVm.detailController.resolveStart(progress)
+
+        // 4. Pool Bookmark quick-read resolver
+        val quickReadTarget = net.exyz.app.ui.pools.resolvePoolBookmarkStart(
+            pool = poolSummary,
+            downloads = emptyList(),
+            progress = progress,
+            safe = true,
+            rules = net.exyz.app.model.Blacklist(""),
+        ) { batch ->
+            batch.map { id ->
+                samplePost(id).copy(rating = if (id == 65L) "e" else "s")
+            }
+        }?.startPostId
+
+        // Saved page 65 is filtered under safe mode -> all routes land on page 66.
+        assertEquals(66L, browseTarget)
+        assertEquals(browseTarget, bookmarkTarget)
+        assertEquals(browseTarget, restoredTarget)
+        assertEquals(browseTarget, quickReadTarget)
+    }
+
+    @Test
+    fun detailResumeSharesTheDistantBatchAndLeavesGridHolesForLoadMore(): Unit = runBlocking {
+        val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val ids = (1L..100L).toList()
+        val (session, _) = newSession(fakeTransport { op ->
+            if ("\"pool\"" in op) {
+                """{"ok":${samplePoolJson(7, ids)}}"""
+            } else {
+                val query = Regex("id:[0-9,]+").find(op)!!.value
+                requests += query
+                val posts = query.removePrefix("id:").split(',').reversed().joinToString { samplePostJson(it.toLong()) }
+                """{"ok":[$posts]}"""
+            }
+        })
+        val store = FakePoolBookmarkStore().apply {
+            items += PoolBookmarkEntity(session.site.id, 7, "Saved pool", "", "series", 100, null, 1, 1)
+        }
+        val vm = PoolDetailViewModel(session, 7, PoolBookmarkRepository(store, session.site), coroutineScope = scope)
+        withTimeout(3000) {
+            val grid = vm.state.first { it.visiblePosts.isNotEmpty() }
+            assertEquals((1L..12L).toList(), grid.visiblePosts.map(Post::id))
+            val progress = ReadingProgress(session.site, 7, 65, 64, 100, false, 1)
+            assertEquals(65L, vm.detailController.resolveStart(progress))
+            assertEquals(listOf("id:1,2,3,4,5,6,7,8,9,10,11,12", "id:61,62,63,64,65,66,67,68,69,70,71,72"), requests)
+            assertEquals(65L, session.postCache.get(65)?.id)
+            val targeted = vm.state.first { it.visiblePosts.any { post -> post.id == 65L } }
+            assertEquals((1L..12L) + (61L..72L), targeted.visiblePosts.map(Post::id))
+            for (last in listOf(24L, 36L, 48L, 60L, 84L)) {
+                vm.loadMore()
+                vm.state.first { it.visiblePosts.any { post -> post.id == last } }
+            }
+            assertEquals("id:13,14,15,16,17,18,19,20,21,22,23,24", requests[2])
+            assertEquals((1L..84L).toList(), vm.state.value.visiblePosts.map(Post::id))
+            assertEquals(7, requests.size)
+        }
+    }
+
+    @Test
+    fun coldPoolKeepsSavedSummaryThroughIncompleteOrderAndRetries(): Unit = runBlocking {
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                "\"search\"" in op -> """{"ok":[${samplePostJson(1)}]}"""
+                calls.incrementAndGet() == 1 -> {
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    """{"ok":{"id":7,"name":"Incomplete","post_count":100,"post_ids":[]}}"""
+                }
+                else -> """{"ok":${samplePoolJson(7, (1L..100L).toList())}}"""
+            }
+        })
+        val store = FakePoolBookmarkStore().apply {
+            items += PoolBookmarkEntity(session.site.id, 7, "Saved pool", "", "series", 100, null, 1, 1)
+        }
+        val vm = PoolDetailViewModel(session, 7, PoolBookmarkRepository(store, session.site), coroutineScope = scope)
+        withTimeout(3000) {
+            val saved = vm.state.first { it.pool != null && it.loading }
+            assertEquals("Saved pool", saved.pool?.name)
+            assertEquals(100L, saved.pool?.postCount)
+            assertTrue(saved.pool!!.summaryOnly)
+            assertFalse(saved.pool.orderKnown)
+            assertFalse(saved.poolEmpty)
+            release.complete(Unit)
+            val unresolved = vm.state.first { !it.loading }
+            assertFalse(unresolved.poolEmpty)
+            assertEquals("Saved pool", unresolved.pool?.name)
+            assertNotNull(unresolved.error)
+            vm.retry()
+            val ready = vm.state.first { it.visiblePosts.isNotEmpty() }
+            assertEquals((1L..100L).toList(), ready.pool?.postIds)
+            assertNull(ready.error)
         }
     }
 
