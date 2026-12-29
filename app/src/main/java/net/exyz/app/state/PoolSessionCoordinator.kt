@@ -4,6 +4,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import net.exyz.app.data.BridgeException
 import net.exyz.app.data.toPoolOnlineErrorEvidence
 import net.exyz.app.model.PoolOnlineEvidence
@@ -35,7 +37,10 @@ internal data class PoolBatchFetchResult(
     val omittedIds: Set<Long> = emptySet(),
     val failedIds: Set<Long> = emptySet(),
     val error: Throwable? = null,
-)
+) {
+    fun failed(id: Long): Boolean = error != null && id !in postsById && id !in omittedIds &&
+        (failedIds.isEmpty() || id in failedIds)
+}
 
 /**
  * Site-session coordinator owning:
@@ -57,6 +62,8 @@ internal class PoolSessionCoordinator(
     private val inFlight = HashMap<PoolQueryKey, InFlight>()
     private val orderSnapshots = HashMap<Long, PoolOrderSnapshot>()
     private val nextOrderVersion = AtomicLong(0L)
+    private val denied = MutableStateFlow<Set<Long>>(emptySet())
+    val deniedIds = denied.asStateFlow()
 
     fun freezeOrderSnapshot(pool: PoolSummary, forceRefresh: Boolean = false): PoolOrderSnapshot =
         synchronized(lock) {
@@ -153,6 +160,7 @@ internal class PoolSessionCoordinator(
                 }
                 session.cacheIfCurrent(requestSession) {
                     session.postCache.putAll(matched.values, cacheVersion)
+                    if (matched.keys.any { it in denied.value }) denied.value -= matched.keys
                 }
                 matched
             }
@@ -168,6 +176,9 @@ internal class PoolSessionCoordinator(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
+            if (error.toPoolOnlineErrorEvidence() is PoolOnlineEvidence.AccessDenied) {
+                session.cacheIfCurrent(requestSession) { denied.value += missingSet }
+            }
             PoolBatchFetchResult(
                 postsById = cached,
                 failedIds = missingSet,
@@ -201,6 +212,7 @@ internal class PoolSessionCoordinator(
                 }
                 session.cacheIfCurrent(requestSession) {
                     session.postCache.acceptDetail(detail.post)
+                    if (postId in denied.value) denied.value -= postId
                 }
                 detail.post
             }
@@ -217,6 +229,7 @@ internal class PoolSessionCoordinator(
             val copy = inFlight.values.map(InFlight::deferred)
             inFlight.clear()
             orderSnapshots.clear()
+            denied.value = emptySet()
             copy
         }
         toCancel.forEach { it.cancel() }

@@ -34,7 +34,6 @@ class ArtworkPoolReaderNoteTest {
         val cache = ArtworkConnectionsCache(scope)
         val posts = listOf(post(7), post(8))
         cache.pools.load(42L, { ArtworkPool("comic", posts.map(Post::id)) })
-        cache.searches.load("id:7,8", { posts })
         val loads = AtomicInteger(0)
         var showNotes by mutableStateOf(true)
 
@@ -165,7 +164,7 @@ class ArtworkPoolReaderNoteTest {
             assertEquals(net.exyz.app.model.PoolPageSettlement(12, 11, 13, false), settlements.single())
             failLater.complete(Unit)
         }
-        compose.waitUntil(5_000) { cache.searches["id:13"]?.isFailure == true }
+        compose.waitUntil(5_000) { cache.poolBatches[listOf(13L)]?.isFailure == true }
         compose.runOnIdle { assertEquals(false, settlements.last().completed) }
     }
 

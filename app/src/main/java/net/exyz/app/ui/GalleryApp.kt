@@ -443,6 +443,9 @@ internal fun GalleryApp(
     val subscriptionsDisplay = displays.forPage(GalleryPage.SUBSCRIPTIONS)
     var bookmarksPools by rememberSaveable(site.id) { mutableStateOf(false) }
     var quickReadBookmark by remember(site, account.username) { mutableStateOf<PoolBookmark?>(null) }
+    var quickRecovery by remember(site, sessionEpoch, safe, rules, prefs.blockAuthors) {
+        mutableStateOf<Pair<Long, net.exyz.app.model.PoolReadingDecision>?>(null)
+    }
     val activePage = activeDestination.galleryPage
     val activeDisplay = activePage?.let(displays::forPage) ?: displays.global
     var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
@@ -486,6 +489,7 @@ internal fun GalleryApp(
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
     val revokedIds by siteSession.postCache.revokedIds.collectAsStateWithLifecycle()
+    val deniedIds by siteSession.poolCoordinator.deniedIds.collectAsStateWithLifecycle()
     val poolConnectionsCache = remember(scope, site, safe, rules, prefs.blockAuthors, sessionEpoch) {
         ArtworkConnectionsCache(scope, isCurrent = { siteSession.epoch.get() == sessionEpoch })
     }
@@ -598,10 +602,15 @@ internal fun GalleryApp(
         enabled = downloadsReady && !waiting && currentRoute == AppRoute.Bookmarks && bookmarksPools,
         safe = safe,
         rules = rules,
-        resolve = { resolveQuickRead(it, session, downloads, poolConnectionsCache, safe, rules) },
+        resolve = { bookmark ->
+            quickRecovery = null
+            resolveQuickRead(bookmark, session, downloads, poolConnectionsCache, safe, rules) { decision ->
+                if (decision.unresolvedTarget != null) quickRecovery = bookmark.poolId to decision
+            }
+        },
         onResolved = { _, route ->
             if (route != null) navigator.openPoolReader(route.poolId, route.startPostId, route.offlineOnly)
-            else scope.launch { snacks.showSnackbar(resources.getString(R.string.pool_bookmarks_read_unavailable)) }
+            else if (quickRecovery == null) scope.launch { snacks.showSnackbar(resources.getString(R.string.pool_bookmarks_read_unavailable)) }
         },
         onFinished = { if (quickReadBookmark === it) quickReadBookmark = null },
     )
@@ -762,6 +771,13 @@ internal fun GalleryApp(
                     openingPool = quickReadBookmark?.poolId,
                     onOpenPool = { openDetail(it.toPoolSummary(), fromBookmark = true) },
                     onQuickRead = { quickReadBookmark = it },
+                    recovery = quickRecovery?.takeUnless {
+                        it.second.alternative?.postId in deniedIds || it.second.alternative?.postId in revokedIds
+                    },
+                    onOpenAlternative = { poolId, postId ->
+                        quickRecovery = null
+                        navigator.openPoolReader(poolId, postId)
+                    },
                 )
             } else if (target == Destination.Bookmarks) {
                 BookmarkPostsContent(
@@ -1559,6 +1575,7 @@ internal fun GalleryApp(
                                                 siteSession = siteSession,
                                                 poolId = route.poolId,
                                                 poolBookmarkRepository = session.libraries.poolBookmarks,
+                                                downloads = downloads,
                                             )
                                         }
                                     },
@@ -1657,6 +1674,8 @@ internal fun GalleryApp(
                                         showNotes = appSettings.showNotes,
                                         onToggleShowNotes = settingsStore::setShowNotes,
                                         loadRelated = ::poolPosts,
+                                        loadBatchResult = { ids -> siteSession.poolCoordinator.loadPosts(ids, poolId = route.poolId) },
+                                        confirmSinglePost = { id -> siteSession.poolCoordinator.confirmSinglePost(id, poolId = route.poolId) },
                                         onPageSettled = { libraryVm.recordPoolReadingProgress(route.poolId, it) },
                                         knownPoolPostCount = poolBookmarks.firstOrNull { it.poolId == route.poolId }?.postCount,
                                         close = { navigator.pop() },
@@ -1666,6 +1685,7 @@ internal fun GalleryApp(
                                         resolveDisplayUri = downloads::displayUri,
                                         blockAuthors = prefs.blockAuthors,
                                         revokedIds = revokedIds,
+                                        deniedIds = deniedIds,
                                     )
                                 }
                             }

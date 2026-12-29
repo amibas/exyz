@@ -40,6 +40,16 @@ class PoolReadingDecisionTest {
     )
 
     @Test
+    fun storedCopyCannotReplaceAnUnattemptedOnlineRequest() {
+        val snapshot = PoolOrderSnapshot(Site.E621, 1, 1, listOf(65L))
+        val local = PoolLocalEvidence.Complete("s", setOf("comic"), downloadMetadata = true)
+        val decision = evaluatePoolReading(snapshot, mapOf(65L to PoolPageEvidence(local = local)), PoolReadingPolicy(true, Blacklist("")))
+        assertNull(decision.selected)
+        assertEquals(PoolPageReason.NOT_LOADED, decision.decisionFor(65)?.reason)
+        assertEquals(65L, decision.unresolvedTarget?.postId)
+    }
+
+    @Test
     fun matchesOracleOnSummaryOnlyAndEmptyAndSizeMatrix() {
         val summaryOnly = PoolOrderSnapshot.from(
             PoolSummary(10, "Saved", "", "series", true, 100, emptyList(), summaryOnly = true),

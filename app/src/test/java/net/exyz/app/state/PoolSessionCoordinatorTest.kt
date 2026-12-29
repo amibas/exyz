@@ -223,6 +223,24 @@ class PoolSessionCoordinatorTest {
     }
 
     @Test
+    fun explicitBatchDenialSurvivesAnOutageUntilTheSiteReturnsThePost() = runBlocking {
+        var response = """{"err":{"code":"denied"}}"""
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+            override fun cancel(requestId: Long) = Unit
+        })
+        val coordinator = session.poolCoordinator
+        val ids = listOf(65L)
+        coordinator.loadPosts(ids)
+        response = """{"err":{"code":"network"}}"""
+        coordinator.loadPosts(ids)
+        assertEquals(setOf(65L), coordinator.deniedIds.value)
+        response = """{"ok":[${postJson(65)}]}"""
+        coordinator.loadPosts(ids)
+        assertTrue(coordinator.deniedIds.value.isEmpty())
+    }
+
+    @Test
     fun singlePostConfirmationClassifiesAccessDeniedAndNotFound() = runBlocking {
         var nextError = "not_found"
         val session = createSession(transport = object : NativeBridgeTransport {

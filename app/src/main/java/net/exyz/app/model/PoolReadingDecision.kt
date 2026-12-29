@@ -102,8 +102,8 @@ internal sealed interface PoolOnlineEvidence {
     /** Successful batch omitted this ID; wire format gives no per-Post cause. */
     data object Omitted : PoolOnlineEvidence
 
-    /** Temporary transport/limit failure eligible for per-page local fallback. */
-    data class TransientError(val code: String = "network") : PoolOnlineEvidence
+    /** A retryable page failure can be inconclusive even when local fallback is prohibited. */
+    data class TransientError(val code: String = "network", val allowsFallback: Boolean = true) : PoolOnlineEvidence
 
     /** Explicit Site refusal (401/403). Blocks local fallback. */
     data class AccessDenied(val code: String = "denied") : PoolOnlineEvidence
@@ -403,15 +403,11 @@ private fun evaluatePage(
             // Successful omission never justifies deletion or falling back to a stale local copy.
             PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.OMITTED_IN_BATCH)
         is PoolOnlineEvidence.TransientError -> {
-            val local = evaluateLocal(page, resolved.local, policy, PoolPageSource.LOCAL_FALLBACK)
-            if (local.status == PoolPageStatus.READABLE) local
+            val local = if (online.allowsFallback) evaluateLocal(page, resolved.local, policy, PoolPageSource.LOCAL_FALLBACK) else null
+            if (local?.status == PoolPageStatus.READABLE) local
             else PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.TRANSIENT_FAILURE)
         }
-        PoolOnlineEvidence.NotLoaded -> {
-            val local = evaluateLocal(page, resolved.local, policy, PoolPageSource.LOCAL_FALLBACK)
-            if (local.status == PoolPageStatus.READABLE) local
-            else PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.NOT_LOADED)
-        }
+        PoolOnlineEvidence.NotLoaded -> PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.NOT_LOADED)
     }
 }
 

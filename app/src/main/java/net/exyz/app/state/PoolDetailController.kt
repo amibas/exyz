@@ -106,6 +106,7 @@ internal class PoolDetailController(
     private val batchSize: Int = PoolMetadataLoader.BATCH_SIZE,
     private val loadBatchResult: (suspend (List<Long>, Long?) -> PoolBatchFetchResult)? = null,
     private val confirmSinglePost: (suspend (Long, Long?) -> PoolOnlineEvidence)? = null,
+    private val loadLocalEvidence: (suspend (Set<Long>) -> Map<Long, PoolLocalEvidence>)? = null,
 ) {
     private val _state = MutableStateFlow(PoolDetailUiState())
     val state: StateFlow<PoolDetailUiState> = _state.asStateFlow()
@@ -124,6 +125,7 @@ internal class PoolDetailController(
     private val omitted = HashSet<Long>()
     private val failed = HashSet<Long>()
     private val failedEvidence = HashMap<Long, PoolOnlineEvidence>()
+    private val localEvidence = HashMap<Long, PoolLocalEvidence>()
     private val confirmedEvidence = HashMap<Long, PoolOnlineEvidence>()
     private val confirmedIndividualIds = HashSet<Long>()
     private var lastStartProgress: ReadingProgress? = null
@@ -165,6 +167,7 @@ internal class PoolDetailController(
         omitted.clear()
         failed.clear()
         failedEvidence.clear()
+        localEvidence.clear()
         confirmedEvidence.clear()
         confirmedIndividualIds.clear()
         lastStartProgress = null
@@ -227,6 +230,11 @@ internal class PoolDetailController(
                         if (generation != token) return null
                     }
                 }
+            }
+            if (failed.isNotEmpty()) {
+                refreshLocalEvidence(token, failed.toSet())
+                if (generation != token) return null
+                publish(keepFlags = true)
             }
             val decision = snapshot.resolveReadingStart(
                 batchSize = batchSize,
@@ -364,6 +372,7 @@ internal class PoolDetailController(
         omitted.clear()
         failed.clear()
         failedEvidence.clear()
+        localEvidence.clear()
         confirmedEvidence.clear()
         confirmedIndividualIds.clear()
         lastStartProgress = null
@@ -400,7 +409,7 @@ internal class PoolDetailController(
                 }
             }
             for (id in result.omittedIds) {
-                if (id in requestedSet && id !in fetched) {
+                if (id in requestedSet && id !in fetched && failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) {
                     omitted += id
                     failed.remove(id)
                     failedEvidence.remove(id)
@@ -409,12 +418,14 @@ internal class PoolDetailController(
             val batchError = result.error
             if (batchError != null) {
                 val onlineError = batchError.toPoolOnlineErrorEvidence(singlePost = false)
-                for (id in result.failedIds.ifEmpty { requestedSet - result.postsById.keys }) {
-                    if (id in requestedSet && id !in fetched) {
+                for (id in requestedSet) {
+                    if (result.failed(id) && id !in fetched) {
                         failed += id
-                        failedEvidence[id] = onlineError
+                        if (failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) failedEvidence[id] = onlineError
                     }
                 }
+                refreshLocalEvidence(token, requestedSet)
+                if (generation != token) return
                 failedBatch = batchIndex
                 publish(error = userMessage(batchError))
                 return
@@ -436,12 +447,26 @@ internal class PoolDetailController(
             for (id in requestedSet) {
                 if (id !in fetched) {
                     failed += id
-                    failedEvidence[id] = onlineError
+                    if (failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) failedEvidence[id] = onlineError
                 }
             }
+            refreshLocalEvidence(token, requestedSet)
+            if (generation != token) return
             failedBatch = batchIndex
             publish(error = userMessage(error))
         }
+    }
+
+    private suspend fun refreshLocalEvidence(token: Long, ids: Set<Long>) {
+        val load = loadLocalEvidence ?: return
+        val candidates = ids.filterTo(HashSet()) {
+            (failedEvidence[it] as? PoolOnlineEvidence.TransientError)?.allowsFallback == true &&
+                it !in omitted && it !in confirmedEvidence
+        }
+        val copies = if (candidates.isEmpty()) emptyMap() else load(candidates)
+        if (generation != token) return
+        localEvidence.keys.removeAll(ids)
+        localEvidence.putAll(copies)
     }
 
     private fun readingDecision(
@@ -465,6 +490,7 @@ internal class PoolDetailController(
                             uploaderName = loaded.uploaderName,
                             fileReadable = true,
                             post = loaded,
+                            downloadMetadata = true,
                         ),
                     )
                 } else {
@@ -479,7 +505,10 @@ internal class PoolDetailController(
                     confirmedIndividual = true,
                 )
                 id in omitted -> PoolPageEvidence(online = PoolOnlineEvidence.Omitted)
-                id in failed -> PoolPageEvidence(online = failedEvidence[id] ?: PoolOnlineEvidence.TransientError())
+                id in failed -> PoolPageEvidence(
+                    online = failedEvidence.getValue(id),
+                    local = localEvidence[id] ?: PoolLocalEvidence.None,
+                )
                 else -> PoolPageEvidence(online = PoolOnlineEvidence.NotLoaded)
             }
         }

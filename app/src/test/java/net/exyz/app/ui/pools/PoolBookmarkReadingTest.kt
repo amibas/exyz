@@ -54,7 +54,13 @@ class PoolBookmarkReadingTest {
         val local = downloadedPoolRecords(records, Site.E621, pool.id)
         val expected = AppRoute.PoolReader(42, 13, offlineOnly = true)
         assertEquals(expected, resolvePoolBookmarkStart(null, local, progress, true, rules) { error("Offline") })
-        assertEquals(expected, resolvePoolBookmarkStart(pool, local, progress, true, rules) { throw IOException("Offline") })
+        // With a known order the incomplete target stays retryable even when the entire batch fails.
+        var decision: net.exyz.app.model.PoolReadingDecision? = null
+        assertNull(resolvePoolBookmarkStart(pool, local, progress, true, rules, onDecision = { decision = it }) {
+            throw IOException("Offline")
+        })
+        assertEquals(11L, decision?.unresolvedTarget?.postId)
+        assertEquals(13L, decision?.alternative?.postId)
         assertEquals(10L, resolvePoolBookmarkStart(null, local, null, true, rules) { error("Offline") }?.startPostId)
     }
 
@@ -181,6 +187,83 @@ class PoolBookmarkReadingTest {
         assertNull(start)
         assertEquals(65L, recorded?.unresolvedTarget?.postId)
         assertEquals(66L, recorded?.alternative?.postId)
+    }
+
+    @Test
+    fun outageCannotExposeDeniedOrInsufficientDownloadsEvenWhenAnotherPageIsReadable() = runBlocking {
+        val target = download(11, 1)
+        val neighbor = download(12, 2)
+        val blocked = listOf(
+            target.copy(rating = "e"), target.copy(rating = null), target.copy(tags = emptyList()),
+            target.copy(tags = listOf("blocked")), target.copy(site = Site.BLEP.id),
+        )
+        for (record in blocked) {
+            assertNull(resolvePoolBookmarkStart(pool, listOf(record, neighbor), progress, true, rules) {
+                throw IOException("timeout")
+            })
+        }
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, rules, displayUri = { null }) {
+            throw IOException("timeout")
+        })
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, Blacklist("score:>5")) {
+            throw IOException("timeout")
+        })
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, Blacklist("userid:77"), blockAuthors = true) {
+            throw IOException("timeout")
+        })
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, rules, deniedIds = setOf(11)) {
+            throw IOException("timeout")
+        })
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, rules, siteAccessDenied = true) {
+            error("Site access denied")
+        })
+    }
+
+    @Test
+    fun partialBatchFailureRetainsOnlineNeighborAndOnlyFallsBackForTheFailedIds() = runBlocking {
+        val partial = net.exyz.app.state.PoolBatchFetchResult(
+            postsById = mapOf(12L to post(12)), failedIds = setOf(10L, 11L), omittedIds = setOf(13L),
+            error = java.net.SocketTimeoutException(),
+        )
+        var decision: net.exyz.app.model.PoolReadingDecision? = null
+        val route = resolvePoolBookmarkStart(
+            pool, listOf(download(11, 1), download(13, 3)), progress, true, rules,
+            loadBatchResult = { partial }, onDecision = { decision = it },
+        ) { error("unexpected request") }
+        assertEquals(AppRoute.PoolReader(42, 11), route)
+        assertEquals(listOf(11L, 12L), decision?.readable?.map { it.postId })
+        assertEquals(net.exyz.app.model.PoolPageSource.ONLINE, decision?.decisionFor(12)?.source)
+        assertEquals(net.exyz.app.model.PoolPageReason.OMITTED_IN_BATCH, decision?.decisionFor(13)?.reason)
+    }
+
+    @Test
+    fun partialOutageDoesNotReplaceCachedOnlineMetadataWithStaleLocalMedia() = runBlocking {
+        val result = net.exyz.app.state.PoolBatchFetchResult(
+            postsById = mapOf(11L to post(11, rating = "e")), failedIds = setOf(10L, 12L, 13L),
+            error = IOException("timeout"),
+        )
+        val route = resolvePoolBookmarkStart(
+            pool, listOf(download(11, 1), download(12, 2)), progress, true, rules,
+            loadBatchResult = { result },
+        )
+        assertEquals(AppRoute.PoolReader(42, 12), route)
+    }
+
+    @Test
+    fun unavailableCopyCannotReplaceAnOmissionOrAConfirmedRefusal() = runBlocking {
+        val saved = listOf(download(11, 1))
+        val only = pool.copy(postIds = listOf(11), postCount = 1)
+        for (refusal in listOf(
+            net.exyz.app.model.PoolOnlineEvidence.AccessDenied(),
+            net.exyz.app.model.PoolOnlineEvidence.ConfirmedAbsent,
+            net.exyz.app.model.PoolOnlineEvidence.Deleted,
+        )) {
+            val opened = resolvePoolBookmarkStart(
+                only, saved, progress, true, rules, confirmSinglePost = { refusal },
+                displayUri = { error("no local access after confirmed refusal") },
+            ) { emptyList() }
+            assertNull(opened)
+        }
     }
 
     @Test

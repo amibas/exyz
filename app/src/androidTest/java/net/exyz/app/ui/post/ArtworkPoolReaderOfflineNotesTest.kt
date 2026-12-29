@@ -159,6 +159,82 @@ class ArtworkPoolReaderOfflineNotesTest {
     }
 
     @Test
+    fun transientBatchUsesOnlyRoomNotesAndKeepsNeighborGapRetryable() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("fallback", ".png", context.cacheDir)
+        tempFiles += file
+        file.writeBytes(Base64.decode(ONE_PIXEL_PNG, Base64.DEFAULT))
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 65, filename = "65.png", mime = "image/png", sourceUrl = "https://example.test/65.png",
+            state = DownloadState.DONE, localUri = Uri.fromFile(file).toString(), rating = "s", ext = "png",
+            tags = listOf("comic"), width = 400, height = 400, hasNotes = true, poolId = 42, poolPosition = 3, poolPostCount = 100,
+        )
+        var denied by mutableStateOf(emptySet<Long>())
+        val settlements = mutableListOf<PoolPageSettlement>()
+        val remoteNotes = AtomicInteger()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 65, safe = true, rules = Blacklist("blocked"),
+                media = MediaPreferences(), cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
+                loadPool = { ArtworkPool("comic", (1L..100L).toList()) },
+                loadRelated = { throw java.net.SocketTimeoutException() },
+                loadNotes = { remoteNotes.incrementAndGet(); emptyList() },
+                loadOfflineNotes = { listOf(Note(65, 65, 20, 20, 80, 80, true, "Saved note")) },
+                onRefreshNotes = { remoteNotes.incrementAndGet(); OfflineNotesRefreshResult() },
+                showNotes = true, onToggleShowNotes = {}, close = {}, deniedIds = denied,
+                downloadRecords = remember { MutableStateFlow(mapOf(record.key to record)) },
+                resolveDisplayUri = { it.localUri.takeIf { file.isFile } }, onPageSettled = { settlements += it },
+            )
+        }
+        compose.waitUntil(5_000) { settlements.isNotEmpty() }
+        compose.onNodeWithText(context.getString(R.string.artwork_page_number, 65, 100)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 65)).performClick()
+        compose.onNodeWithText("Saved note").assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.onNodeWithText(context.getString(R.string.retry)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.pool_detail_open_alternative, 65)).assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(PoolPageSettlement(65, 64, 100, false), settlements.last())
+            assertEquals(0, remoteNotes.get())
+            denied = setOf(65)
+        }
+        compose.onNodeWithText(context.getString(R.string.pool_detail_open_alternative, 65)).assertDoesNotExist()
+    }
+
+    @Test
+    fun omittedPageGetsOneConfirmationPerAttemptAndNeverUsesTheOldCopy() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val old = DownloadRecord(
+            site = Site.E621.id, postId = 7, filename = "7.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///7.png", rating = "s", ext = "png", poolId = 42,
+        )
+        val confirmations = AtomicInteger()
+        val settlements = mutableListOf<PoolPageSettlement>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7, safe = true, rules = Blacklist(""),
+                media = MediaPreferences(), cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
+                loadPool = { ArtworkPool("comic", listOf(7L, 8L)) }, loadRelated = { emptyList() },
+                confirmSinglePost = {
+                    check(it == 7L)
+                    confirmations.incrementAndGet()
+                    net.exyz.app.model.PoolOnlineEvidence.TransientError("timeout")
+                },
+                loadNotes = { error("no online notes") }, showNotes = false, onToggleShowNotes = {}, close = {},
+                downloadRecords = remember { MutableStateFlow(mapOf(old.key to old)) },
+                onPageSettled = { settlements += it },
+            )
+        }
+        compose.waitUntil(5_000) { confirmations.get() == 1 }
+        compose.onNodeWithText(context.getString(R.string.retry)).performClick()
+        compose.waitUntil(5_000) { confirmations.get() == 2 }
+        compose.runOnIdle { assertTrue(settlements.isEmpty()) }
+    }
+
+    @Test
     fun unavailableFallbackCannotSettleOrOfferOnlineNotesRefresh() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val record = DownloadRecord(
@@ -560,7 +636,6 @@ class ArtworkPoolReaderOfflineNotesTest {
         val post = post(7)
         val cache = ArtworkConnectionsCache(scope)
         cache.pools.load(42L, { ArtworkPool("comic", listOf(7L)) })
-        cache.searches.load("id:7", { listOf(post) })
         compose.setContent {
             ArtworkPoolReader(
                 site = Site.E621,

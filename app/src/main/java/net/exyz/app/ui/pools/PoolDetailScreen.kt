@@ -193,7 +193,8 @@ internal fun PoolDetailScreen(
                         }
                     },
                     readingEnabled = !waitingForOpen && !state.resolvingStart && (
-                        resumePostId != null || (!state.loading && state.error == null && state.hasMore)
+                        resumePostId != null || (!state.loading && state.hasMore &&
+                            (state.error == null || state.decision?.readable?.isNotEmpty() == true))
                     ),
                     resolvingStart = state.resolvingStart,
                     continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
@@ -214,10 +215,10 @@ internal fun PoolDetailScreen(
             val startRecovery = state.startDecision?.takeIf { !waitingForOpen && it.unresolvedTarget != null }
             val unresolvedTarget = startRecovery?.unresolvedTarget
             if (startRecovery != null && unresolvedTarget != null) {
-                val targetPage = (localPositions[unresolvedTarget.postId] ?: unresolvedTarget.slot) + 1
+                val targetPage = unresolvedTarget.slot + 1
                 val inconclusive = startRecovery.decisionFor(unresolvedTarget.postId)?.reason == PoolPageReason.OMITTED_IN_BATCH
                 val alternative = startRecovery.alternative
-                val alternativePage = alternative?.let { (localPositions[it.postId] ?: it.slot) + 1 }
+                val alternativePage = alternative?.let { it.slot + 1 }
                 item(key = "pool_start_recovery", span = { GridItemSpan(maxLineSpan) }) {
                     PoolStartRecoveryCard(
                         message = stringResource(
@@ -494,7 +495,7 @@ private fun PoolDetailLoading(label: String) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PoolStartRecoveryCard(
+internal fun PoolStartRecoveryCard(
     message: String,
     retryEnabled: Boolean,
     onRetry: () -> Unit,
