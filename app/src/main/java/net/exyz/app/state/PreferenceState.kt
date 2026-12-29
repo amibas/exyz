@@ -67,6 +67,14 @@ internal class PreferenceController(
         applied(value)
     }
 
+    fun clear() {
+        job?.cancel()
+        job = null
+        generation++
+        accessDenied = false
+        current.value = PreferenceState()
+    }
+
     fun refresh() {
         if (!current.value.saving) launchLoad(null)
     }

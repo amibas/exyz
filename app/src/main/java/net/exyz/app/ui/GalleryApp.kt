@@ -1133,7 +1133,7 @@ internal fun GalleryApp(
                     if (normalized == normalizeSearchQuery(searchStateValue.query)) {
                         entrySearchVm.submit(normalized, searchStateValue.filters)
                     } else {
-                        navigator.openSearch(normalized)
+                        navigator.openSearch(normalized, searchStateValue.filters)
                     }
                 },
                 onFiltersSubmit = { query, filters ->
@@ -1141,7 +1141,7 @@ internal fun GalleryApp(
                     if (normalized == normalizeSearchQuery(searchStateValue.query)) {
                         entrySearchVm.submit(normalized, filters)
                     } else {
-                        navigator.openSearch(normalized)
+                        navigator.openSearch(normalized, filters)
                     }
                 },
                 sidePaneVisible = searchSidePaneVisible,
@@ -1327,17 +1327,22 @@ internal fun GalleryApp(
                             entry<AppRoute.Browse>(metadata = destinationMetadata(Destination.Browse)) {
                                 shell(Destination.Browse, null, null, null)
                             }
-                            entry<AppRoute.Search>(metadata = destinationMetadata(Destination.Search)) { route ->
+                            entry<AppRoute.Search>(clazzContentKey = { it.entryId }, metadata = destinationMetadata(Destination.Search)) { route ->
                                 val entrySearchVm: FeedViewModel = viewModel(
                                     factory = viewModelFactory {
                                         initializer {
                                             FeedViewModel(siteSession, settingsStore, page = GalleryPage.SEARCH).also { vm ->
                                                 val initialQuery = normalizeSearchQuery(route.query)
-                                                if (initialQuery.isNotEmpty()) vm.submit(initialQuery)
+                                                if (initialQuery.isNotEmpty() || route.filters.isNotEmpty()) vm.submit(initialQuery, route.filters)
                                             }
                                         }
                                     },
                                 )
+                                LaunchedEffect(entrySearchVm, navigator) {
+                                    entrySearchVm.state.collect { state ->
+                                        navigator.updateSearch(route.entryId, state.query, state.filters)
+                                    }
+                                }
                                 shell(Destination.Search, null, null, entrySearchVm)
                             }
                             entry<AppRoute.Popular>(metadata = destinationMetadata(Destination.Popular)) {
