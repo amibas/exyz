@@ -103,6 +103,9 @@ internal fun PostDetailScreen(
     preferences: SitePreferences?,
     blockAuthors: Boolean = false,
     cachedFilter: Boolean = false,
+    cachedFilterRefreshing: Boolean = false,
+    cachedFilterError: Int? = null,
+    cachedFilterRetryAfterMs: Long = 0L,
     onRefreshPreferences: (() -> Unit)? = null,
     rules: Blacklist,
     updateTags: (TagDisplay) -> Unit,
@@ -198,6 +201,10 @@ internal fun PostDetailScreen(
             currentPost = post.id,
             policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, blockAuthors),
             cachedFilter = cachedFilter,
+            cachedFilterRefreshing = cachedFilterRefreshing,
+            cachedFilterError = cachedFilterError,
+            cachedFilterRetryAfterMs = cachedFilterRetryAfterMs,
+            onRefreshPreferences = onRefreshPreferences,
             media = mediaPreferences,
             cache = artworkConnectionsCache,
             noteCache = noteCache,
@@ -517,7 +524,12 @@ internal fun PostDetailScreen(
                     contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp),
                 ) {
                     if (cachedFilter) item(key = "cached-filter") {
-                        CachedFilterNotice(onRefresh = onRefreshPreferences)
+                        CachedFilterNotice(
+                            refreshing = cachedFilterRefreshing,
+                            error = cachedFilterError,
+                            retryAfterMs = cachedFilterRetryAfterMs,
+                            onRefresh = onRefreshPreferences,
+                        )
                     }
                     item(key = "info") { infoCard() }
                     if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
@@ -542,7 +554,12 @@ internal fun PostDetailScreen(
                 }
                 if (player != null) item { videoActions() }
                 if (cachedFilter) item {
-                    CachedFilterNotice(onRefresh = onRefreshPreferences)
+                    CachedFilterNotice(
+                        refreshing = cachedFilterRefreshing,
+                        error = cachedFilterError,
+                        retryAfterMs = cachedFilterRetryAfterMs,
+                        onRefresh = onRefreshPreferences,
+                    )
                 }
                 item { infoCard() }
                 if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }

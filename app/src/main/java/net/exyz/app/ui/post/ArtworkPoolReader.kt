@@ -110,6 +110,10 @@ internal fun ArtworkPoolReader(
     currentPost: Long,
     policy: PoolReadingPolicy,
     cachedFilter: Boolean = false,
+    cachedFilterRefreshing: Boolean = false,
+    cachedFilterError: Int? = null,
+    cachedFilterRetryAfterMs: Long = 0L,
+    onRefreshPreferences: (() -> Unit)? = null,
     media: MediaPreferences,
     cache: ArtworkConnectionsCache,
     noteCache: NotesCache,
@@ -217,7 +221,15 @@ internal fun ArtworkPoolReader(
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(bottomBar = {
-                if (cachedFilter) CachedFilterNotice(Modifier.navigationBarsPadding())
+                if (cachedFilter) {
+                    CachedFilterNotice(
+                        modifier = Modifier.navigationBarsPadding(),
+                        refreshing = cachedFilterRefreshing,
+                        error = cachedFilterError,
+                        retryAfterMs = cachedFilterRetryAfterMs,
+                        onRefresh = onRefreshPreferences,
+                    )
+                }
             }, topBar = {
                 TopAppBar(
                     title = {

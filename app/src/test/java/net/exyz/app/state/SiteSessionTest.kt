@@ -574,6 +574,225 @@ class SiteSessionTest {
     }
 
     @Test
+    fun repeatedRetriesShareOneRequestAndKeepTheCachedPolicyUntilConfirmation() = runBlocking {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val started = CompletableDeferred<Long>()
+        val release = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Long>()
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (calls.incrementAndGet() == 1) return """{"err":{"code":"network"}}"""
+                started.complete(requestId)
+                runBlocking { withTimeout(5_000) { release.await() } }
+                return """{"ok":{"id":7,"name":"alice","enable_safe_mode":true,"blacklisted_tags":"fox","blacklist_users":true,"comment_threshold":14}}"""
+            }
+            override fun cancel(requestId: Long) { cancelled.complete(requestId) }
+        })
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        settings.setConfirmedFilters(Site.E621, "id:7", """{"id":7,"safe":false,"blocked":"cat"}""")
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+        try {
+            session.preferences.refresh()
+            withTimeout(2_000) { started.await() }
+            repeat(4) { session.preferences.refresh() }
+            assertFalse("retry cancelled a shared settings request", cancelled.isCompleted)
+            assertEquals(PostFilterPolicy(false, "cat", false), session.currentFilterPolicy())
+            assertTrue(session.preferences.state.value.isCachedFilter)
+        } finally {
+            release.complete(Unit)
+        }
+        val confirmed = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertEquals(2, calls.get())
+        assertEquals(PostFilterPolicy(true, "fox", true), confirmed.filterPolicy)
+        assertEquals(14, confirmed.fullPreferences?.threshold)
+        assertFalse(confirmed.isCachedFilter)
+        assertNull(confirmed.error)
+    }
+
+    @Test
+    fun networkRecoveryCoalescesWithRetryAndSkipsFreshGuestAndDeniedSessions() = runBlocking {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        var response = """{"err":{"code":"network"}}"""
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var block = false
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                calls.incrementAndGet()
+                if (block) {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5_000) { release.await() } }
+                }
+                return response
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        settings.setConfirmedFilters(Site.E621, "id:7", """{"id":7,"safe":false,"blocked":"cat","blockAuthors":false}""")
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+
+        // Anonymous session never hits remote preferences on recovery.
+        session.onNetworkRecovered()
+        assertEquals(0, calls.get())
+
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+        assertEquals(1, calls.get())
+
+        // Concurrent recovery + explicit retry coalesce into one request while cached rules stay active.
+        block = true
+        response = """{"ok":{"id":7,"name":"alice","enable_safe_mode":true,"blacklisted_tags":"fox","blacklist_users":true}}"""
+        try {
+            session.onNetworkRecovered()
+            withTimeout(2_000) { started.await() }
+            repeat(3) { session.onNetworkRecovered() }
+            repeat(2) { session.preferences.refresh() }
+            assertEquals(PostFilterPolicy(false, "cat", false), session.currentFilterPolicy())
+            assertTrue(session.preferences.state.value.isCachedFilter)
+        } finally {
+            block = false
+            release.complete(Unit)
+        }
+        val confirmed = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertEquals(2, calls.get())
+        assertFalse(confirmed.isCachedFilter)
+        assertEquals(PostFilterPolicy(true, "fox", true), confirmed.filterPolicy)
+
+        // Fresh confirmed session skips redundant recovery requests.
+        session.onNetworkRecovered()
+        assertEquals(2, calls.get())
+
+        // Access refusal stops automatic recovery until the user acts explicitly.
+        response = """{"err":{"code":"denied"}}"""
+        session.preferences.refresh()
+        val denied = withTimeout(2_000) { session.preferences.state.first { it.error == net.exyz.app.R.string.denied } }
+        assertEquals(3, calls.get())
+        assertFalse(denied.filterReady)
+        assertEquals(FilterPolicyOrigin.UNKNOWN, denied.origin)
+        session.onNetworkRecovered()
+        assertEquals(3, calls.get())
+    }
+
+    @Test
+    fun rateLimitBlocksRetriesUntilRetryAfterExpiresAndKeepsCachedPolicy() = runBlocking {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        var response = """{"err":{"code":"network"}}"""
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                calls.incrementAndGet()
+                return response
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        settings.setConfirmedFilters(Site.E621, "id:7", """{"id":7,"safe":false,"blocked":"cat","blockAuthors":false}""")
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+        assertEquals(1, calls.get())
+
+        response = """{"err":{"code":"limited","http_status":429,"retry_after_ms":300}}"""
+        session.onNetworkRecovered()
+        val limited = withTimeout(2_000) { session.preferences.state.first { it.error == net.exyz.app.R.string.limited } }
+        assertEquals(2, calls.get())
+        assertTrue(limited.retryAfterMs in 1L..300L)
+        assertTrue(limited.isCachedFilter)
+        assertEquals(PostFilterPolicy(false, "cat", false), limited.filterPolicy)
+
+        // Triggers during cooldown are ignored without issuing extra requests.
+        session.preferences.refresh()
+        session.onNetworkRecovered()
+        assertEquals(2, calls.get())
+
+        // After cooldown ends, recovery succeeds and clears cached notice and error.
+        withTimeout(2_000) { session.preferences.state.first { it.retryAfterMs == 0L } }
+        response = """{"ok":{"id":7,"name":"alice","enable_safe_mode":true,"blacklisted_tags":"fox","blacklist_users":true}}"""
+        session.onNetworkRecovered()
+        val recovered = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertEquals(3, calls.get())
+        assertFalse(recovered.isCachedFilter)
+        assertNull(recovered.error)
+        assertEquals(0L, recovered.retryAfterMs)
+        assertEquals(PostFilterPolicy(true, "fox", true), recovered.filterPolicy)
+    }
+
+    @Test
+    fun nativeCancellationAndLateResponsesDoNotReportAuthFailureOrPolluteNewAccount() = runBlocking {
+        var mode = "cached"
+        val firstStarted = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val firstCancelled = CompletableDeferred<Long>()
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                when (mode) {
+                    "cached" -> """{"err":{"code":"network"}}"""
+                    "cancelled" -> """{"err":{"code":"cancelled"}}"""
+                    "slow_auth" -> {
+                        if (username == "alice") {
+                            firstStarted.complete(Unit)
+                            runBlocking { withTimeout(5_000) { releaseFirst.await() } }
+                            """{"err":{"code":"auth"}}"""
+                        } else {
+                            """{"ok":{"id":8,"name":"bob","enable_safe_mode":false,"blacklisted_tags":"wolf"}}"""
+                        }
+                    }
+                    else -> """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"cat"}}"""
+                }
+            override fun cancel(requestId: Long) { firstCancelled.complete(requestId) }
+        })
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        settings.setConfirmedFilters(Site.E621, "id:7", """{"id":7,"safe":false,"blocked":"cat"}""")
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+
+        // In-band native cancellation stops loading without revoking cache or reporting auth failure.
+        mode = "cancelled"
+        session.preferences.refresh()
+        val afterCancel = withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertTrue(afterCancel.isCachedFilter)
+        assertEquals(net.exyz.app.R.string.network_error, afterCancel.error)
+        assertEquals(PostFilterPolicy(false, "cat", false), afterCancel.filterPolicy)
+
+        // Switching accounts cancels the in-flight request (ADR-0004), and a late auth failure cannot touch Bob or Alice's cache.
+        mode = "slow_auth"
+        session.preferences.refresh()
+        withTimeout(2_000) { firstStarted.await() }
+        session.switchAccount(Credentials("bob", "bob-key", "8"))
+        val bob = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertEquals("wolf", bob.filterPolicy?.blocked)
+        assertNull(bob.error)
+        withTimeout(2_000) { firstCancelled.await() }
+        releaseFirst.complete(Unit)
+        kotlinx.coroutines.delay(50)
+        assertEquals("wolf", session.preferences.state.value.filterPolicy?.blocked)
+        assertNull(session.preferences.state.value.error)
+        assertTrue(settings.confirmedFilters(Site.E621, "id:7") != null)
+    }
+
+    @Test
+    fun releasedSessionIgnoresNetworkRecovery() = runBlocking {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                calls.incrementAndGet()
+                return """{"err":{"code":"network"}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        val before = calls.get()
+        session.release()
+        session.onNetworkRecovered()
+        assertEquals(before, calls.get())
+    }
+
+    @Test
     fun offlineRefreshReportsFailureAndKeepsConfirmedProfileAndCommentRules() = runBlocking {
         var response = """{"ok":{"id":7,"name":"alice","profile_about":"artist","comment_threshold":12,"hide_comments":true,"enable_safe_mode":true,"blacklisted_tags":"fox","blacklist_users":true}}"""
         val session = createSession(object : NativeBridgeTransport {
