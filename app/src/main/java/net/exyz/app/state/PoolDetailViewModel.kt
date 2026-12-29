@@ -47,6 +47,7 @@ internal class PoolDetailViewModel(
             ids.mapNotNull(result.postsById::get)
         },
         loadBatchResult = ::loadBatchInternal,
+        confirmSinglePost = ::confirmSinglePostInternal,
     )
     private val controller get() = detailController
 
@@ -95,6 +96,13 @@ internal class PoolDetailViewModel(
 
     private suspend fun loadBatchInternal(ids: List<Long>, expectedOrderVersion: Long?) =
         siteSession.poolCoordinator.loadPosts(ids, poolId, expectedOrderVersion)
+
+    private suspend fun confirmSinglePostInternal(postId: Long, expectedOrderVersion: Long?) =
+        siteSession.poolCoordinator.confirmSinglePost(
+            postId = postId,
+            poolId = poolId,
+            expectedOrderVersion = expectedOrderVersion,
+        )
 
     private fun hydrate(forceRemote: Boolean = false) {
         val requestSession = siteSession.epoch.get()

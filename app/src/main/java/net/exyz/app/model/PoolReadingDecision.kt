@@ -92,6 +92,7 @@ internal data class PoolPageDecision(
     val status: PoolPageStatus,
     val reason: PoolPageReason,
     val source: PoolPageSource = PoolPageSource.NONE,
+    val confirmedIndividual: Boolean = false,
 )
 
 internal sealed interface PoolOnlineEvidence {
@@ -386,17 +387,17 @@ private fun evaluatePage(
         is PoolOnlineEvidence.Available -> {
             val filterReason = checkOnlineFilter(online.post, policy)
             when {
-                filterReason != null -> PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, filterReason)
-                !online.hasMedia -> PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.MEDIA_MISSING)
-                else -> PoolPageDecision(page, PoolPageStatus.READABLE, PoolPageReason.ONLINE_MEDIA, PoolPageSource.ONLINE)
+                filterReason != null -> PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, filterReason, confirmedIndividual = resolved.confirmedIndividual)
+                !online.hasMedia -> PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.MEDIA_MISSING, confirmedIndividual = resolved.confirmedIndividual)
+                else -> PoolPageDecision(page, PoolPageStatus.READABLE, PoolPageReason.ONLINE_MEDIA, PoolPageSource.ONLINE, confirmedIndividual = resolved.confirmedIndividual)
             }
         }
         PoolOnlineEvidence.ConfirmedAbsent ->
-            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.CONFIRMED_ABSENT)
+            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.CONFIRMED_ABSENT, confirmedIndividual = resolved.confirmedIndividual)
         PoolOnlineEvidence.Deleted ->
-            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.DELETED)
+            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.DELETED, confirmedIndividual = resolved.confirmedIndividual)
         is PoolOnlineEvidence.AccessDenied ->
-            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.ACCESS_DENIED)
+            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.ACCESS_DENIED, confirmedIndividual = resolved.confirmedIndividual)
         PoolOnlineEvidence.Omitted ->
             // Successful omission never justifies deletion or falling back to a stale local copy.
             PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.OMITTED_IN_BATCH)

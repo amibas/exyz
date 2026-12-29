@@ -237,6 +237,45 @@ class PoolReadingDecisionTest {
     }
 
     @Test
+    fun distinguishesBatchFailureFromConfirmedIndividualRefusalAndWithholdsOmittedLocalCopy() {
+        val snapshot = PoolOrderSnapshot(Site.E621, 9L, 1L, listOf(1L, 2L, 3L, 4L))
+        val local1 = PoolLocalEvidence.Complete(rating = "s", tags = setOf("comic"), fileReadable = true)
+        val evidence = mapOf(
+            1L to PoolPageEvidence(online = PoolOnlineEvidence.Omitted, local = local1, confirmedIndividual = false),
+            2L to PoolPageEvidence(online = PoolOnlineEvidence.AccessDenied("denied"), confirmedIndividual = false),
+            3L to PoolPageEvidence(online = PoolOnlineEvidence.AccessDenied("denied"), confirmedIndividual = true),
+            4L to PoolPageEvidence(online = PoolOnlineEvidence.ConfirmedAbsent, confirmedIndividual = true),
+        )
+        val decision = evaluatePoolReading(
+            snapshot = snapshot,
+            evidenceById = evidence,
+            policy = PoolReadingPolicy(safe = true, rules = Blacklist("")),
+            progress = ReadingProgress(Site.E621, 9L, 1L, 0, 4, false, 1L),
+        )
+        val d1 = decision.decisionFor(1L)!!
+        assertEquals(PoolPageStatus.UNKNOWN, d1.status)
+        assertEquals(PoolPageReason.OMITTED_IN_BATCH, d1.reason)
+        assertEquals(PoolPageSource.NONE, d1.source)
+        assertFalse(d1.confirmedIndividual)
+        assertTrue(decision.actions.contains(PoolReadAction.RetryTarget(PoolPageRef(1L, 0), individualConfirm = true)))
+
+        val d2 = decision.decisionFor(2L)!!
+        assertEquals(PoolPageStatus.CONFIRMED_UNREADABLE, d2.status)
+        assertEquals(PoolPageReason.ACCESS_DENIED, d2.reason)
+        assertFalse(d2.confirmedIndividual)
+
+        val d3 = decision.decisionFor(3L)!!
+        assertEquals(PoolPageStatus.CONFIRMED_UNREADABLE, d3.status)
+        assertEquals(PoolPageReason.ACCESS_DENIED, d3.reason)
+        assertTrue(d3.confirmedIndividual)
+
+        val d4 = decision.decisionFor(4L)!!
+        assertEquals(PoolPageStatus.CONFIRMED_UNREADABLE, d4.status)
+        assertEquals(PoolPageReason.CONFIRMED_ABSENT, d4.reason)
+        assertTrue(d4.confirmedIndividual)
+    }
+
+    @Test
     fun differentialCheckAgainstOracleWithFixedSeed() {
         val rng = Random(156_2026)
         for (trial in 0 until 60) {

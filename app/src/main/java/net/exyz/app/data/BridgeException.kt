@@ -61,6 +61,7 @@ internal fun Throwable.toPoolOnlineErrorEvidence(singlePost: Boolean = false): P
     is BridgeException.NotFound -> if (singlePost) PoolOnlineEvidence.ConfirmedAbsent else PoolOnlineEvidence.TransientError("not_found")
     is BridgeException.Limited -> PoolOnlineEvidence.TransientError("limited")
     is BridgeException.Network -> PoolOnlineEvidence.TransientError("network")
+    // android-bridge/src/wire.rs maps HTTP 410 to PageLimit; never infer deletion from it.
     is BridgeException.PageLimit -> PoolOnlineEvidence.TransientError("page_limit")
     is BridgeException.BadRequest -> PoolOnlineEvidence.TransientError("bad_request")
     is BridgeException.Decode -> PoolOnlineEvidence.TransientError("decode")
