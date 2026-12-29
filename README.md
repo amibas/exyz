@@ -100,9 +100,13 @@ cargo test --locked -p blep-api --test client -- --ignored
 ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug
 ```
 
+For focused JVM and device tests with PowerShell 7, see [verification](docs/verification.md).
+
 ## GitHub Actions
 
 Pull requests, `main` pushes, release tags, and manual [Android CI](.github/workflows/android.yml) runs check Rust formatting and tests, run JVM unit tests, Android test compilation, and Android lint, and build and verify a dual-ABI APK (using Gradle build cache and parallel workers; docs-only pull requests take a fast path that skips heavy builds). Download `Exyz-debug` from the run page for 14 days. Debug signing keys may differ between runs.
+
+On code PRs and non-tag builds, `android-smoke` runs the Pool reading tests on an API 35 emulator using the APKs from the build job.
 
 Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to build the unsigned release APK alongside verification in one Gradle pass, then sign and publish it with its SHA-256 checksum to GitHub Releases in a separate job. Missing signing credentials stop publication.
 

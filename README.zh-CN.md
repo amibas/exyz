@@ -100,9 +100,13 @@ cargo test --locked -p blep-api --test client -- --ignored
 ./gradlew :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin :app:lintDebug
 ```
 
+使用 PowerShell 7 运行指定 JVM 测试和设备测试，见[验证指南](docs/verification.md)。
+
 ## GitHub Actions
 
 提交 PR、合并至 `main`、推送版本标签或手动运行 [Android CI](.github/workflows/android.yml) 时，工作流执行 Rust 格式检查与测试、JVM 单元测试、Android 测试编译、Android Lint 以及双架构 APK 构建与验证（启用 Gradle 构建缓存与并行构建；纯文档 PR 自动走快速通道跳过耗时构建）。调试包在运行页面的 `Exyz-debug` 中保留 14 天，调试签名不保证跨运行一致。
+
+包含代码的 PR 和非标签构建会通过 `android-smoke` 在 API 35 模拟器上运行 Pool 阅读测试，复用构建任务生成的两个 APK。
 
 正式发布前，在仓库 **Settings → Secrets and variables → Actions** 配置 `ANDROID_KEYSTORE_BASE64`（签名库的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。请单独备份签名库，切勿提交。推送 `v1.2.3` 格式的版本标签后，工作流在单次 Gradle 调用中完成验证与未签名正式包构建，再由独立发布任务签名并上传正式 APK 与 SHA-256 校验文件至 GitHub Releases。缺少签名配置时不会发布。
 
