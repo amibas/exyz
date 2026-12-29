@@ -1,0 +1,63 @@
+{
+  "simulatedTime": true,
+  "notDevicePerformance": true,
+  "batchSize": 12,
+  "maxConcurrency": 2,
+  "latencyModel": "120ms + 10ms * requested_ids + ((first_id / 12) % 3) * 15ms",
+  "recommended": {
+    "stateOwnership": "A1_shared_session_singleflight_raw",
+    "directJumpPrefetch": "B1_direct_only",
+    "reuseGranularity": "C2_post_cache_batched_miss",
+    "cacheLookup": "D2_order_snapshot_plus_index_map",
+    "rejected": [
+      "A0_controller_per_screen_query_key",
+      "A2_policy_baked_cache",
+      "B0_sequential_baseline",
+      "B2_direct_plus_neighbors",
+      "B3_direct_plus_next",
+      "C0_no_reuse_baseline",
+      "C1_batch_exact_key_reuse",
+      "C3_single_post_only",
+      "D0_linear_list_scan",
+      "D1_batch_bucket_map"
+    ],
+    "wireLimitations": [
+      "WirePost omits deleted flag parsed by blep-api and floofgens-api",
+      "Search batch success omitting an ID gives no per-Post cause (deleted vs hidden vs filtered vs index lag)",
+      "404 not_found cannot distinguish permanent deletion from private/unlisted post when Site returns 404 for both",
+      "PoolMetadataLoader checks error.message against raw codes, missing BridgeException.Denied/NotFound/BadRequest/Decode/PageLimit messages"
+    ],
+    "setupDiscoveries": [
+      "Use -x :app:buildRust for JVM-only :app:testDebugUnitTest runs (skips Cargo/NDK rebuild; warm incremental run ~5s)",
+      "PoolDetailViewModel passes bookmark.toPoolSummary() (empty postIds) into PoolDetailController.open(), conflating unresolved bookmark with poolEmpty=true",
+      "resolvePoolBookmarkStart skips the entire failed batch (e.g. 61..72 -> 73) instead of falling back per-page to local media for 65",
+      "ArtworkConnectionsCache.ConnectionRequests keys only by query string and caches CancellationException failures until retry=true"
+    ]
+  },
+  "measurements": [
+    {"dimension":"state_ownership","variant":"A0_controller_per_screen_query_key","scenario":"detail+reader+quickread+close+policy_flip+site_switch","requests":4,"duplicatePosts":24,"targetLatencyMs":540,"peakConcurrency":2,"remainingWorkAfterCancel":1,"stateCostUnits":36,"lookupOps":3,"invariantsPassed":false,"notes":"Restarts canceled batch and duplicates across controllers; lacks site/epoch/order scope"},
+    {"dimension":"state_ownership","variant":"A1_shared_session_singleflight_raw","scenario":"detail+reader+quickread+close+policy_flip+site_switch","requests":2,"duplicatePosts":0,"targetLatencyMs":270,"peakConcurrency":2,"remainingWorkAfterCancel":0,"stateCostUnits":26,"lookupOps":2,"invariantsPassed":true,"notes":"Zero extra request on policy flip or detail close; epoch guards stale writes"},
+    {"dimension":"state_ownership","variant":"A2_policy_baked_cache","scenario":"detail+reader+quickread+close+policy_flip+site_switch","requests":4,"duplicatePosts":24,"targetLatencyMs":540,"peakConcurrency":2,"remainingWorkAfterCancel":0,"stateCostUnits":48,"lookupOps":4,"invariantsPassed":true,"notes":"Doubles requests, duplicates, and state entries on every policy change"},
+    {"dimension":"direct_jump_prefetch","variant":"B0_sequential_baseline","scenario":"cold_jump_p65","requests":6,"duplicatePosts":0,"targetLatencyMs":1530,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":72,"lookupOps":6,"invariantsPassed":true,"notes":"Loads 6 batches (pages 1..72) before resolving page 65"},
+    {"dimension":"direct_jump_prefetch","variant":"B1_direct_only","scenario":"cold_jump_p65","requests":1,"duplicatePosts":0,"targetLatencyMs":270,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":12,"lookupOps":1,"invariantsPassed":true,"notes":"Minimal requests, minimal memory, fastest target readiness"},
+    {"dimension":"direct_jump_prefetch","variant":"B2_direct_plus_neighbors","scenario":"cold_jump_p65","requests":3,"duplicatePosts":0,"targetLatencyMs":270,"peakConcurrency":2,"remainingWorkAfterCancel":1,"stateCostUnits":36,"lookupOps":3,"invariantsPassed":true,"notes":"Same target latency as direct-only; extra prefetch request(s) consume rate limit and may stay in flight on cancel"},
+    {"dimension":"direct_jump_prefetch","variant":"B3_direct_plus_next","scenario":"cold_jump_p65","requests":2,"duplicatePosts":0,"targetLatencyMs":270,"peakConcurrency":2,"remainingWorkAfterCancel":0,"stateCostUnits":24,"lookupOps":2,"invariantsPassed":true,"notes":"2x requests on cold jump; b6 finishes before slower b5 here, no target speedup"},
+    {"dimension":"direct_jump_prefetch","variant":"B1_direct_only","scenario":"jump_p65_then_read_p73","requests":2,"duplicatePosts":0,"targetLatencyMs":510,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":24,"lookupOps":2,"invariantsPassed":true,"notes":"2 sequential rounds, 0 wasted requests"},
+    {"dimension":"direct_jump_prefetch","variant":"B3_direct_plus_next","scenario":"jump_p65_then_read_p73","requests":2,"duplicatePosts":0,"targetLatencyMs":270,"peakConcurrency":2,"remainingWorkAfterCancel":0,"stateCostUnits":24,"lookupOps":2,"invariantsPassed":true,"notes":"Saves 1 RTT only when reader crosses batch boundary; doubles peak concurrency"},
+    {"dimension":"direct_jump_prefetch","variant":"B1_direct_only","scenario":"jump_p65_timeout_retry","requests":2,"duplicatePosts":0,"targetLatencyMs":540,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":12,"lookupOps":2,"invariantsPassed":true,"notes":"Retry starts immediately with no prefetch contention"},
+    {"dimension":"direct_jump_prefetch","variant":"B2_direct_plus_neighbors","scenario":"jump_p65_timeout_retry","requests":4,"duplicatePosts":0,"targetLatencyMs":540,"peakConcurrency":2,"remainingWorkAfterCancel":0,"stateCostUnits":36,"lookupOps":4,"invariantsPassed":true,"notes":"Neighbor prefetch occupies rate-limit slot before retry"},
+    {"dimension":"reuse_granularity","variant":"C0_no_reuse_baseline","scenario":"reorder_shift_11_of_12_overlap","requests":2,"duplicatePosts":11,"targetLatencyMs":540,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":24,"lookupOps":2,"invariantsPassed":true,"notes":""},
+    {"dimension":"reuse_granularity","variant":"C1_batch_exact_key_reuse","scenario":"reorder_shift_11_of_12_overlap","requests":2,"duplicatePosts":11,"targetLatencyMs":540,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":24,"lookupOps":2,"invariantsPassed":true,"notes":"100% miss when order shifts by 1 ID; re-fetches all 12 posts"},
+    {"dimension":"reuse_granularity","variant":"C2_post_cache_batched_miss","scenario":"reorder_shift_11_of_12_overlap","requests":2,"duplicatePosts":0,"targetLatencyMs":430,"peakConcurrency":1,"remainingWorkAfterCancel":0,"stateCostUnits":13,"lookupOps":24,"invariantsPassed":true,"notes":"Reuses 11/12 Posts on reorder; fetches only the 1 missing ID (60)"},
+    {"dimension":"reuse_granularity","variant":"C3_single_post_only","scenario":"reorder_shift_11_of_12_overlap","requests":13,"duplicatePosts":0,"targetLatencyMs":1120,"peakConcurrency":2,"remainingWorkAfterCancel":0,"stateCostUnits":13,"lookupOps":24,"invariantsPassed":true,"notes":"Zero duplicate posts but one request per missing Post"},
+    {"dimension":"cache_lookup","variant":"D0_linear_list_scan","scenario":"n_12_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":12,"lookupOps":78,"invariantsPassed":true,"notes":"O(N) per lookup -> O(N^2) across N probes"},
+    {"dimension":"cache_lookup","variant":"D1_batch_bucket_map","scenario":"n_12_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":13,"lookupOps":12,"invariantsPassed":true,"notes":"O(N/12) bucket scans when Post moves across batches"},
+    {"dimension":"cache_lookup","variant":"D2_order_snapshot_plus_index_map","scenario":"n_12_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":24,"lookupOps":12,"invariantsPassed":true,"notes":"O(1) relocation and slot lookup; 1000-page index costs ~1000 map entries"},
+    {"dimension":"cache_lookup","variant":"D0_linear_list_scan","scenario":"n_100_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":100,"lookupOps":5050,"invariantsPassed":true,"notes":"O(N) per lookup -> O(N^2) across N probes"},
+    {"dimension":"cache_lookup","variant":"D1_batch_bucket_map","scenario":"n_100_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":109,"lookupOps":468,"invariantsPassed":true,"notes":"O(N/12) bucket scans when Post moves across batches"},
+    {"dimension":"cache_lookup","variant":"D2_order_snapshot_plus_index_map","scenario":"n_100_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":200,"lookupOps":100,"invariantsPassed":true,"notes":"O(1) relocation and slot lookup; 1000-page index costs ~1000 map entries"},
+    {"dimension":"cache_lookup","variant":"D0_linear_list_scan","scenario":"n_1000_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":1000,"lookupOps":500500,"invariantsPassed":true,"notes":"O(N) per lookup -> O(N^2) across N probes"},
+    {"dimension":"cache_lookup","variant":"D1_batch_bucket_map","scenario":"n_1000_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":1084,"lookupOps":42168,"invariantsPassed":true,"notes":"O(N/12) bucket scans when Post moves across batches"},
+    {"dimension":"cache_lookup","variant":"D2_order_snapshot_plus_index_map","scenario":"n_1000_full_probe","requests":0,"duplicatePosts":0,"targetLatencyMs":0,"peakConcurrency":0,"remainingWorkAfterCancel":0,"stateCostUnits":2000,"lookupOps":1000,"invariantsPassed":true,"notes":"O(1) relocation and slot lookup; 1000-page index costs ~1000 map entries"}
+  ]
+}
