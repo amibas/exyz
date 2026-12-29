@@ -3,6 +3,8 @@ package net.exyz.app.ui.account
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -80,6 +82,7 @@ class PreferenceReadinessUiTest {
                 "verify" -> """{"ok":{"id":7,"name":"Reader"}}"""
                 "settings", "save_settings" -> when (settingsMode) {
                     "network", "auth", "denied" -> """{"err":{"code":"$settingsMode"}}"""
+                    "limited" -> """{"err":{"code":"limited","http_status":429,"retry_after_ms":1500}}"""
                     "other" -> """{"ok":{"id":8,"name":"Other","enable_safe_mode":true,"blacklisted_tags":"other_tag"}}"""
                     else -> """{"ok":{"id":7,"name":"Reader","enable_safe_mode":false,"blacklisted_tags":"secret_blocked_tag","blacklist_users":true,"show_post_statistics":true,"hide_comments":false,"comment_threshold":12}}"""
                 }
@@ -367,5 +370,97 @@ class PreferenceReadinessUiTest {
         compose.onNodeWithText(context.getString(R.string.pref_cached_filter)).assertDoesNotExist()
         text(R.string.pref_filters).assertIsDisplayed()
         text(R.string.pref_posts).assertIsDisplayed()
+        text(R.string.retry).assertIsDisplayed()
+    }
+
+    @Test fun failedInitialLoadOffersRetryAndRecoversWithoutSwitchingAccounts(): Unit = runBlocking {
+        settingsMode = "network"
+        val container = newContainer().also { activeContainer = it }
+        withContext(Dispatchers.Main) {
+            container.session.switchAccount(Credentials("Reader", "key", "7"))
+        }
+        withTimeout(5000) { container.session.preferences.state.first { it.error == R.string.network_error } }
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    PreferenceSections(container.session.preferences, signedIn = true, site = site)
+                }
+            }
+        }
+        text(R.string.network_error).assertIsDisplayed()
+        settingsMode = "ok"
+        text(R.string.retry).performClick()
+        val recovered = withTimeout(5000) { container.session.preferences.state.first { it.ready } }
+        assertTrue(recovered.filterReady)
+        assertEquals(FilterPolicyOrigin.REMOTE_CONFIRMED, recovered.origin)
+        text(R.string.pref_filters).assertIsDisplayed()
+        text(R.string.pref_posts).assertIsDisplayed()
+    }
+
+    @Test fun deniedRefusalOffersSignInAndRetryOnGateAndPreferenceSections(): Unit = runBlocking {
+        settingsMode = "denied"
+        val container = newContainer().also { activeContainer = it }
+        withContext(Dispatchers.Main) {
+            container.session.switchAccount(Credentials("Reader", "key", "7"))
+        }
+        withTimeout(5000) { container.session.preferences.state.first { it.error == R.string.denied } }
+        var signIns = 0
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    PreferenceSections(
+                        container.session.preferences,
+                        signedIn = true,
+                        site = site,
+                        onSignIn = { signIns++ },
+                    )
+                }
+            }
+        }
+        text(R.string.denied).assertIsDisplayed()
+        text(R.string.retry).assertIsDisplayed()
+        text(R.string.sign_in).performClick()
+        assertEquals(1, signIns)
+    }
+
+    @Test fun rateLimitedCachedFilterDisablesRetryDuringCooldownThenRecovers(): Unit = runBlocking {
+        settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":false,"blocked":"cat","blockAuthors":false}""")
+        settingsMode = "network"
+        val container = newContainer().also { activeContainer = it }
+        withContext(Dispatchers.Main) {
+            container.session.switchAccount(Credentials("Reader", "key", "7"))
+        }
+        withTimeout(5000) { container.session.preferences.state.first { it.isCachedFilter } }
+        settingsMode = "limited"
+        withContext(Dispatchers.Main) { container.session.onNetworkRecovered() }
+        withTimeout(5000) {
+            container.session.preferences.state.first { it.error == R.string.limited && it.retryAfterMs > 0L }
+        }
+        compose.setContent {
+            MaterialTheme {
+                Column {
+                    PreferenceSections(container.session.preferences, signedIn = true, site = site)
+                }
+            }
+        }
+        text(R.string.pref_cached_filter).assertIsDisplayed()
+        val expectedWait = context.getString(R.string.vote_wait, 2)
+        val expectedWait1 = context.getString(R.string.vote_wait, 1)
+        compose.onNode(hasText(expectedWait) or hasText(expectedWait1)).assertIsDisplayed()
+        text(R.string.retry).assertIsNotEnabled()
+        withTimeout(5000) { container.session.preferences.state.first { it.retryAfterMs == 0L } }
+        text(R.string.retry).assertIsEnabled()
+        settingsMode = "ok"
+        text(R.string.retry).performClick()
+        withTimeout(5000) { container.session.preferences.state.first { it.ready } }
+        compose.onNodeWithText(context.getString(R.string.pref_cached_filter)).assertDoesNotExist()
+        text(R.string.pref_filters).assertIsDisplayed()
+    }
+
+    @Test fun androidNetworkRecoveryMonitorRegistersAndUnregistersCleanly() {
+        val monitor = net.exyz.app.data.AndroidNetworkRecoveryMonitor(context)
+        val stop = monitor.start {}
+        stop()
+        stop()
     }
 }
