@@ -43,6 +43,7 @@ internal fun RedactedDownloads(
         }
     }
     val context = LocalContext.current
+    val removeFailed by rememberUpdatedState(stringResource(R.string.download_remove_failed))
     val scope = rememberCoroutineScope()
     var deleting by remember(site) { mutableStateOf<DownloadSelection?>(null) }
     fun remove(selection: DownloadSelection, cancel: Boolean) {
@@ -51,7 +52,7 @@ internal fun RedactedDownloads(
             val removed = withContext(Dispatchers.IO) {
                 if (cancel) coordinator.cancel(selection) else coordinator.delete(selection)
             }
-            if (!removed) snackbar.showSnackbar(context.getString(R.string.download_remove_failed))
+            if (!removed) snackbar.showSnackbar(removeFailed)
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
