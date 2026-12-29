@@ -816,6 +816,32 @@ class SiteSessionTest {
     }
 
     @Test
+    fun localPolicyEditsNeverInferLegacyTagsRatingOrUploader() {
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                error("Unexpected request $opJson")
+            override fun cancel(requestId: Long) = Unit
+        })
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+        )
+        val prefs = net.exyz.app.model.SitePreferences(safe = false, blocked = "wolf")
+        session.preferences.restoreGuest(prefs)
+        assertTrue(session.canReadOffline(record))
+        assertFalse(session.canReadOffline(record.copy(rating = null)))
+        assertFalse(session.canReadOffline(record.copy(tags = emptyList())))
+        assertFalse(session.canReadOffline(record.copy(tags = listOf("  "))))
+        session.preferences.restoreGuest(prefs.copy(blocked = "userid:17", blockAuthors = true))
+        assertFalse(session.canReadOffline(record))
+        session.preferences.restoreGuest(prefs.copy(blocked = "userid:17 wolf", blockAuthors = false))
+        assertTrue(session.canReadOffline(record))
+        session.preferences.restoreGuest(prefs.copy(safe = true, blocked = ""))
+        assertFalse(session.canReadOffline(record.copy(rating = " ")))
+        assertTrue(session.canReadOffline(record))
+    }
+
+    @Test
     fun deniedPreferenceRefreshClosesOfflineAccessUntilPolicyIsConfirmedAgain() = runBlocking {
         val accepted = """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":""}}"""
         var response = accepted

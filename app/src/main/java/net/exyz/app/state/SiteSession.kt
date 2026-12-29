@@ -29,6 +29,7 @@ import net.exyz.app.model.Blacklist
 import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.Site
 import java.io.IOException
@@ -139,6 +140,20 @@ internal class SiteSession(
         initialValue = initialSafeOnly || preferences.state.value.value.safe || !preferences.state.value.filterReady,
     )
 
+    init {
+        scope.launch {
+            combine(safeOnly, preferences.state) { local, prefs -> local to prefs.filterPolicy }
+                .distinctUntilChanged().collect {
+                    synchronized(this@SiteSession) {
+                        if (postCache.revokedIds.value.isEmpty()) return@collect
+                        val filter = currentFilterPolicy() ?: return@collect
+                        val rules = Blacklist(filter.blocked)
+                        postCache.restoreFiltered { it.passesContentFilter(safeOnly.value || filter.safe, rules, filter.blockAuthors) }
+                    }
+                }
+        }
+    }
+
     // Read readiness and safety together so one confirmation cannot submit two different Site queries.
     val queryPolicy = combine(sessionEpoch, safeOnly, preferences.state) { version, local, prefs ->
         SiteQueryPolicy(version, if (prefs.filterReady) local || prefs.value.safe else null)
@@ -196,9 +211,10 @@ internal class SiteSession(
         return prefs.filterReady &&
             record.site == site.id &&
             record.postId !in postCache.revokedIds.value &&
+            record.postId !in poolCoordinator.deniedIds.value &&
             record.state == DownloadState.DONE &&
             !record.localUri.isNullOrBlank() &&
-            record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked))
+            record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked), prefs.value.blockAuthors)
     }
 
     fun poolReadingPolicy(): net.exyz.app.model.PoolReadingPolicy {

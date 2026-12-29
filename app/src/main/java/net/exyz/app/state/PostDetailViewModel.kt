@@ -74,7 +74,9 @@ internal class PostDetailViewModel(
         baseState,
         siteSession.favoriteOverrides,
         votes.state,
-    ) { current, overrides, snapshot ->
+        siteSession.preferences.state,
+        siteSession.safeOnly,
+    ) { current, overrides, snapshot, prefs, _ ->
         if (ownerAccount != siteSession.accountGeneration) return@combine PostDetailUiState()
         val vote = snapshot.vote
         val read = snapshot.read
@@ -82,6 +84,8 @@ internal class PostDetailViewModel(
             download?.takeIf { read.error != R.string.filtered_post && votes.permits(it) }
                 ?: return@combine PostDetailUiState(error = read.error, vote = vote)
         } else read?.post ?: current.post ?: return@combine current.copy(vote = vote)
+        if (!prefs.filterReady) return@combine PostDetailUiState(loading = prefs.loading, error = prefs.error)
+        if (!votes.permits(post)) return@combine PostDetailUiState(error = R.string.filtered_post)
         val favorited = overrides[post.id] ?: post.favorited
         val score = vote.confirmed?.score ?: post.score
         val displayed = if (post.score == score && post.favorited == favorited) post
@@ -108,7 +112,7 @@ internal class PostDetailViewModel(
                     synchronized(siteSession) {
                         if (ownerAccount != siteSession.accountGeneration || !siteSession.isFilterPolicyReady()) return@collect
                         val post = votes.state.value.read?.post ?: baseState.value.post ?: return@collect
-                        if (!votes.permits(post)) votes.revoke(R.string.filtered_post, post)
+                        if (!votes.permits(post) && post.id !in siteSession.postCache.revokedIds.value) votes.withhold(post)
                     }
                 }
         }

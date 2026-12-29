@@ -14,10 +14,8 @@ data class PoolBookmark(
     val coverFilterKey: String? = null,
 )
 
-internal fun poolCoverFilterKey(safe: Boolean, rules: Blacklist): String = "$safe:${rules.fingerprint}"
-
-internal fun Post.passesContentFilter(safe: Boolean, rules: Blacklist): Boolean =
-    (!safe || rating == "s") && !rules.hides(this)
+internal fun poolCoverFilterKey(safe: Boolean, rules: Blacklist, blockAuthors: Boolean = false): String =
+    if (blockAuthors) "$safe:authors:${rules.fingerprint}" else "$safe:${rules.fingerprint}"
 
 internal fun PoolBookmark.filteredCoverUrl(activeFilterKey: String?): String? =
     coverUrl.takeIf { activeFilterKey != null && coverFilterKey == activeFilterKey }

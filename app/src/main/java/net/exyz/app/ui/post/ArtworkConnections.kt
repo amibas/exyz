@@ -26,6 +26,7 @@ import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.eligibleArtistTags
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.artworkCandidates
 import net.exyz.app.ui.theme.appFullShape
@@ -154,6 +155,7 @@ internal fun ArtworkConnections(
     cache: ArtworkConnectionsCache,
     subscribedArtists: Set<String> = emptySet(),
     onToggleArtistSubscription: (String) -> Unit = {},
+    blockAuthors: Boolean = false,
 ) {
     val relatedIds = remember(post.parentId, post.childIds, post.id) {
         (listOfNotNull(post.parentId) + post.childIds).distinct().filter { it != post.id }
@@ -163,7 +165,7 @@ internal fun ArtworkConnections(
     val artist = selectedArtist?.takeIf { it in eligibleArtists } ?: eligibleArtists.firstOrNull()
     val fromArtist = post.relationshipsKnown
     if (post.poolIds.isEmpty() && relatedIds.isEmpty() && (!fromArtist || artist == null)) return
-    val visible: (Post) -> Boolean = { (!safe || it.rating == "s") && !rules.hides(it) }
+    val visible: (Post) -> Boolean = { it.passesContentFilter(safe, rules, blockAuthors) }
 
     if (post.poolIds.isNotEmpty()) DetailCard {
         ConnectionHeading(stringResource(R.string.artwork_pools))

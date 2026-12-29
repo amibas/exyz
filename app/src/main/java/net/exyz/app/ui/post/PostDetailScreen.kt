@@ -32,13 +32,13 @@ import net.exyz.app.ui.navigation.PageTitle
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.DownloadCoordinator
+import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.downloadKey
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.runOfflineNotesRefresh
 import net.exyz.app.ui.downloads.message
-import net.exyz.app.ui.pools.isReadablePoolPage
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.displayArtists
@@ -80,6 +80,7 @@ import net.exyz.app.ui.account.CachedFilterNotice
 internal fun PostDetailScreen(
     post: Post,
     downloads: DownloadCoordinator,
+    canReadOffline: (DownloadRecord) -> Boolean,
     defaultDownloadLocation: DownloadLocation,
     playbackVolume: Float,
     playbackLoop: Boolean,
@@ -145,7 +146,7 @@ internal fun PostDetailScreen(
     if (showStats && voting) VoteSnackbar(vote.problem, snacks, login)
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloadRecords[downloadKey(post)]?.takeIf { it.isReadablePoolPage(safe, rules) }
+    val localRecord = downloadRecords[downloadKey(post)]?.takeIf(canReadOffline)
     val localUri = localRecord?.let { downloads.displayUri(it) }
     val localVideo = localRecord?.isVideo == true
     val localImageUri = localUri?.takeIf { !localVideo }
@@ -159,10 +160,10 @@ internal fun PostDetailScreen(
     val artworkConnectionsCache = remember(post.site, post.id, safe, accountName) {
         ArtworkConnectionsCache(artworkConnectionsScope)
     }
-    var loadedNotes by remember(post.site, post.id) { mutableStateOf<List<Note>?>(null) }
+    var loadedNotes by remember(post.site, post.id, localRecord != null) { mutableStateOf<List<Note>?>(null) }
     var noteError by remember(post.site, post.id) { mutableStateOf(false) }
     var retryNotes by remember(post.site, post.id) { mutableIntStateOf(0) }
-    var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
+    var selectedNoteId by remember(post.site, post.id, localRecord != null) { mutableStateOf<Long?>(null) }
     LaunchedEffect(post.site, post.id, retryNotes, localRecord != null) {
         selectedNoteId = null
         noteError = false
@@ -227,7 +228,7 @@ internal fun PostDetailScreen(
         )
         return
     }
-    var zoom by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
+    var zoom by rememberSaveable(post.site, post.id, localImageUri) { mutableStateOf(false) }
     var zoomOriginal by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     var discussion by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     if (discussion && !hideComments && commentThreshold != null) {
@@ -277,7 +278,7 @@ internal fun PostDetailScreen(
         return
     }
     val pastMedia by remember { derivedStateOf { list.firstVisibleItemIndex > 0 } }
-    var fullscreen by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
+    var fullscreen by rememberSaveable(post.site, post.id, localVideo) { mutableStateOf(false) }
     var selectedVideo by remember(post.site, post.id) { mutableStateOf<VideoSource?>(null) }
     val videoSources = remember(post.site, post.id, post.video, post.videoSources) { post.displayVideoSources() }
     val defaultVideoSource = remember(post.site, post.id, post.video, post.videoSources, mediaPreferences.video) {
@@ -395,6 +396,8 @@ internal fun PostDetailScreen(
                     loadRelated = loadRelated,
                     safe = safe,
                     rules = rules,
+                    blockAuthors = blockAuthors,
+                    canReadOffline = canReadOffline,
                     onDownloadStarted = onDownloadStarted,
                 )
                 if (post.video.isEmpty() && post.original.isNotEmpty()) FilledTonalButton({
@@ -539,7 +542,7 @@ internal fun PostDetailScreen(
                                 post, safe, rules, showStats, loadRelated,
                                 { poolId -> onOpenPoolReader?.invoke(poolId, post.id) ?: run { readingPool = poolId } },
                                 openRelated, search,
-                                artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
+                                artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription, blockAuthors,
                             )
                         }
                     }
@@ -569,7 +572,7 @@ internal fun PostDetailScreen(
                             post, safe, rules, showStats, loadRelated,
                             { poolId -> onOpenPoolReader?.invoke(poolId, post.id) ?: run { readingPool = poolId } },
                             openRelated, search,
-                            artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
+                            artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription, blockAuthors,
                         )
                     }
                 }

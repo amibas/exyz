@@ -75,6 +75,7 @@ internal data class PoolDetailUiState(
     val orderVersion: Long = 0L,
     val loadedPosts: List<Post> = emptyList(),
     val visiblePosts: List<Post> = emptyList(),
+    val policy: PoolReadingPolicy? = null,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val resolvingStart: Boolean = false,
@@ -355,9 +356,8 @@ internal class PoolDetailController(
         job = scope.launch { fetch(token, batch) }
     }
 
-    fun setContentFilter(safe: Boolean, rules: Blacklist) {
-        policy = policy.copy(safe = safe, rules = rules)
-        if (_state.value.pool != null) publish(keepFlags = true)
+    fun setContentFilter(safe: Boolean, rules: Blacklist, blockAuthors: Boolean = false) {
+        setPolicy(policy.copy(safe = safe, rules = rules, blockAuthors = blockAuthors))
     }
 
     fun setPolicy(nextPolicy: PoolReadingPolicy) {
@@ -531,6 +531,7 @@ internal class PoolDetailController(
             orderVersion = snapshot.orderVersion,
             loadedPosts = ordered,
             visiblePosts = visible,
+            policy = policy,
             loading = if (keepFlags) prev.loading else false,
             loadingMore = if (keepFlags) prev.loadingMore else false,
             error = if (keepFlags) prev.error else error,

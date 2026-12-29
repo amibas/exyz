@@ -48,6 +48,7 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     val withheldIds = withheld.asStateFlow()
     private val denied = mutableSetOf<Long>()
     private val filtered = mutableMapOf<Long, MutableSet<Post>>()
+    private val hiddenEntries = mutableMapOf<Long, Entry>()
 
     fun revocationVersion(): Long = entries.read { revocationVersion }
 
@@ -97,12 +98,28 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
 
     fun revoke(postId: Long, filteredPost: Post? = null, version: Long = Long.MAX_VALUE) = entries.mutate { map ->
         if ((writeVersions[postId] ?: 0L) > version) throw CancellationException("Stale Post refusal")
-        map.remove(postId)
+        val cached = map.remove(postId)
+        if (filteredPost == null) hiddenEntries.remove(postId)
+        else if (cached != null) hiddenEntries[postId] = Entry(filteredPost, cached.fromSite && cached.post == filteredPost)
         val stamp = if (version == Long.MAX_VALUE) ++revocationVersion else version
         revocationVersions[postId] = stamp
         writeVersions[postId] = stamp
         if (filteredPost != null) filtered.getOrPut(postId) { mutableSetOf() }.add(filteredPost) else denied.add(postId)
         if (postId !in revoked.value) revoked.value += postId
+    }
+
+    // Only undo local filtering. A Site denial still requires a successful detail read.
+    fun restoreFiltered(permitted: (Post) -> Boolean) = entries.mutate { map ->
+        val iterator = hiddenEntries.iterator()
+        while (iterator.hasNext()) {
+            val (id, entry) = iterator.next()
+            if (id in denied || filtered[id]?.all(permitted) != true) continue
+            iterator.remove()
+            filtered.remove(id)
+            map[id] = entry
+            writeVersions[id] = ++revocationVersion
+            revoked.value -= id
+        }
     }
 
     fun allowFiltered(postId: Long, version: Long, permitted: (Post) -> Boolean): Boolean {
@@ -112,6 +129,7 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
             if ((revocationVersions[postId] ?: 0L) <= version && evidence != null &&
                 postId !in denied && evidence.all(permitted)) {
                 filtered.remove(postId)
+                hiddenEntries.remove(postId)
                 writeVersions[postId] = ++revocationVersion
                 revoked.value -= postId
                 restored = true
@@ -133,6 +151,7 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
         if (post.id in withheld.value) withheld.value -= post.id
         denied.remove(post.id)
         filtered.remove(post.id)
+        hiddenEntries.remove(post.id)
         if (post.id in revoked.value) revoked.value -= post.id
     }
 
@@ -152,6 +171,7 @@ internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
             writeVersions.clear()
             denied.clear()
             filtered.clear()
+            hiddenEntries.clear()
             revocationVersion = 0L
             withheld.value = emptySet()
             revoked.value = emptySet()

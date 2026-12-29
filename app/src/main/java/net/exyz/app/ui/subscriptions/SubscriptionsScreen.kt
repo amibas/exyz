@@ -94,8 +94,7 @@ internal fun SubscriptionsScreen(
             chooseBookmarkFolder = chooseBookmarkFolder,
             pendingFavorites = pendingFavorites,
             showStats = showStats,
-            filtered = posts.isEmpty() &&
-                (rawPosts.isNotEmpty() || (state.hasLoaded && !state.endReached)),
+            filtered = posts.size < rawPosts.size || (posts.isEmpty() && state.hasLoaded && !state.endReached),
             favorite = onFavorite,
             toolbarBottomPadding = toolbarBottomPadding,
             reserveBottomBar = reserveBottomBar,

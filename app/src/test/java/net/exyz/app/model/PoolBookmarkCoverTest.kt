@@ -23,6 +23,7 @@ class PoolBookmarkCoverTest {
 
         assertEquals("https://example.test/cover.jpg", bookmark.filteredCoverUrl(poolCoverFilterKey(true, rules)))
         assertNull(bookmark.filteredCoverUrl(poolCoverFilterKey(false, rules)))
+        assertNull(bookmark.filteredCoverUrl(poolCoverFilterKey(true, rules, blockAuthors = true)))
         assertNull(bookmark.filteredCoverUrl(poolCoverFilterKey(true, Blacklist("blocked_tag\nnew_tag"))))
         assertNull(bookmark.filteredCoverUrl(null))
         assertNull(bookmark.copy(coverFilterKey = null).filteredCoverUrl(poolCoverFilterKey(true, rules)))

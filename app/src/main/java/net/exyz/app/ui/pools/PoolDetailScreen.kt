@@ -96,6 +96,7 @@ internal fun PoolDetailScreen(
     showStats: Boolean = true,
     safe: Boolean = false,
     rules: Blacklist = EmptyBlacklist,
+    blockAuthors: Boolean = false,
     pendingFavorites: Set<Long> = emptySet(),
     readingProgress: ReadingProgress? = null,
     back: () -> Unit,
@@ -120,18 +121,22 @@ internal fun PoolDetailScreen(
     val state by controller.state.collectAsStateWithLifecycle()
     if (manageController) {
         LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
-        LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
+        LaunchedEffect(controller, safe, rules, blockAuthors) { controller.setContentFilter(safe, rules, blockAuthors) }
     }
 
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
-    val waitingForOpen = state.pool != pool
+    val waitingForOpen = state.pool != pool || state.policy?.let {
+        it.safe != safe || it.rules != rules || it.blockAuthors != blockAuthors
+    } == true
     val visiblePosts = if (waitingForOpen) emptyList() else state.visiblePosts
-    val nearEnd by remember(gridState, visiblePosts.size) {
+    val partlyFiltered = visiblePosts.isNotEmpty() && visiblePosts.size < state.loadedPosts.size
+    val nearEnd by remember(gridState, visiblePosts.size, partlyFiltered) {
         derivedStateOf {
             val info = gridState.layoutInfo
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: 0
-            visiblePosts.isNotEmpty() && info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
+            visiblePosts.isNotEmpty() && info.totalItemsCount >= visiblePosts.size && last >= info.totalItemsCount - 4 &&
+                (!partlyFiltered || gridState.isScrollInProgress)
         }
     }
     LaunchedEffect(nearEnd, visiblePosts.size, state.loading, state.loadingMore, state.endReached, state.error) {
@@ -277,6 +282,13 @@ internal fun PoolDetailScreen(
                                 chooseBookmarkFolder = chooseBookmarkFolder?.let { choose -> { choose(post) } },
                                 favorite = { favorite(post) },
                             )
+                        }
+                    }
+                    if (partlyFiltered && state.hasMore && !state.loadingMore && state.error == null) {
+                        item(key = "pool_load_more", span = { GridItemSpan(maxLineSpan) }) {
+                            OutlinedButton(onClick = controller::loadMore, shape = appFullShape()) {
+                                Text(stringResource(R.string.pool_detail_load_more))
+                            }
                         }
                     }
                     if (state.loadingMore) {

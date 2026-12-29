@@ -25,8 +25,8 @@ internal sealed interface PoolDownloadPreparation {
 }
 
 internal object PoolDownloads {
-    fun contentFilter(safe: Boolean, rules: Blacklist): (Post) -> Boolean =
-        { post -> post.passesContentFilter(safe, rules) }
+    private fun contentFilter(safe: Boolean, rules: Blacklist, blockAuthors: Boolean): (Post) -> Boolean =
+        { post -> post.passesContentFilter(safe, rules, blockAuthors) }
 
     /**
      * Prepares a whole-Pool download from [knownPool] when it already carries Post IDs, otherwise
@@ -40,6 +40,7 @@ internal object PoolDownloads {
         loadRelated: suspend (String) -> List<Post>,
         safe: Boolean,
         rules: Blacklist,
+        blockAuthors: Boolean = false,
     ): PoolDownloadPreparation {
         val pool = if (knownPool != null && knownPool.postIds.isNotEmpty()) {
             knownPool
@@ -55,7 +56,7 @@ internal object PoolDownloads {
             )
         }
         val loaded = try {
-            PoolMetadataLoader.load(pool, loadRelated, contentFilter(safe, rules))
+            PoolMetadataLoader.load(pool, loadRelated, contentFilter(safe, rules, blockAuthors))
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

@@ -217,7 +217,7 @@ internal fun ArtworkPoolReader(
         localPages = localPages - id
     }
     fun readableRecord(id: Long): DownloadRecord? = if (offlineOnly) localPages[id] else downloads[downloadKey(id, site)]
-        ?.takeIf { id !in missingFiles && !policy.siteAccessDenied && id !in policy.deniedIds && id !in policy.revokedIds && it.isReadablePoolPage(safe, rules) }
+        ?.takeIf { id !in missingFiles && !policy.siteAccessDenied && id !in policy.deniedIds && id !in policy.revokedIds && it.isReadablePoolPage(safe, rules, policy.blockAuthors) }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(bottomBar = {
@@ -435,7 +435,7 @@ internal fun ArtworkPoolReader(
                                                 loadNotes = loadNotes,
                                                 loadOfflineNotes = { target ->
                                                     val record = downloads[downloadKey(target)]
-                                                    if (record == null || record.isReadablePoolPage(safe, rules)) {
+                                                    if (record == null || record.isReadablePoolPage(safe, rules, policy.blockAuthors)) {
                                                         loadOfflineNotes(target)
                                                     } else null
                                                 },

@@ -23,7 +23,6 @@ internal class PoolBrowserController(
     private val pageLimit: Int = 20,
     loadPosts: (suspend (String) -> List<Post>)? = null,
     private val coverResolver: PoolCoverResolver? = loadPosts?.let { PoolCoverResolver(loadPosts = it) },
-    private val resolveBookmarkCovers: (suspend (List<PoolSummary>, Boolean, Blacklist) -> Map<Long, String?>)? = null,
 ) {
     private val _state = MutableStateFlow(PoolBrowserUiState())
     val state: StateFlow<PoolBrowserUiState> = _state.asStateFlow()
@@ -33,6 +32,7 @@ internal class PoolBrowserController(
     private var coverJob: Job? = null
     private var coverSafe = false
     private var coverRules = Blacklist("")
+    private var coverBlockAuthors = false
     private var appliedQuery = PoolBrowserQuery()
     private var failedRequestWasLoadMore = false
 
@@ -131,19 +131,20 @@ internal class PoolBrowserController(
         updateQuery(_state.value.query.copy(sortOrder = order))
     }
 
-    fun setCoverFilter(safe: Boolean, rules: Blacklist) {
-        if (coverSafe == safe && coverRules == rules) return
+    fun setCoverFilter(safe: Boolean, rules: Blacklist, blockAuthors: Boolean = false) {
+        if (coverSafe == safe && coverRules == rules && coverBlockAuthors == blockAuthors) return
         coverSafe = safe
         coverRules = rules
-        coverJob?.cancel()
-        coverGeneration++
-        val current = _state.value
-        if (current.pools.isEmpty()) {
-            if (current.covers.isNotEmpty()) _state.value = current.copy(covers = emptyMap())
-            return
-        }
-        _state.value = current.copy(covers = emptyMap())
-        startCoverResolution(generation, current.pools)
+        coverBlockAuthors = blockAuthors
+        val pools = _state.value.pools
+        if (pools.isNotEmpty()) publishCovers(coverResolver?.cachedCovers(pools, safe, rules, blockAuthors).orEmpty())
+    }
+
+    private fun publishCovers(resolved: Map<Long, String?>) {
+        _state.value = _state.value.copy(
+            covers = resolved.mapNotNull { (id, url) -> url?.let { id to it } }.toMap(),
+            coverFilterKey = poolCoverFilterKey(coverSafe, coverRules, coverBlockAuthors),
+        )
     }
 
     fun resetForSite() {
@@ -153,6 +154,8 @@ internal class PoolBrowserController(
         coverJob?.cancel()
         coverSafe = false
         coverRules = Blacklist("")
+        coverBlockAuthors = false
+        coverResolver?.clear()
         appliedQuery = PoolBrowserQuery()
         failedRequestWasLoadMore = false
         _state.value = PoolBrowserUiState()
@@ -164,13 +167,13 @@ internal class PoolBrowserController(
         val coverToken = ++coverGeneration
         val safe = coverSafe
         val rules = coverRules
+        val blockAuthors = coverBlockAuthors
         coverJob = scope.launch {
             try {
-                val resolved = resolveBookmarkCovers?.invoke(pools, safe, rules) ?: resolver.resolve(pools, safe, rules)
-                val covers = resolved.mapNotNull { (id, url) -> url?.let { id to it } }.toMap()
+                val resolved = resolver.resolve(pools, safe, rules, blockAuthors)
                 if (token == generation && coverToken == coverGeneration) {
-                    val filterKey = poolCoverFilterKey(safe, rules)
-                    _state.value = _state.value.copy(covers = covers, coverFilterKey = filterKey)
+                    val unchanged = safe == coverSafe && rules == coverRules && blockAuthors == coverBlockAuthors
+                    publishCovers(if (unchanged) resolved else resolver.cachedCovers(pools, coverSafe, coverRules, coverBlockAuthors))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
