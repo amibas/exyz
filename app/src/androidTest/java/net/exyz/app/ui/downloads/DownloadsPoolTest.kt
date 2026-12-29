@@ -54,6 +54,7 @@ class DownloadsPoolTest {
             compose.onNodeWithText("Saved translation").assertIsDisplayed()
             compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
             compose.waitUntil(8_000) { gallery.progress().lastPostId == 66L }
+            val before = gallery.progress()
             restoration.emulateSavedInstanceStateRestore()
             val number = context.getString(R.string.artwork_page_number, 66, 100)
             compose.waitUntil(8_000) { compose.onAllNodesWithText(number).fetchSemanticsNodes().isNotEmpty() }
@@ -68,6 +69,7 @@ class DownloadsPoolTest {
             compose.onNodeWithText(context.getString(R.string.retry_notes)).assertDoesNotExist()
             compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
             compose.onNodeWithContentDescription(close).performClick()
+            assertEquals(before, gallery.progress())
             compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
             compose.waitUntil(8_000) { compose.onAllNodesWithText("Local chapter").fetchSemanticsNodes().isNotEmpty() }
             assertTrue(gallery.requests.toString(), gallery.requests.isEmpty())

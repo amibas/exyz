@@ -7,7 +7,7 @@ Installs a separate debug package (net.exyz.app.poolrestore) without modifying a
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Serial,
-    [ValidateSet('Guest', 'Changed', 'Denied')][string]$Policy = 'Guest',
+    [ValidateSet('Guest', 'Changed', 'Eligible', 'Denied')][string]$Policy = 'Guest',
     [switch]$Offline
 )
 
@@ -162,7 +162,7 @@ function Wait-ReaderPage([int]$Page, [switch]$Pending, [string]$ExpectedRotation
         if ($ExpectedRotation -and $doc.DocumentElement.GetAttribute('rotation') -ne $ExpectedRotation) { return $null }
         $hasLabel = Find-Node $doc { param($n) $n.GetAttribute('text') -eq $label -or $n.GetAttribute('content-desc') -eq $label }
         $hasCounter = Find-Node $doc { param($n) $n.GetAttribute('text') -eq $counter -or $n.GetAttribute('content-desc') -eq $counter }
-        if ($Cached -and !(Find-Node $doc { param($n) (Get-NodeLabel $n) -eq $cachedNotice })) { return $null }
+        if ($Cached.IsPresent -ne [bool](Find-Node $doc { param($n) (Get-NodeLabel $n) -eq $cachedNotice })) { return $null }
         if ($hasLabel -and $hasCounter) { $doc } else { $null }
     }
 }
@@ -376,7 +376,7 @@ try {
     $pidB = Wait-Until -Seconds 10 -What 'new PID after resume' -Condition { Get-AppPid -OkExit @(0, 1) }
     if ($pidB -eq $pidA) { throw "Expected new PID after process death, still $pidA." }
 
-    [void](Wait-ReaderPage -Page 12 -Cached:($Policy -ne 'Guest'))
+    $reader = Wait-ReaderPage -Page 12 -Cached:($Policy -ne 'Guest')
     $create2 = Wait-Until -Seconds 10 -What 'restored create log' -Condition {
         Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message -like 'create *' } | Select-Object -First 1
     }
@@ -391,8 +391,8 @@ try {
 
     $restored = if ($Policy -eq 'Guest') { $guest } else { 'origin=CONFIRMED_CACHE filter=true full=false loading=false cache=initial calls=1' }
     $postRoom = Get-Snapshot $pidB 1 $restored
-    if ($postRoom -notmatch 'site=E621, poolId=42, lastPostId=12, lastPageIndex=11, totalPosts=100, completed=false, updatedAt=\d+') {
-        throw "Unexpected restored progress: $postRoom"
+    if ($postRoom -ne $preKillRow) {
+        throw "Redisplay changed progress: '$postRoom' (pre-kill '$preKillRow')."
     }
     $finalPage = 'Post #12 (12 / 100)'
     $finalRoom = $postRoom
@@ -405,17 +405,22 @@ try {
         [void](Invoke-Shell 'input keyevent KEYCODE_F3')
         [void](Wait-ReaderPage -Page 12 -Cached)
         $held = Get-Snapshot $pidB 2 'origin=CONFIRMED_CACHE filter=true full=false loading=true cache=initial calls=2'
-        if ($held -ne $postRoom) { throw 'Recovery changed progress while revalidating.' }
+        if ($held -ne $preKillRow) { throw 'Recovery changed progress while revalidating.' }
         [void](Invoke-Shell 'input keyevent KEYCODE_F4')
-        if ($Policy -eq 'Changed') {
-            $finalPage = 'No visible artwork here. It may be hidden by safe mode or filters.'
-            $hidden = Wait-BlockedPage $finalPage
-            if (!(Find-Node $hidden { param($n) (Get-NodeLabel $n) -eq '12 / 100' })) { throw 'Reader moved off page 12.' }
-            $finalRoom = Get-Snapshot $pidB 3 'origin=REMOTE_CONFIRMED filter=true full=true loading=false cache=changed calls=2'
+        if ($Policy -ne 'Denied') {
+            if ($Policy -eq 'Changed') {
+                $finalPage = 'No visible artwork here. It may be hidden by safe mode or filters.'
+                $reader = Wait-BlockedPage $finalPage
+                if (!(Find-Node $reader { param($n) (Get-NodeLabel $n) -eq '12 / 100' })) { throw 'Reader moved off page 12.' }
+            } else {
+                $reader = Wait-ReaderPage -Page 12
+            }
+            $confirmed = 'origin=REMOTE_CONFIRMED filter=true full=true loading=false cache=changed calls=2'
+            $finalRoom = Get-Snapshot $pidB 3 $confirmed
         } else {
             $denied = Wait-BlockedPage 'Access denied. Check your permissions or connection.'
             $unknown = 'origin=UNKNOWN filter=false full=false loading=false cache=absent'
-            if ((Get-Snapshot $pidB 3 "$unknown calls=2") -ne $postRoom) { throw 'Denial changed progress.' }
+            if ((Get-Snapshot $pidB 3 "$unknown calls=2") -ne $preKillRow) { throw 'Denial changed progress.' }
             $retry = Find-Node $denied { param($n) (Get-NodeLabel $n) -eq 'Retry' }
             if (!$retry) { throw 'Missing retry after denial.' }
             Tap-Bounds $retry.GetAttribute('bounds')
@@ -423,7 +428,21 @@ try {
             [void](Wait-BlockedPage $finalPage)
             $finalRoom = Get-Snapshot $pidB 4 "$unknown calls=3"
         }
-        if ($finalRoom -ne $postRoom) { throw 'Policy change altered restored progress.' }
+        if ($finalRoom -ne $preKillRow) { throw 'Policy change altered pre-kill progress.' }
+    }
+
+    # 8. An explicit backward turn must still settle and replace the saved position.
+    $afterTurn = $null
+    if ($Policy -ne 'Denied') {
+        $previous = Find-Node $reader { param($n) (Get-NodeLabel $n) -eq 'Previous' }
+        if (!$previous) { throw 'Missing Previous on the restored page.' }
+        Tap-Bounds $previous.GetAttribute('bounds')
+        [void](Wait-ReaderPage -Page 11)
+        $afterTurn = if ($Policy -eq 'Guest') { Get-Snapshot $pidB 2 $guest } else { Get-Snapshot $pidB 4 $confirmed }
+        if ($afterTurn -notmatch 'site=E621, poolId=42, lastPostId=11, lastPageIndex=10, totalPosts=100, completed=false, updatedAt=(\d+)' -or
+            [long]$Matches[1] -le [long]$preKillUpdatedAt) {
+            throw "Expected a new settlement on Post #11, got '$afterTurn'."
+        }
     }
     [pscustomobject]@{
         Status = 'PASSED'
@@ -442,6 +461,7 @@ try {
         RestoredRoom = $postRoom
         FinalRoom = $finalRoom
         FinalPage = $finalPage
+        AfterPrevious = $afterTurn
     } | Format-List
 } finally {
     if ($initialRotation) {

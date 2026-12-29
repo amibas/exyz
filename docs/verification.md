@@ -34,12 +34,13 @@ Run each scenario separately on the same isolated emulator. The default guest ch
 
 ```powershell
 ./tools/pool-restore/verify.ps1 -Serial $serial -Policy Changed
+./tools/pool-restore/verify.ps1 -Serial $serial -Policy Eligible
 ./tools/pool-restore/verify.ps1 -Serial $serial -Policy Denied
 ```
 
-Each run installs a fresh fixture. After the reader settles on Post 12 and requests Post 13, the script backgrounds the task, kills the process and resumes the retained task from Recents. The new process reads Room and the confirmed filter before session bootstrap. Compare the saved row including `updatedAt` with `PreCompositionCreate`. Compare `RestoredRoom` after the reader settles with `FinalRoom` after revalidation.
+Each run installs a fresh fixture. After the reader settles on Post 12 and requests Post 13, the script backgrounds the task, kills the process and resumes the retained task from Recents. The new process reads Room and the confirmed filter before session bootstrap. The script compares every automatic redisplay, recovery and retry snapshot with `PreKillRoom`, including `updatedAt`. Where access permits, it then taps Previous and checks that `AfterPrevious` records a new settlement on Post 11.
 
-The fixture uses a synthetic account, a local image and controlled Site responses. It fails the first settings request in the new process, checks the cached notice and withholds full preferences. A controlled network recovery event reaches the active Site session through `SiteSessionHost`. A second event and Retry overlap that request. `Changed` requires the new blacklist to hide Post 12. `Denied` requires the cached filter to be removed and the reader to stay closed on an offline retry. Neither scenario changes device connectivity. `-Offline` affects only Gradle.
+The fixture uses a synthetic account, a local image and controlled Site responses. It fails the first settings request in the new process, checks the cached notice and withholds full preferences. A controlled network recovery event reaches the active Site session through `SiteSessionHost`. A second event and Retry overlap that request. `Changed` requires the new blacklist to hide Post 12. `Eligible` changes the same rule while Post 12 remains readable. `Denied` requires the cached filter to be removed and the reader to stay closed on an offline retry. Device connectivity stays unchanged. `-Offline` affects only Gradle.
 
 ## Linked Git worktrees
 

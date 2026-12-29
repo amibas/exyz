@@ -48,6 +48,42 @@ class ArtworkPoolReaderNoteTest {
     fun removeImage() { image.delete() }
 
     @Test
+    fun refilteringAndRevealingMediaDoNotRepeatAnOpenButPageTurnsDo() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val posts = listOf(post(7), post(8))
+        var rules by mutableStateOf(Blacklist("fox"))
+        val opened = java.util.concurrent.CopyOnWriteArrayList<Long>()
+        compose.setContent {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7, policy = PoolReadingPolicy(true, rules),
+                media = MediaPreferences(), cache = androidx.compose.runtime.remember { ArtworkConnectionsCache(scope) },
+                noteCache = androidx.compose.runtime.remember { NotesCache() },
+                loadPool = { ArtworkPool("comic", listOf(7, 8)) },
+                loadBatch = { PoolBatchFetchResult.from(it, posts, Site.E621) }, loadNotes = { emptyList() },
+                showNotes = false, onToggleShowNotes = {}, close = {}, onPageSettled = { opened += it.postId },
+            )
+        }
+        fun checkRedisplay() {
+            val label = context.getString(R.string.post, 7)
+            compose.waitUntil(5_000) { compose.onAllNodesWithContentDescription(label).fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { assertEquals(listOf(7L), opened) }
+        }
+        compose.waitUntil(5_000) { opened.isNotEmpty() }
+        compose.runOnIdle { rules = Blacklist("chapter") }
+        checkRedisplay()
+        compose.runOnIdle { rules = Blacklist("id:7") }
+        compose.onNodeWithText(context.getString(R.string.artwork_pool_hidden)).assertIsDisplayed()
+        compose.runOnIdle { rules = Blacklist("") }
+        checkRedisplay()
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) { 8L in opened }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_previous_page)).performClick()
+        compose.waitUntil(5_000) { opened.last() == 7L }
+        assertEquals(listOf(7L, 8L, 7L), opened)
+    }
+
+    @Test
     fun delayedSettlementOfThePreviousJumpCannotOverwriteTheNewPage() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val entered = CompletableDeferred<Unit>()

@@ -1565,10 +1565,15 @@ internal fun GalleryApp(
                                         (route.source != PostDetailSource.DOWNLOADS || it.id !in deniedIds &&
                                             downloadRecords[downloadKey(it)]?.passesContentFilter(safe, rules, prefs.blockAuthors) == true)
                                 }
-                                var recorded by rememberSaveable(route) { mutableStateOf(false) }
+                                // A pending open expires when the entry is covered, restored or re-filtered.
+                                var entered by rememberSaveable(route) { mutableStateOf(false) }
+                                var opening by remember(route, currentRoute, waiting, safe, rules, prefs.blockAuthors) {
+                                    mutableStateOf(!entered && !waiting && currentRoute == route)
+                                }
+                                LaunchedEffect(route) { entered = true }
                                 LaunchedEffect(targetPost?.site, targetPost?.id, currentRoute) {
-                                    if (!recorded && targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
-                                        recorded = true
+                                    if (opening && targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
+                                        opening = false
                                         libraryVm.recordBrowsingHistory(targetPost)
                                     }
                                 }
@@ -1679,7 +1684,10 @@ internal fun GalleryApp(
                                         onRetry = when {
                                             retryAfter > 0 -> null
                                             waiting -> siteSession.preferences::refresh
-                                            else -> detailVm::retry
+                                            else -> ({
+                                                opening = true
+                                                detailVm.retry()
+                                            })
                                         },
                                         onLogin = if ((if (waiting) prefState.error else detailState.error).isActionableAccountError())
                                             navigator::openLogin else null,
@@ -1771,6 +1779,8 @@ internal fun GalleryApp(
                                 }
                             }
                             entry<AppRoute.PoolReader> { route ->
+                                // The preference gate can discard the reader subtree while the route stays open.
+                                val entered = rememberSaveable(route) { mutableStateOf(false) }
                                 ReaderPreferenceGate(prefState, siteSession.preferences::refresh, route.offlineOnly, login = navigator::openLogin) {
                                     if (route.offlineOnly && !downloadsReady) {
                                         RouteFallbackScreen(
@@ -1798,6 +1808,7 @@ internal fun GalleryApp(
                                         site = site,
                                         poolId = route.poolId,
                                         currentPost = route.startPostId,
+                                        entered = entered,
                                         policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors,
                                             offlineOnly = route.offlineOnly, revokedIds = revokedIds, deniedIds = deniedIds),
                                         cachedFilter = prefState.isCachedFilter,

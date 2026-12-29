@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -195,6 +196,69 @@ class DestinationRefreshTest {
             waitForText("#12")
             assertTrue(initialSearches >= 1)
             assertEquals(2, h.searchTags.size)
+        }
+    }
+
+    @Test
+    fun readerReturnsThroughPreferenceGateWithoutRewritingProgressAndExplicitReopenStillCounts() {
+        Harness().use { h ->
+            val stack = NavBackStack<AppRoute>(AppRoute.Browse)
+            val nav = AppNavigator(stack)
+            val progress = h.libraries.readingProgress
+            val prefs = h.container.session.preferences
+            compose.setContent {
+                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+            }
+            waitForText("#11")
+            compose.runOnIdle { nav.openPoolReader(42, 11) }
+            compose.waitUntil(5_000) { progress.progress.value.singleOrNull()?.lastPostId == 11L }
+            val opened = progress.progress.value.single()
+            compose.runOnIdle { prefs.clear() }
+            waitForText(targetContext.getString(R.string.network_error))
+            compose.runOnIdle { prefs.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = "")) }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithContentDescription(targetContext.getString(R.string.post, 11)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.runOnIdle { nav.pop() }
+            waitForText("#11")
+            assertEquals(opened, runBlocking { progress.readSnapshot().single() })
+            compose.runOnIdle { nav.openPoolReader(42, 11) }
+            compose.waitUntil(5_000) { progress.progress.value.single().updatedAt > opened.updatedAt }
+            assertEquals(11L, progress.progress.value.single().lastPostId)
+        }
+    }
+
+    @Test
+    fun restoringPendingPostThenRevealingItDoesNotRecordHistoryUntilExplicitOpen() {
+        Harness().use { h ->
+            val prefs = h.container.session.preferences
+            prefs.clear()
+            val stack = NavBackStack<AppRoute>(AppRoute.Browse, AppRoute.PostDetail(11))
+            val nav = AppNavigator(stack)
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent {
+                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+            }
+            compose.waitForIdle()
+            restoration.emulateSavedInstanceStateRestore()
+            compose.runOnIdle { prefs.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = "")) }
+            val detail = targetContext.getString(R.string.view_original)
+            waitForText(detail)
+            compose.runOnIdle { nav.pop() }
+            waitForText("#11")
+            assertTrue(runBlocking { h.libraries.browsingHistory.load() }.isEmpty())
+
+            compose.onNodeWithText("#11").performSemanticsAction(SemanticsActions.OnClick)
+            waitForText(detail)
+            val history = h.libraries.browsingHistory.history
+            compose.waitUntil(5_000) { history.value.singleOrNull()?.postId == 11L }
+            val opened = history.value
+            compose.runOnIdle { nav.openPoolDetail(42) }
+            waitForText("Chapter")
+            compose.runOnIdle { nav.pop() }
+            waitForText(detail)
+            compose.waitForIdle()
+            assertEquals(opened, runBlocking { h.libraries.browsingHistory.load() })
         }
     }
 

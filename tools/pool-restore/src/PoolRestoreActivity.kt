@@ -172,7 +172,7 @@ private class PoolTransport(
                     }
                 }
                 val posts = tags.removePrefix("id:").split(',').joinToString { id ->
-                    val tagsJson = if (id == "12") """["chapter"]""" else "[]"
+                    val tagsJson = if (id == "12" && policy != "eligible") """["chapter"]""" else "[]"
                     """{"id":$id,"rating":"s","tags":$tagsJson,"original":"$image","sample":"$image","preview":"$image","ext":"png","width":20,"height":20}"""
                 }
                 """{"ok":[$posts]}"""
