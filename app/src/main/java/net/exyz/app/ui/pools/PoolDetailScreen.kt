@@ -66,13 +66,8 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
-import net.exyz.app.model.PoolOnlineEvidence
-import net.exyz.app.model.PoolOrderSnapshot
-import net.exyz.app.model.PoolPageEvidence
 import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolReadOutcome
-import net.exyz.app.model.PoolReadingPolicy
-import net.exyz.app.model.evaluatePoolReading
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.PostCard
@@ -153,7 +148,7 @@ internal fun PoolDetailScreen(
         else -> state.outcome
     }
     val resumePostId = remember(pool, state, readingProgress, localPositions) {
-        if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress, localPositions)
+        if (waitingForOpen) null else controller.resumeTarget(readingProgress, localPositions)
     }
     val progressPostId = resumePostId.takeIf { readingProgress != null && !readingProgress.completed }
 
@@ -199,10 +194,8 @@ internal fun PoolDetailScreen(
                             controller.resolveStart(readingProgress, localPositions)?.let(onStartReading)
                         }
                     },
-                    readingEnabled = progressReady && !waitingForOpen && !state.resolvingStart && (
-                        resumePostId != null || (!state.loading && state.hasMore &&
-                            (state.error == null || state.decision?.readable?.isNotEmpty() == true))
-                    ),
+                    readingEnabled = progressReady && !waitingForOpen && !state.resolvingStart && !state.loading &&
+                        resumePostId != null,
                     resolvingStart = state.resolvingStart,
                     continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
                         val index = if (localPosts != null) localPositions[resumePostId]
@@ -560,39 +553,6 @@ private fun PoolDetailEmptyState(message: String, showLoadMore: Boolean, onLoadM
             }
         }
     }
-}
-
-internal fun resolvePoolResumeTarget(
-    pool: PoolSummary,
-    state: net.exyz.app.state.PoolDetailUiState,
-    progress: ReadingProgress?,
-    localPositions: Map<Long, Int> = emptyMap(),
-): Long? {
-    if (state.visiblePosts.isEmpty()) return null
-    if (progress == null || progress.completed) return state.visiblePosts.first().id
-    val site = state.site ?: progress.site
-    val snapshot = if (!pool.orderKnown && localPositions.isNotEmpty()) {
-        PoolOrderSnapshot(site, pool.id, state.orderVersion, state.loadedPosts.map(Post::id), declaredCount = pool.postCount)
-    } else {
-        PoolOrderSnapshot.from(pool, site, state.orderVersion)
-    }
-    val visibleIds = state.visiblePosts.mapTo(HashSet()) { it.id }
-    val loadedById = state.loadedPosts.associateBy { it.id }
-    val evidence = HashMap<Long, PoolPageEvidence>(snapshot.orderedIds.size)
-    for (id in snapshot.orderedIds) {
-        val online = when {
-            id in visibleIds -> PoolOnlineEvidence.Available(loadedById.getValue(id))
-            id in loadedById -> PoolOnlineEvidence.Deleted
-            id in state.omittedIds -> PoolOnlineEvidence.Omitted
-            id in state.failedIds -> PoolOnlineEvidence.TransientError()
-            state.endReached -> PoolOnlineEvidence.ConfirmedAbsent
-            else -> PoolOnlineEvidence.NotLoaded
-        }
-        evidence[id] = PoolPageEvidence(online = online)
-    }
-    val policy = PoolReadingPolicy(safe = false, rules = Blacklist(""))
-    val decision = evaluatePoolReading(snapshot, evidence, policy, progress, localPositions)
-    return decision.preferredTarget?.postId
 }
 
 internal fun formatPoolUpdatedAt(value: String, locale: Locale): String = try {

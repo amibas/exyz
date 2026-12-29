@@ -130,7 +130,6 @@ internal class LibraryViewModel(
     }
 
     fun togglePoolBookmark(pool: PoolSummary, coverUrl: String? = null, filterKey: String? = null) {
-        siteSession.poolCache.put(pool)
         vmScope.launch { poolBookmarkRepository.toggle(pool, coverUrl, filterKey) }
     }
 
@@ -147,7 +146,7 @@ internal class LibraryViewModel(
             lastPostId = page.postId,
             lastPageIndex = page.slot,
             totalPosts = settlement.totalPosts,
-            completed = settlement.completed,
+            completed = request.confirmedEnd,
             canCommit = { request.stillReadable() && current() },
         )
     }

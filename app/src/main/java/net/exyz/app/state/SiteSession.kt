@@ -189,6 +189,14 @@ internal class SiteSession(
             record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked))
     }
 
+    fun poolReadingPolicy(): net.exyz.app.model.PoolReadingPolicy {
+        val prefs = preferences.state.value
+        return net.exyz.app.model.PoolReadingPolicy(
+            safe = isEffectiveSafe(), rules = Blacklist(prefs.value.blocked), blockAuthors = prefs.value.blockAuthors,
+            siteAccessDenied = !prefs.ready, revokedIds = postCache.revokedIds.value, deniedIds = poolCoordinator.deniedIds.value,
+        )
+    }
+
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
 
     @Synchronized

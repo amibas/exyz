@@ -212,8 +212,9 @@ internal fun DownloadsScreenContent(
         val records = pools[poolId].orEmpty()
         return resolveDownloadedPoolPost(
             if (filter.active) records.filter(filter::matches) else records,
-            readingProgress[poolId].takeUnless { filter.active }, safeOnly, rules,
-            blockAuthors = blockAuthors, revokedIds = revokedIds, siteAccessDenied = !preferencesReady,
+            readingProgress[poolId].takeUnless { filter.active },
+            net.exyz.app.model.PoolReadingPolicy(safeOnly, rules, blockAuthors, offlineOnly = true,
+                revokedIds = revokedIds, siteAccessDenied = !preferencesReady),
             fileReadable = { resolveDisplayUri(it) != null },
         )
     }

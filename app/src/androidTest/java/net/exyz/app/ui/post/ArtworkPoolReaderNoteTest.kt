@@ -1,5 +1,6 @@
 package net.exyz.app.ui.post
 
+import net.exyz.app.model.PoolReadingPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -55,7 +56,7 @@ class ArtworkPoolReaderNoteTest {
         compose.setContent {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             ArtworkPoolReader(
-                site = Site.E621, poolId = 42, currentPost = 65, safe = true, rules = Blacklist(""),
+                site = Site.E621, poolId = 42, currentPost = 65, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = androidx.compose.runtime.remember { ArtworkConnectionsCache(scope) },
                 noteCache = androidx.compose.runtime.remember { NotesCache() },
                 loadPool = { ArtworkPool("comic", (1L..100L).toList()) },
@@ -86,7 +87,7 @@ class ArtworkPoolReaderNoteTest {
         val missing = uri + ".missing"
         compose.setContent {
             ArtworkPoolReader(
-                site = Site.E621, poolId = 42, currentPost = 9, safe = true, rules = Blacklist(""),
+                site = Site.E621, poolId = 42, currentPost = 9, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
                 loadPool = { ArtworkPool("comic", listOf(7L, 7L, 8L, 9L)) },
                 loadRelated = { listOf(post(7), post(8), post(9).copy(sample = missing, original = missing, preview = missing)) },
@@ -118,8 +119,7 @@ class ArtworkPoolReaderNoteTest {
                 site = Site.E621,
                 poolId = 42L,
                 currentPost = 7L,
-                safe = false,
-                rules = Blacklist(""),
+                policy = PoolReadingPolicy(false, Blacklist("")),
                 media = MediaPreferences(),
                 cache = cache,
                 noteCache = NotesCache(),
@@ -177,7 +177,7 @@ class ArtworkPoolReaderNoteTest {
     }
 
     @Test
-    fun offlineReaderKeepsOriginalPageAndBookmarksTheDownloadedIds() {
+    fun poolOutageKeepsOriginalPagesButCannotPromoteASparseDownloadOrCompleteIt() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val records = listOf(7L to 3, 9L to 9).map { (id, position) ->
             net.exyz.app.data.DownloadRecord(
@@ -187,16 +187,16 @@ class ArtworkPoolReaderNoteTest {
             )
         }.associateBy { it.key }
         val settlements = java.util.concurrent.CopyOnWriteArrayList<net.exyz.app.model.PoolPageSettlement>()
-        var bookmarkedIds = emptyList<Long>()
+        var bookmark: net.exyz.app.model.PoolSummary? = null
         compose.setContent {
             val cache = androidx.compose.runtime.remember { ArtworkConnectionsCache(scope) }
             ArtworkPoolReader(
-                site = Site.E621, poolId = 42, currentPost = 7, safe = true, rules = Blacklist(""),
+                site = Site.E621, poolId = 42, currentPost = 7, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
                 loadPool = { throw java.io.IOException("Offline") }, loadRelated = { error("Offline") },
                 loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
                 onPageSettled = { settlements += it }, close = {},
-                onTogglePoolBookmark = { bookmarkedIds = it.postIds },
+                onTogglePoolBookmark = { bookmark = it },
                 downloadRecords = kotlinx.coroutines.flow.MutableStateFlow(records),
             )
         }
@@ -204,10 +204,14 @@ class ArtworkPoolReaderNoteTest {
         assertEquals(net.exyz.app.model.PoolPageSettlement(7, 3, 10, false), settlements.last())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         compose.onNodeWithContentDescription(context.getString(R.string.pool_bookmarks_save)).performClick()
-        compose.runOnIdle { assertEquals(listOf(7L, 9L), bookmarkedIds) }
+        compose.runOnIdle {
+            assertEquals(false, bookmark?.orderKnown)
+            assertEquals(10L, bookmark?.postCount)
+            assertEquals(emptyList<Long>(), bookmark?.postIds)
+        }
         compose.onNodeWithText(context.getString(R.string.artwork_last_page)).performClick()
-        compose.waitUntil(5_000) { settlements.last().completed }
-        assertEquals(net.exyz.app.model.PoolPageSettlement(9, 9, 10, true), settlements.last())
+        compose.waitUntil(5_000) { settlements.last().postId == 9L }
+        assertEquals(net.exyz.app.model.PoolPageSettlement(9, 9, 10, false), settlements.last())
     }
 
     @Test
@@ -220,7 +224,7 @@ class ArtworkPoolReaderNoteTest {
         val settlements = java.util.concurrent.CopyOnWriteArrayList<net.exyz.app.model.PoolPageSettlement>()
         compose.setContent {
             ArtworkPoolReader(
-                site = Site.E621, poolId = 42, currentPost = 12, safe = true, rules = Blacklist(""),
+                site = Site.E621, poolId = 42, currentPost = 12, policy = PoolReadingPolicy(true, Blacklist("")),
                 media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
                 loadPool = { ArtworkPool("comic", ids) },
                 loadRelated = { query ->
@@ -263,8 +267,7 @@ class ArtworkPoolReaderNoteTest {
                 site = Site.E621,
                 poolId = 42L,
                 currentPost = 7L,
-                safe = false,
-                rules = Blacklist(""),
+                policy = PoolReadingPolicy(false, Blacklist("")),
                 media = MediaPreferences(),
                 cache = cache,
                 noteCache = NotesCache(),

@@ -1,5 +1,6 @@
 package net.exyz.app.ui.pools
 
+import net.exyz.app.model.PoolReadingPolicy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -12,6 +13,7 @@ import net.exyz.app.model.PoolOnlineEvidence
 import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolPageStatus
 import net.exyz.app.model.PoolReadingDecision
+import net.exyz.app.state.postBatch
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
@@ -69,7 +71,7 @@ class PoolBookmarkReadingTest {
             }
             val detail = PoolDetailController(
                 CoroutineScope(Dispatchers.Unconfined),
-                loadBatch = { fetch(it.removePrefix("id:").split(',').map(String::toLong)) },
+                loadBatch = postBatch { fetch(it.removePrefix("id:").split(',').map(String::toLong)) },
                 confirmSinglePost = { id, _ -> confirm(id) },
                 loadLocalEvidence = { mapOf(65L to copy.toPoolLocalEvidence(true)) },
             )
@@ -83,7 +85,7 @@ class PoolBookmarkReadingTest {
             singles.clear()
             lateinit var decision: PoolReadingDecision
             val quick = resolvePoolBookmarkStart(
-                hundred, listOf(copy), saved, true, rules, confirmSinglePost = ::confirm,
+                hundred, listOf(copy), saved, PoolReadingPolicy(true, rules), confirmSinglePost = ::confirm,
                 onDecision = { decision = it }, loadPosts = ::fetch,
             )
             verify(quick?.startPostId, decision)
@@ -98,11 +100,49 @@ class PoolBookmarkReadingTest {
         checkCase(65, PoolPageReason.LOCAL_FALLBACK, timeout = true)
     }
     @Test
+    fun refusedBatchLeavesTheSavedPageUnresolvedWithAnExplicitAlternative() = runBlocking {
+        var decision: PoolReadingDecision? = null
+        val opened = resolvePoolBookmarkStart(
+            pool, listOf(download(11, 1)), progress, PoolReadingPolicy(true, rules),
+            displayUri = { error("Refusal prohibits the local copy") },
+            onDecision = { decision = it },
+            loadBatchResult = {
+                net.exyz.app.state.PoolBatchFetchResult(
+                    mapOf(12L to post(12)), failedIds = setOf(10, 11, 13), error = net.exyz.app.data.BridgeException.Denied(),
+                )
+            },
+        )
+        assertNull(opened)
+        assertEquals(11L, decision?.unresolvedTarget?.postId)
+        assertEquals(12L, decision?.alternative?.postId)
+    }
+
+    @Test
+    fun mediaLessPostCannotWinResumeOrBeOfferedAsAnAlternative() = runBlocking {
+        val missing = post(11).copy(preview = "", sample = "", original = "", video = "")
+        val valid = post(12).copy(preview = "https://example.test/12.png")
+        val opened = resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(true, rules)) { listOf(missing, valid) }
+        assertEquals(12L, opened?.startPostId)
+    }
+
+    @Test
+    fun successfulSummaryWithoutAnOrderCannotSelectTheDownloadedSubset() = runBlocking {
+        var decision: PoolReadingDecision? = null
+        val summary = pool.copy(postIds = emptyList(), summaryOnly = true)
+        val route = resolvePoolBookmarkStart(
+            summary, listOf(download(11, 1)), progress, PoolReadingPolicy(true, rules),
+            onDecision = { decision = it }, displayUri = { error("An unresolved order cannot authorize offline reading") },
+        ) { error("No batch without an order") }
+        assertNull(route)
+        assertEquals(net.exyz.app.model.PoolReadOutcome.LOADING, decision?.outcome)
+    }
+
+    @Test
     fun quickReadRequestsOnlyTheSavedBatchAndStopsAtTheFirstPermittedPost() = runBlocking {
         val hundred = pool.copy(postCount = 100, postIds = (1L..100L).toList())
         val saved = progress.copy(lastPostId = 65, lastPageIndex = 64, totalPosts = 100)
         val requests = mutableListOf<List<Long>>()
-        val start = resolvePoolBookmarkStart(hundred, emptyList(), saved, true, rules) { ids ->
+        val start = resolvePoolBookmarkStart(hundred, emptyList(), saved, PoolReadingPolicy(true, rules)) { ids ->
             requests += ids
             ids.reversed().map(::post)
         }
@@ -113,9 +153,9 @@ class PoolBookmarkReadingTest {
     @Test
     fun quickReadMovesPastTheSavedPageWhenItIsHidden() = runBlocking {
         val posts = listOf(post(10), post(11, rating = "e"), post(12, tags = listOf("blocked")), post(13))
-        val start = resolvePoolBookmarkStart(pool, emptyList(), progress, true, rules) { posts }
+        val start = resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(true, rules)) { posts }
         assertEquals(AppRoute.PoolReader(42, 13), start)
-        assertEquals(10L, resolvePoolBookmarkStart(pool, emptyList(), progress.copy(completed = true), true, rules) { posts }?.startPostId)
+        assertEquals(10L, resolvePoolBookmarkStart(pool, emptyList(), progress.copy(completed = true), PoolReadingPolicy(true, rules)) { posts }?.startPostId)
     }
 
     @Test
@@ -129,21 +169,21 @@ class PoolBookmarkReadingTest {
         )
         val local = downloadedPoolRecords(records, Site.E621, pool.id)
         val expected = AppRoute.PoolReader(42, 13, offlineOnly = true)
-        assertEquals(expected, resolvePoolBookmarkStart(null, local, progress, true, rules) { error("Offline") })
+        assertEquals(expected, resolvePoolBookmarkStart(null, local, progress, PoolReadingPolicy(true, rules)) { error("Offline") })
         // With a known order the incomplete target stays retryable even when the entire batch fails.
         var decision: net.exyz.app.model.PoolReadingDecision? = null
-        assertNull(resolvePoolBookmarkStart(pool, local, progress, true, rules, onDecision = { decision = it }) {
+        assertNull(resolvePoolBookmarkStart(pool, local, progress, PoolReadingPolicy(true, rules), onDecision = { decision = it }) {
             throw IOException("Offline")
         })
         assertEquals(11L, decision?.unresolvedTarget?.postId)
         assertEquals(13L, decision?.alternative?.postId)
-        assertEquals(10L, resolvePoolBookmarkStart(null, local, null, true, rules) { error("Offline") }?.startPostId)
+        assertEquals(10L, resolvePoolBookmarkStart(null, local, null, PoolReadingPolicy(true, rules)) { error("Offline") }?.startPostId)
     }
 
     @Test
     fun offlineBookmarkSkipsMissingFileAtSavedPosition() = runBlocking {
         val start = resolvePoolBookmarkStart(
-            null, listOf(download(11, 1), download(13, 3)), progress, true, rules,
+            null, listOf(download(11, 1), download(13, 3)), progress, PoolReadingPolicy(true, rules),
             displayUri = { record -> record.localUri.takeIf { record.postId == 13L } },
         ) { error("Offline") }
         assertEquals(AppRoute.PoolReader(42, 13, offlineOnly = true), start)
@@ -164,15 +204,15 @@ class PoolBookmarkReadingTest {
         assertEquals(listOf(11L, 12L, 13L), a.map { it.postId })
         assertEquals(listOf(12L, 14L), b.map { it.postId })
         val saved = progress.copy(lastPostId = 12, totalPosts = 3)
-        assertEquals(AppRoute.PoolReader(42, 12, true), resolvePoolBookmarkStart(null, a, saved, true, rules) { error("Offline") })
-        assertEquals(AppRoute.PoolReader(43, 12, true), resolvePoolBookmarkStart(null, b, null, true, rules) { error("Offline") })
-        assertEquals(14L, resolvePoolBookmarkStart(null, b, null, true, Blacklist("shared")) { error("Offline") }?.startPostId)
+        assertEquals(AppRoute.PoolReader(42, 12, true), resolvePoolBookmarkStart(null, a, saved, PoolReadingPolicy(true, rules)) { error("Offline") })
+        assertEquals(AppRoute.PoolReader(43, 12, true), resolvePoolBookmarkStart(null, b, null, PoolReadingPolicy(true, rules)) { error("Offline") })
+        assertEquals(14L, resolvePoolBookmarkStart(null, b, null, PoolReadingPolicy(true, Blacklist("shared"))) { error("Offline") }?.startPostId)
     }
 
     @Test
     fun filteredOnlineMetadataTakesPrecedenceOverAnOlderDownload() = runBlocking {
         val onlyPage = pool.copy(postCount = 1, postIds = listOf(10))
-        val start = resolvePoolBookmarkStart(onlyPage, listOf(download(10, 0)), null, true, rules) {
+        val start = resolvePoolBookmarkStart(onlyPage, listOf(download(10, 0)), null, PoolReadingPolicy(true, rules)) {
             listOf(post(10, rating = "e"))
         }
         assertNull(start)
@@ -182,15 +222,15 @@ class PoolBookmarkReadingTest {
     fun duplicateIdsStillAllowOfflineFallbackAfterAllRequestsFail() = runBlocking {
         val duplicate = pool.copy(postIds = listOf(10, 10, 13))
         val records = listOf(download(10, 0), download(13, 3))
-        assertEquals(13L, resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { throw IOException("Offline") }?.startPostId)
-        assertNull(resolvePoolBookmarkStart(duplicate, records, progress, true, rules) { emptyList() })
+        assertEquals(13L, resolvePoolBookmarkStart(duplicate, records, progress, PoolReadingPolicy(true, rules)) { throw IOException("Offline") }?.startPostId)
+        assertNull(resolvePoolBookmarkStart(duplicate, records, progress, PoolReadingPolicy(true, rules)) { emptyList() })
     }
 
     @Test
     fun onlineProgressChoosesTheNextOriginalOfflinePosition() = runBlocking {
         val records = listOf(download(10, 0), download(12, 4), download(13, 8))
         val savedOnline = progress.copy(lastPostId = 99, lastPageIndex = 5)
-        assertEquals(13L, resolvePoolBookmarkStart(null, records, savedOnline, true, rules) { error("Offline") }?.startPostId)
+        assertEquals(13L, resolvePoolBookmarkStart(null, records, savedOnline, PoolReadingPolicy(true, rules)) { error("Offline") }?.startPostId)
     }
 
     @Test
@@ -204,8 +244,7 @@ class PoolBookmarkReadingTest {
             pool = targetPool,
             downloads = local,
             progress = progress,
-            safe = true,
-            rules = rules,
+            PoolReadingPolicy(true, rules),
             confirmSinglePost = { id ->
                 confirmations += id
                 net.exyz.app.model.PoolOnlineEvidence.TransientError("timeout")
@@ -229,8 +268,7 @@ class PoolBookmarkReadingTest {
             pool = targetPool,
             downloads = local,
             progress = progress,
-            safe = true,
-            rules = rules,
+            PoolReadingPolicy(true, rules),
             confirmSinglePost = { id ->
                 confirmations += id
                 net.exyz.app.model.PoolOnlineEvidence.ConfirmedAbsent
@@ -254,8 +292,7 @@ class PoolBookmarkReadingTest {
             pool = targetPool,
             downloads = listOf(download(66L, 65)),
             progress = targetProgress,
-            safe = true,
-            rules = rules,
+            PoolReadingPolicy(true, rules),
             onDecision = { recorded = it },
         ) {
             throw IOException("timeout")
@@ -274,23 +311,23 @@ class PoolBookmarkReadingTest {
             target.copy(tags = listOf("blocked")), target.copy(site = Site.BLEP.id),
         )
         for (record in blocked) {
-            assertNull(resolvePoolBookmarkStart(pool, listOf(record, neighbor), progress, true, rules) {
+            assertNull(resolvePoolBookmarkStart(pool, listOf(record, neighbor), progress, PoolReadingPolicy(true, rules)) {
                 throw IOException("timeout")
             })
         }
-        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, rules, displayUri = { null }) {
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, PoolReadingPolicy(true, rules), displayUri = { null }) {
             throw IOException("timeout")
         })
-        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, Blacklist("score:>5")) {
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, PoolReadingPolicy(true, Blacklist("score:>5"))) {
             throw IOException("timeout")
         })
-        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, Blacklist("userid:77"), blockAuthors = true) {
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, PoolReadingPolicy(true, Blacklist("userid:77"), blockAuthors = true)) {
             throw IOException("timeout")
         })
-        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, rules, deniedIds = setOf(11)) {
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, PoolReadingPolicy(true, rules, deniedIds = setOf(11))) {
             throw IOException("timeout")
         })
-        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, true, rules, siteAccessDenied = true) {
+        assertNull(resolvePoolBookmarkStart(pool, listOf(target), progress, PoolReadingPolicy(true, rules, siteAccessDenied = true)) {
             error("Site access denied")
         })
     }
@@ -303,7 +340,7 @@ class PoolBookmarkReadingTest {
         )
         var decision: net.exyz.app.model.PoolReadingDecision? = null
         val route = resolvePoolBookmarkStart(
-            pool, listOf(download(11, 1), download(13, 3)), progress, true, rules,
+            pool, listOf(download(11, 1), download(13, 3)), progress, PoolReadingPolicy(true, rules),
             loadBatchResult = { partial }, onDecision = { decision = it },
         ) { error("unexpected request") }
         assertEquals(AppRoute.PoolReader(42, 11), route)
@@ -319,7 +356,7 @@ class PoolBookmarkReadingTest {
             error = IOException("timeout"),
         )
         val route = resolvePoolBookmarkStart(
-            pool, listOf(download(11, 1), download(12, 2)), progress, true, rules,
+            pool, listOf(download(11, 1), download(12, 2)), progress, PoolReadingPolicy(true, rules),
             loadBatchResult = { result },
         )
         assertEquals(AppRoute.PoolReader(42, 12), route)
@@ -335,7 +372,7 @@ class PoolBookmarkReadingTest {
             net.exyz.app.model.PoolOnlineEvidence.Deleted,
         )) {
             val opened = resolvePoolBookmarkStart(
-                only, saved, progress, true, rules, confirmSinglePost = { refusal },
+                only, saved, progress, PoolReadingPolicy(true, rules), confirmSinglePost = { refusal },
                 displayUri = { error("no local access after confirmed refusal") },
             ) { emptyList() }
             assertNull(opened)
@@ -347,12 +384,12 @@ class PoolBookmarkReadingTest {
         val targetPool = pool.copy(postCount = 2, postIds = listOf(10L, 11L))
         val local = listOf(download(10L, 0), download(11L, 1))
         assertNull(
-            resolvePoolBookmarkStart(targetPool, local, progress.copy(lastPostId = 10L, lastPageIndex = 0), true, rules) {
+            resolvePoolBookmarkStart(targetPool, local, progress.copy(lastPostId = 10L, lastPageIndex = 0), PoolReadingPolicy(true, rules)) {
                 throw net.exyz.app.data.BridgeException.NotFound()
             },
         )
         assertNull(
-            resolvePoolBookmarkStart(targetPool, local, progress.copy(lastPostId = 10L, lastPageIndex = 0), true, rules) {
+            resolvePoolBookmarkStart(targetPool, local, progress.copy(lastPostId = 10L, lastPageIndex = 0), PoolReadingPolicy(true, rules)) {
                 throw net.exyz.app.data.BridgeException.PageLimit()
             },
         )
@@ -365,7 +402,7 @@ class PoolBookmarkReadingTest {
     )
 
     private fun post(id: Long, rating: String = "s", tags: List<String> = emptyList()) = Post(
-        id = id, preview = "", sample = "", original = "", video = "", ext = "jpg", width = 1, height = 1,
+        id = id, preview = "", sample = "", original = "https://example.test/$id.jpg", video = "", ext = "jpg", width = 1, height = 1,
         score = 0, favorites = 0, rating = rating, artists = emptyList(), tags = tags, description = "",
         favorited = false, site = Site.E621,
     )

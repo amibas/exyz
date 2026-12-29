@@ -7,6 +7,8 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -57,7 +59,7 @@ class PoolDetailScreenTest {
             composeRule.onNodeWithText(context.getString(R.string.pool_detail_empty)).assertDoesNotExist()
             gallery.orderReady.complete(Unit)
             val resume = context.getString(R.string.pool_detail_continue_reading, 65, 100)
-            composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(resume).fetchSemanticsNodes().isNotEmpty() }
+            composeRule.waitUntil(8_000) { composeRule.onAllNodes(hasText(resume) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             composeRule.onNodeWithText(resume).performClick()
             val alternative = context.getString(R.string.pool_detail_open_alternative, 66)
             composeRule.waitUntil(8_000) { composeRule.onAllNodesWithText(alternative).fetchSemanticsNodes().isNotEmpty() }
@@ -73,7 +75,7 @@ class PoolDetailScreenTest {
     @Test
     fun unresolvedBookmarkSummaryShowsSavedDetailsInsteadOfEmptyPool() {
         val summary = PoolSummary(19, "Saved hundred", "", "series", true, 100, emptyList(), summaryOnly = true)
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = postBatch { emptyList() })
         composeRule.setContent {
             MaterialTheme {
                 PoolDetailScreen(
@@ -99,7 +101,7 @@ class PoolDetailScreenTest {
         val pool = PoolSummary(20, "filtered_search", "", "series", true, 4, listOf(1, 2, 3, 4))
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 query.removePrefix("id:").split(",").map { raw ->
                     val id = raw.toLong()
@@ -139,7 +141,7 @@ class PoolDetailScreenTest {
         val pool = PoolSummary(26, "long_pool", "", "series", true, 100, ids)
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 query.removePrefix("id:").split(",").map { post(it.toLong()) }
             },
             batchSize = 12,
@@ -174,7 +176,7 @@ class PoolDetailScreenTest {
     @Test
     fun creatorOpensTheNumericAccountEvenWithAnOldName() {
         val pool = PoolSummary(9, "Pool", "", "series", true, 0, emptyList(), creatorName = "Old", creatorId = 77)
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = postBatch { emptyList() })
         var opened: Long? = null
         composeRule.setContent {
             MaterialTheme {
@@ -200,7 +202,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { listOf(post(1), post(2), post(3)) },
+            loadBatch = postBatch { listOf(post(1), post(2), post(3)) },
         )
 
         composeRule.setContent {
@@ -239,7 +241,7 @@ class PoolDetailScreenTest {
         val posts = listOf(post(1), post(2), post(3))
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { posts },
+            loadBatch = postBatch { posts },
         )
         var openedPost: Long? = null
 
@@ -281,7 +283,7 @@ class PoolDetailScreenTest {
     fun offlineThumbnailsDoNotEnterBookmarkOrFolderMetadata() {
         val pool = PoolSummary(11, "offline", "", "series", true, 1, listOf(1))
         val portable = post(1).copy(preview = "", sample = "", original = "https://example.org/1.jpg")
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { error("offline") })
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = postBatch { error("offline") })
         var bookmarked: Post? = null
         var picked: Post? = null
         composeRule.setContent {
@@ -313,7 +315,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 query.removePrefix("id:").split(",").map { id ->
                     post(id.toLong(), rating = if (id == "1") "e" else "s")
                 }
@@ -345,7 +347,7 @@ class PoolDetailScreenTest {
         val pool = PoolSummary(13, "chapters", "", "series", true, 2, listOf(1, 2))
         val queries = mutableListOf<String>()
         var opened: Long? = null
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), { query ->
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), postBatch { query ->
             queries += query
             if (query == "id:2" && queries.size == 2) throw IOException("timeout")
             listOf(post(query.removePrefix("id:").toLong()))
@@ -378,7 +380,7 @@ class PoolDetailScreenTest {
         var fail = true
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = {
+            loadBatch = postBatch {
                 if (fail) throw IOException("network")
                 listOf(post(1), post(2))
             },
@@ -410,7 +412,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { emptyList() },
+            loadBatch = postBatch { emptyList() },
         )
 
         composeRule.setContent {
@@ -438,7 +440,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { listOf(post(1, rating = "e"), post(2, rating = "q")) },
+            loadBatch = postBatch { listOf(post(1, rating = "e"), post(2, rating = "q")) },
         )
         var started: Long? = null
 
@@ -475,7 +477,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { listOf(post(3, rating = "e"), post(1), post(2)) },
+            loadBatch = postBatch { listOf(post(3, rating = "e"), post(1), post(2)) },
         )
         var started: Long? = null
 
@@ -513,7 +515,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { listOf(post(1), post(2), post(3)) },
+            loadBatch = postBatch { listOf(post(1), post(2), post(3)) },
         )
         var started: Long? = null
         val progress = net.exyz.app.model.ReadingProgress(Site.E621, 24, 2, 1, 3, false, 10)
@@ -543,7 +545,7 @@ class PoolDetailScreenTest {
     @Test
     fun offlineLabelKeepsOriginalPagePositionAndFilteredDownloadsShowTheRightEmptyState() {
         val summary = PoolSummary(25, "offline_pool", "", "series", true, 10, listOf(90))
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { error("Offline") })
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = postBatch { error("Offline") })
         val progress = net.exyz.app.model.ReadingProgress(Site.E621, 25, 90, 8, 10, false, 10)
         val filtered = androidx.compose.runtime.mutableStateOf(false)
         composeRule.setContent {
@@ -574,7 +576,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { listOf(post(1), post(2), post(3)) },
+            loadBatch = postBatch { listOf(post(1), post(2), post(3)) },
         )
         var started: Long? = null
         val progress = net.exyz.app.model.ReadingProgress(Site.E621, 25, 3, 2, 3, true, 10)
@@ -613,7 +615,7 @@ class PoolDetailScreenTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { listOf(post(1), post(2), post(3)) },
+            loadBatch = postBatch { listOf(post(1), post(2), post(3)) },
         )
         val gate = CompletableDeferred<Unit>()
         val queries = mutableListOf<String>()
@@ -681,6 +683,33 @@ class PoolDetailScreenTest {
     }
 
     @Test
+    fun omittedOnlyPageStillSupportsContinueAndExplicitRetry() {
+        val pool = PoolSummary(44, "Only", "", "series", true, 1, listOf(65))
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 44, 65, 0, 1, false, 1)
+        var confirmations = 0
+        var opened: Long? = null
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined), postBatch { emptyList() },
+            confirmSinglePost = { id, _ ->
+                if (++confirmations == 1) net.exyz.app.model.PoolOnlineEvidence.TransientError()
+                else net.exyz.app.model.PoolOnlineEvidence.Available(post(id))
+            },
+        )
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), readingProgress = progress,
+                    back = {}, openPost = {}, onStartReading = { opened = it })
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 1, 1)).assertIsEnabled().performClick()
+        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
+        composeRule.runOnIdle {
+            assertEquals(2, confirmations)
+            assertEquals(65L, opened)
+        }
+    }
+
+    @Test
     fun timeoutRecoveryOffersRetryAndAlternativeWithoutSilentlyAdvancing() {
         val pool = PoolSummary(
             id = 44,
@@ -695,8 +724,7 @@ class PoolDetailScreenTest {
         var opened: Long? = null
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { error("uses loadBatchResult") },
-            loadBatchResult = { ids, _ ->
+            loadBatch = { ids, _ ->
                 if (65L in ids) {
                     net.exyz.app.state.PoolBatchFetchResult(
                         postsById = mapOf(66L to post(66L)),
@@ -769,7 +797,7 @@ class PoolDetailScreenTest {
         id = id,
         preview = "",
         sample = "",
-        original = "",
+        original = "https://example.test/$id.png",
         video = "",
         ext = "png",
         width = 400,
@@ -784,3 +812,6 @@ class PoolDetailScreenTest {
         site = Site.E621,
     )
 }
+
+internal fun postBatch(fetch: suspend (String) -> List<Post>): suspend (List<Long>, Long) -> net.exyz.app.state.PoolBatchFetchResult =
+    { ids, _ -> net.exyz.app.state.PoolBatchFetchResult.from(ids, fetch(ids.joinToString(",", prefix = "id:")), Site.E621) }

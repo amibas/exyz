@@ -19,9 +19,9 @@ import net.exyz.app.data.inPoolOrder
 import net.exyz.app.data.isPermanentBridgeError
 import net.exyz.app.data.passesContentFilter
 import net.exyz.app.data.poolPositions
-import net.exyz.app.data.toArtworkPool
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.data.toPoolOnlineErrorEvidence
+import net.exyz.app.model.toPoolSummary
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolBookmark
 import net.exyz.app.model.PoolLocalEvidence
@@ -39,7 +39,6 @@ import net.exyz.app.state.resolveReadingStart
 import net.exyz.app.state.PoolBatchFetchResult
 import net.exyz.app.data.allowsPoolFallback
 import net.exyz.app.ui.navigation.AppRoute
-import net.exyz.app.ui.post.ArtworkConnectionsCache
 import java.io.IOException
 
 internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Site, poolId: Long): List<DownloadRecord> =
@@ -65,23 +64,9 @@ internal fun DownloadRecord.toPoolLocalEvidence(fileReadable: Boolean): PoolLoca
 internal fun resolveDownloadedPoolPost(
     records: List<DownloadRecord>,
     progress: ReadingProgress?,
-    safe: Boolean,
-    rules: Blacklist,
-    blockAuthors: Boolean = false,
-    revokedIds: Set<Long> = emptySet(),
-    siteAccessDenied: Boolean = false,
-    deniedIds: Set<Long> = emptySet(),
+    policy: PoolReadingPolicy,
     fileReadable: (DownloadRecord) -> Boolean = DownloadRecord::hasDownloadedPoolPage,
 ): Long? {
-    val policy = PoolReadingPolicy(
-        safe = safe,
-        rules = rules,
-        blockAuthors = blockAuthors,
-        offlineOnly = true,
-        siteAccessDenied = siteAccessDenied,
-        revokedIds = revokedIds,
-        deniedIds = deniedIds,
-    )
     return evaluateDownloadedPool(records, progress, policy, fileReadable)?.selected?.postId
 }
 
@@ -126,18 +111,15 @@ internal suspend fun resolvePoolBookmarkStart(
     pool: PoolSummary?,
     downloads: List<DownloadRecord>,
     progress: ReadingProgress?,
-    safe: Boolean,
-    rules: Blacklist,
-    blockAuthors: Boolean = false,
-    revokedIds: Set<Long> = emptySet(),
-    siteAccessDenied: Boolean = false,
-    deniedIds: Set<Long> = emptySet(),
+    policy: PoolReadingPolicy,
     snapshot: PoolOrderSnapshot? = pool?.let {
         PoolOrderSnapshot.from(it, progress?.site ?: downloads.firstOrNull()?.siteValue ?: Site.E621, 0L)
     },
     displayUri: (DownloadRecord) -> String? = DownloadRecord::localUri,
     confirmSinglePost: (suspend (Long) -> PoolOnlineEvidence)? = null,
     onDecision: (PoolReadingDecision) -> Unit = {},
+    retryTargetId: Long? = null,
+    currentPolicy: () -> PoolReadingPolicy = { policy },
     loadBatchResult: (suspend (List<Long>) -> PoolBatchFetchResult)? = null,
     loadPosts: suspend (List<Long>) -> List<Post> = { emptyList() },
 ): AppRoute.PoolReader? {
@@ -146,38 +128,27 @@ internal suspend fun resolvePoolBookmarkStart(
         val start = resolveDownloadedPoolPost(
             records = downloads,
             progress = progress,
-            safe = safe,
-            rules = rules,
-            blockAuthors = blockAuthors,
-            revokedIds = revokedIds,
-            siteAccessDenied = siteAccessDenied,
-            deniedIds = deniedIds,
+            policy = policy,
         ) {
             displayUri(it) != null
         } ?: return@withContext null
         AppRoute.PoolReader(poolId, start, offlineOnly = true)
     }
-    if (snapshot == null || !snapshot.orderKnown) return offlineStart()
-    val policy = PoolReadingPolicy(
-        safe = safe,
-        rules = rules,
-        blockAuthors = blockAuthors,
-        revokedIds = revokedIds,
-        siteAccessDenied = siteAccessDenied,
-        deniedIds = deniedIds,
-    )
+    if (snapshot == null) return offlineStart()
+    if (!snapshot.orderKnown) {
+        onDecision(evaluatePoolReading(snapshot, emptyMap(), policy, progress))
+        return null
+    }
     val evidence = HashMap<Long, PoolPageEvidence>()
-    val explicitTargetId = progress?.takeUnless { it.completed }?.lastPostId
+    val explicitTargetId = retryTargetId ?: progress?.takeUnless { it.completed }?.lastPostId
     val localById by lazy { downloads.filter { it.site == snapshot.site.id }.associateBy(DownloadRecord::postId) }
     val decision = snapshot.resolveReadingStart(
         explicitTargetId = explicitTargetId,
-        decide = { evaluatePoolReading(snapshot, evidence, policy, progress) },
+        decide = { evaluatePoolReading(snapshot, evidence, currentPolicy(), progress) },
         fetch = { range ->
             val batch = snapshot.orderedIds.subList(range.first, range.last + 1)
             val result = try {
-                loadBatchResult?.invoke(batch) ?: PoolBatchFetchResult(
-                    postsById = loadPosts(batch).filter { it.site == snapshot.site }.asReversed().associateBy(Post::id),
-                )
+                loadBatchResult?.invoke(batch) ?: PoolBatchFetchResult.from(batch, loadPosts(batch), snapshot.site)
             } catch (error: IOException) {
                 PoolBatchFetchResult(emptyMap(), failedIds = batch.toSet(), error = error)
             }
@@ -191,12 +162,11 @@ internal suspend fun resolvePoolBookmarkStart(
                 }
             }
             if (failure != null) {
-                if (!failure.allowsPoolFallback()) return null
                 val error = failure.toPoolOnlineErrorEvidence()
                 withContext(Dispatchers.IO) {
                     for (id in batch) {
                         if (id in evidence) continue
-                        val local = localById[id]
+                        val local = if (failure.allowsPoolFallback() && id !in policy.deniedIds) localById[id] else null
                         evidence[id] = PoolPageEvidence(error, local?.toPoolLocalEvidence(displayUri(local) != null) ?: PoolLocalEvidence.None)
                     }
                 }
@@ -271,9 +241,7 @@ internal suspend fun resolveQuickRead(
     bookmark: PoolBookmark,
     session: SiteSessionContainer,
     downloads: DownloadCoordinator,
-    cache: ArtworkConnectionsCache,
-    safe: Boolean,
-    rules: Blacklist,
+    retryTargetId: Long?,
     onDecision: (PoolReadingDecision) -> Unit = {},
 ): AppRoute.PoolReader? {
     val siteSession = session.session
@@ -283,29 +251,25 @@ internal suspend fun resolveQuickRead(
     } catch (ce: CancellationException) {
         throw ce
     } catch (error: IOException) {
-        if (error.isPermanentBridgeError()) return null
-        siteSession.poolCache.get(bookmark.poolId)
+        if (error.isPermanentBridgeError()) bookmark.toPoolSummary() else null
     }
     if (requestSession != siteSession.epoch.get()) return null
     if (pool != null && pool.orderKnown) {
         session.libraries.poolBookmarks.refresh(pool, null, null, updateCover = false)
     }
-    val snapshot = pool?.let { siteSession.poolCoordinator.freezeOrderSnapshot(it, forceRefresh = it.orderKnown) }
+    val snapshot = pool?.let { siteSession.poolCoordinator.freezeOrderSnapshot(it, forceRefresh = true) }
     val downloaded = if (snapshot?.orderKnown == true) {
         downloads.records.value.values.filter { it.site == bookmark.site.id }
     } else downloadedPoolRecords(downloads.records.value.values, bookmark.site, bookmark.poolId)
     val progress = session.libraries.readingProgress.load(bookmark.poolId)
-    val blockAuthors = siteSession.preferences.state.value.value.blockAuthors
-    val revokedIds = siteSession.postCache.revokedIds.value
+    fun currentPolicy() = siteSession.poolReadingPolicy()
     val start = resolvePoolBookmarkStart(
         pool = pool,
         downloads = downloaded,
         progress = progress,
-        safe = safe,
-        rules = rules,
-        blockAuthors = blockAuthors,
-        revokedIds = revokedIds,
-        deniedIds = siteSession.poolCoordinator.deniedIds.value,
+        policy = currentPolicy(),
+        currentPolicy = ::currentPolicy,
+        retryTargetId = retryTargetId,
         snapshot = snapshot,
         displayUri = downloads::displayUri,
         confirmSinglePost = { postId ->
@@ -323,15 +287,12 @@ internal suspend fun resolveQuickRead(
                 poolId = bookmark.poolId,
                 expectedOrderVersion = snapshot?.orderVersion,
                 requestSession = requestSession,
-            ).also { cache.poolBatches.prime(ids, it) }
+            )
         },
     )
     if (requestSession != siteSession.epoch.get()) return null
     if (start != null && (start.startPostId in siteSession.poolCoordinator.deniedIds.value ||
         start.startPostId in siteSession.postCache.revokedIds.value)) return null
-    if (start?.offlineOnly != true && pool != null && pool.orderKnown) {
-        cache.pools.prime(pool.id, pool.toArtworkPool())
-    }
     return start
 }
 

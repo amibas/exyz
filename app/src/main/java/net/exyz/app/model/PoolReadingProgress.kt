@@ -5,6 +5,7 @@ internal class PoolPageRequest(
     val order: PoolOrderSnapshot,
     val epoch: Long,
     val page: PoolPageRef,
+    val confirmedEnd: () -> Boolean,
     val stillReadable: () -> Boolean,
 )
 

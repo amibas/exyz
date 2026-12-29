@@ -46,10 +46,16 @@ internal class PoolGalleryFixture : AutoCloseable {
     private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
     private val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
     private val ids = (1L..100L).toList()
-    private val pool = """{"id":42,"name":"Online chapter","category":"series","post_count":100,"post_ids":$ids}"""
+    @Volatile private var order = ids
+    fun moveSavedPage() { order = ids.toMutableList().apply { add(67, removeAt(64)) } }
+    private val pool get() = """{"id":42,"name":"Online chapter","category":"series","post_count":100,"post_ids":$order}"""
     val requests = ConcurrentLinkedQueue<String>()
     val orderReady = CompletableDeferred<Unit>()
-    var timeout = false
+    @Volatile var timeout = false
+    @Volatile var omitSaved = false
+    @Volatile var confirmationTimeout = false
+    private fun post(id: String) =
+        """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8}"""
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             requests += opJson
@@ -66,10 +72,12 @@ internal class PoolGalleryFixture : AutoCloseable {
                     if (!tags.startsWith("id:")) return """{"ok":[]}"""
                     val batch = tags.removePrefix("id:").split(',')
                     if (timeout && "65" in batch) throw java.net.SocketTimeoutException()
-                    val posts = batch.joinToString { id ->
-                        """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8}"""
-                    }
+                    val posts = batch.filterNot { omitSaved && it == "65" }.joinToString(transform = ::post)
                     """{"ok":[$posts]}"""
+                }
+                "post" -> {
+                    if (confirmationTimeout) throw java.net.SocketTimeoutException()
+                    """{"ok":${post(op.getValue("id").jsonPrimitive.content)}}"""
                 }
                 "avatar_previews", "tag_counts" -> """{"ok":{}}"""
                 else -> """{"ok":[]}"""

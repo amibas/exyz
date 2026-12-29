@@ -97,7 +97,10 @@ internal data class PoolPageDecision(
 
 internal sealed interface PoolOnlineEvidence {
     data object NotLoaded : PoolOnlineEvidence
-    data class Available(val post: Post, val hasMedia: Boolean = true) : PoolOnlineEvidence
+    data class Available(val post: Post) : PoolOnlineEvidence {
+        val hasMedia = post.original.isNotBlank() || post.sample.isNotBlank() || post.preview.isNotBlank() ||
+            post.video.isNotBlank() || post.videoSources.any { it.url.isNotBlank() }
+    }
 
     /** Successful batch omitted this ID; wire format gives no per-Post cause. */
     data object Omitted : PoolOnlineEvidence
@@ -148,14 +151,6 @@ internal data class PoolReadingPolicy(
     val deniedIds: Set<Long> = emptySet(),
 )
 
-internal sealed interface PoolReadAction {
-    data class OpenTarget(val page: PoolPageRef) : PoolReadAction
-    data class RetryTarget(val page: PoolPageRef, val individualConfirm: Boolean) : PoolReadAction
-    data class OpenAlternative(val page: PoolPageRef) : PoolReadAction
-    data object LoadMore : PoolReadAction
-    data object SearchNextReadable : PoolReadAction
-}
-
 internal data class PoolReadingDecision(
     val orderVersion: Long,
     val orderedIds: List<Long>,
@@ -165,8 +160,6 @@ internal data class PoolReadingDecision(
     val unresolvedTarget: PoolPageRef?,
     val alternative: PoolPageRef?,
     val outcome: PoolReadOutcome,
-    val actions: Set<PoolReadAction>,
-    val canLoadMore: Boolean,
     val canCompleteSelected: Boolean,
     val targetBatch: IntRange?,
 ) {
@@ -215,8 +208,6 @@ internal fun evaluatePoolReading(
             unresolvedTarget = null,
             alternative = null,
             outcome = if (policy.offlineOnly) PoolReadOutcome.OFFLINE_UNAVAILABLE else PoolReadOutcome.LOADING,
-            actions = emptySet(),
-            canLoadMore = false,
             canCompleteSelected = false,
             targetBatch = null,
         )
@@ -237,8 +228,6 @@ internal fun evaluatePoolReading(
             unresolvedTarget = null,
             alternative = null,
             outcome = outcome,
-            actions = emptySet(),
-            canLoadMore = false,
             canCompleteSelected = false,
             targetBatch = null,
         )
@@ -250,95 +239,22 @@ internal fun evaluatePoolReading(
     val readable = pageDecisions.filter { it.status == PoolPageStatus.READABLE }.map { it.page }
     val hasUnknown = pageDecisions.any { it.status == PoolPageStatus.UNKNOWN }
     val hasTransientError = pageDecisions.any {
-        it.reason == PoolPageReason.TRANSIENT_FAILURE || it.reason == PoolPageReason.OMITTED_IN_BATCH
+        it.status == PoolPageStatus.UNKNOWN && it.reason != PoolPageReason.NOT_LOADED
     }
 
-    var selected: PoolPageRef? = null
-    var unresolvedTarget: PoolPageRef? = null
-    var alternative: PoolPageRef? = null
-    var targetBatch: IntRange? = null
-    val actions = LinkedHashSet<PoolReadAction>()
-
-    fun recordUnresolved(page: PoolPageRef, individualConfirm: Boolean, anchorIdx: Int) {
-        unresolvedTarget = page
-        targetBatch = poolBatchRangeFor(page.slot, snapshot.orderedIds.size, batchSize)
-        actions += PoolReadAction.RetryTarget(page, individualConfirm = individualConfirm)
-        val alt = nearestReadable(pageDecisions, anchorIdx)
-        if (alt != null) {
-            alternative = alt
-            actions += PoolReadAction.OpenAlternative(alt)
-        }
+    val unfinished = scopedMark?.takeUnless { it.completed }
+    val start = if (unfinished == null) 0 else unfinished.lastPostId?.let(snapshot::denseIndexOf)
+        ?: pageDecisions.indexOfFirst { originalPositionOf(it.page) >= unfinished.lastPageIndex }
+            .takeIf { it >= 0 } ?: pageDecisions.size
+    val target = pageDecisions.findInOrder(start) { it.status != PoolPageStatus.CONFIRMED_UNREADABLE }
+    val selected = target?.takeIf { it.status == PoolPageStatus.READABLE }?.page
+    val unresolvedTarget = target?.takeIf { it.status == PoolPageStatus.UNKNOWN }?.page
+    val alternative = unresolvedTarget?.let {
+        pageDecisions.findInOrder(start) { it.status == PoolPageStatus.READABLE }?.page
     }
-
-    if (scopedMark == null || scopedMark.completed) {
-        val firstNonBlocked = pageDecisions.firstOrNull { it.status != PoolPageStatus.CONFIRMED_UNREADABLE }
-        when (firstNonBlocked?.status) {
-            PoolPageStatus.READABLE -> {
-                selected = firstNonBlocked.page
-                actions += PoolReadAction.OpenTarget(firstNonBlocked.page)
-            }
-            PoolPageStatus.UNKNOWN -> {
-                unresolvedTarget = firstNonBlocked.page
-                targetBatch = poolBatchRangeFor(firstNonBlocked.page.slot, snapshot.orderedIds.size, batchSize)
-                actions += PoolReadAction.RetryTarget(
-                    firstNonBlocked.page,
-                    individualConfirm = firstNonBlocked.reason == PoolPageReason.OMITTED_IN_BATCH,
-                )
-                actions += PoolReadAction.SearchNextReadable
-                readable.firstOrNull()?.let { firstReadable ->
-                    alternative = firstReadable
-                    actions += PoolReadAction.OpenAlternative(firstReadable)
-                }
-            }
-            PoolPageStatus.CONFIRMED_UNREADABLE, null -> Unit
-        }
-    } else {
-        val anchorIdx = scopedMark.lastPostId?.let { snapshot.denseIndexOf(it) } ?: -1
-        if (anchorIdx >= 0) {
-            val anchorDecision = pageDecisions[anchorIdx]
-            when (anchorDecision.status) {
-                PoolPageStatus.READABLE -> {
-                    selected = anchorDecision.page
-                    actions += PoolReadAction.OpenTarget(anchorDecision.page)
-                }
-                PoolPageStatus.UNKNOWN -> {
-                    recordUnresolved(
-                        page = anchorDecision.page,
-                        individualConfirm = anchorDecision.reason == PoolPageReason.OMITTED_IN_BATCH,
-                        anchorIdx = anchorIdx,
-                    )
-                }
-                PoolPageStatus.CONFIRMED_UNREADABLE -> {
-                    val fallback = resolveFallback(pageDecisions, anchorIdx, includeAnchor = false)
-                    when (fallback.status) {
-                        PoolPageStatus.READABLE -> {
-                            selected = fallback.page
-                            actions += PoolReadAction.OpenTarget(fallback.page!!)
-                        }
-                        PoolPageStatus.UNKNOWN -> recordUnresolved(fallback.page!!, fallback.individualConfirm, anchorIdx)
-                        PoolPageStatus.CONFIRMED_UNREADABLE, null -> Unit
-                    }
-                }
-            }
-        } else {
-            val startPos = scopedMark.lastPageIndex.coerceAtLeast(0)
-            val firstAtOrAfter = pageDecisions.indexOfFirst { originalPositionOf(it.page) >= startPos }
-            val candidateStart = if (firstAtOrAfter >= 0) firstAtOrAfter else pageDecisions.lastIndex
-            val fallback = resolveFallback(pageDecisions, candidateStart, includeAnchor = firstAtOrAfter >= 0)
-            when (fallback.status) {
-                PoolPageStatus.READABLE -> {
-                    selected = fallback.page
-                    actions += PoolReadAction.OpenTarget(fallback.page!!)
-                }
-                PoolPageStatus.UNKNOWN -> recordUnresolved(fallback.page!!, fallback.individualConfirm, candidateStart)
-                PoolPageStatus.CONFIRMED_UNREADABLE, null -> Unit
-            }
-        }
+    val targetBatch = unresolvedTarget?.let {
+        poolBatchRangeFor(checkNotNull(snapshot.denseIndexOf(it.postId)), pageDecisions.size, batchSize)
     }
-
-    val canLoadMore = !policy.offlineOnly && hasUnknown
-    if (canLoadMore) actions += PoolReadAction.LoadMore
-
     val canCompleteSelected = selected?.let { page ->
         val denseIdx = snapshot.denseIndexOf(page.postId) ?: return@let false
         snapshot.confirmedEnd(denseIdx, originalPositionOf(page), effectiveCount) { pageDecisions[it] }
@@ -362,8 +278,6 @@ internal fun evaluatePoolReading(
         unresolvedTarget = unresolvedTarget,
         alternative = alternative,
         outcome = outcome,
-        actions = actions,
-        canLoadMore = canLoadMore,
         canCompleteSelected = canCompleteSelected,
         targetBatch = targetBatch,
     )
@@ -374,13 +288,20 @@ internal fun evaluatePage(
     evidence: PoolPageEvidence?,
     policy: PoolReadingPolicy,
 ): PoolPageDecision {
-    if (policy.siteAccessDenied || page.postId in policy.deniedIds) {
+    if (policy.siteAccessDenied) {
         return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.ACCESS_DENIED, confirmedIndividual = evidence?.confirmedIndividual == true)
     }
     if (page.postId in policy.revokedIds) {
         return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.REVOKED, confirmedIndividual = evidence?.confirmedIndividual == true)
     }
     val resolved = evidence ?: PoolPageEvidence()
+    // A refused batch or an earlier omission withholds copies, but cannot prove this page absent.
+    if (policy.offlineOnly && page.postId in policy.deniedIds) {
+        return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.LOCAL_MISSING_FILE)
+    }
+    if (page.postId in policy.deniedIds && resolved.online != PoolOnlineEvidence.NotLoaded && resolved.online != PoolOnlineEvidence.Omitted) {
+        return PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.ACCESS_DENIED)
+    }
     if (policy.offlineOnly) {
         return evaluateLocal(page, resolved.local, policy, PoolPageSource.LOCAL_OFFLINE)
     }
@@ -397,8 +318,10 @@ internal fun evaluatePage(
             PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.CONFIRMED_ABSENT, confirmedIndividual = resolved.confirmedIndividual)
         PoolOnlineEvidence.Deleted ->
             PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.DELETED, confirmedIndividual = resolved.confirmedIndividual)
-        is PoolOnlineEvidence.AccessDenied ->
-            PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.ACCESS_DENIED, confirmedIndividual = resolved.confirmedIndividual)
+        is PoolOnlineEvidence.AccessDenied -> PoolPageDecision(
+            page, if (resolved.confirmedIndividual) PoolPageStatus.CONFIRMED_UNREADABLE else PoolPageStatus.UNKNOWN,
+            PoolPageReason.ACCESS_DENIED, confirmedIndividual = resolved.confirmedIndividual,
+        )
         PoolOnlineEvidence.Omitted ->
             // Successful omission never justifies deletion or falling back to a stale local copy.
             PoolPageDecision(page, PoolPageStatus.UNKNOWN, PoolPageReason.OMITTED_IN_BATCH)
@@ -491,7 +414,7 @@ internal inline fun PoolOrderSnapshot.confirmedEnd(
         if (decision.status != PoolPageStatus.CONFIRMED_UNREADABLE) return false
         when (decision.reason) {
             PoolPageReason.LOCAL_MISSING_FILE, PoolPageReason.LOCAL_NOT_DONE,
-            PoolPageReason.LOCAL_INCOMPLETE_METADATA -> return false
+            PoolPageReason.LOCAL_INCOMPLETE_METADATA, PoolPageReason.MEDIA_MISSING -> return false
             PoolPageReason.ACCESS_DENIED -> if (!decision.confirmedIndividual) return false
             else -> Unit
         }
@@ -499,41 +422,11 @@ internal inline fun PoolOrderSnapshot.confirmedEnd(
     return true
 }
 
-private data class FallbackMatch(
-    val status: PoolPageStatus? = null,
-    val page: PoolPageRef? = null,
-    val individualConfirm: Boolean = false,
-)
-
-private fun resolveFallback(
-    pageDecisions: List<PoolPageDecision>,
-    anchorIdx: Int,
-    includeAnchor: Boolean,
-): FallbackMatch {
-    val forwardStart = if (includeAnchor) anchorIdx else anchorIdx + 1
-    for (i in forwardStart until pageDecisions.size) {
-        val d = pageDecisions[i]
-        if (d.status == PoolPageStatus.READABLE) return FallbackMatch(PoolPageStatus.READABLE, d.page)
-        if (d.status == PoolPageStatus.UNKNOWN) {
-            return FallbackMatch(PoolPageStatus.UNKNOWN, d.page, d.reason == PoolPageReason.OMITTED_IN_BATCH)
-        }
-    }
-    for (i in (forwardStart - 1).coerceAtMost(pageDecisions.lastIndex) downTo 0) {
-        val d = pageDecisions[i]
-        if (d.status == PoolPageStatus.READABLE) return FallbackMatch(PoolPageStatus.READABLE, d.page)
-        if (d.status == PoolPageStatus.UNKNOWN) {
-            return FallbackMatch(PoolPageStatus.UNKNOWN, d.page, d.reason == PoolPageReason.OMITTED_IN_BATCH)
-        }
-    }
-    return FallbackMatch()
-}
-
-private fun nearestReadable(pageDecisions: List<PoolPageDecision>, anchorIdx: Int): PoolPageRef? {
-    for (i in (anchorIdx + 1).coerceAtLeast(0) until pageDecisions.size) {
-        if (pageDecisions[i].status == PoolPageStatus.READABLE) return pageDecisions[i].page
-    }
-    for (i in (anchorIdx - 1).coerceAtMost(pageDecisions.lastIndex) downTo 0) {
-        if (pageDecisions[i].status == PoolPageStatus.READABLE) return pageDecisions[i].page
-    }
+private inline fun List<PoolPageDecision>.findInOrder(
+    start: Int,
+    matches: (PoolPageDecision) -> Boolean,
+): PoolPageDecision? {
+    for (i in start until size) if (matches(this[i])) return this[i]
+    for (i in start - 1 downTo 0) if (matches(this[i])) return this[i]
     return null
 }

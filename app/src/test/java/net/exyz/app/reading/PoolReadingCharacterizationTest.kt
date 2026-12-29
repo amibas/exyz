@@ -1,5 +1,6 @@
 package net.exyz.app.reading
 
+import net.exyz.app.model.PoolReadingPolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -21,13 +22,13 @@ import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
+import net.exyz.app.state.postBatch
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.pools.downloadedPoolRecords
 import net.exyz.app.ui.pools.resolveDownloadedPoolPost
 import net.exyz.app.ui.pools.resolvePoolBookmarkStart
-import net.exyz.app.ui.pools.resolvePoolResumeTarget
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -87,7 +88,7 @@ class PoolReadingCharacterizationTest {
             postCount = 100,
             postIds = emptyList(), // Bookmark summary lacks ordered Post IDs.
         )
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = postBatch { emptyList() })
         controller.open(summary, Site.E621)
         assertFalse(controller.state.value.poolEmpty)
         assertFalse(controller.state.value.endReached)
@@ -105,7 +106,7 @@ class PoolReadingCharacterizationTest {
         val local = listOf(download(poolId = 7, postId = 65L, position = 64))
         val queries = mutableListOf<List<Long>>()
 
-        val result = resolvePoolBookmarkStart(pool, local, progress, safe = true, rules = Blacklist("")) { batchIds ->
+        val result = resolvePoolBookmarkStart(pool, local, progress, PoolReadingPolicy(true, Blacklist(""))) { batchIds ->
             queries += batchIds
             if (65L in batchIds) throw IOException("timeout")
             batchIds.map(::post)
@@ -135,13 +136,13 @@ class PoolReadingCharacterizationTest {
     fun characterizesCurrentResumeTargetOptimisticallyDeferringUnloadedSavedPost() {
         val ids = (1L..100L).toList()
         val pool = PoolSummary(7, "Hundred", "", "series", true, 100, ids)
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { q ->
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = postBatch { q ->
             q.removePrefix("id:").split(",").map { post(it.toLong()) }
         })
         controller.open(pool, Site.E621)
         val progress = ReadingProgress(Site.E621, 7, lastPostId = 65L, lastPageIndex = 64, totalPosts = 100, false, 1)
         // Current behavior: returns 65 even though only 1..12 are loaded.
-        assertEquals(65L, resolvePoolResumeTarget(pool, controller.state.value, progress))
+        assertEquals(65L, controller.resumeTarget(progress))
         // Oracle contract: keeps 65 unresolved and targets batch 60 until 72.
         val oracle = PoolReadingOracle(
             ids,
@@ -157,7 +158,7 @@ class PoolReadingCharacterizationTest {
         val pool = PoolSummary(7, "Dup", "", "series", true, 3, listOf(10L, 10L, 13L))
         val progress = ReadingProgress(Site.E621, 7, lastPostId = 10L, lastPageIndex = 0, totalPosts = 3, false, 1)
         // Current behavior: returns null when successful batch omits every ID.
-        assertNull(resolvePoolBookmarkStart(pool, emptyList(), progress, true, Blacklist("")) { emptyList() })
+        assertNull(resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(true, Blacklist(""))) { emptyList() })
         // Oracle contract: omitted IDs stay UNKNOWN with individual confirmation suggested.
         val oracle = PoolReadingOracle(
             listOf(10L, 10L, 13L),
@@ -187,8 +188,8 @@ class PoolReadingCharacterizationTest {
         val inB = downloadedPoolRecords(listOf(shared), Site.E621, 20)
         assertEquals(29, inA.single().poolPosition)
         assertEquals(0, inB.single().poolPosition)
-        assertEquals(99L, resolveDownloadedPoolPost(inA, null, true, Blacklist("")))
-        assertEquals(99L, resolveDownloadedPoolPost(inB, null, true, Blacklist("")))
+        assertEquals(99L, resolveDownloadedPoolPost(inA, null, PoolReadingPolicy(true, Blacklist(""))))
+        assertEquals(99L, resolveDownloadedPoolPost(inB, null, PoolReadingPolicy(true, Blacklist(""))))
     }
 
     @Test

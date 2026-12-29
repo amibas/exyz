@@ -225,8 +225,10 @@ class DownloadsPoolTest {
             }
         }
         compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5000) { opened.size == 1 }
         compose.runOnIdle { filter = DownloadFilter(query = "First") }
         compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5000) { opened.size == 2 }
         compose.runOnIdle {
             assertEquals(listOf(48L to 103L, 48L to 101L), opened)
             filter = DownloadFilter(query = "other")
@@ -262,6 +264,7 @@ class DownloadsPoolTest {
         compose.runOnIdle { filter = DownloadFilter(query = "River Walk") }
         compose.onNodeWithText("Forest Walk").assertDoesNotExist()
         compose.onNodeWithText("River Walk").performClick()
+        compose.waitUntil(5000) { opened.isNotEmpty() }
         compose.runOnIdle { assertEquals(listOf(49L to 101L), opened) }
     }
 

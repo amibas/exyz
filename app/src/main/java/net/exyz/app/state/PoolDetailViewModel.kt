@@ -21,8 +21,6 @@ import kotlinx.coroutines.launch
 import net.exyz.app.data.BridgeException
 import net.exyz.app.data.allowsPoolFallback
 import net.exyz.app.data.PoolBookmarkRepository
-import net.exyz.app.model.Blacklist
-import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.toPoolSummary
 
 /**
@@ -46,13 +44,7 @@ internal class PoolDetailViewModel(
 
     val detailController = PoolDetailController(
         scope = vmScope,
-        loadBatch = { tags ->
-            val ids = parsePoolIdBatchQuery(tags).orEmpty()
-            val result = loadBatchInternal(ids, expectedOrderVersion = null)
-            result.error?.let { throw it }
-            ids.mapNotNull(result.postsById::get)
-        },
-        loadBatchResult = ::loadBatchInternal,
+        loadBatch = ::loadBatchInternal,
         confirmSinglePost = ::confirmSinglePostInternal,
         loadLocalEvidence = downloads?.let { coordinator ->
             { ids ->
@@ -179,16 +171,7 @@ internal class PoolDetailViewModel(
     fun loadMore() = controller.loadMore()
 
     private fun applyContentFilter() {
-        val prefs = siteSession.preferences.state.value
-        controller.setPolicy(
-            PoolReadingPolicy(
-                safe = siteSession.isEffectiveSafe(),
-                rules = Blacklist(prefs.value.blocked),
-                blockAuthors = prefs.value.blockAuthors,
-                revokedIds = siteSession.postCache.revokedIds.value,
-                deniedIds = siteSession.poolCoordinator.deniedIds.value,
-            ),
-        )
+        controller.setPolicy(siteSession.poolReadingPolicy())
     }
 
     override fun onCleared() {

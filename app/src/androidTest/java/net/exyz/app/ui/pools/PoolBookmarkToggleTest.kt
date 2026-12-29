@@ -1,5 +1,6 @@
 package net.exyz.app.ui.pools
 
+import net.exyz.app.model.PoolReadingPolicy
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -58,7 +59,7 @@ class PoolBookmarkToggleTest {
 
     @Test
     fun allPoolSurfacesToggleTheSameSavedPoolWithoutClearingProgress() {
-        val savedProgress = runBlocking { progress.save(pool.id, 8, 1, 3, false) }
+        val savedProgress = runBlocking { progress.save(pool.id, 8, 1, 3, { false }) }
         var surface by mutableStateOf(Surface.Browser)
         var browserOpen = false
         var detailOpenPost = false
@@ -70,7 +71,7 @@ class PoolBookmarkToggleTest {
                 val browser = remember(scope) {
                     PoolBrowserController(scope, loadPools = { _, _, _ -> listOf(pool) })
                 }
-                val detail = remember(scope) { PoolDetailController(scope, loadBatch = { posts }) }
+                val detail = remember(scope) { PoolDetailController(scope, loadBatch = postBatch { posts }) }
                 val cache = remember(scope) { ArtworkConnectionsCache(scope) }
                 val noteCache = remember { NotesCache() }
                 val toggle: (PoolSummary, String?, String?) -> Unit = { summary, cover, filter ->
@@ -89,7 +90,7 @@ class PoolBookmarkToggleTest {
                         back = {}, openPost = { detailOpenPost = true },
                     )
                     Surface.Reader -> ArtworkPoolReader(
-                        site = Site.E621, poolId = pool.id, currentPost = 8, safe = false, rules = rules,
+                        site = Site.E621, poolId = pool.id, currentPost = 8, policy = PoolReadingPolicy(false, rules),
                         media = MediaPreferences(), cache = cache, noteCache = noteCache, loadPool = { pool.toArtworkPool() },
                         loadRelated = { posts }, loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
                         close = {}, poolBookmarked = pool.id in ids, onTogglePoolBookmark = { toggle(it, null, null) },

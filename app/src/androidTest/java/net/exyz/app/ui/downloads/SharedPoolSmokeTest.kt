@@ -1,5 +1,6 @@
 package net.exyz.app.ui.downloads
 
+import net.exyz.app.model.PoolReadingPolicy
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -98,14 +99,14 @@ private fun SharedPoolSmokeHost() {
                         onOpenPool = {}, onQuickRead = { bookmark ->
                             scope.launch {
                                 val records = downloadedPoolRecords(downloads.records.value.values, Site.E621, bookmark.poolId)
-                                val start = resolvePoolBookmarkStart(null, records, progress.load(bookmark.poolId), true, Blacklist("blocked")) { error("offline") }
+                                val start = resolvePoolBookmarkStart(null, records, progress.load(bookmark.poolId), PoolReadingPolicy(true, Blacklist("blocked"))) { error("offline") }
                                 if (start != null) navigator.openPoolReader(start.poolId, start.startPostId, start.offlineOnly)
                             }
                         },
                     )
                     is AppRoute.PoolReader -> ArtworkPoolReader(
-                        site = Site.E621, poolId = route.poolId, currentPost = route.startPostId, offlineOnly = route.offlineOnly,
-                        safe = true, rules = Blacklist("blocked"), media = MediaPreferences(),
+                        site = Site.E621, poolId = route.poolId, currentPost = route.startPostId,
+                        policy = PoolReadingPolicy(true, Blacklist("blocked"), offlineOnly = route.offlineOnly), media = MediaPreferences(),
                         cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
                         loadPool = { gateway.poolSummary(it, Credentials.ANONYMOUS).toArtworkPool() },
                         loadRelated = { gateway.search(it, 1, 12, Credentials.ANONYMOUS) },
@@ -115,7 +116,7 @@ private fun SharedPoolSmokeHost() {
                         showNotes = true, onToggleShowNotes = {}, close = { navigator.pop() },
                         loadProgress = progress::load,
                         onPageSettled = { settled ->
-                            progress.save(route.poolId, settled.postId, settled.pageIndex, settled.totalPosts, settled.completed, stillReadable)
+                            progress.save(route.poolId, settled.postId, settled.pageIndex, settled.totalPosts, confirmedEnd, stillReadable)
                         },
                         downloadRecords = downloads.records, resolveDisplayUri = downloads::displayUri,
                     )
@@ -148,22 +149,45 @@ class SharedPoolSmokeTest {
         SmokeFixture.settings = null
     }
 
+    private fun attachHost(content: @Composable () -> Unit) {
+        fun attach(activity: ComponentActivity) = activity.setContent(content = content)
+        callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity is ComponentActivity) attach(activity)
+            }
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }.also { (target.applicationContext as Application).registerActivityLifecycleCallbacks(it) }
+        compose.activityRule.scenario.onActivity { attach(it) }
+    }
+
     @Test fun browseContinuesAtTheDistantSavedPageAndReturnsToDetail() {
         PoolGalleryFixture().use { gallery ->
             gallery.orderReady.complete(Unit)
-            compose.setContent { gallery.Show(AppRoute.Pools) }
+            attachHost { gallery.Show(AppRoute.Pools) }
             fun waitFor(text: String) {
                 compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
             }
             waitFor("Online chapter")
             compose.onNodeWithText("Online chapter").performClick()
             val resume = target.getString(R.string.pool_detail_continue_reading, 65, 100)
-            waitFor(resume)
+            compose.waitUntil(8000) { compose.onAllNodes(hasText(resume) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(resume).performClick()
             waitFor(target.getString(R.string.artwork_page_number, 65, 100))
             compose.waitUntil(8_000) { gallery.progress().updatedAt > 1L }
             assertEquals(64, gallery.progress().lastPageIndex)
             assertFalse(gallery.progress().completed)
+            gallery.moveSavedPage()
+            val before = gallery.progress().updatedAt
+            compose.activityRule.scenario.recreate()
+            waitFor(target.getString(R.string.artwork_page_number, 65, 100))
+            compose.waitUntil(8000) { gallery.progress().updatedAt > before }
+            assertEquals(64, gallery.progress().lastPageIndex)
+            assertFalse(gallery.requests.any { "\"op\":\"pool\"" in it })
             compose.onNodeWithContentDescription(target.getString(R.string.back)).performClick()
             waitFor(resume)
             assertEquals(1, gallery.requests.count { "id:61,62,63,64,65,66,67,68,69,70,71,72" in it })
@@ -205,19 +229,7 @@ class SharedPoolSmokeTest {
         SmokeFixture.context = context
         SmokeFixture.database = database
         SmokeFixture.settings = settings
-        fun attach(activity: ComponentActivity) = activity.setContent { SharedPoolSmokeHost() }
-        callbacks = object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                if (activity is ComponentActivity) attach(activity)
-            }
-            override fun onActivityStarted(activity: Activity) = Unit
-            override fun onActivityResumed(activity: Activity) = Unit
-            override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivityStopped(activity: Activity) = Unit
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
-        }.also { (target.applicationContext as Application).registerActivityLifecycleCallbacks(it) }
-        compose.activityRule.scenario.onActivity { attach(it) }
+        attachHost { SharedPoolSmokeHost() }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Forest").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Forest").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(target.getString(R.string.note_item, 11)).fetchSemanticsNodes().isNotEmpty() }

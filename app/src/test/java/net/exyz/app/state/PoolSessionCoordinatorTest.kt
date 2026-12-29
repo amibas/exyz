@@ -360,6 +360,32 @@ class PoolSessionCoordinatorTest {
     }
 
     @Test
+    fun oldBatchCannotReplaceNewerRatingOrBlockAFreshSuccess() = runBlocking {
+        for (response in listOf("""{"err":{"code":"denied"}}""", """{"ok":[${postJson(65)}]}""")) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val session = createSession(transport = object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                    if ("id:65,66" !in opJson) return """{"ok":[${postJson(65, "e")}]}"""
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    return response
+                }
+                override fun cancel(requestId: Long) = Unit
+            })
+            val coordinator = session.poolCoordinator
+            val late = async { coordinator.loadPosts(listOf(65, 66)) }
+            withTimeout(2000) { started.await() }
+            coordinator.loadPosts(listOf(65))
+            release.complete(Unit)
+            val result = late.await()
+            assertFalse("late response supplied stale safe media", result.postsById[65]?.rating == "s")
+            assertFalse(65L in coordinator.deniedIds.value)
+            assertEquals("e", coordinator.loadPosts(listOf(65)).postsById[65]?.rating)
+        }
+    }
+
+    @Test
     fun explicitBatchDenialSurvivesAnOutageUntilTheSiteReturnsThePost() = runBlocking {
         var response = """{"err":{"code":"denied"}}"""
         val session = createSession(transport = object : NativeBridgeTransport {
