@@ -156,8 +156,10 @@ internal class PoolSessionCoordinator(
                 matched
             }
             val merged = LinkedHashMap<Long, Post>(cached.size + found.size)
-            merged.putAll(cached)
-            merged.putAll(found)
+            for (id in orderedDistinct) {
+                val post = cached[id] ?: found[id] ?: continue
+                merged[id] = post
+            }
             PoolBatchFetchResult(
                 postsById = merged,
                 omittedIds = missingSet - found.keys,

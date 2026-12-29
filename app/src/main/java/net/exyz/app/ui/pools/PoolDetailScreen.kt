@@ -69,6 +69,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.PoolOnlineEvidence
 import net.exyz.app.model.PoolOrderSnapshot
 import net.exyz.app.model.PoolPageEvidence
+import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.evaluatePoolReading
 import net.exyz.app.state.PoolDetailController
@@ -210,6 +211,35 @@ internal fun PoolDetailScreen(
                     PoolDescriptionCard(pool, site)
                 }
             }
+            val startRecovery = state.startDecision?.takeIf { !waitingForOpen && it.unresolvedTarget != null }
+            val unresolvedTarget = startRecovery?.unresolvedTarget
+            if (startRecovery != null && unresolvedTarget != null) {
+                val targetPage = (localPositions[unresolvedTarget.postId] ?: unresolvedTarget.slot) + 1
+                val inconclusive = startRecovery.decisionFor(unresolvedTarget.postId)?.reason == PoolPageReason.OMITTED_IN_BATCH
+                val alternative = startRecovery.alternative
+                val alternativePage = alternative?.let { (localPositions[it.postId] ?: it.slot) + 1 }
+                item(key = "pool_start_recovery", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolStartRecoveryCard(
+                        message = stringResource(
+                            if (inconclusive) R.string.pool_detail_target_inconclusive else R.string.pool_detail_target_failed,
+                            targetPage,
+                        ),
+                        retryEnabled = !state.resolvingStart,
+                        onRetry = {
+                            scope.launch {
+                                controller.resolveStart(readingProgress, localPositions, retryUnresolved = true)?.let(onStartReading)
+                            }
+                        },
+                        alternativeLabel = alternativePage?.let { stringResource(R.string.pool_detail_open_alternative, it) },
+                        onOpenAlternative = alternative?.let { alt ->
+                            {
+                                controller.clearStartRecovery()
+                                onStartReading(alt.postId)
+                            }
+                        },
+                    )
+                }
+            }
             when {
                 !pool.orderKnown && orderError != null && localPosts == null -> item(key = "order_error", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailError(orderError, retryOrder)
@@ -259,7 +289,10 @@ internal fun PoolDetailScreen(
                                 favoritePending = post.id in pendingFavorites,
                                 showStats = showStats && display.showScore,
                                 enabled = true,
-                                open = { openPost(post) },
+                                open = {
+                                    controller.clearStartRecovery()
+                                    openPost(post)
+                                },
                                 bookmark = { bookmark(post) },
                                 chooseBookmarkFolder = chooseBookmarkFolder?.let { choose -> { choose(post) } },
                                 favorite = { favorite(post) },
@@ -456,6 +489,46 @@ private fun PoolDetailLoading(label: String) {
     ) {
         CircularProgressIndicator()
         Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PoolStartRecoveryCard(
+    message: String,
+    retryEnabled: Boolean,
+    onRetry: () -> Unit,
+    alternativeLabel: String? = null,
+    onOpenAlternative: (() -> Unit)? = null,
+) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                message,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = onRetry, enabled = retryEnabled, shape = appFullShape()) {
+                    Text(stringResource(R.string.retry))
+                }
+                if (alternativeLabel != null && onOpenAlternative != null) {
+                    OutlinedButton(onClick = onOpenAlternative, shape = appFullShape()) {
+                        Text(alternativeLabel)
+                    }
+                }
+            }
+        }
     }
 }
 

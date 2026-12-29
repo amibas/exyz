@@ -629,6 +629,63 @@ class PoolDetailScreenTest {
         }
     }
 
+    @Test
+    fun timeoutRecoveryOffersRetryAndAlternativeWithoutSilentlyAdvancing() {
+        val pool = PoolSummary(
+            id = 44,
+            name = "recovery_pool",
+            description = "",
+            category = "series",
+            isActive = true,
+            postCount = 100,
+            postIds = (1L..100L).toList(),
+        )
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 44, 65L, 64, 100, false, 10)
+        var opened: Long? = null
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { error("uses loadBatchResult") },
+            loadBatchResult = { ids, _ ->
+                if (65L in ids) {
+                    net.exyz.app.state.PoolBatchFetchResult(
+                        postsById = mapOf(66L to post(66L)),
+                        failedIds = ids.filter { it != 66L }.toSet(),
+                        error = net.exyz.app.data.BridgeException.Network("timeout"),
+                    )
+                } else {
+                    net.exyz.app.state.PoolBatchFetchResult(postsById = ids.associateWith(::post))
+                }
+            },
+            batchSize = 12,
+        )
+
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    readingProgress = progress,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { opened = it },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 65, 100))
+            .performClick()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_target_failed, 65))
+            .assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(null, opened) }
+
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_open_alternative, 66))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(66L, opened) }
+    }
+
     private fun downloadAction(
         loadPool: suspend (Long) -> ArtworkPool? = { null },
         loadRelated: suspend (String) -> List<Post> = { emptyList() },

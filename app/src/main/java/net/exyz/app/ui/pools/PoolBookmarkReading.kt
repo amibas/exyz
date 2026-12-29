@@ -132,6 +132,8 @@ internal suspend fun resolvePoolBookmarkStart(
         PoolOrderSnapshot.from(it, progress?.site ?: downloads.firstOrNull()?.siteValue ?: Site.E621, 0L)
     },
     displayUri: (DownloadRecord) -> String? = DownloadRecord::localUri,
+    confirmSinglePost: (suspend (Long) -> PoolOnlineEvidence)? = null,
+    onDecision: (PoolReadingDecision) -> Unit = {},
     loadPosts: suspend (List<Long>) -> List<Post>,
 ): AppRoute.PoolReader? {
     suspend fun offlineStart() = withContext(Dispatchers.IO) {
@@ -145,29 +147,40 @@ internal suspend fun resolvePoolBookmarkStart(
     val policy = PoolReadingPolicy(safe, rules, blockAuthors, revokedIds = revokedIds)
     val evidence = HashMap<Long, PoolPageEvidence>()
     var offline = false
+    val explicitTargetId = progress?.takeUnless { it.completed }?.lastPostId
     val decision = snapshot.resolveReadingStart(
+        explicitTargetId = explicitTargetId,
         decide = { evaluatePoolReading(snapshot, evidence, policy, progress) },
-    ) { range ->
-        val batch = snapshot.orderedIds.subList(range.first, range.last + 1)
-        try {
-            for (post in loadPosts(batch)) {
-                if (post.site == snapshot.site && post.id in batch) {
-                    evidence.putIfAbsent(post.id, PoolPageEvidence(online = PoolOnlineEvidence.Available(post)))
+        fetch = { range ->
+            val batch = snapshot.orderedIds.subList(range.first, range.last + 1)
+            val batchSet = batch.toHashSet()
+            try {
+                for (post in loadPosts(batch)) {
+                    if (post.site == snapshot.site && post.id in batchSet) {
+                        evidence.putIfAbsent(post.id, PoolPageEvidence(online = PoolOnlineEvidence.Available(post)))
+                    }
+                }
+                for (id in batch) evidence.putIfAbsent(id, PoolPageEvidence(online = PoolOnlineEvidence.Omitted))
+            } catch (error: IOException) {
+                if (error.isPermanentBridgeError()) return null
+                val failure = error.toPoolOnlineErrorEvidence(singlePost = false)
+                offline = evidence.isEmpty() && batch.size == snapshot.orderedIds.size
+                withContext(Dispatchers.IO) {
+                    for (id in batch) {
+                        val local = downloads.firstOrNull { it.postId == id && it.site == snapshot.site.id }
+                        evidence[id] = PoolPageEvidence(failure, local?.toPoolLocalEvidence(displayUri(local) != null) ?: PoolLocalEvidence.None)
+                    }
                 }
             }
-            for (id in batch) evidence.putIfAbsent(id, PoolPageEvidence(online = PoolOnlineEvidence.Omitted))
-        } catch (error: IOException) {
-            if (error.isPermanentBridgeError()) return null
-            val failure = error.toPoolOnlineErrorEvidence()
-            offline = evidence.isEmpty() && batch.size == snapshot.orderedIds.size
-            withContext(Dispatchers.IO) {
-                for (id in batch) {
-                    val local = downloads.firstOrNull { it.postId == id && it.site == snapshot.site.id }
-                    evidence[id] = PoolPageEvidence(failure, local?.toPoolLocalEvidence(displayUri(local) != null) ?: PoolLocalEvidence.None)
-                }
+        },
+        confirmSingle = { postId -> confirmSinglePost?.invoke(postId) },
+        onConfirmed = { postId, confirmed ->
+            if (confirmed !is PoolOnlineEvidence.Available || (confirmed.post.id == postId && confirmed.post.site == snapshot.site)) {
+                evidence[postId] = PoolPageEvidence(online = confirmed, confirmedIndividual = true)
             }
-        }
-    }
+        },
+    )
+    onDecision(decision)
     val selected = decision.selected
     if (selected != null) return AppRoute.PoolReader(snapshot.poolId, selected.postId)
     return if (offline) offlineStart() else null
@@ -263,6 +276,14 @@ internal suspend fun resolveQuickRead(
         revokedIds = revokedIds,
         snapshot = snapshot,
         displayUri = downloads::displayUri,
+        confirmSinglePost = { postId ->
+            siteSession.poolCoordinator.confirmSinglePost(
+                postId = postId,
+                requestSession = requestSession,
+                poolId = bookmark.poolId,
+                expectedOrderVersion = snapshot?.orderVersion,
+            )
+        },
     ) { ids ->
         val batch = siteSession.poolCoordinator.loadPosts(
             ids = ids,

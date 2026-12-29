@@ -669,7 +669,7 @@ private suspend fun recordOnlinePoolPage(
         } else {
             val failure = result.exceptionOrNull() ?: return result
             if (failure.isPermanentBridgeError()) return result
-            val err = failure.toPoolOnlineErrorEvidence(singlePost = requested.size == 1)
+            val err = failure.toPoolOnlineErrorEvidence(singlePost = false)
             val readable = localRecord != null && postId in requested &&
                 withContext(Dispatchers.IO) { resolveDisplayUri(localRecord) != null }
             for (id in batchIds) {
