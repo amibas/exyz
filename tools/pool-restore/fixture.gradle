@@ -1,0 +1,13 @@
+// Applied only by verify.ps1. Keep both sources and generated APK out of normal builds.
+beforeProject { project ->
+    if (project.path != ':app') return
+    def fixture = project.rootProject.file('tools/pool-restore')
+    project.layout.buildDirectory.set(new File(project.property('poolRestoreBuild')))
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            android.buildTypes.debug.applicationIdSuffix = '.poolrestore'
+            android.sourceSets.debug.kotlin.srcDir(new File(fixture, 'src'))
+            android.sourceSets.debug.manifest.srcFile(new File(fixture, 'AndroidManifest.xml'))
+        }
+    }
+}
