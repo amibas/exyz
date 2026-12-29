@@ -14,12 +14,17 @@ internal class GalleryAccountSession {
     val epoch = AtomicLong(0)
     val account = MutableStateFlow(AccountUiState())
 
-    fun switchAccount(auth: Credentials, preferences: PreferenceController, reset: () -> Unit) {
+    fun switchAccount(
+        auth: Credentials,
+        preferences: PreferenceController,
+        requireFresh: Boolean = false,
+        reset: () -> Unit,
+    ) {
         credentials.set(auth)
         epoch.incrementAndGet()
         account.value = AccountUiState(username = auth.username, signedIn = auth.isSignedIn)
         reset()
-        preferences.switchAccount()
+        preferences.switchAccount(requireFresh = requireFresh)
     }
 }
 

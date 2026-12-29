@@ -1,5 +1,7 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 
@@ -30,19 +32,100 @@ internal class SessionLruCache<K, V>(private val maxEntries: Int) {
 internal class SessionPostCache(maxEntries: Int = DEFAULT_MAX_POSTS) {
     private val entries = SessionLruCache<Long, Post>(maxEntries)
 
-    fun get(postId: Long): Post? = entries.get(postId)
+    // Gallery and library snapshots can arrive after a more recent detail or write.
+    private val confirmedScores = SessionLruCache<Long, Int>(maxEntries)
 
-    fun put(post: Post) = entries.put(post.id, post)
+    // A stale gallery, local snapshot or navigation callback can outlive the last detail reader.
+    private val revoked = MutableStateFlow<Set<Long>>(emptySet())
+    val revokedIds = revoked.asStateFlow()
+    // Even after a successful retry, pages started before a denial carry stale metadata.
+    private var revocationVersion = 0L
+    private val revocationVersions = mutableMapOf<Long, Long>()
+    private val writeVersions = mutableMapOf<Long, Long>()
+    private val denied = mutableSetOf<Long>()
+    private val filtered = mutableMapOf<Long, MutableSet<Post>>()
 
-    fun putAll(posts: Iterable<Post>) {
+    fun revocationVersion(): Long = entries.read { revocationVersion }
+
+    fun revokedSince(postId: Long, version: Long): Boolean = entries.read {
+        version != revocationVersion && (revocationVersions[postId] ?: 0L) > version
+    }
+
+    fun confirmScore(postId: Long, score: Int) = confirmedScores.put(postId, score)
+
+    fun get(postId: Long): Post? {
+        val post = entries.get(postId) ?: return null
+        val score = confirmedScores.get(postId) ?: return post
+        return if (post.score == score) post else post.copy(score = score)
+    }
+
+    fun put(post: Post) = entries.mutate { map ->
+        if (post.id !in revoked.value && post.id !in revocationVersions) map[post.id] = post
+    }
+
+    fun put(post: Post, version: Long) = entries.mutate { map ->
+        if (post.id !in revoked.value && (writeVersions[post.id] ?: 0L) <= version) map[post.id] = post
+    }
+
+    fun revoke(postId: Long, filteredPost: Post? = null) = entries.mutate { map ->
+        map.remove(postId)
+        revocationVersions[postId] = ++revocationVersion
+        writeVersions[postId] = revocationVersion
+        if (filteredPost != null) filtered.getOrPut(postId) { mutableSetOf() }.add(filteredPost) else denied.add(postId)
+        if (postId !in revoked.value) revoked.value += postId
+    }
+
+    fun allowFiltered(postId: Long, version: Long, permitted: (Post) -> Boolean): Boolean {
+        var restored = false
+        entries.mutate {
+            val evidence = filtered[postId]
+            if ((revocationVersions[postId] ?: 0L) <= version && evidence != null &&
+                postId !in denied && evidence.all(permitted)) {
+                filtered.remove(postId)
+                writeVersions[postId] = ++revocationVersion
+                revoked.value -= postId
+                restored = true
+            }
+        }
+        return restored
+    }
+
+    fun newerThan(postId: Long, version: Long): Boolean = entries.read {
+        (writeVersions[postId] ?: 0L) > version
+    }
+
+    fun acceptDetail(post: Post) = entries.mutate { map ->
+        map[post.id] = post
+        if (post.id in revoked.value) {
+            revocationVersions[post.id] = ++revocationVersion
+            writeVersions[post.id] = revocationVersion
+        }
+        denied.remove(post.id)
+        filtered.remove(post.id)
+        if (post.id in revoked.value) revoked.value -= post.id
+    }
+
+    fun putAll(posts: Iterable<Post>, version: Long = 0L) {
         entries.mutate { map ->
+            val blocked = revoked.value
             for (post in posts) {
-                map[post.id] = post
+                if (post.id !in blocked && (writeVersions[post.id] ?: 0L) <= version) map[post.id] = post
             }
         }
     }
 
-    fun clear() = entries.clear()
+    fun clear() {
+        entries.mutate { map ->
+            map.clear()
+            revocationVersions.clear()
+            writeVersions.clear()
+            denied.clear()
+            filtered.clear()
+            revocationVersion = 0L
+            revoked.value = emptySet()
+        }
+        confirmedScores.clear()
+    }
 
     companion object {
         const val DEFAULT_MAX_POSTS = 512

@@ -38,6 +38,7 @@ pub struct Post {
     pub width: i32,
     pub height: i32,
     pub score: i32,
+    pub vote: Option<i8>,
     pub favorites: i32,
     pub rating: String,
     pub artists: Vec<String>,
@@ -119,6 +120,7 @@ impl Post {
                     .and_then(|s| s.total)
                     .unwrap_or(0),
             ),
+            vote: stats.as_ref().and_then(|s| s.vote),
             favorites: clamp_i32(stats.as_ref().and_then(|s| s.fav_count).unwrap_or(0)),
             rating: rating.unwrap_or_default(),
             artists,
@@ -480,6 +482,8 @@ struct RawVideoVariant {
 struct RawStats {
     #[serde(default)]
     score: Option<RawScore>,
+    #[serde(default)]
+    vote: Option<i8>,
     #[serde(default)]
     fav_count: Option<i64>,
     #[serde(default)]

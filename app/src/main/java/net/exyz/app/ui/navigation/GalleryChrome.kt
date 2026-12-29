@@ -60,6 +60,8 @@ internal fun RouteFallbackScreen(
     loading: Boolean,
     errorText: String,
     onBack: () -> Unit,
+    onRetry: (() -> Unit)? = null,
+    onLogin: (() -> Unit)? = null,
 ) {
     Scaffold(
         topBar = {
@@ -80,7 +82,11 @@ internal fun RouteFallbackScreen(
             if (loading) {
                 CircularProgressIndicator()
             } else {
-                Text(errorText, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(errorText, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (onLogin != null) TextButton(onClick = onLogin) { Text(stringResource(R.string.sign_in)) }
+                    else if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
+                }
             }
         }
     }

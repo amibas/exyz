@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
+import net.exyz.app.ui.post.ProfileLink
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
@@ -108,6 +109,7 @@ internal fun PoolDetailScreen(
     localPositions: Map<Long, Int> = emptyMap(),
     localDisplayUris: Map<Long, String> = emptyMap(),
     chooseBookmarkFolder: ((Post) -> Unit)? = null,
+    openProfile: ((Long, String) -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
@@ -183,6 +185,7 @@ internal fun PoolDetailScreen(
                     },
                     poolBookmarked = poolBookmarked,
                     onTogglePoolBookmark = onTogglePoolBookmark,
+                    openProfile = openProfile.takeIf { site.capabilities.userProfiles },
                 )
             }
             if (pool.description.isNotBlank()) {
@@ -285,6 +288,7 @@ private fun PoolHeaderCard(
     continuePage: Long? = null,
     poolBookmarked: Boolean,
     onTogglePoolBookmark: (() -> Unit)?,
+    openProfile: ((Long, String) -> Unit)?,
 ) {
     val resources = LocalResources.current
     val locale = resources.configuration.locales[0]
@@ -305,6 +309,7 @@ private fun PoolHeaderCard(
                 )
                 if (onTogglePoolBookmark != null) PoolBookmarkToggle(poolBookmarked, onTogglePoolBookmark)
             }
+            ProfileLink(R.string.user_profile_creator, pool.creatorId, pool.creatorName, openProfile)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),

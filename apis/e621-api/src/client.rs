@@ -1172,6 +1172,24 @@ impl AsyncClient {
         ensure_not_rejected(&response.bytes().await.map_err(map_reqwest_error)?)
     }
 
+    pub async fn hide_comment(&self, id: u64, auth: (&str, &str)) -> Result<Comment, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::RequestRejected);
+        }
+        let request = self.http.post(format!(
+            "{}/comments/{id}/hide.json",
+            self.destinations.base_url
+        ));
+        let body = self
+            .send_checked(with_auth(request, Some(auth)))
+            .await?
+            .bytes()
+            .await
+            .map_err(map_reqwest_error)?;
+        ensure_not_rejected(&body)?;
+        parse_json(&body)
+    }
+
     pub async fn delete_comment(&self, id: u64, auth: (&str, &str)) -> Result<(), AsyncError> {
         if id == 0 {
             return Err(AsyncError::RequestRejected);

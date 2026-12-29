@@ -7,16 +7,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import net.exyz.app.R
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.model.Note
 import net.exyz.app.model.Post
+import net.exyz.app.model.VoteDirection
 import net.exyz.app.model.supportsNotes
 
 internal data class PostDetailUiState(
@@ -26,6 +30,7 @@ internal data class PostDetailUiState(
     val notes: List<Note> = emptyList(),
     val notesLoading: Boolean = false,
     val tagCounts: Map<String, Long> = emptyMap(),
+    val vote: VoteState = VoteState(),
 )
 
 /**
@@ -43,9 +48,16 @@ internal class PostDetailViewModel(
     private val offlineNotesResolver: OfflineNotesResolver? = null,
     private val localPostLookup: suspend (Long) -> Post? = { null },
     coroutineScope: CoroutineScope? = null,
+    private val fromDownload: Boolean = false,
+    uploadOwner: Long? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val baseState = MutableStateFlow(PostDetailUiState())
+    private val votes = siteSession.attachPostVote(postId, vmScope.coroutineContext.job, uploadOwner)
+    private var download: Post? = null
+    @Volatile private var opening = 0L
+    private var detailJob: kotlinx.coroutines.Job? = null
+    private val ownerAccount = siteSession.accountGeneration
 
     val comments: CommentThread? = commentGateway?.let { gw ->
         CommentThread(
@@ -54,64 +66,143 @@ internal class PostDetailViewModel(
             credentials = siteSession.credentials::get,
             safeOnly = siteSession::isEffectiveSafe,
             session = siteSession.epoch::get,
+            siteSession = siteSession,
         )
     }
 
     val state: StateFlow<PostDetailUiState> = combine(
         baseState,
         siteSession.favoriteOverrides,
-    ) { current, overrides ->
-        val post = current.post ?: return@combine current
-        val override = overrides[post.id] ?: return@combine current
-        if (override == post.favorited) current else current.copy(post = post.copy(favorited = override))
+        votes.state,
+    ) { current, overrides, snapshot ->
+        if (ownerAccount != siteSession.accountGeneration) return@combine PostDetailUiState()
+        val vote = snapshot.vote
+        val read = snapshot.read
+        val post = if (read?.error != null) {
+            download?.takeIf { read.error != R.string.filtered_post && votes.permits(it) }
+                ?: return@combine PostDetailUiState(error = read.error, vote = vote)
+        } else read?.post ?: current.post ?: return@combine current.copy(vote = vote)
+        val favorited = overrides[post.id] ?: post.favorited
+        val score = vote.confirmed?.score ?: post.score
+        val displayed = if (post.score == score && post.favorited == favorited) post
+            else post.copy(score = score, favorited = favorited)
+        current.copy(post = displayed, vote = vote, loading = false, error = null)
     }.stateIn(vmScope, SharingStarted.Eagerly, baseState.value)
 
     init {
+        var epoch = siteSession.epoch.get()
+        vmScope.launch {
+            votes.state.map { it.read }.distinctUntilChanged().collect { read ->
+                if (read == null || ownerAccount != siteSession.accountGeneration) return@collect
+                if (read.post != null) onPostResolved(read.post)
+                else {
+                    comments?.reset()
+                    baseState.value = PostDetailUiState(error = read.error)
+                }
+            }
+        }
         hydrate()
         vmScope.launch {
-            siteSession.sessionEpoch
-                .drop(1)
-                .collect {
-                    baseState.value = PostDetailUiState()
-                    comments?.reset()
-                    hydrate(forceRemote = true)
+            combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.value.takeIf { prefs.ready } }
+                .distinctUntilChanged().collect {
+                    synchronized(siteSession) {
+                        if (ownerAccount != siteSession.accountGeneration || !siteSession.isPreferencesReady()) return@collect
+                        val post = votes.state.value.read?.post ?: baseState.value.post ?: return@collect
+                        if (!votes.permits(post)) votes.revoke(R.string.filtered_post, post)
+                    }
                 }
         }
+        if (comments != null) vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
+        vmScope.launch {
+            siteSession.sessionEpoch.collect { next ->
+                if (next != epoch) {
+                    epoch = next
+                    if (ownerAccount == siteSession.accountGeneration) {
+                        comments?.reauthenticate()
+                        hydrate(forceRemote = true)
+                    } else {
+                        opening++
+                        detailJob?.cancel()
+                        baseState.value = PostDetailUiState()
+                        comments?.reset()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        comments?.reset()
+        super.onCleared()
     }
 
     fun hydrate(forceRemote: Boolean = false) {
-        if (!forceRemote) {
-            val hot = siteSession.postCache.get(postId)
-            if (hot != null) {
-                onPostResolved(hot)
-                return
-            }
-        }
-        baseState.value = baseState.value.copy(loading = true, error = null)
-        val requestSession = siteSession.epoch.get()
+        if (ownerAccount != siteSession.accountGeneration) return
+        val generation = ++opening
+        detailJob?.cancel()
+        val epoch = siteSession.epoch.get()
         val auth = siteSession.credentials.get()
-        vmScope.launch {
+        val voting = auth.isSignedIn && siteSession.site.capabilities.postVoting
+        val isCurrent = { generation == opening && epoch == siteSession.epoch.get() }
+        if (baseState.value.post == null) baseState.value = baseState.value.copy(loading = true, error = null)
+        detailJob = vmScope.launch {
+            var token: Long? = null
             try {
-                val local = if (forceRemote) null else localPostLookup(postId)
-                if (requestSession != siteSession.epoch.get()) return@launch
-                val post = local ?: gateway.post(postId, auth)
-                if (requestSession != siteSession.epoch.get()) return@launch
-                siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.put(post) }
-                onPostResolved(post)
+                siteSession.preferences.state.first { it.ready }
+                if (!isCurrent()) return@launch
+                val previous = votes.state.value.read
+                val cached = if (forceRemote) baseState.value.post else siteSession.postCache.get(postId)
+                val lookup = if (!forceRemote && (cached == null || fromDownload)) localPostLookup(postId) else null
+                if (!isCurrent()) return@launch
+                siteSession.cacheIfCurrent(epoch) {
+                    if (fromDownload && lookup != null) download = lookup.takeIf(votes::permits)
+                    if (previous === votes.state.value.read) {
+                        val local = cached ?: lookup
+                        if (local != null && !votes.permits(local)) {
+                            votes.revoke(R.string.filtered_post, local)
+                        } else if (local != null && previous?.error == null &&
+                            (fromDownload || postId !in siteSession.postCache.revokedIds.value)) {
+                            if (cached == null && !fromDownload) siteSession.postCache.put(local)
+                            onPostResolved(previous?.post ?: local)
+                        }
+                    }
+                }
+                if (baseState.value.post != null && !forceRemote && !voting && !fromDownload) return@launch
+                token = votes.beginRead() ?: run {
+                    if (baseState.value.post == null) {
+                        baseState.value = PostDetailUiState(error = votes.state.value.vote.problem?.message ?: R.string.download_details_failed)
+                    }
+                    return@launch
+                }
+                val detail = gateway.postDetail(postId, auth, isCurrent)
+                if (!isCurrent()) return@launch
+                siteSession.cacheIfCurrent(epoch) { votes.finishRead(token, detail.post, detail.vote) }
             } catch (ce: CancellationException) {
+                synchronized(siteSession) { token?.let { votes.cancelRead(it) } }
                 throw ce
             } catch (error: Exception) {
-                if (requestSession == siteSession.epoch.get()) {
-                    baseState.value = baseState.value.copy(
-                        loading = false,
-                        error = userMessage(error),
-                    )
+                if (!isCurrent()) return@launch
+                siteSession.cacheIfCurrent(epoch) {
+                    token?.let { votes.failRead(it, error) }
+                    if (baseState.value.post == null) baseState.value = PostDetailUiState(error = userMessage(error))
                 }
             }
         }
     }
 
-    fun retry() = hydrate(forceRemote = true)
+    fun retry() {
+        if (!votes.state.value.vote.waiting) hydrate(forceRemote = true)
+    }
+
+    fun retryVote() {
+        val vote = votes.state.value.vote
+        if (vote.direction == VoteDirection.Unknown && !vote.checking && !vote.waiting && !vote.pending) retry()
+    }
+
+    fun vote(direction: VoteDirection) {
+        val post = state.value.post ?: return
+        if (ownerAccount == siteSession.accountGeneration && post.id == postId && post.site == siteSession.site) votes.tap(direction, gateway)
+    }
 
     fun toggleFavorite(onFailure: (Throwable) -> Unit = {}) {
         val post = state.value.post ?: return
@@ -119,11 +210,13 @@ internal class PostDetailViewModel(
     }
 
     private fun onPostResolved(post: Post) {
+        val opened = baseState.value.post != null
         baseState.value = baseState.value.copy(
             post = post,
             loading = false,
             error = null,
         )
+        if (opened) return
         comments?.open(post.id)
         loadNotes(post)
         loadTagCounts(post)

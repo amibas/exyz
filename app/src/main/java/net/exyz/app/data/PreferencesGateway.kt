@@ -52,8 +52,9 @@ internal class PreferencesGateway(
                     val id = json["id"]?.jsonPrimitive?.longOrNull
                     val safe = json["safe"]?.jsonPrimitive?.booleanOrNull
                     val blocked = json["blocked"]?.jsonPrimitive?.contentOrNull
+                    val blockAuthors = json["blockAuthors"]?.jsonPrimitive?.booleanOrNull ?: false
                     if (id == null || safe == null || blocked == null) null
-                    else SitePreferences(id = id, safe = safe, blocked = blocked)
+                    else SitePreferences(id = id, safe = safe, blocked = blocked, blockAuthors = blockAuthors)
                 } catch (_: Exception) { null }
             }
         },
@@ -63,22 +64,24 @@ internal class PreferencesGateway(
                     put("id", JsonPrimitive(value.id))
                     put("safe", JsonPrimitive(value.safe))
                     put("blocked", JsonPrimitive(value.blocked))
+                    put("blockAuthors", JsonPrimitive(value.blockAuthors))
                 }.toString()
                 store.setConfirmedFilters(localSite, scope, raw)
             }
         },
     )
 
-    suspend fun fetch(auth: Credentials): SitePreferences = withContext(Dispatchers.IO) {
-        if (!usesRemotePreferences(auth)) return@withContext readLocal(site).withSupportedAvatar()
-        val settings = try {
-            fetchRemote(site, auth)
-        } catch (error: IOException) {
-            if (error is BridgeException && error !is BridgeException.Network) throw error
-            return@withContext readConfirmed(site, auth)
-                ?.takeIf { it.id > 0 && (auth.accountId == null || auth.accountId == it.id.toString()) }
-                ?: throw error
-        }
+    suspend fun fetch(auth: Credentials, allowOfflineFallback: Boolean = true): SitePreferences =
+        withContext(Dispatchers.IO) {
+            if (!usesRemotePreferences(auth)) return@withContext readLocal(site).withSupportedAvatar()
+            val settings = try {
+                fetchRemote(site, auth)
+            } catch (error: IOException) {
+                if (!allowOfflineFallback || (error is BridgeException && error !is BridgeException.Network)) throw error
+                return@withContext readConfirmed(site, auth)
+                    ?.takeIf { it.id > 0 && (auth.accountId == null || auth.accountId == it.id.toString()) }
+                    ?: throw error
+            }
         if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) throw BridgeException.Auth()
         val confirmed = settings.withSupportedAvatar()
         writeConfirmed(site, auth, confirmed.filterPolicy())
@@ -100,7 +103,8 @@ internal class PreferencesGateway(
             confirmed
         }
 
-    private fun SitePreferences.filterPolicy() = SitePreferences(id = id, safe = safe, blocked = blocked)
+    private fun SitePreferences.filterPolicy() =
+        SitePreferences(id = id, safe = safe, blocked = blocked, blockAuthors = blockAuthors)
 
     private fun usesRemotePreferences(auth: Credentials) = auth.isSignedIn && capabilities.remotePreferences
 

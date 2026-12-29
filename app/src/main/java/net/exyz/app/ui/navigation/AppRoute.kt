@@ -15,7 +15,8 @@ internal enum class PostDetailSource {
     BOOKMARKS,
     HISTORY,
     FAVORITES,
-    DOWNLOADS;
+    DOWNLOADS,
+    PROFILE;
 
     fun toDestination(): Destination = when (this) {
         BROWSE -> Destination.Browse
@@ -26,6 +27,7 @@ internal enum class PostDetailSource {
         HISTORY -> Destination.History
         FAVORITES -> Destination.Favorites
         DOWNLOADS -> Destination.Downloads
+        PROFILE -> Destination.Browse
     }
 
     companion object {
@@ -42,6 +44,9 @@ internal enum class PostDetailSource {
         }
     }
 }
+
+@Serializable
+internal enum class ProfileTab { UPLOADS, FAVORITES }
 
 /**
  * Lightweight, serializable Navigation 3 route keys for the entire app.
@@ -66,6 +71,14 @@ internal sealed interface AppRoute : NavKey {
     @Serializable data class PostDetail(
         val postId: Long,
         val source: PostDetailSource = PostDetailSource.BROWSE,
+        val profileEntryId: String? = null,
+        val profileTab: ProfileTab = ProfileTab.UPLOADS,
+    ) : AppRoute
+
+    @Serializable data class UserProfile(
+        val userId: Long,
+        @kotlinx.serialization.Transient val displayName: String? = null,
+        val entryId: String = java.util.UUID.randomUUID().toString(),
     ) : AppRoute
 
     @Serializable data class PoolDetail(
@@ -106,6 +119,7 @@ internal val AppRoute.isTopLevel: Boolean
         -> true
 
         is AppRoute.PostDetail,
+        is AppRoute.UserProfile,
         is AppRoute.PoolDetail,
         is AppRoute.PoolReader,
         is AppRoute.Settings,

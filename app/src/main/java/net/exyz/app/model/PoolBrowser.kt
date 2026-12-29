@@ -16,6 +16,7 @@ data class PoolSummary(
     val createdAt: String? = null,
     val updatedAt: String? = null,
     val creatorName: String? = null,
+    val creatorId: Long? = null,
 ) {
     val displayName: String get() = name.replace('_', ' ')
 

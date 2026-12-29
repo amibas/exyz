@@ -16,7 +16,7 @@ enum class Site(
         title = "e621",
         origin = "https://e621.net",
         revision = "2026-11-02",
-        capabilities = SiteCapabilities(avatars = true),
+        capabilities = SiteCapabilities(avatars = true, userProfiles = true, publicFavorites = true, postVoting = true, commentVoting = true, commentHiding = true, commentEditing = true),
         searchDialect = E621_SEARCH_DIALECT,
         identityPolicy = IdentityPolicy(IdentityMode.CLIENT_USERNAME, FavoriteOwnerSyntax.USERNAME),
     ),
@@ -25,7 +25,7 @@ enum class Site(
         title = "Blep",
         origin = "https://blep.art",
         revision = "2026-11-04",
-        capabilities = SiteCapabilities(avatars = false),
+        capabilities = SiteCapabilities(avatars = false, userProfiles = true, publicFavorites = true, postVoting = true, commentVoting = true, commentHiding = true, commentEditing = true),
         searchDialect = BLEP_SEARCH_DIALECT,
         identityPolicy = IdentityPolicy(
             IdentityMode.SERVER_CANONICAL_WITH_ID,
@@ -37,7 +37,7 @@ enum class Site(
         title = "Floofgens",
         origin = "https://floofgens.net",
         revision = "2026-11-20",
-        capabilities = SiteCapabilities(avatars = false, remotePreferences = true),
+        capabilities = SiteCapabilities(avatars = false, remotePreferences = true, userProfiles = true, publicFavorites = true, postVoting = true, commentVoting = true, commentHiding = true, commentEditing = true),
         searchDialect = FLOOFGENS_SEARCH_DIALECT,
         identityPolicy = IdentityPolicy(
             IdentityMode.SERVER_CANONICAL_WITH_ID,
@@ -87,4 +87,10 @@ data class IdentityPolicy(
 data class SiteCapabilities(
     val avatars: Boolean,
     val remotePreferences: Boolean = true,
+    val userProfiles: Boolean = false,
+    val publicFavorites: Boolean = false,
+    val postVoting: Boolean = false,
+    val commentVoting: Boolean = false,
+    val commentEditing: Boolean = false,
+    val commentHiding: Boolean = false,
 )

@@ -11,7 +11,8 @@ use crate::adapter::{
 };
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireVideoSource,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile,
+    WireVideoSource, WireVote,
 };
 
 pub(crate) struct E621Adapter(pub AsyncClient);
@@ -80,6 +81,23 @@ impl SiteAdapter for E621Adapter {
         Ok(self.0.post(id, auth).await?.into())
     }
 
+    async fn post_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self.0.vote(id, direction, true, auth).await?;
+        Ok(WireVote {
+            score: crate::media::clamp_i64(result.score),
+            direction: result.our_score,
+        })
+    }
+
+    async fn delete_post_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_vote(id, auth).await?)
+    }
+
     async fn notes(
         &self,
         post_id: u64,
@@ -135,6 +153,26 @@ impl SiteAdapter for E621Adapter {
         Ok(self.0.pool(id, auth).await?.into())
     }
 
+    async fn user_profile(
+        &self,
+        id: u64,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireUserProfile> {
+        let user = self.0.user(&id.to_string(), auth).await?;
+        Ok(WireUserProfile {
+            id: user.id,
+            name: user.name,
+            created_at: user.created_at,
+            is_banned: user.is_banned,
+            avatar_id: user.avatar_id,
+            profile_about: user.profile_about.unwrap_or_default(),
+            profile_artinfo: user.profile_artinfo.unwrap_or_default(),
+            post_upload_count: user.post_upload_count,
+            comment_count: user.comment_count,
+            favorite_count: user.favorite_count,
+        })
+    }
+
     async fn comments(
         &self,
         post_id: u64,
@@ -148,6 +186,35 @@ impl SiteAdapter for E621Adapter {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    async fn comment(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WireComment> {
+        Ok(self.0.comment(id, auth).await?.into())
+    }
+
+    async fn hide_comment(&self, id: u64, auth: Credentials<'_>) -> SiteResult<WireComment> {
+        Ok(self.0.hide_comment(id, auth).await?.into())
+    }
+
+    async fn comment_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self.0.vote_comment(id, direction, true, auth).await?;
+        Ok(WireVote {
+            score: crate::media::clamp_i64(result.score),
+            direction: result.our_score,
+        })
+    }
+
+    async fn delete_comment_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_comment_vote(id, auth).await?)
+    }
+
+    async fn update_comment(&self, id: u64, body: &str, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.update_comment(id, body, auth).await?)
     }
 
     async fn create_comment(
@@ -225,6 +292,19 @@ impl SiteAdapter for E621Adapter {
             .map(WireFavorites::new)
     }
 
+    async fn public_favorites(
+        &self,
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireFavorites> {
+        let posts = self.0.favorites(Some(owner_id), page, limit, auth).await?;
+        Ok(WireFavorites::new(
+            posts.into_iter().map(Into::into).collect(),
+        ))
+    }
+
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {
         Ok(self.0.set_favorite(id, enabled, auth).await?)
     }
@@ -259,6 +339,7 @@ impl From<e621_api::Pool> for WirePool {
             created_at: value.created_at,
             updated_at: value.updated_at,
             creator_name: value.creator_name,
+            creator_id: value.creator_id,
         }
     }
 }
@@ -317,6 +398,7 @@ impl From<e621_api::Post> for WirePost {
             width: value.width,
             height: value.height,
             score: value.score,
+            vote: value.vote,
             favorites: value.favorites,
             rating: value.rating,
             artists: value.artists,

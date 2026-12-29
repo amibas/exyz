@@ -12,7 +12,8 @@ use crate::adapter::{
 use crate::media::{clamp_i64, clamp_u32, clamp_u64, non_empty, video_media, Rendition};
 use crate::wire::{
     BridgeError, ErrorCode, PoolCategory, PoolOrder, PoolSearch, Scale, WireAccountSettings,
-    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost,
+    WireComment, WireFavorites, WireIdentity, WireNote, WirePool, WirePost, WireUserProfile,
+    WireVote,
 };
 
 pub(crate) struct BlepAdapter(pub AsyncClient);
@@ -62,6 +63,23 @@ impl SiteAdapter for BlepAdapter {
 
     async fn post(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WirePost> {
         Ok(self.0.post(id, auth.map(blep_auth)).await?.into())
+    }
+
+    async fn post_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self.0.vote(id, direction, true, blep_auth(auth)).await?;
+        Ok(WireVote {
+            score: clamp_i64(result.score),
+            direction: result.our_score,
+        })
+    }
+
+    async fn delete_post_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_vote(id, blep_auth(auth)).await?)
     }
 
     async fn notes(
@@ -119,6 +137,26 @@ impl SiteAdapter for BlepAdapter {
         Ok(self.0.pool(id, auth.map(blep_auth)).await?.into())
     }
 
+    async fn user_profile(
+        &self,
+        id: u64,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireUserProfile> {
+        let user = self.0.user(&id.to_string(), auth.map(blep_auth)).await?;
+        Ok(WireUserProfile {
+            id: user.id,
+            name: user.name,
+            created_at: user.created_at,
+            is_banned: user.is_banned,
+            avatar_id: None,
+            profile_about: user.profile_about.unwrap_or_default(),
+            profile_artinfo: user.profile_artinfo.unwrap_or_default(),
+            post_upload_count: user.post_upload_count,
+            comment_count: user.comment_count,
+            favorite_count: user.favorite_count,
+        })
+    }
+
     async fn comments(
         &self,
         post_id: u64,
@@ -132,6 +170,38 @@ impl SiteAdapter for BlepAdapter {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+
+    async fn comment(&self, id: u64, auth: Option<Credentials<'_>>) -> SiteResult<WireComment> {
+        Ok(self.0.comment(id, auth.map(blep_auth)).await?.into())
+    }
+
+    async fn hide_comment(&self, id: u64, auth: Credentials<'_>) -> SiteResult<WireComment> {
+        Ok(self.0.hide_comment(id, blep_auth(auth)).await?.into())
+    }
+
+    async fn comment_vote(
+        &self,
+        id: u64,
+        direction: i8,
+        auth: Credentials<'_>,
+    ) -> SiteResult<WireVote> {
+        let result = self
+            .0
+            .vote_comment(id, direction, true, blep_auth(auth))
+            .await?;
+        Ok(WireVote {
+            score: crate::media::clamp_i64(result.score),
+            direction: result.our_score,
+        })
+    }
+
+    async fn delete_comment_vote(&self, id: u64, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.delete_comment_vote(id, blep_auth(auth)).await?)
+    }
+
+    async fn update_comment(&self, id: u64, body: &str, auth: Credentials<'_>) -> SiteResult<()> {
+        Ok(self.0.update_comment(id, body, blep_auth(auth)).await?)
     }
 
     async fn create_comment(
@@ -220,6 +290,22 @@ impl SiteAdapter for BlepAdapter {
         ))
     }
 
+    async fn public_favorites(
+        &self,
+        owner_id: u64,
+        page: u32,
+        limit: u32,
+        auth: Option<Credentials<'_>>,
+    ) -> SiteResult<WireFavorites> {
+        let posts = self
+            .0
+            .favorites(Some(owner_id), page, limit, auth.map(blep_auth))
+            .await?;
+        Ok(WireFavorites::new(
+            posts.into_iter().map(Into::into).collect(),
+        ))
+    }
+
     async fn set_favorite(&self, id: u64, enabled: bool, auth: Credentials<'_>) -> SiteResult<()> {
         Ok(self.0.set_favorite(id, enabled, blep_auth(auth)).await?)
     }
@@ -252,6 +338,7 @@ impl From<blep_api::Pool> for WirePool {
             created_at: value.created_at,
             updated_at: value.updated_at,
             creator_name: value.creator_name,
+            creator_id: value.creator_id,
         }
     }
 }
@@ -369,6 +456,7 @@ impl From<Post> for WirePost {
             sample,
             tags,
             score,
+            vote,
             fav_count,
             rating,
             pools,
@@ -431,6 +519,7 @@ impl From<Post> for WirePost {
                 .map(|file| clamp_u32(file.height))
                 .unwrap_or(0),
             score: clamp_i64(score.total),
+            vote,
             favorites: clamp_u64(fav_count),
             rating,
             artists,

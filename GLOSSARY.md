@@ -26,6 +26,32 @@ _Avoid_: Annotation, tooltip, caption, bubble
 A local, **Site**-scoped follow of an artist tag used to collect that artist's recent **Posts** in one feed, independent of uploader accounts, bookmarks, or site favorites.
 _Avoid_: Follow, watchlist, favorite artist, uploader follow
 
+### Community
+
+**User Profile**:
+A read-only view of an account identified by **Site** and numeric user ID, with public account details, uploads and **Public Favorites**. An uploader may be someone other than the artist followed through an **Artist Subscription**.
+_Avoid_: Artist page, profile settings
+
+**Public Favorites**:
+The **Site** favorites visible to a visitor on a **User Profile**, separate from local **Post Bookmarks** and the viewer’s own Favorites destination.
+_Avoid_: Bookmarks, local favorites
+
+**Post Vote**:
+One signed-in account’s upvote or downvote on a **Post**, which the account can change or withdraw.
+_Avoid_: Like, star, score
+
+**Comment Vote**:
+One signed-in account’s upvote or downvote on another member’s comment, which the account can change or withdraw.
+_Avoid_: Like, star, score
+
+**Comment Quote**:
+A reply containing an attributed excerpt from a comment in a DText quote block within the same flat discussion.
+_Avoid_: Reply thread, nested comment
+
+**Comment Hide**:
+A member’s action to conceal their own comment from ordinary readers. The **Site** retains the comment and its history, and the author cannot restore it.
+_Avoid_: Delete comment, remove comment
+
 ### Local Library & Reading
 
 **Post Bookmark**:

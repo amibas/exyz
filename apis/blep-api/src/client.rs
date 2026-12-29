@@ -578,6 +578,17 @@ impl AsyncClient {
         self.expect_ok(req, Some(auth)).await
     }
 
+    pub async fn hide_comment(&self, id: u64, auth: Auth<'_>) -> Result<Comment, AsyncError> {
+        if id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .post(format!("{}/comments/{id}/hide.json", self.base_url));
+        let value = self.json(req, Some(auth)).await?;
+        parse_comment_value(value)
+    }
+
     pub async fn delete_comment(&self, id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
         if id == 0 {
             return Err(AsyncError::Invalid);
@@ -1000,6 +1011,16 @@ impl AsyncClient {
                 ("no_unvote", no_unvote.to_string()),
             ]);
         self.json(req, Some(auth)).await
+    }
+
+    pub async fn delete_vote(&self, post_id: u64, auth: Auth<'_>) -> Result<(), AsyncError> {
+        if post_id == 0 {
+            return Err(AsyncError::Invalid);
+        }
+        let req = self
+            .http
+            .delete(format!("{}/posts/{post_id}/votes.json", self.base_url));
+        self.expect_ok(req, Some(auth)).await
     }
 
     /// Upload a post from a direct URL. Blep downloads the file from that URL.

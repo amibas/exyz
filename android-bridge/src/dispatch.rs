@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use serde_json::Value;
 
 use crate::adapter::{Auth, SiteAdapter, SiteResult};
@@ -40,6 +42,29 @@ fn drop_blank(filter: &mut Option<String>) {
     if filter.as_ref().is_some_and(|value| value.trim().is_empty()) {
         *filter = None;
     }
+}
+
+fn comment_body(body: &str) -> SiteResult<Cow<'_, str>> {
+    let normalized = if body.contains('\r') {
+        let mut normalized = String::with_capacity(body.len());
+        let mut chars = body.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\r' {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                normalized.push('\n');
+            } else {
+                normalized.push(ch);
+            }
+        }
+        Cow::Owned(normalized)
+    } else {
+        Cow::Borrowed(body)
+    };
+    let trimmed = normalized.trim();
+    check(!trimmed.is_empty() && trimmed.chars().count() <= 10_000)?;
+    Ok(normalized)
 }
 
 async fn run<A: SiteAdapter>(
@@ -86,6 +111,18 @@ async fn run<A: SiteAdapter>(
             positive(id)?;
             WireValue::Post(adapter.post(id, auth).await?)
         }
+        WireOp::PostVote { id, direction } => {
+            positive(id)?;
+            let auth = required_auth()?;
+            match direction {
+                -1 | 1 => WireValue::Vote(adapter.post_vote(id, direction, auth).await?),
+                0 => {
+                    adapter.delete_post_vote(id, auth).await?;
+                    WireValue::Empty {}
+                }
+                _ => return Err(ErrorCode::BadRequest.into()),
+            }
+        }
         WireOp::Notes { post_id } => {
             positive(post_id)?;
             WireValue::Notes(adapter.notes(post_id, auth).await?)
@@ -101,17 +138,59 @@ async fn run<A: SiteAdapter>(
             positive(id)?;
             WireValue::Pool(adapter.pool(id, auth).await?)
         }
+        WireOp::UserProfile { id } => {
+            positive(id)?;
+            let profile = adapter.user_profile(id, auth).await?;
+            if profile.id != id || profile.name.trim().is_empty() {
+                return Err(ErrorCode::Decode.into());
+            }
+            WireValue::UserProfile(profile)
+        }
         WireOp::Comments { post_id, page } => {
             positive(post_id)?;
             positive(page)?;
             WireValue::Comments(adapter.comments(post_id, page, auth).await?)
         }
+        WireOp::Comment { id } => {
+            positive(id)?;
+            WireValue::Comment(adapter.comment(id, auth).await?)
+        }
+        WireOp::HideComment { id } => {
+            positive(id)?;
+            let mut comment = adapter.hide_comment(id, required_auth()?).await?;
+            if comment.id != id || comment.post_id == 0 || !comment.is_hidden {
+                return Err(ErrorCode::Decode.into());
+            }
+            comment.body.clear();
+            WireValue::Comment(comment)
+        }
+        WireOp::CommentVote { id, direction } => {
+            positive(id)?;
+            let auth = required_auth()?;
+            match direction {
+                -1 | 1 => WireValue::Vote(adapter.comment_vote(id, direction, auth).await?),
+                0 => {
+                    adapter.delete_comment_vote(id, auth).await?;
+                    WireValue::Empty {}
+                }
+                _ => return Err(ErrorCode::BadRequest.into()),
+            }
+        }
+        WireOp::UpdateComment { id, body } => {
+            positive(id)?;
+            let body = comment_body(&body)?;
+            adapter
+                .update_comment(id, body.trim(), required_auth()?)
+                .await?;
+            WireValue::Empty {}
+        }
         WireOp::CreateComment { post_id, body } => {
             positive(post_id)?;
-            check(!body.trim().is_empty())?;
+            let normalized = comment_body(&body)?;
+            let body = normalized.trim();
             WireValue::Comment(
                 adapter
-                    .create_comment(post_id, &body, required_auth()?)
+                    .create_comment(post_id, body, required_auth()?)
                     .await?,
             )
         }
@@ -152,6 +231,20 @@ async fn run<A: SiteAdapter>(
             WireValue::Favorites(
                 adapter
                     .favorites(page, limit, safe_only, required_auth()?)
+                    .await?,
+            )
+        }
+        WireOp::PublicFavorites {
+            owner_id,
+            page,
+            limit,
+        } => {
+            positive(owner_id)?;
+            positive(page)?;
+            positive(limit)?;
+            WireValue::Favorites(
+                adapter
+                    .public_favorites(owner_id, page, limit, auth)
                     .await?,
             )
         }
