@@ -67,6 +67,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
@@ -750,6 +751,7 @@ internal fun GalleryApp(
             popularPage -> { { popularVm.load(board.period) } }
             remotePage && account.signedIn -> favoritesVm::refresh
             target == Destination.Subscriptions -> { { subscriptionsVm.refresh(keepContent = true) } }
+            target == Destination.Downloads && waiting -> siteSession.preferences::refresh
             target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { downloads.sync() } } }
             else -> null
         }
@@ -764,6 +766,7 @@ internal fun GalleryApp(
         val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
         val barOnPage = !useRail && appSettings.showBottomBar &&
             target != Destination.Account && target != Destination.Downloads && !loginPage
+        val pageSnacks = if (target == Destination.Downloads && waiting) remember { SnackbarHostState() } else snacks
         val pageContent: @Composable () -> Unit = {
             if (!accountPage && prefState.isCachedFilter) {
                 CachedFilterNotice(refreshing = prefState.loading, onRefresh = siteSession.preferences::refresh)
@@ -774,8 +777,8 @@ internal fun GalleryApp(
                     bookmarksPools = selected
                 }
             }
-            if (waiting && (target == Destination.Downloads || target == Destination.Bookmarks && bookmarksPools)) {
-                ReaderPreferenceGate(prefState, siteSession.preferences::refresh, offlineOnly = target == Destination.Downloads) {}
+            if (waiting && target == Destination.Bookmarks && bookmarksPools) {
+                ReaderPreferenceGate(prefState, siteSession.preferences::refresh) {}
             } else if (target == Destination.Bookmarks && bookmarksPools) {
                 PoolBookmarksScreen(
                     bookmarks = poolBookmarks,
@@ -831,15 +834,27 @@ internal fun GalleryApp(
                     onToggleBookmark = libraryVm::togglePoolBookmark,
                     onOpenPool = { openDetail(it, fromBookmark = false) },
                 )
+            } else if (target == Destination.Downloads && !waiting && progressItems == null) {
+                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
             } else if (target == Destination.Downloads) {
-                DownloadSearch(downloadFilter) { downloadFilter = it }
+                if (!waiting) DownloadSearch(downloadFilter) { downloadFilter = it }
+                val epoch = sessionEpoch
+                val policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors, offlineOnly = true,
+                    revokedIds = revokedIds, deniedIds = deniedIds, siteAccessDenied = waiting)
                 DownloadsScreen(
                     site = site,
                     downloadCoordinator = downloads,
                     filter = downloadFilter,
-                    policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors, offlineOnly = true,
-                        revokedIds = revokedIds, deniedIds = deniedIds,                     siteAccessDenied = !prefState.filterReady || progressItems == null),
-                    snackbar = snacks,
+                    policy = policy,
+                    accessCurrent = {
+                        // Permission results and I/O may resume before the next composition.
+                        val live = siteSession.preferences.state.value
+                        siteSession.epoch.get() == epoch && live.filterReady && siteSession.isEffectiveSafe() == policy.safe &&
+                            live.value.blocked == prefs.blocked && live.value.blockAuthors == policy.blockAuthors &&
+                            siteSession.postCache.revokedIds.value == policy.revokedIds &&
+                            siteSession.poolCoordinator.deniedIds.value == policy.deniedIds
+                    },
+                    snackbar = pageSnacks,
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
                     readingProgress = readingProgress,
@@ -1105,7 +1120,7 @@ internal fun GalleryApp(
             }
         }
 
-        val snackbar: @Composable () -> Unit = { SnackbarHost(snacks) }
+        val snackbar: @Composable () -> Unit = { key(pageSnacks) { SnackbarHost(pageSnacks) } }
         if (searchPage && entrySearchVm != null) {
             LaunchedEffect(searchStateValue.loading, searchStateValue.query, searchStateValue.filters, searchStateValue.page) {
                 if (searchStateValue.loading) searchGrid.reset()
@@ -1359,7 +1374,7 @@ internal fun GalleryApp(
                                 shell(Destination.Favorites, null, null, null)
                             }
                             entry<AppRoute.Downloads>(metadata = destinationMetadata(Destination.Downloads)) {
-                                shell(Destination.Downloads, null, null, null)
+                                key(site, sessionEpoch) { shell(Destination.Downloads, null, null, null) }
                             }
                             entry<AppRoute.Account>(metadata = destinationMetadata(Destination.Account)) {
                                 shell(Destination.Account, null, null, null)

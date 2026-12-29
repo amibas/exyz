@@ -141,7 +141,7 @@ internal interface DownloadStorage {
 
     fun openInputStream(uri: String): InputStream?
 
-    fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream)
+    fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream, beforePublish: () -> Unit)
 
     fun hasValidMediaHeader(uri: String): Boolean
 
@@ -227,8 +227,8 @@ internal open class LocalDownloadStorage(
         }
     }
 
-    override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream) {
-        copyToPublicFile("$directory/$filename", source)
+    override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream, beforePublish: () -> Unit) {
+        copyToPublicFile("$directory/$filename", source, beforePublish)
     }
 
     private fun numberedFile(target: File, index: Int): File {
@@ -237,7 +237,7 @@ internal open class LocalDownloadStorage(
         return File(target.parentFile, "${target.nameWithoutExtension} ($index)$extension")
     }
 
-    protected fun copyToPublicFile(relativePath: String, source: InputStream): File {
+    protected fun copyToPublicFile(relativePath: String, source: InputStream, beforePublish: () -> Unit): File {
         val target = resolve(DownloadLocation.DOWNLOADS, relativePath)
         val directory = requireNotNull(target.parentFile)
         Files.createDirectories(directory.toPath())
@@ -253,6 +253,7 @@ internal open class LocalDownloadStorage(
             var complete = false
             try {
                 output.use { source.copyTo(it) }
+                beforePublish()
                 complete = true
                 return file
             } finally {
@@ -469,10 +470,10 @@ internal class AndroidDownloadStorage(
         return uri
     }
 
-    override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream) {
+    override fun writePublicDownload(directory: String, filename: String, mime: String, source: InputStream, beforePublish: () -> Unit) {
         val mimeType = mime.ifBlank { "application/octet-stream" }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            val file = copyToPublicFile("$directory/$filename", source)
+            val file = copyToPublicFile("$directory/$filename", source, beforePublish)
             MediaScannerConnection.scanFile(app, arrayOf(file.absolutePath), arrayOf(mimeType), null)
             return
         }
@@ -490,6 +491,7 @@ internal class AndroidDownloadStorage(
         try {
             val output = resolver.openOutputStream(uri) ?: throw IOException("Cannot write public download")
             output.use { source.copyTo(it) }
+            beforePublish()
             values.clear()
             values.put(MediaStore.Downloads.IS_PENDING, 0)
             published = resolver.update(uri, values, null, null) == 1

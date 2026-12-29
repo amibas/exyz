@@ -46,7 +46,8 @@ Exyz is an unofficial Android client for e621, Blep, and Floofgens. Kotlin and J
 
 - Download the original file for a single artwork or download all visible posts in a pool. Each pool appears as one entry in Downloads; tap it to resume at your shared reading progress (or jump directly to a match while filtering).
 - Optionally **Save image notes on download** (enabled by default): notes and original image dimensions are fetched non-blockingly and stored in Room with zero `.notes.json` sidecar files, keeping exported and shared media clean. Offline notes render with zoom/pan alignment in both the Downloads image viewer and offline pool reader, serve as fallback when live note fetches fail on downloaded posts, and can be manually refreshed or backfilled for legacy downloads.
-- Search downloads by filename, artist, tag, pool name or ID. Filter by status, media or grouping. Track progress and real-time speed, cancel tasks, or retry failed downloads. Deleting a single download or pool removes its files and cleans up its offline notes atomically in Room.
+- Search downloads by filename, artist, tag, pool name or ID. Filter by status, media or grouping. Track progress and real-time speed, cancel tasks, or retry failed downloads. Deleting a download keeps files and offline notes still used by another download.
+- Until your site’s content filters are confirmed, Downloads shows numbered entries and their status. You can cancel or delete entries. Eligible media, search, sharing and export return when your filters are available.
 - View media from its downloaded file, with video thumbnails generated offline. New installs default to app-private storage (with export/share to public folders), and you can switch save locations (`Exyz` under Download, Pictures, or Movies), concurrent download limits, Wi-Fi-only downloads, and completion notifications.
 
 ### Accounts and local data

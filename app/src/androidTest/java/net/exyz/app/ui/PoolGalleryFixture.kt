@@ -102,7 +102,12 @@ internal class PoolGalleryFixture : AutoCloseable {
         PreferencesGateway(site, settings, native), OfflineNotesRepository(RoomOfflineNotesStore(db.offlineNoteDao()), site),
         NotesCache(), accountSession = GalleryAccountSession(), scope = scope,
     )
-    private val downloads by lazy { DownloadCoordinator(context, db, settings, OkHttpClient(), native, scope) }
+    @Volatile var storagePermissionRequired = false
+    private val downloads by lazy {
+        DownloadCoordinator(context, db, settings, OkHttpClient(), native, scope) { location ->
+            location != DownloadLocation.PRIVATE && storagePermissionRequired
+        }
+    }
 
     init {
         session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = ""))
@@ -112,11 +117,28 @@ internal class PoolGalleryFixture : AutoCloseable {
         }
     }
 
-    fun openOfflineAccount() = runBlocking {
-        settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":true,"blocked":"blocked","blockAuthors":false}""")
+    fun openOfflineAccount(withCache: Boolean = true) = runBlocking {
+        if (withCache) settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":true,"blocked":"blocked","blockAuthors":false}""")
         settingsFailure = "network"
         withContext(Dispatchers.Main) { session.session.switchAccount(Credentials("reader", "key", "7")) }
-        withTimeout(5_000) { session.session.preferences.state.first { it.isCachedFilter } }
+        withTimeout(5_000) {
+            session.session.preferences.state.first {
+                if (withCache) it.isCachedFilter else !it.loading && !it.filterReady && it.error != null
+            }
+        }
+    }
+
+    fun seedRecords(vararg records: DownloadRecord) = runBlocking {
+        check(AndroidDownloadStore(context, db, settings).save(records.toList()))
+    }
+
+    fun storedDownloads() = runBlocking { AndroidDownloadStore(context, db, settings).load() }
+
+    fun localImage(name: String) = image.copyTo(context.filesDir.resolve(name))
+
+    fun switchToUnconfirmedAccount() {
+        settingsFailure = "network"
+        session.session.switchAccount(Credentials("other", "key", "8"))
     }
 
     fun denyAccess() {
