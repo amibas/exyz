@@ -759,8 +759,7 @@ internal fun GalleryApp(
             popularPage -> { { popularVm.load(board.period) } }
             remotePage && account.signedIn -> favoritesVm::refresh
             target == Destination.Subscriptions -> { { subscriptionsVm.refresh(keepContent = true) } }
-            target == Destination.Downloads && waiting -> siteSession.preferences::refresh
-            target == Destination.Downloads -> { { scope.launch(Dispatchers.IO) { downloads.sync() } } }
+            target == Destination.Downloads && !waiting -> { { scope.launch(Dispatchers.IO) { downloads.sync() } } }
             else -> null
         }
         val rawPosts = if (searchPage) searchStateValue.posts else sourceFor(target)
@@ -868,6 +867,7 @@ internal fun GalleryApp(
                             siteSession.poolCoordinator.deniedIds.value == policy.deniedIds
                     },
                     snackbar = pageSnacks,
+                    preferenceStatus = preferenceStatus,
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
                     readingProgress = readingProgress,

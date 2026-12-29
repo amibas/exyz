@@ -30,6 +30,7 @@ internal fun RedactedDownloads(
     records: Map<DownloadKey, DownloadRecord>,
     coordinator: DownloadCoordinator?,
     snackbar: SnackbarHostState,
+    preferenceStatus: (@Composable () -> Unit)?,
 ) {
     // Each owner can be removed independently, even when several share one file.
     val selections = remember(site, records) {
@@ -58,6 +59,7 @@ internal fun RedactedDownloads(
             Text(stringResource(R.string.download_hidden), style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (preferenceStatus != null) item { preferenceStatus() }
         if (selections.isEmpty()) item {
             Text(stringResource(R.string.download_empty_title), style = MaterialTheme.typography.titleMedium)
         }

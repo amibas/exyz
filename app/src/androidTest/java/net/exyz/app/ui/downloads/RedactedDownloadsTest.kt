@@ -99,6 +99,13 @@ class RedactedDownloadsTest {
             waitFor(R.string.download_hidden)
             compose.onNode(isDialog()).assertDoesNotExist()
             assertRedacted()
+            compose.onNodeWithText(context.getString(R.string.denied)).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.sign_in)).assertHasClickAction()
+            gallery.requests.clear()
+            compose.onNodeWithText(context.getString(R.string.retry)).assertIsEnabled().performClick()
+            compose.waitUntil(5_000) { gallery.requests.any { "\"settings\"" in it } }
+            waitFor(R.string.denied)
+            assertRedacted()
             assertTrue(image.exists() && oldImage.exists())
             assertEquals(2, gallery.storedDownloads().size)
         }

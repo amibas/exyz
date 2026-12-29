@@ -115,6 +115,7 @@ internal fun DownloadsScreen(
     readingProgress: Map<Long, ReadingProgress> = emptyMap(),
     noteActions: DownloadNoteActions = DownloadNoteActions(),
     accessCurrent: () -> Boolean = { !policy.siteAccessDenied },
+    preferenceStatus: (@Composable () -> Unit)? = null,
 ) {
     val records by downloadCoordinator.records.collectAsStateWithLifecycle()
     val speeds = if (policy.siteAccessDenied) emptyMap() else {
@@ -134,6 +135,7 @@ internal fun DownloadsScreen(
         downloadCoordinator = downloadCoordinator,
         noteActions = noteActions,
         accessCurrent = accessCurrent,
+        preferenceStatus = preferenceStatus,
     )
 }
 
@@ -152,9 +154,10 @@ internal fun DownloadsScreenContent(
     noteActions: DownloadNoteActions = DownloadNoteActions(),
     displayUri: ((DownloadRecord) -> String?)? = null,
     accessCurrent: () -> Boolean = { !policy.siteAccessDenied },
+    preferenceStatus: (@Composable () -> Unit)? = null,
 ) {
     if (policy.siteAccessDenied) {
-        RedactedDownloads(site, allRecords, downloadCoordinator, snackbar)
+        RedactedDownloads(site, allRecords, downloadCoordinator, snackbar, preferenceStatus)
         return
     }
     val onRefreshNotes = noteActions.refreshPost
