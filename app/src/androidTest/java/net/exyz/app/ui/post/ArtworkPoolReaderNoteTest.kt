@@ -27,6 +27,45 @@ class ArtworkPoolReaderNoteTest {
     @get:Rule
     val compose = createComposeRule()
 
+    private val image by lazy {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        java.io.File.createTempFile("reader", ".png", context.cacheDir).also { file ->
+            file.outputStream().use { out ->
+                android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+                    .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+        }
+    }
+    private val uri get() = android.net.Uri.fromFile(image).toString()
+
+    @org.junit.After
+    fun removeImage() { image.delete() }
+
+    @Test
+    fun decodeFailureKeepsProgressAndDeliberateBackwardReadingUsesOriginalSlot() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val cache = ArtworkConnectionsCache(CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate))
+        val settlements = java.util.concurrent.CopyOnWriteArrayList<net.exyz.app.model.PoolPageSettlement>()
+        val missing = uri + ".missing"
+        compose.setContent {
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 9, safe = true, rules = Blacklist(""),
+                media = MediaPreferences(), cache = cache, noteCache = NotesCache(),
+                loadPool = { ArtworkPool("comic", listOf(7L, 7L, 8L, 9L)) },
+                loadRelated = { listOf(post(7), post(8), post(9).copy(sample = missing, original = missing, preview = missing)) },
+                loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {},
+                onPageSettled = { settlements += it }, close = {},
+            )
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithContentDescription(context.getString(R.string.retry_image)).fetchSemanticsNodes().isNotEmpty()
+        }
+        assertEquals(emptyList<Any>(), settlements)
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_previous_page)).performClick()
+        compose.waitUntil(5_000) { settlements.isNotEmpty() }
+        assertEquals(net.exyz.app.model.PoolPageSettlement(8L, 2, 4, false), settlements.single())
+    }
+
     @Test
     fun poolLoadsNotesPerPageDismissesCardTogglesAndReusesNotesInFullscreen() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -106,7 +145,7 @@ class ArtworkPoolReaderNoteTest {
         val records = listOf(7L to 3, 9L to 9).map { (id, position) ->
             net.exyz.app.data.DownloadRecord(
                 site = Site.E621.id, postId = id, filename = "$id.jpg", mime = "image/jpeg", sourceUrl = "",
-                state = net.exyz.app.data.DownloadState.DONE, localUri = "file:///$id.jpg", rating = "s",
+                state = net.exyz.app.data.DownloadState.DONE, localUri = uri, rating = "s",
                 poolId = 42, poolName = "comic", poolPosition = position, poolPostCount = 10,
             )
         }.associateBy { it.key }
@@ -159,12 +198,18 @@ class ArtworkPoolReaderNoteTest {
                 onPageSettled = { settlements += it }, close = {},
             )
         }
-        compose.waitUntil(5_000) { laterRequested.get() && settlements.isNotEmpty() }
+        compose.waitUntil(5_000) { settlements.isNotEmpty() }
         compose.runOnIdle {
             assertEquals(net.exyz.app.model.PoolPageSettlement(12, 11, 13, false), settlements.single())
-            failLater.complete(Unit)
+            assertEquals(false, laterRequested.get())
         }
-        compose.waitUntil(5_000) { cache.poolBatches[listOf(13L)]?.isFailure == true }
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+        compose.waitUntil(5_000) { laterRequested.get() }
+        failLater.complete(Unit)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.retry)).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.runOnIdle { assertEquals(false, settlements.last().completed) }
     }
 
@@ -213,9 +258,9 @@ class ArtworkPoolReaderNoteTest {
 
     private fun post(id: Long) = Post(
         id = id,
-        preview = "",
-        sample = "",
-        original = "",
+        preview = uri,
+        sample = uri,
+        original = uri,
         video = "",
         ext = "png",
         width = 400,

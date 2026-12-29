@@ -116,8 +116,12 @@ internal fun VideoPlayer(
     fullscreen: Boolean,
     preview: String = "",
     previewBitmap: ImageBitmap? = null,
+    onOpened: (() -> Unit)? = null,
+    onOpenFailed: (() -> Unit)? = null,
     changeScreen: ((Boolean) -> Unit)? = null,
 ) {
+    val opened = androidx.compose.runtime.rememberUpdatedState(onOpened)
+    val failed = androidx.compose.runtime.rememberUpdatedState(onOpenFailed)
     var showControls by remember(player) { mutableStateOf(true) }
     var playing by remember(player) { mutableStateOf(player.isPlaying) }
     var surfaceReady by remember(player) { mutableStateOf(player.hasVideoSurface()) }
@@ -132,6 +136,9 @@ internal fun VideoPlayer(
             }
         }
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() { opened.value?.invoke() }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) { failed.value?.invoke() }
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 playing = isPlaying
                 if (!isPlaying) showControls = true

@@ -60,7 +60,7 @@ class PoolDetailScreenTest {
                 )
             }
         }
-        composeRule.onNodeWithText("Saved hundred").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Saved hundred").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.pool_detail_loading)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.pool_detail_empty)).assertDoesNotExist()
         composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading)).assertIsNotEnabled()
@@ -313,6 +313,30 @@ class PoolDetailScreenTest {
         composeRule.onNodeWithText("Artist 2").assertIsDisplayed()
     }
 
+    @Test
+    fun laterFailureLeavesPartialGridUsableAndRetriesOnlyThatBatch() {
+        val pool = PoolSummary(13, "chapters", "", "series", true, 2, listOf(1, 2))
+        val queries = mutableListOf<String>()
+        var opened: Long? = null
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), { query ->
+            queries += query
+            if (query == "id:2" && queries.size == 2) throw IOException("timeout")
+            listOf(post(query.removePrefix("id:").toLong()))
+        }, batchSize = 1)
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = { opened = it.id })
+            }
+        }
+        val partial = context.getString(R.string.pool_detail_partial)
+        composeRule.onNodeWithText(partial).assertIsDisplayed()
+        composeRule.onNodeWithText("Artist 1").performClick()
+        composeRule.runOnIdle { assertEquals(1L, opened) }
+        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
+        composeRule.onNodeWithText(partial).assertDoesNotExist()
+        composeRule.onNodeWithText("Artist 2").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(listOf("id:1", "id:2", "id:2"), queries) }
+    }
     @Test
     fun showsRetryOnBatchErrorAndRetriesFailedBatch() {
         val pool = PoolSummary(

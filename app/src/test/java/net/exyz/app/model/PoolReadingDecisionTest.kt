@@ -211,6 +211,22 @@ class PoolReadingDecisionTest {
     }
 
     @Test
+    fun unavailableFileOrBatchRefusalCannotProveTheEndOfThePool() {
+        val order = PoolOrderSnapshot(Site.E621, 1, 1, listOf(1L, 2L), declaredCount = 2)
+        val first = PoolPageEvidence(PoolOnlineEvidence.Available(post(1)), PoolLocalEvidence.Complete("s", emptySet()))
+        fun complete(next: PoolPageEvidence, offline: Boolean = false) = evaluatePoolReading(
+            order, mapOf(1L to first, 2L to next), PoolReadingPolicy(true, Blacklist(""), offlineOnly = offline),
+        ).canCompleteSelected
+
+        assertFalse(complete(PoolPageEvidence(local = PoolLocalEvidence.Complete("s", emptySet(), fileReadable = false)), true))
+        val refusal = PoolPageEvidence(PoolOnlineEvidence.AccessDenied())
+        assertFalse(complete(refusal))
+        assertTrue(complete(refusal.copy(confirmedIndividual = true)))
+        assertFalse(complete(PoolPageEvidence(PoolOnlineEvidence.Omitted)))
+        assertFalse(complete(PoolPageEvidence(PoolOnlineEvidence.TransientError())))
+        assertTrue(complete(PoolPageEvidence(PoolOnlineEvidence.Available(post(2, rating = "e")))))
+    }
+    @Test
     fun separatesUnknownFromUnreadableAndGuardsPartialCompletion() {
         val ids = (1L..100L).toList()
         val snapshot = PoolOrderSnapshot(Site.E621, 7L, 1L, ids, orderKnown = true, declaredCount = 100L)

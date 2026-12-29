@@ -49,6 +49,8 @@ internal fun ArtworkImage(
     scale: ContentScale = ContentScale.Fit,
     preview: String? = null,
     staticFrame: Boolean = false,
+    onOpened: ((String) -> Unit)? = null,
+    revealMedia: Boolean = true,
 ) {
     val candidates = remember(urls) { cleanArtworkCandidates(urls) }
     var candidate by remember(candidates) { mutableStateOf(ArtworkCandidateState(candidates)) }
@@ -70,6 +72,8 @@ internal fun ArtworkImage(
             attempt = candidate.attempt,
             onAdvance = if (candidate.canAdvance) ({ candidate = candidate.advance() }) else null,
             onRetry = retry,
+            onOpened = onOpened,
+            revealMedia = revealMedia,
         )
         return
     }
@@ -86,12 +90,12 @@ internal fun ArtworkImage(
     var state by remember(request) { mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty) }
     val loaded = state is AsyncImagePainter.State.Success
     val reveal by animateFloatAsState(
-        targetValue = if (loaded) 1f else 0f,
+        targetValue = if (loaded && revealMedia) 1f else 0f,
         animationSpec = tween(durationMillis = 240, easing = ExyzMotion.EmphasizedDecelerate),
         label = "artworkReveal",
     )
     Box(modifier, contentAlignment = Alignment.Center) {
-        if (previewRequest != null && (!loaded || reveal < 1f)) {
+        if (revealMedia && previewRequest != null && (!loaded || reveal < 1f)) {
             AsyncImage(
                 model = previewRequest,
                 contentDescription = null,
@@ -106,7 +110,10 @@ internal fun ArtworkImage(
             contentScale = scale,
             alpha = reveal,
             onLoading = { state = it },
-            onSuccess = { state = it },
+            onSuccess = {
+                state = it
+                onOpened?.invoke(current)
+            },
             onError = { errorState ->
                 if (candidate.canAdvance) {
                     candidate = candidate.advance()
@@ -133,6 +140,8 @@ private fun ArtworkImageContent(
     attempt: Int,
     onAdvance: (() -> Unit)?,
     onRetry: () -> Unit,
+    onOpened: ((String) -> Unit)?,
+    revealMedia: Boolean,
 ) {
     val context = LocalContext.current
     val cache = LocalMediaCacheScope.current
@@ -145,6 +154,8 @@ private fun ArtworkImageContent(
             contentDescription = stringResource(R.string.post, id),
             modifier = modifier,
             contentScale = scale,
+            alpha = if (revealMedia) 1f else 0f,
+            onSuccess = { onOpened?.invoke(url) },
             error = {
                 if (onAdvance != null) {
                     LaunchedEffect(Unit) { onAdvance() }

@@ -134,6 +134,44 @@ class PoolDetailControllerTest {
     }
 
     @Test
+    fun gridOutcomesKeepPagingAndSelectiveRetryIndependentOfReadability() {
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        val queries = mutableListOf<String>()
+        var fail = true
+        val controller = PoolDetailController(scope, { query ->
+            queries += query
+            when (query) {
+                "id:1" -> listOf(post(1, "e"))
+                "id:2" -> listOf(post(2))
+                else -> if (fail) throw IOException("timeout") else listOf(post(3))
+            }
+        }, batchSize = 1)
+        fun outcome() = controller.state.value.outcome
+        val summary = pool(emptyList()).copy(postCount = 3, summaryOnly = true)
+        controller.open(summary, Site.E621)
+        assertEquals(PoolReadOutcome.LOADING, outcome())
+        controller.open(summary, Site.E621, localPosts = emptyList())
+        assertEquals(PoolReadOutcome.OFFLINE_UNAVAILABLE, outcome())
+        controller.open(pool(emptyList()), Site.E621)
+        assertEquals(PoolReadOutcome.EMPTY_POOL, outcome())
+        controller.setContentFilter(true, Blacklist(""))
+        controller.open(pool(listOf(1, 2, 3)), Site.E621)
+        assertEquals(PoolReadOutcome.FILTERED_ALL, outcome())
+        assertTrue(controller.state.value.hasMore)
+        controller.loadMore()
+        assertEquals(PoolReadOutcome.READY, outcome())
+        controller.loadMore()
+        assertEquals(PoolReadOutcome.PARTIAL, outcome())
+        assertEquals(listOf(2L), controller.state.value.visiblePosts.map(Post::id))
+        fail = false
+        controller.retry()
+        assertEquals(PoolReadOutcome.READY, outcome())
+        assertEquals(listOf("id:1", "id:2", "id:3", "id:3"), queries)
+        fail = true
+        controller.open(pool(listOf(3)), Site.E621)
+        assertEquals(PoolReadOutcome.FAILED, outcome())
+    }
+    @Test
     fun distinguishesEmptyPoolFromFilteredPostsAndAllowsLoadingMore() {
         var emptyCalls = 0
         val empty = PoolDetailController(
@@ -179,6 +217,26 @@ class PoolDetailControllerTest {
         assertFalse(controller.state.value.filteredEmpty)
     }
 
+    @Test
+    fun retryingADistantTargetLeavesAnEarlierBatchFailureActionable() = runBlocking {
+        val queries = mutableListOf<String>()
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), { query ->
+            queries += query
+            if (query != "id:1" && queries.count { it == query } == 1) throw IOException("timeout")
+            listOf(post(query.removePrefix("id:").toLong()))
+        }, batchSize = 1)
+        controller.open(pool(listOf(1, 2, 3)), Site.E621)
+        controller.loadMore()
+        val saved = ReadingProgress(Site.E621, 1, 3, 2, 3, false, 10)
+        assertNull(controller.resolveStart(saved))
+        assertEquals(3L, controller.resolveStart(saved, retryUnresolved = true))
+        assertEquals(PoolReadOutcome.PARTIAL, controller.state.value.outcome)
+        assertEquals(R.string.network_error, controller.state.value.error)
+        controller.retry()
+        assertEquals(listOf(1L, 2L, 3L), controller.state.value.visiblePosts.map(Post::id))
+        assertEquals(listOf("id:1", "id:2", "id:3", "id:3", "id:2"), queries)
+        assertEquals(PoolReadOutcome.READY, controller.state.value.outcome)
+    }
     @Test
     fun retryRetriesOnlyTheFailedBatchAndPreservesLoadedPosts() {
         val queries = mutableListOf<String>()

@@ -1,5 +1,7 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.PoolBookmark
@@ -87,6 +89,38 @@ class PoolPersistenceRepositoryTest {
         assertEquals(2, progress.observe(4).first()?.lastPageIndex)
     }
 
+    @Test
+    fun coldResumeAwaitsLastDurableSettlementIncludingBackwardReading() = runBlocking {
+        val store = FakeReadingProgressStore()
+        val reader = ReadingProgressRepository(store, Site.E621)
+        reader.save(42, 65, 64, 100, false)
+        reader.save(42, 12, 11, 100, false)
+        val cold = ReadingProgressRepository(store, Site.E621)
+        assertEquals(12L, cold.observe(42).first()?.lastPostId)
+        assertEquals(11, cold.load(42)?.lastPageIndex)
+    }
+    @Test
+    fun supersededJumpWaitingForStorageCannotOverwriteTheLastCommit() = runBlocking {
+        val store = FakeReadingProgressStore()
+        ReadingProgressRepository(store, Site.E621).save(42, 12, 11, 100, false)
+        val loading = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        val delayed = object : ReadingProgressStore by store {
+            override suspend fun loadAll(site: String): List<ReadingProgressEntity> {
+                loading.complete(Unit)
+                released.await()
+                return store.loadAll(site)
+            }
+        }
+        val repository = ReadingProgressRepository(delayed, Site.E621)
+        var active = true
+        val pending = async { repository.save(42, 65, 64, 100, false) { active } }
+        loading.await()
+        active = false
+        released.complete(Unit)
+        assertNull(pending.await())
+        assertEquals(12L, ReadingProgressRepository(store, Site.E621).load(42)?.lastPostId)
+    }
     @Test
     fun progressWithSamePoolIdIsIsolatedBySite() = runBlocking {
         val store = FakeReadingProgressStore()
