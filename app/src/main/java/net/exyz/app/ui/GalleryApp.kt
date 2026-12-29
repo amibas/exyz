@@ -156,6 +156,7 @@ import net.exyz.app.ui.about.openWeb
 import net.exyz.app.ui.about.isStartupSheetDismissedForSkip
 import net.exyz.app.ui.account.AccountScreen
 import net.exyz.app.ui.account.CachedFilterNotice
+import net.exyz.app.ui.account.isActionableAccountError
 import net.exyz.app.ui.account.SettingsSection
 import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
@@ -257,13 +258,20 @@ internal fun ReaderPreferenceGate(
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         ) {
             Text(
-                stringResource(preferences.error ?: R.string.network_error),
+                if (preferences.retryAfterMs > 0L) {
+                    stringResource(R.string.vote_wait, 1 + (preferences.retryAfterMs - 1) / 1000)
+                } else {
+                    stringResource(preferences.error ?: R.string.network_error)
+                },
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             if (!offlineOnly) {
-                Button(retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
-                if (preferences.error == R.string.auth_error && login != null) {
+                Button(retry, enabled = preferences.retryAfterMs == 0L, shape = appFullShape()) {
+                    Text(stringResource(R.string.retry))
+                }
+                if (preferences.error.isActionableAccountError() && login != null) {
                     OutlinedButton(login, shape = appFullShape()) { Text(stringResource(R.string.sign_in)) }
                 }
             }
@@ -769,7 +777,12 @@ internal fun GalleryApp(
         val pageSnacks = if (target == Destination.Downloads && waiting) remember { SnackbarHostState() } else snacks
         val pageContent: @Composable () -> Unit = {
             if (!accountPage && prefState.isCachedFilter) {
-                CachedFilterNotice(refreshing = prefState.loading, onRefresh = siteSession.preferences::refresh)
+                CachedFilterNotice(
+                    refreshing = prefState.loading,
+                    error = prefState.error,
+                    retryAfterMs = prefState.retryAfterMs,
+                    onRefresh = siteSession.preferences::refresh,
+                )
             }
             if (target == Destination.Bookmarks) {
                 BookmarksSwitcher(pools = bookmarksPools) { selected ->
@@ -778,7 +791,7 @@ internal fun GalleryApp(
                 }
             }
             if (waiting && target == Destination.Bookmarks && bookmarksPools) {
-                ReaderPreferenceGate(prefState, siteSession.preferences::refresh) {}
+                ReaderPreferenceGate(prefState, siteSession.preferences::refresh, login = navigator::openLogin) {}
             } else if (target == Destination.Bookmarks && bookmarksPools) {
                 PoolBookmarksScreen(
                     bookmarks = poolBookmarks,
@@ -1533,6 +1546,9 @@ internal fun GalleryApp(
                                         preferences = fullPrefs,
                                         blockAuthors = prefs.blockAuthors,
                                         cachedFilter = prefState.isCachedFilter,
+                                        cachedFilterRefreshing = prefState.loading,
+                                        cachedFilterError = prefState.error,
+                                        cachedFilterRetryAfterMs = prefState.retryAfterMs,
                                         onRefreshPreferences = siteSession.preferences::refresh,
                                         rules = rules,
                                         updateTags = { display ->
@@ -1577,22 +1593,22 @@ internal fun GalleryApp(
                                         },
                                     )
                                 } else {
-                                    val retryAfter = if (waiting) 0L else detailState.vote.problem?.retryAfterMs ?: 0L
+                                    val retryAfter = if (waiting) prefState.retryAfterMs else detailState.vote.problem?.retryAfterMs ?: 0L
                                     RouteFallbackScreen(
-                                        loading = if (waiting) prefState.error == null else detailState.loading ||
+                                        loading = if (waiting) prefState.error == null && prefState.loading else detailState.loading ||
                                             (detailState.post == null && detailState.error == null),
                                         errorText = when {
-                                            waiting -> stringResource(prefState.error ?: R.string.network_error)
                                             retryAfter > 0 -> stringResource(R.string.vote_wait, 1 + (retryAfter - 1) / 1000)
+                                            waiting -> stringResource(prefState.error ?: R.string.network_error)
                                             else -> stringResource(detailState.error ?: R.string.download_details_failed)
                                         },
                                         onBack = { navigator.pop() },
                                         onRetry = when {
-                                            waiting -> siteSession.preferences::refresh
                                             retryAfter > 0 -> null
+                                            waiting -> siteSession.preferences::refresh
                                             else -> detailVm::retry
                                         },
-                                        onLogin = if ((if (waiting) prefState.error else detailState.error) == R.string.auth_error)
+                                        onLogin = if ((if (waiting) prefState.error else detailState.error).isActionableAccountError())
                                             navigator::openLogin else null,
                                     )
                                 }
@@ -1711,6 +1727,10 @@ internal fun GalleryApp(
                                         policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors,
                                             offlineOnly = route.offlineOnly, revokedIds = revokedIds, deniedIds = deniedIds),
                                         cachedFilter = prefState.isCachedFilter,
+                                        cachedFilterRefreshing = prefState.loading,
+                                        cachedFilterError = prefState.error,
+                                        cachedFilterRetryAfterMs = prefState.retryAfterMs,
+                                        onRefreshPreferences = siteSession.preferences::refresh,
                                         media = mediaPreferences,
                                         cache = cache,
                                         noteCache = siteSession.notesCache,

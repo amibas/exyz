@@ -43,6 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
@@ -82,10 +86,18 @@ internal fun RouteFallbackScreen(
             if (loading) {
                 CircularProgressIndicator()
             } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(errorText, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        errorText,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
                     if (onLogin != null) TextButton(onClick = onLogin) { Text(stringResource(R.string.sign_in)) }
-                    else if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) }
                 }
             }
         }
