@@ -49,23 +49,15 @@ internal fun DownloadRecord.isReadablePoolPage(safe: Boolean, rules: Blacklist):
     hasDownloadedPoolPage() && passesContentFilter(safe, rules)
 
 internal fun DownloadRecord.toPoolLocalEvidence(fileReadable: Boolean = hasDownloadedPoolPage()): PoolLocalEvidence =
-    when {
-        state != DownloadState.DONE -> PoolLocalEvidence.NotDone
-        localUri.isNullOrBlank() || !fileReadable -> PoolLocalEvidence.Complete(
-            rating = rating,
-            tags = tags.toSet(),
-            artists = artists,
-            fileReadable = false,
-            post = toLocalPost(),
-        )
-        else -> PoolLocalEvidence.Complete(
-            rating = rating,
-            tags = tags.toSet(),
-            artists = artists,
-            fileReadable = true,
-            post = toLocalPost(),
-        )
-    }
+    if (state != DownloadState.DONE) PoolLocalEvidence.NotDone
+    else PoolLocalEvidence.Complete(
+        rating = rating,
+        tags = tags.toSet(),
+        artists = artists,
+        fileReadable = fileReadable && !localUri.isNullOrBlank(),
+        post = toLocalPost(),
+        downloadMetadata = true,
+    )
 
 internal fun resolveDownloadedPoolPost(
     records: List<DownloadRecord>,
@@ -74,12 +66,33 @@ internal fun resolveDownloadedPoolPost(
     rules: Blacklist,
     blockAuthors: Boolean = false,
     revokedIds: Set<Long> = emptySet(),
+    siteAccessDenied: Boolean = false,
+    deniedIds: Set<Long> = emptySet(),
+    fileReadable: (DownloadRecord) -> Boolean = DownloadRecord::hasDownloadedPoolPage,
 ): Long? {
+    val policy = PoolReadingPolicy(
+        safe = safe,
+        rules = rules,
+        blockAuthors = blockAuthors,
+        offlineOnly = true,
+        siteAccessDenied = siteAccessDenied,
+        revokedIds = revokedIds,
+        deniedIds = deniedIds,
+    )
+    return evaluateDownloadedPool(records, progress, policy, fileReadable)?.selected?.postId
+}
+
+internal fun evaluateDownloadedPool(
+    records: List<DownloadRecord>,
+    progress: ReadingProgress?,
+    policy: PoolReadingPolicy,
+    fileReadable: (DownloadRecord) -> Boolean,
+): net.exyz.app.model.PoolReadingDecision? {
     val ordered = records.inPoolOrder().distinctBy { it.postId }
     if (ordered.isEmpty()) return null
     val first = ordered.first()
     val site = first.siteValue
-    val poolId = progress?.takeIf { it.site == site }?.poolId ?: first.poolId ?: 0L
+    val poolId = first.poolId ?: 0L
     val snapshot = PoolOrderSnapshot(
         site = site,
         poolId = poolId,
@@ -92,16 +105,15 @@ internal fun resolveDownloadedPoolPost(
     val evidence = HashMap<Long, PoolPageEvidence>(ordered.size)
     for ((index, record) in ordered.withIndex()) {
         positions[record.postId] = record.poolPosition ?: index
-        evidence[record.postId] = PoolPageEvidence(local = record.toPoolLocalEvidence())
+        evidence[record.postId] = PoolPageEvidence(
+            local = record.toPoolLocalEvidence(fileReadable = fileReadable(record)),
+        )
     }
-    val policy = PoolReadingPolicy(
-        safe = safe,
-        rules = rules,
-        blockAuthors = blockAuthors,
-        offlineOnly = true,
-        revokedIds = revokedIds,
-    )
-    return evaluatePoolReading(snapshot, evidence, policy, progress, positions).selected?.postId
+    val decision = evaluatePoolReading(snapshot, evidence, policy.copy(offlineOnly = true), progress, positions)
+    if (!decision.canCompleteSelected) return decision
+    val full = snapshot.declaredCount == decision.readable.size.toLong() &&
+        ordered.withIndex().all { (index, record) -> record.poolPosition == index }
+    return if (full) decision else decision.copy(canCompleteSelected = false)
 }
 
 internal suspend fun resolvePoolBookmarkStart(

@@ -339,8 +339,8 @@ internal class DownloadCoordinator(
     suspend fun exportPool(pool: DownloadPoolKey, allowedPostIds: Set<Long>? = null): DownloadExportResult =
         withContext(Dispatchers.IO) { engine.exportPool(pool, allowedPostIds) }
 
-    fun open(record: DownloadRecord): Boolean {
-        val uri = externalUri(record) ?: return false
+    suspend fun open(record: DownloadRecord): Boolean {
+        val uri = withContext(Dispatchers.IO) { externalUri(record) } ?: return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, record.mime.ifBlank { "*/*" })
             grantMediaReadAccess(uri)

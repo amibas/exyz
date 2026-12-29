@@ -78,7 +78,7 @@ import net.exyz.app.ui.navigation.ImmersiveUi
 import net.exyz.app.ui.pools.PoolBookmarkToggle
 import net.exyz.app.ui.pools.downloadedPoolRecords
 import net.exyz.app.data.poolPositions
-import net.exyz.app.ui.pools.resolveDownloadedPoolPost
+import net.exyz.app.ui.pools.evaluateDownloadedPool
 import net.exyz.app.ui.pools.hasDownloadedPoolPage
 import net.exyz.app.ui.pools.isReadablePoolPage
 import net.exyz.app.ui.pools.toPoolLocalEvidence
@@ -89,7 +89,7 @@ private data class PageNoteState(
     val retryVersion: Int = 0,
 )
 
-private data class PoolZoomTarget(val post: Post, val localUri: String?)
+private data class PoolZoomTarget(val post: Post, val localUri: String?, val offline: Boolean)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -141,6 +141,7 @@ internal fun ArtworkPoolReader(
     val settledCallback by rememberUpdatedState(onPageSettled)
     val readerScope = rememberCoroutineScope()
     fun refreshNotes(postId: Long?) {
+        if (offlineOnly) return
         val id = postId ?: return
         if (!refreshInFlight.add(id)) return
         readerScope.launch {
@@ -164,11 +165,9 @@ internal fun ArtworkPoolReader(
     var localPages by remember(localRecords, policy) { mutableStateOf(emptyMap<Long, DownloadRecord>()) }
     LaunchedEffect(localRecords, policy, resolveDisplayUri) {
         localPages = withContext(Dispatchers.IO) {
-            localRecords.filter {
-                it.postId !in policy.revokedIds &&
-                    it.isReadablePoolPage(safe, rules) &&
-                    resolveDisplayUri(it) != null
-            }.associateBy { it.postId }
+            val decision = evaluateDownloadedPool(localRecords, null, policy) { resolveDisplayUri(it) != null }
+            val readableIds = decision?.readable.orEmpty().mapTo(HashSet()) { it.postId }
+            localRecords.filter { it.postId in readableIds }.associateBy { it.postId }
         }
     }
     val localPositions = remember(localRecords) {
@@ -183,7 +182,7 @@ internal fun ArtworkPoolReader(
         ?: knownPoolPostCount?.toInt() ?: 0
     val offlineConfirmed = offlineOnly || cache.pools[poolId]?.isFailure == true
     val displayedPool = if (offlineOnly) localPool else cache.pools[poolId]?.getOrNull() ?: localPool
-    fun readableRecord(id: Long): DownloadRecord? = downloads[downloadKey(id, site)]
+    fun readableRecord(id: Long): DownloadRecord? = if (offlineOnly) localPages[id] else downloads[downloadKey(id, site)]
         ?.takeIf { it.postId !in policy.revokedIds && it.isReadablePoolPage(safe, rules) }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
@@ -212,7 +211,7 @@ internal fun ArtworkPoolReader(
                                 ))
                             }
                         }
-                        val settledLocal = settledPostId?.let { id ->
+                        val settledLocal = settledPostId?.takeUnless { offlineOnly || displayedPool === localPool }?.let { id ->
                             readableRecord(id)?.takeUnless { it.isVideo }
                         }
                         val settledState = settledPostId?.let { pageNotes[it] } ?: PageNoteState()
@@ -224,7 +223,7 @@ internal fun ArtworkPoolReader(
                             }, shape = appFullShape()) {
                                 Text(stringResource(if (showNotes) R.string.hide_notes else R.string.show_notes))
                             }
-                            if (settledState.loadError) {
+                            if (settledState.loadError && !offlineOnly && displayedPool !== localPool) {
                                 FilledTonalButton(onClick = {
                                     val id = settledPostId ?: return@FilledTonalButton
                                     if (settledLocal != null) {
@@ -257,24 +256,35 @@ internal fun ArtworkPoolReader(
                             Text(stringResource(R.string.artwork_connections_empty))
                             return@renderPool
                         }
-                        val initial = ids.indexOf(settledPostId ?: currentPost).coerceAtLeast(0)
+                        val target = ids.indexOf(settledPostId ?: currentPost)
+                        if (offline && target < 0) {
+                            Text(stringResource(R.string.pool_bookmarks_pages_unavailable))
+                            return@renderPool
+                        }
+                        val initial = target.coerceAtLeast(0)
                         val pager = key(site, poolId, ids) { rememberPagerState(initialPage = initial) { ids.size } }
                         val scope = rememberCoroutineScope()
                         val page = pager.settledPage
                         val postId = ids[page]
                         val localPage = if (offline) localPages[postId] else readableRecord(postId)
                         val localPosition = localPositions[postId] ?: page
-                        val localEligible = localPages[postId] != null
+                        var openedLocal by remember(postId, localPage, policy) { mutableStateOf(false) }
                         LaunchedEffect(ids, page) {
                             selectedNote = null
                             settledPostId = postId
                         }
-                        LaunchedEffect(cache, ids, page, offline, safe, rules, localPage, localPosition, offlineConfirmed, offlineCount) {
+                        LaunchedEffect(cache, ids, page, offline, policy, localPage, localPosition, offlineConfirmed, offlineCount, openedLocal) {
                             if (offline) {
-                                if (offlineConfirmed && localEligible) settledCallback(PoolPageSettlement(
+                                if (!offlineConfirmed || !openedLocal || localPage == null) return@LaunchedEffect
+                                val confirmed = withContext(Dispatchers.IO) { resolveDisplayUri(localPage) != null }
+                                if (!confirmed) {
+                                    localPages = localPages - postId
+                                    return@LaunchedEffect
+                                }
+                                settledCallback(PoolPageSettlement(
                                     postId, localPosition, maxOf(ids.size, offlineCount, localPosition + 1),
-                                    offlineCount > 0 && page == ids.lastIndex &&
-                                        (localPosition == offlineCount - 1 || ids.size == offlineCount),
+                                    offlineCount > 0 && localPage.poolPosition == offlineCount - 1 &&
+                                        page == ids.lastIndex && (!offlineOnly || ids.size == offlineCount),
                                 ))
                                 return@LaunchedEffect
                             }
@@ -347,17 +357,19 @@ internal fun ArtworkPoolReader(
                                                         selectedNote = null
                                                     } else {
                                                         selectedNote = null
-                                                        zoomTarget = PoolZoomTarget(opened, localUri)
+                                                        zoomTarget = PoolZoomTarget(opened, localUri, localFallback)
                                                         pageNotes[opened.id] = (pageNotes[opened.id] ?: PageNoteState()).copy(notes = notes, loadError = error)
                                                     }
                                                 },
                                                 resolveDisplayUri = resolveDisplayUri,
+                                                onMissingLocal = { if (offline) localPages = localPages - pageId },
                                                 onSettledPage = { opened, notes, error, retry ->
+                                                    if (offline && opened.id == postId) openedLocal = true
                                                     settledPostId = opened.id
                                                     pageNotes[opened.id] = (pageNotes[opened.id] ?: PageNoteState()).copy(notes = notes, loadError = error)
                                                 },
                                                 onOpenZoom = { opened, localUri, _, _, _ ->
-                                                    zoomTarget = PoolZoomTarget(opened, localUri)
+                                                    zoomTarget = PoolZoomTarget(opened, localUri, localFallback)
                                                 },
                                             )
                                         }
@@ -454,7 +466,7 @@ internal fun ArtworkPoolReader(
                     notes = state.notes,
                     showNotes = showNotes,
                     onToggleShowNotes = onToggleShowNotes,
-                    noteLoadError = state.loadError,
+                    noteLoadError = state.loadError && !target.offline,
                     onRetryNotes = {
                         if (targetLocal != null) {
                             refreshNotes(target.post.id)
@@ -462,7 +474,7 @@ internal fun ArtworkPoolReader(
                             pageNotes[target.post.id] = state.copy(retryVersion = state.retryVersion + 1)
                         }
                     },
-                    onRefreshNotes = targetLocal?.let { { refreshNotes(target.post.id) } },
+                    onRefreshNotes = targetLocal?.takeUnless { target.offline }?.let { { refreshNotes(target.post.id) } },
                 ) { zoomTarget = null }
             }
             SnackbarHost(
@@ -488,15 +500,20 @@ private fun PoolPageMedia(
     onSelectNote: (Note) -> Unit,
     onOutsideNote: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
     resolveDisplayUri: (DownloadRecord) -> String? = { it.localUri },
+    onMissingLocal: () -> Unit,
     onSettledPage: (Post, List<Note>, Boolean, () -> Unit) -> Unit,
     onOpenZoom: (Post, String?, List<Note>, Boolean, () -> Unit) -> Unit,
 ) {
     val downloadedRecord = localRecord?.takeIf { it.hasDownloadedPoolPage() }
     var resolvedUri by remember(downloadedRecord) { mutableStateOf<String?>(null) }
-    LaunchedEffect(downloadedRecord) {
-        if (downloadedRecord != null) resolvedUri = withContext(Dispatchers.IO) { resolveDisplayUri(downloadedRecord) }
+    LaunchedEffect(downloadedRecord, preferOffline, active, resolveDisplayUri) {
+        if (downloadedRecord != null) {
+            resolvedUri = withContext(Dispatchers.IO) { resolveDisplayUri(downloadedRecord) }
+            if (preferOffline && resolvedUri == null) onMissingLocal()
+        }
     }
     val localUri = resolvedUri
+    if (preferOffline && localUri == null) return
     val localVideo = downloadedRecord?.isVideo == true
 
     val video = remember(post, media.video) { post.resolveVideoSource(media.video) }
@@ -514,9 +531,9 @@ private fun PoolPageMedia(
         post.width, post.height, preferOffline, downloadedRecord,
     ) {
         if (!active) return@LaunchedEffect
-        if (preferOffline && downloadedRecord != null && !isVideo) {
+        if (preferOffline) {
             loadedNotes = try {
-                loadOfflineNotes(post).orEmpty()
+                if (downloadedRecord != null && !isVideo) loadOfflineNotes(post).orEmpty() else emptyList()
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {

@@ -91,13 +91,15 @@ internal class Blacklist(raw: String) {
         isEmpty = parsedRules.isEmpty()
     }
 
-    fun hides(post: Post): Boolean {
+    fun hides(post: Post): Boolean = hides(post, download = false)
+
+    /** Missing download fields can't disprove a rule. Known terms can still rule it out. */
+    fun hidesDownload(post: Post): Boolean = hides(post, download = true)
+
+    private fun hides(post: Post, download: Boolean): Boolean {
         if (rules.isEmpty()) return false
         val context = PostContext(post)
-        for (rule in rules) {
-            if (rule.matches(context)) return true
-        }
-        return false
+        return rules.any { it.matches(context, download) }
     }
 
     fun hidesAuthor(id: Long, name: String): Boolean {
@@ -118,6 +120,7 @@ private enum class TermOp { AND, NOT, OR }
 
 private interface Term {
     fun matches(context: PostContext): Boolean
+    fun missingFromDownload(post: Post): Boolean = false
 }
 
 private class Rule(
@@ -125,24 +128,11 @@ private class Rule(
     private val negative: List<Term>,
     private val alternatives: List<Term>,
 ) {
-    fun matches(context: PostContext): Boolean {
-        for (term in positive) {
-            if (!term.matches(context)) return false
-        }
-        for (term in negative) {
-            if (term.matches(context)) return false
-        }
-        if (alternatives.isNotEmpty()) {
-            var matched = false
-            for (term in alternatives) {
-                if (term.matches(context)) {
-                    matched = true
-                    break
-                }
-            }
-            if (!matched) return false
-        }
-        return true
+    fun matches(context: PostContext, download: Boolean): Boolean {
+        fun unknown(term: Term) = download && term.missingFromDownload(context.post)
+        for (term in positive) if (!unknown(term) && !term.matches(context)) return false
+        for (term in negative) if (!unknown(term) && term.matches(context)) return false
+        return alternatives.isEmpty() || alternatives.any { unknown(it) || it.matches(context) }
     }
 }
 
@@ -195,6 +185,7 @@ private class NameTerm(private val pattern: String) : Term {
     override fun matches(context: PostContext): Boolean =
         if (wildcard) globMatches(pattern, context.uploaderName)
         else pattern == context.uploaderName
+    override fun missingFromDownload(post: Post) = true
 }
 
 private class RatingTerm(private val expected: String) : Term {
@@ -202,6 +193,7 @@ private class RatingTerm(private val expected: String) : Term {
 }
 
 private class TypeTerm(private val expected: String) : Term {
+    override fun missingFromDownload(post: Post) = post.ext.isBlank()
     override fun matches(context: PostContext): Boolean = expected == context.type
 }
 
@@ -224,6 +216,13 @@ private class NumericTerm(
     private val field: LongField,
     private val condition: NumericCondition,
 ) : Term {
+    override fun missingFromDownload(post: Post) = when (field) {
+        LongField.SCORE, LongField.FAVCOUNT, LongField.UPLOADER_ID -> true
+        LongField.WIDTH -> post.width <= 0
+        LongField.HEIGHT -> post.height <= 0
+        LongField.ID, LongField.TAGCOUNT -> false
+    }
+
     override fun matches(context: PostContext): Boolean {
         val post = context.post
         val value = when (field) {
