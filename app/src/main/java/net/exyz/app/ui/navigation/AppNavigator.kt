@@ -48,15 +48,24 @@ internal class AppNavigator(
         }
     }
 
-    fun openSearch(rawQuery: String) {
+    fun openSearch(rawQuery: String, filters: Map<String, String> = emptyMap()) {
         val query = normalizeSearchQuery(rawQuery)
         val top = current
         when {
-            top is AppRoute.Search && top.query == query -> return
-            top is AppRoute.Search && top.query.isEmpty() && query.isNotEmpty() -> {
-                backStack[backStack.lastIndex] = AppRoute.Search(query)
+            top is AppRoute.Search && top.query == query && top.filters == filters -> return
+            top is AppRoute.Search && top.query.isEmpty() && top.filters.isEmpty() -> {
+                backStack[backStack.lastIndex] = AppRoute.Search(query, filters)
             }
-            else -> backStack.add(AppRoute.Search(query))
+            else -> backStack.add(AppRoute.Search(query, filters))
+        }
+    }
+
+    fun updateSearch(entryId: String, query: String, filters: Map<String, String>) {
+        val index = backStack.indexOfLast { it is AppRoute.Search && it.entryId == entryId }
+        if (index < 0) return
+        val current = backStack[index] as AppRoute.Search
+        if (current.query != query || current.filters != filters) {
+            backStack[index] = current.copy(query = query, filters = filters)
         }
     }
 
@@ -177,7 +186,9 @@ internal class AppNavigator(
         }
         if (communityStart >= 0) {
             val keepLogin = top == AppRoute.Login && !signedIn
-            val root = backStack.subList(0, communityStart).lastOrNull { it.isTopLevel } ?: AppRoute.Browse
+            val root = backStack.lastOrNull { it is AppRoute.Search }
+                ?: backStack.subList(0, communityStart).lastOrNull { it.isTopLevel }
+                ?: AppRoute.Browse
             backStack.clear()
             backStack.add(AppRoute.Browse)
             if (root != AppRoute.Browse && (signedIn || root != AppRoute.Favorites)) backStack.add(root)
