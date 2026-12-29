@@ -17,6 +17,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.*
@@ -132,6 +133,7 @@ internal fun PostGrid(
     rankingPeriod: RankingPeriod? = null,
     hasMore: Boolean,
     @StringRes error: Int?,
+    refreshError: Boolean = false,
     @StringRes empty: Int,
     more: () -> Unit,
     previousPage: (() -> Unit)?,
@@ -201,6 +203,11 @@ internal fun PostGrid(
     }
     val padding = galleryContentPadding(reserveBottomBar, bottomBarHeight)
     val infiniteMore = previousPage == null && hasMore
+    val scrolling: ScrollableState = when (display.layoutMode) {
+        GalleryLayoutMode.MASONRY -> states.masonry
+        GalleryLayoutMode.GRID -> states.grid
+        GalleryLayoutMode.LIST -> states.list
+    }
     val bottomPageVisible by remember(states, display.layoutMode) {
         derivedStateOf {
             when (display.layoutMode) {
@@ -236,7 +243,7 @@ internal fun PostGrid(
                     when {
                         (loading || pageChanging) && !refreshRequested -> LoadingGallery(display)
                         error != null && (previousPage == null || page == 0) ->
-                            GridMessage(error, if (page > 0 && infiniteMore) more else retry)
+                            GridMessage(error, if (page > 0 && infiniteMore && !refreshError) more else retry)
                         filtered && infiniteMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(stringResource(R.string.filtered_page))
                             TextButton(more) { Text(stringResource(R.string.filtered_more)) }
@@ -245,6 +252,23 @@ internal fun PostGrid(
                     }
                 }
             } else {
+                if (error != null && previousPage == null && (refreshError || !infiniteMore)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (retry != null) {
+                            TextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
+                        }
+                    }
+                }
                 AnimatedContent(
                     targetState = display.layoutMode,
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -267,7 +291,7 @@ internal fun PostGrid(
                     ) {
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, null) }
                         if (infiniteMore) item(span = StaggeredGridItemSpan.FullLine) {
-                            LoadMoreFooter(page, error, more)
+                            LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -293,7 +317,7 @@ internal fun PostGrid(
                     ) { previewSize ->
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
                         if (infiniteMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                            LoadMoreFooter(page, error, more)
+                            LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -337,7 +361,7 @@ internal fun PostGrid(
                                 onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
                             )
                         }
-                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more) }
+                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress) }
                         if (previousPage != null && page > 0) {
                             item(key = "page_controls_bottom") {
                                 PageControlsSection(
@@ -646,9 +670,12 @@ private fun PageControls(
 }
 
 @Composable
-private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit) {
+private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit, filtered: Boolean, scrolling: Boolean) {
+    // Shrinking the list can bring the footer into view without a scroll.
+    val manual = remember(page, filtered) { filtered && !scrolling }
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         if (error != null) GridMessage(error, more)
+        else if (manual) TextButton(more) { Text(stringResource(R.string.filtered_more)) }
         else {
             LaunchedEffect(page) { more() }
             ExpressiveLoadingIndicator(Modifier.size(24.dp))

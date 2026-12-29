@@ -84,6 +84,7 @@ internal fun SubscriptionsScreen(
             ranked = false,
             hasMore = !state.endReached,
             error = state.error,
+            refreshError = state.refreshFailed,
             empty = R.string.subscriptions_empty,
             more = { if (state.error != null) onRetry() else onLoadMore() },
             previousPage = null,
@@ -94,8 +95,7 @@ internal fun SubscriptionsScreen(
             chooseBookmarkFolder = chooseBookmarkFolder,
             pendingFavorites = pendingFavorites,
             showStats = showStats,
-            filtered = posts.isEmpty() &&
-                (rawPosts.isNotEmpty() || (state.hasLoaded && !state.endReached)),
+            filtered = posts.size < rawPosts.size || (posts.isEmpty() && state.hasLoaded && !state.endReached),
             favorite = onFavorite,
             toolbarBottomPadding = toolbarBottomPadding,
             reserveBottomBar = reserveBottomBar,

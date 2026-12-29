@@ -22,7 +22,6 @@ import net.exyz.app.data.poolPositions
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.data.toPoolOnlineErrorEvidence
 import net.exyz.app.model.toPoolSummary
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolBookmark
 import net.exyz.app.model.PoolLocalEvidence
 import net.exyz.app.model.PoolOnlineEvidence
@@ -47,8 +46,9 @@ internal fun downloadedPoolRecords(records: Collection<DownloadRecord>, site: Si
 internal fun DownloadRecord.hasDownloadedPoolPage(): Boolean =
     state == DownloadState.DONE && !localUri.isNullOrBlank()
 
-internal fun DownloadRecord.isReadablePoolPage(safe: Boolean, rules: Blacklist): Boolean =
-    hasDownloadedPoolPage() && passesContentFilter(safe, rules)
+internal fun DownloadRecord.isReadablePoolPage(policy: PoolReadingPolicy): Boolean =
+    hasDownloadedPoolPage() && !policy.siteAccessDenied && postId !in policy.revokedIds && postId !in policy.deniedIds &&
+        passesContentFilter(policy.safe, policy.rules, policy.blockAuthors)
 
 internal fun DownloadRecord.toPoolLocalEvidence(fileReadable: Boolean): PoolLocalEvidence =
     if (state != DownloadState.DONE) PoolLocalEvidence.NotDone
@@ -215,18 +215,17 @@ internal data class OfflinePoolPages(
 @Composable
 internal fun rememberOfflinePoolPages(
     records: List<DownloadRecord>?,
-    safe: Boolean,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
     displayUri: (DownloadRecord) -> String?,
 ): OfflinePoolPages {
-    var result by remember(records, safe, rules) {
+    var result by remember(records, policy) {
         mutableStateOf(OfflinePoolPages(records?.let { emptyList() }, loading = !records.isNullOrEmpty()))
     }
-    LaunchedEffect(records, safe, rules) {
+    LaunchedEffect(records, policy) {
         if (records == null) return@LaunchedEffect
         result = withContext(Dispatchers.IO) {
             val completed = records.filter { it.hasDownloadedPoolPage() }
-            val eligible = completed.filter { it.isReadablePoolPage(safe, rules) }
+            val eligible = completed.filter { it.isReadablePoolPage(policy) }
             val uris = eligible.mapNotNull { record -> displayUri(record)?.let { record.postId to it } }.toMap()
             val posts = eligible.filter { it.postId in uris }.map { it.toLocalPost() }
             val positions = records.poolPositions()
@@ -299,15 +298,14 @@ internal suspend fun resolveQuickRead(
 internal fun PoolQuickReadEffect(
     request: PoolBookmark?,
     enabled: Boolean,
-    safe: Boolean,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
     resolve: suspend (PoolBookmark) -> AppRoute.PoolReader?,
     onResolved: (PoolBookmark, AppRoute.PoolReader?) -> Unit,
     onFinished: (PoolBookmark) -> Unit,
 ) {
     val resolved by rememberUpdatedState(onResolved)
     val finished by rememberUpdatedState(onFinished)
-    LaunchedEffect(request, enabled, safe, rules) {
+    LaunchedEffect(request, enabled, policy.safe, policy.rules, policy.blockAuthors) {
         if (request == null || !enabled) return@LaunchedEffect
         try {
             resolved(request, resolve(request))

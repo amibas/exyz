@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
@@ -25,8 +26,7 @@ class PoolDownloadTest {
                 assertEquals("id:3,1,2", query)
                 listOf(post(2), post(1, rating = "e"), post(3, tags = listOf("fox")))
             },
-            safe = true,
-            rules = Blacklist("fox"),
+            policy = PoolReadingPolicy(true, Blacklist("fox")),
         )
 
         val ready = (result as PoolDownloadPreparation.Ready).ready
@@ -48,8 +48,7 @@ class PoolDownloadTest {
                 ArtworkPool("Fresh", listOf(1))
             },
             loadRelated = { listOf(post(1)) },
-            safe = false,
-            rules = Blacklist(""),
+            policy = PoolReadingPolicy(false, Blacklist("")),
         )
 
         assertTrue(result is PoolDownloadPreparation.Ready)
@@ -64,8 +63,7 @@ class PoolDownloadTest {
             knownPool = null,
             loadPool = { throw IOException("network") },
             loadRelated = { emptyList() },
-            safe = false,
-            rules = Blacklist(""),
+            policy = PoolReadingPolicy(false, Blacklist("")),
         )
 
         assertEquals(
@@ -81,8 +79,7 @@ class PoolDownloadTest {
             knownPool = ArtworkPool("P", listOf(1)),
             loadPool = { error("unused") },
             loadRelated = { listOf(post(1, rating = "e")) },
-            safe = true,
-            rules = Blacklist(""),
+            policy = PoolReadingPolicy(true, Blacklist("")),
         )
         assertEquals(
             PoolDownloadFeedback(R.string.download_pool_empty),
@@ -94,8 +91,7 @@ class PoolDownloadTest {
             knownPool = ArtworkPool("P", listOf(1, 2)),
             loadPool = { error("unused") },
             loadRelated = { throw IOException("network") },
-            safe = false,
-            rules = Blacklist(""),
+            policy = PoolReadingPolicy(false, Blacklist("")),
         )
         assertEquals(
             PoolDownloadFeedback(R.plurals.download_pool_metadata_failed, listOf(2), quantity = 2),
@@ -149,8 +145,7 @@ class PoolDownloadTest {
                     knownPool = ArtworkPool("P", listOf(1)),
                     loadPool = { error("unused") },
                     loadRelated = { throw CancellationException("stop") },
-                    safe = false,
-                    rules = Blacklist(""),
+                    policy = PoolReadingPolicy(false, Blacklist("")),
                 )
             }
         }
@@ -161,8 +156,7 @@ class PoolDownloadTest {
                     knownPool = null,
                     loadPool = { throw CancellationException("stop") },
                     loadRelated = { emptyList() },
-                    safe = false,
-                    rules = Blacklist(""),
+                    policy = PoolReadingPolicy(false, Blacklist("")),
                 )
             }
         }

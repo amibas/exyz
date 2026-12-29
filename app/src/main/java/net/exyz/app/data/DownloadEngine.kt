@@ -945,27 +945,30 @@ internal class DownloadEngine(
         )
     }
 
-    suspend fun exportDownload(selection: DownloadSelection): DownloadExportResult {
+    suspend fun exportDownload(
+        selection: DownloadSelection,
+        allowed: (DownloadRecord) -> Boolean = { true },
+    ): DownloadExportResult {
         val key = selection.key
-        if (selection is DownloadSelection.Pool) return exportPoolPages(key.site, selection.poolId, setOf(key.postId))
+        if (selection is DownloadSelection.Pool) {
+            val pages = exportRecordsSnapshot().values.downloadedPoolRecords(key.site, selection.poolId)
+            return copyExports(pages) { it.key == key && allowed(it) }
+        }
         val record = exportRecordsSnapshot()[key]?.asSingle() ?: return DownloadExportResult.Copies(0, 0)
-        return copyExports(listOf(record))
+        return copyExports(listOf(record), allowed)
     }
 
-    suspend fun exportPool(pool: DownloadPoolKey, allowedPostIds: Set<Long>? = null): DownloadExportResult =
-        exportPoolPages(pool.site.id, pool.poolId, allowedPostIds)
-
-    private suspend fun exportPoolPages(site: String, poolId: Long, allowedPostIds: Set<Long>?): DownloadExportResult {
-        val pages = exportRecordsSnapshot().values.downloadedPoolRecords(site, poolId)
-        return copyExports(pages, allowedPostIds)
-    }
+    suspend fun exportPool(
+        pool: DownloadPoolKey,
+        allowed: (DownloadRecord) -> Boolean = { true },
+    ): DownloadExportResult = copyExports(exportRecordsSnapshot().values.downloadedPoolRecords(pool.site.id, pool.poolId), allowed)
 
     private suspend fun exportRecordsSnapshot(): Map<DownloadKey, DownloadRecord> = mutex.withLock {
         ensureLoaded()
         _records.value
     }
 
-    private suspend fun copyExports(records: List<DownloadRecord>, allowedPostIds: Set<Long>? = null): DownloadExportResult {
+    private suspend fun copyExports(records: List<DownloadRecord>, allowed: (DownloadRecord) -> Boolean): DownloadExportResult {
         val first = records.firstOrNull() ?: return DownloadExportResult.Copies(0, 0)
         val poolId = first.poolId
         val directory = if (poolId == null) DownloadPaths.SINGLES else {
@@ -980,8 +983,9 @@ internal class DownloadEngine(
         var failed = 0
         var unavailable = 0
         for ((index, record) in records.withIndex()) {
-            if (!record.isCompletedPrivate || (allowedPostIds != null && record.postId !in allowedPostIds)) continue
-            currentCoroutineContext().ensureActive()
+            if (!record.isCompletedPrivate || !allowed(record)) continue
+            val context = currentCoroutineContext()
+            context.ensureActive()
             try {
                 val source = openExportSource(record.localUri)
                 if (source == null) {
@@ -993,7 +997,12 @@ internal class DownloadEngine(
                         if (permissionRequired(DownloadLocation.DOWNLOADS)) return DownloadExportResult.PermissionDenied
                         checkedPermission = true
                     }
-                    storage.writePublicDownload(directory, exportFilename(record, index, indexWidth), record.mime, it)
+                    fun checkAccess() {
+                        context.ensureActive()
+                        if (!allowed(record)) throw CancellationException("Download access changed")
+                    }
+                    checkAccess()
+                    storage.writePublicDownload(directory, exportFilename(record, index, indexWidth), record.mime, it, ::checkAccess)
                 }
                 exported++
             } catch (_: IOException) {

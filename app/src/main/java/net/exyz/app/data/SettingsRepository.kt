@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DEFAULT_CORNER_RADIUS_SCALE
@@ -669,8 +670,16 @@ internal class SettingsRepository internal constructor(
     suspend fun confirmedFilters(site: Site, account: String): String? =
         dataStore.data.first()[scopedKey(CONFIRMED_FILTERS_SCOPE, site, account)]
 
-    suspend fun setConfirmedFilters(site: Site, account: String, raw: String) {
-        dataStore.edit { it[scopedKey(CONFIRMED_FILTERS_SCOPE, site, account)] = raw }
+    // DataStore serializes edits. Keep request order even for deletions and byte-identical confirmations.
+    private val lastFilterUpdate = mutableMapOf<Preferences.Key<String>, Long>()
+
+    suspend fun setConfirmedFilters(site: Site, account: String, raw: String?, request: Long = nextFilterRequest()) {
+        val key = scopedKey(CONFIRMED_FILTERS_SCOPE, site, account)
+        dataStore.edit { preferences ->
+            if (request < (lastFilterUpdate[key] ?: 0L)) return@edit
+            lastFilterUpdate[key] = request
+            if (raw == null) preferences.remove(key) else preferences[key] = raw
+        }
     }
 
     suspend fun allBackupSavedSearches(site: Site): List<String> {
@@ -738,6 +747,9 @@ internal class SettingsRepository internal constructor(
         edit { it.copy(siteRevisions = it.siteRevisions + (origin to revision)) }
 
     companion object {
+        private val filterRequests = AtomicLong()
+        fun nextFilterRequest(): Long = filterRequests.incrementAndGet()
+
         fun create(context: Context, scope: CoroutineScope): SettingsRepository =
             SettingsRepository(context.applicationContext, scope)
 

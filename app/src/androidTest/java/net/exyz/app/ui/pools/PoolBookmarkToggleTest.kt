@@ -86,7 +86,7 @@ class PoolBookmarkToggleTest {
                     )
                     Surface.Detail -> PoolDetailScreen(
                         pool = pool, site = Site.E621, controller = detail,
-                        downloadAction = rememberPoolDownloadAction({ pool.toArtworkPool() }, { posts }, false, rules),
+                        downloadAction = rememberPoolDownloadAction({ pool.toArtworkPool() }, { posts }, PoolReadingPolicy(false, rules)),
                         poolBookmarked = pool.id in ids, onTogglePoolBookmark = { toggle(pool, null, null) },
                         back = {}, openPost = { detailOpenPost = true },
                     )

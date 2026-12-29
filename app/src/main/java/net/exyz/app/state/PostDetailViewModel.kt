@@ -74,7 +74,9 @@ internal class PostDetailViewModel(
         baseState,
         siteSession.favoriteOverrides,
         votes.state,
-    ) { current, overrides, snapshot ->
+        siteSession.preferences.state,
+        siteSession.safeOnly,
+    ) { current, overrides, snapshot, prefs, _ ->
         if (ownerAccount != siteSession.accountGeneration) return@combine PostDetailUiState()
         val vote = snapshot.vote
         val read = snapshot.read
@@ -82,6 +84,8 @@ internal class PostDetailViewModel(
             download?.takeIf { read.error != R.string.filtered_post && votes.permits(it) }
                 ?: return@combine PostDetailUiState(error = read.error, vote = vote)
         } else read?.post ?: current.post ?: return@combine current.copy(vote = vote)
+        if (!prefs.filterReady) return@combine PostDetailUiState(loading = prefs.loading, error = prefs.error)
+        if (!votes.permits(post)) return@combine PostDetailUiState(error = R.string.filtered_post)
         val favorited = overrides[post.id] ?: post.favorited
         val score = vote.confirmed?.score ?: post.score
         val displayed = if (post.score == score && post.favorited == favorited) post
@@ -103,22 +107,42 @@ internal class PostDetailViewModel(
         }
         hydrate()
         vmScope.launch {
-            combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.value.takeIf { prefs.ready } }
+            combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.filterPolicy }
                 .distinctUntilChanged().collect {
                     synchronized(siteSession) {
-                        if (ownerAccount != siteSession.accountGeneration || !siteSession.isPreferencesReady()) return@collect
+                        if (ownerAccount != siteSession.accountGeneration || !siteSession.isFilterPolicyReady()) return@collect
                         val post = votes.state.value.read?.post ?: baseState.value.post ?: return@collect
-                        if (!votes.permits(post)) votes.revoke(R.string.filtered_post, post)
+                        if (!votes.permits(post) && post.id !in siteSession.postCache.revokedIds.value) votes.withhold(post)
                     }
                 }
         }
-        if (comments != null) vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
+        if (comments != null) {
+            vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
+            vmScope.launch {
+                combine(baseState, siteSession.preferences.state, siteSession.sessionEpoch) { detail, prefs, session ->
+                    // Preserve drafts during same-viewer renewal until preference loading settles.
+                    if (detail.post == null || !prefs.filterReady && prefs.error == null) null
+                    else session to (prefs.fullPreferences?.hideComments == false)
+                }.distinctUntilChanged().collect { access ->
+                    if (access == null) return@collect
+                    synchronized(siteSession) {
+                        if (ownerAccount != siteSession.accountGeneration || access.first != siteSession.epoch.get()) return@collect
+                        if (!access.second) {
+                            comments.reset()
+                            return@collect
+                        }
+                        val post = baseState.value.post ?: return@collect
+                        if (siteSession.preferences.state.value.fullPreferences?.hideComments != false || !votes.permits(post)) return@collect
+                        if (comments.state.value.postId == postId) comments.reauthenticate() else comments.open(postId)
+                    }
+                }
+            }
+        }
         vmScope.launch {
             siteSession.sessionEpoch.collect { next ->
                 if (next != epoch) {
                     epoch = next
                     if (ownerAccount == siteSession.accountGeneration) {
-                        comments?.reauthenticate()
                         hydrate(forceRemote = true)
                     } else {
                         opening++
@@ -148,7 +172,7 @@ internal class PostDetailViewModel(
         detailJob = vmScope.launch {
             var token: Long? = null
             try {
-                siteSession.preferences.state.first { it.ready }
+                siteSession.preferences.state.first { it.filterReady }
                 if (!isCurrent()) return@launch
                 val previous = votes.state.value.read
                 val cached = if (forceRemote) baseState.value.post else siteSession.postCache.get(postId)
@@ -217,7 +241,6 @@ internal class PostDetailViewModel(
             error = null,
         )
         if (opened) return
-        comments?.open(post.id)
         loadNotes(post)
         loadTagCounts(post)
     }

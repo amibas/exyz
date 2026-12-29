@@ -149,7 +149,12 @@ internal data class PoolReadingPolicy(
     val siteAccessDenied: Boolean = false,
     val revokedIds: Set<Long> = emptySet(),
     val deniedIds: Set<Long> = emptySet(),
-)
+) {
+    fun permits(post: Post): Boolean = !siteAccessDenied && post.id !in revokedIds && post.id !in deniedIds &&
+        post.passesContentFilter(safe, rules, blockAuthors)
+
+    fun coverFilterKey(): String = poolCoverFilterKey(safe, rules, blockAuthors)
+}
 
 internal data class PoolReadingDecision(
     val orderVersion: Long,
@@ -305,7 +310,7 @@ internal fun evaluatePage(
     }
     return when (val online = resolved.online) {
         is PoolOnlineEvidence.Available -> {
-            val filterReason = checkOnlineFilter(online.post, policy)
+            val filterReason = postFilterReason(policy.safe, policy.rules, policy.blockAuthors, online.post.rating) { online.post }
             when {
                 filterReason != null -> PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, filterReason, confirmedIndividual = resolved.confirmedIndividual)
                 !online.hasMedia -> PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.MEDIA_MISSING, confirmedIndividual = resolved.confirmedIndividual)
@@ -332,14 +337,37 @@ internal fun evaluatePage(
     }
 }
 
-private fun checkOnlineFilter(post: Post, policy: PoolReadingPolicy): PoolPageReason? {
-    val normalized = post.rating.trim().lowercase()
-    if (policy.safe && normalized != "s") return PoolPageReason.FILTERED_SAFE_MODE
-    if (policy.blockAuthors && policy.rules.hidesAuthor(post.uploaderId, post.uploaderName)) {
-        return PoolPageReason.FILTERED_AUTHOR
+internal fun Post.passesContentFilter(safe: Boolean, rules: Blacklist, blockAuthors: Boolean, uploadOwner: Long? = null): Boolean =
+    postFilterReason(safe, rules, blockAuthors, rating) {
+        if (uploaderId <= 0 && uploadOwner != null) copy(uploaderId = uploadOwner) else this
+    } == null
+
+internal fun String?.isSafeRating(): Boolean = this?.trim().equals("s", ignoreCase = true)
+
+internal fun List<Post>.filterBySafety(safeOnly: Boolean): List<Post> {
+    if (!safeOnly || isEmpty()) return this
+    return filter { it.rating.isSafeRating() }
+}
+
+/** Check original local evidence before projecting a download's missing fields onto a Post. */
+internal inline fun postFilterReason(
+    safe: Boolean,
+    rules: Blacklist,
+    blockAuthors: Boolean,
+    rating: String?,
+    localTags: Collection<String>? = null,
+    downloadMetadata: Boolean = false,
+    post: () -> Post,
+): PoolPageReason? {
+    if (safe && !rating.isSafeRating()) return PoolPageReason.FILTERED_SAFE_MODE
+    if (rules.isEmpty) return null
+    if (localTags != null && (rating.isNullOrBlank() || localTags.none { it.isNotBlank() })) {
+        return PoolPageReason.LOCAL_INCOMPLETE_METADATA
     }
-    if (policy.rules.hides(post)) return PoolPageReason.FILTERED_BLACKLIST
-    return null
+    val subject = post()
+    if (blockAuthors && rules.hidesAuthor(subject.uploaderId, subject.uploaderName)) return PoolPageReason.FILTERED_AUTHOR
+    val hidden = if (downloadMetadata) rules.hidesDownload(subject) else rules.hides(subject)
+    return if (hidden) PoolPageReason.FILTERED_BLACKLIST else null
 }
 
 private fun evaluateLocal(
@@ -356,46 +384,23 @@ private fun evaluateLocal(
         if (!local.fileReadable) {
             PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.LOCAL_MISSING_FILE)
         } else {
-            val normalized = local.rating?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-            val probe = local.post ?: Post(
-                id = page.postId,
-                preview = "",
-                sample = "",
-                original = "",
-                video = "",
-                ext = "png",
-                width = 0,
-                height = 0,
-                score = 0,
-                favorites = 0,
-                rating = normalized.orEmpty(),
-                artists = local.artists,
-                tags = local.tags.toList(),
-                description = "",
-                favorited = false,
-                uploaderId = local.uploaderId,
-                uploaderName = local.uploaderName,
-            )
-            when {
-                policy.safe && normalized != "s" ->
-                    PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.FILTERED_SAFE_MODE)
-                !policy.rules.isEmpty && (normalized == null || local.tags.isEmpty()) ->
-                    PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.LOCAL_INCOMPLETE_METADATA)
-                policy.blockAuthors && policy.rules.hidesAuthor(probe.uploaderId, probe.uploaderName) ->
-                    PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.FILTERED_AUTHOR)
-                (if (local.downloadMetadata) policy.rules.hidesDownload(probe) else policy.rules.hides(probe)) ->
-                    PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.FILTERED_BLACKLIST)
-                else -> PoolPageDecision(
-                    page = page,
-                    status = PoolPageStatus.READABLE,
-                    reason = if (source == PoolPageSource.LOCAL_OFFLINE) {
-                        PoolPageReason.LOCAL_OFFLINE
-                    } else {
-                        PoolPageReason.LOCAL_FALLBACK
-                    },
-                    source = source,
+            val reason = postFilterReason(
+                policy.safe, policy.rules, policy.blockAuthors, local.rating, local.tags, local.downloadMetadata,
+            ) {
+                local.post ?: Post(
+                    id = page.postId, preview = "", sample = "", original = "", video = "", ext = "png",
+                    width = 0, height = 0, score = 0, favorites = 0, rating = local.rating.orEmpty(),
+                    artists = local.artists, tags = local.tags.toList(), description = "", favorited = false,
+                    uploaderId = local.uploaderId, uploaderName = local.uploaderName,
                 )
             }
+            if (reason != null) PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, reason)
+            else PoolPageDecision(
+                page = page,
+                status = PoolPageStatus.READABLE,
+                reason = if (source == PoolPageSource.LOCAL_OFFLINE) PoolPageReason.LOCAL_OFFLINE else PoolPageReason.LOCAL_FALLBACK,
+                source = source,
+            )
         }
     }
 }

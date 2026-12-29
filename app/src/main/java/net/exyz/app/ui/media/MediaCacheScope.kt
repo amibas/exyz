@@ -5,14 +5,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import coil.request.ImageRequest
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.identityFor
 import net.exyz.app.model.Site
 
 /** Viewer state and cached HTTP media may be reused only within the originating account. */
-internal data class MediaCacheScope(val site: Site, val account: String) {
-    fun key(url: String): String = "${site.id}:${account.length}:$account:$url"
+@ConsistentCopyVisibility
+internal data class MediaCacheScope private constructor(val site: Site, val account: String) {
+    constructor(site: Site, auth: Credentials) : this(site, auth.identityFor(site))
+
+    fun key(url: String): String = "media:${site.id}:${account.length}:$account:$url"
 }
 
-internal val LocalMediaCacheScope = staticCompositionLocalOf { MediaCacheScope(Site.DEFAULT, "") }
+internal val LocalMediaCacheScope = staticCompositionLocalOf { MediaCacheScope(Site.DEFAULT, Credentials.ANONYMOUS) }
 
 internal fun ImageRequest.Builder.scopedMedia(url: String, scope: MediaCacheScope, staticFrame: Boolean = false) =
     data(url).apply {

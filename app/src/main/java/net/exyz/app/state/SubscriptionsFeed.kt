@@ -12,6 +12,8 @@ import kotlinx.coroutines.launch
 import net.exyz.app.model.ArtistTagValidation
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
+import net.exyz.app.model.filterBySafety
+import net.exyz.app.model.isSafeRating
 import net.exyz.app.model.Site
 import net.exyz.app.model.validateArtistTag
 
@@ -22,6 +24,7 @@ internal data class SubscriptionsFeedUiState(
     val loadingMore: Boolean = false,
     val endReached: Boolean = false,
     @StringRes val error: Int? = null,
+    val refreshFailed: Boolean = false,
     val hasLoaded: Boolean = false,
     val page: Int = 0,
 )
@@ -34,6 +37,7 @@ internal class SubscriptionsFeed(
     private val safeOnly: () -> Boolean = { false },
     private val ready: () -> Boolean = { true },
     private val autoLoad: Boolean = true,
+    initialActive: Boolean = true,
     private val onLoaded: (List<Post>) -> Unit = {},
 ) {
     private class Batch(
@@ -60,7 +64,9 @@ internal class SubscriptionsFeed(
     private var generation = 0L
     private var job: Job? = null
     private var failedRequestWasLoadMore = false
-    private var activated = autoLoad
+    private var loadingEnabled = autoLoad
+    private var active = initialActive
+    private var dirty = false
 
     fun onSubscriptionsChanged(subscribed: List<String>) {
         val normalized = subscribed.mapNotNull { raw ->
@@ -74,19 +80,58 @@ internal class SubscriptionsFeed(
         if (normalized.isEmpty()) {
             cancel()
             resetBatches()
+            dirty = false
             _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
             return
         }
         _state.value = _state.value.copy(selectedArtist = selected)
-        if (!activated) return
+        if (!loadingEnabled) return
+        if (!active) {
+            markDirty(keepContent = false)
+            return
+        }
         refresh(keepContent = false)
     }
 
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active && loadingEnabled && dirty && ready()) {
+            dirty = false
+            refresh(keepContent = _state.value.posts.isNotEmpty())
+        }
+    }
+
+    fun markDirty(keepContent: Boolean = true) {
+        if (!loadingEnabled || artists.isEmpty()) return
+        cancel()
+        resetBatches()
+        seenIds.clear()
+        failedRequestWasLoadMore = false
+        dirty = true
+        val safe = safeOnly()
+        _state.update { current ->
+            val kept = if (keepContent) current.posts.filterBySafety(safe) else emptyList()
+            current.copy(
+                posts = kept,
+                loading = false,
+                loadingMore = false,
+                error = null,
+                refreshFailed = false,
+            )
+        }
+    }
+
     fun activate() {
-        if (activated) return
-        activated = true
+        if (loadingEnabled) return
+        loadingEnabled = true
         if (artists.isEmpty()) return
-        refresh(keepContent = false)
+        if (active && ready()) {
+            dirty = false
+            refresh(keepContent = false)
+        } else {
+            dirty = true
+        }
     }
 
     fun refresh(keepContent: Boolean = _state.value.posts.isNotEmpty()) {
@@ -96,17 +141,21 @@ internal class SubscriptionsFeed(
         seenIds.clear()
         failedRequestWasLoadMore = false
         if (artists.isEmpty()) {
+            dirty = false
             _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
             return
         }
-        if (!activated || !ready()) {
+        if (!loadingEnabled || !ready()) {
+            dirty = loadingEnabled
             _state.value = _state.value.copy(loading = false, loadingMore = false)
             return
         }
+        dirty = false
         val current = _state.value
-        val keep = keepContent && current.posts.isNotEmpty()
+        val kept = if (keepContent) current.posts.filterBySafety(safeOnly()) else emptyList()
+        val keep = keepContent && kept.isNotEmpty()
         _state.value = if (keep) {
-            current.copy(loading = true, loadingMore = false, error = null)
+            current.copy(posts = kept, loading = true, loadingMore = false, error = null, refreshFailed = false)
         } else {
             current.copy(
                 posts = emptyList(),
@@ -115,6 +164,7 @@ internal class SubscriptionsFeed(
                 loading = true,
                 loadingMore = false,
                 error = null,
+                refreshFailed = false,
                 hasLoaded = false,
             )
         }
@@ -135,7 +185,7 @@ internal class SubscriptionsFeed(
         val current = _state.value
         if (current.loading || current.loadingMore || current.endReached || current.page == 0) return
         if (current.error != null && !allowRetry) return
-        if (!activated || artists.isEmpty() || !ready()) return
+        if (!loadingEnabled || artists.isEmpty() || !ready()) return
         val token = generation
         _state.value = current.copy(
             loadingMore = true,
@@ -157,6 +207,7 @@ internal class SubscriptionsFeed(
         cancel()
         resetBatches()
         seenIds.clear()
+        dirty = loadingEnabled
         _state.value = SubscriptionsFeedUiState()
     }
 
@@ -200,6 +251,7 @@ internal class SubscriptionsFeed(
                 loadingMore = false,
                 endReached = end,
                 error = null,
+                refreshFailed = false,
                 hasLoaded = true,
             )
             onLoaded(collected)
@@ -228,6 +280,7 @@ internal class SubscriptionsFeed(
                     loading = false,
                     loadingMore = false,
                     error = userMessage(error),
+                    refreshFailed = !more && retained.isNotEmpty(),
                     hasLoaded = true,
                 )
             }
@@ -263,7 +316,7 @@ internal class SubscriptionsFeed(
             }
             val post = best.buffer.removeFirst()
             if (!workingSeen.add(post.id)) continue
-            if (safe && post.rating != "s") continue
+            if (safe && !post.rating.isSafeRating()) continue
             out += post
         }
         commit(working, workingSeen)

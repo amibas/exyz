@@ -3,10 +3,9 @@ package net.exyz.app.state
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
-import net.exyz.app.model.passesContentFilter
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -23,16 +22,20 @@ internal class PoolCoverResolver(
     private val posts = ConcurrentHashMap<Long, Post>()
     private val fetchedIds = ConcurrentHashMap.newKeySet<Long>()
 
+    fun clear() {
+        posts.clear()
+        fetchedIds.clear()
+    }
+
     suspend fun resolve(
         pools: List<PoolSummary>,
-        safe: Boolean,
-        rules: Blacklist,
+        policy: PoolReadingPolicy,
     ): Map<Long, String?> {
         val attempted = HashSet<Long>()
         while (true) {
             val toFetch = ArrayList<Long>()
             for (pool in pools) {
-                if (coveringPost(pool, safe, rules) != null) continue
+                if (coveringPost(pool, policy) != null) continue
                 val candidates = pool.postIds.distinct().take(maxCandidatesPerPool)
                 val batch = candidates
                     .asSequence()
@@ -60,9 +63,13 @@ internal class PoolCoverResolver(
             }
             if (failed) break
         }
+        return cachedCovers(pools, policy)
+    }
+
+    fun cachedCovers(pools: List<PoolSummary>, policy: PoolReadingPolicy): Map<Long, String?> {
         val covers = LinkedHashMap<Long, String?>()
         for (pool in pools) {
-            val cover = coveringPost(pool, safe, rules)
+            val cover = coveringPost(pool, policy)
             if (cover != null || pool.postIds.asSequence().distinct().take(maxCandidatesPerPool).all { it in fetchedIds }) {
                 covers[pool.id] = cover
             }
@@ -70,11 +77,11 @@ internal class PoolCoverResolver(
         return covers
     }
 
-    private fun coveringPost(pool: PoolSummary, safe: Boolean, rules: Blacklist): String? {
+    private fun coveringPost(pool: PoolSummary, policy: PoolReadingPolicy): String? {
         val candidates = pool.postIds.distinct().take(maxCandidatesPerPool)
         for (id in candidates) {
             val post = posts[id] ?: continue
-            if (!post.passesContentFilter(safe, rules)) continue
+            if (!policy.permits(post)) continue
             val url = poolCoverUrl(post) ?: continue
             return url
         }

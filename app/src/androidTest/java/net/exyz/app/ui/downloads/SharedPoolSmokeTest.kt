@@ -181,11 +181,14 @@ class SharedPoolSmokeTest {
             assertEquals(64, gallery.progress().lastPageIndex)
             assertFalse(gallery.progress().completed)
             gallery.moveSavedPage()
-            val before = gallery.progress().updatedAt
+            val before = gallery.progress()
             compose.activityRule.scenario.recreate()
             waitFor(target.getString(R.string.artwork_page_number, 65, 100))
-            compose.waitUntil(8000) { gallery.progress().updatedAt > before }
-            assertEquals(64, gallery.progress().lastPageIndex)
+            compose.waitUntil(8000) {
+                compose.onAllNodesWithContentDescription(target.getString(R.string.post, 65)).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            assertEquals(before, gallery.progress())
             assertFalse(gallery.requests.any { "\"op\":\"pool\"" in it })
             compose.onNodeWithContentDescription(target.getString(R.string.back)).performClick()
             waitFor(resume)

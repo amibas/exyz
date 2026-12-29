@@ -13,9 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.exyz.app.data.BridgeException
@@ -92,17 +90,7 @@ internal class PoolDetailViewModel(
                 }
         }
         vmScope.launch {
-            combine(
-                siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.value.blocked to it.value.blockAuthors }.distinctUntilChanged(),
-                siteSession.postCache.revokedIds,
-                siteSession.poolCoordinator.deniedIds,
-            ) { safe, rulesPair, revoked, denied -> Triple(safe, rulesPair, revoked to denied) }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    applyContentFilter()
-                }
+            siteSession.poolPolicies.collect { controller.setPolicy(it) }
         }
     }
 

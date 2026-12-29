@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -12,9 +13,11 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.navigation3.runtime.NavBackStack
 import androidx.room3.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,11 +32,16 @@ import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.R
 import net.exyz.app.SiteSessionContainer
+import net.exyz.app.data.AndroidDownloadStore
 import net.exyz.app.data.AppDatabase
 import net.exyz.app.data.CommentGateway
 import net.exyz.app.data.CredentialStore
+import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadCoordinator
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
 import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.PreferencesGateway
@@ -41,9 +49,16 @@ import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
 import net.exyz.app.model.GalleryLayoutMode
+import net.exyz.app.model.PoolOrderSnapshot
+import net.exyz.app.model.PoolPageRef
+import net.exyz.app.model.PoolPageRequest
+import net.exyz.app.model.PoolPageSettlement
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryAccountSession
+import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.ui.GalleryApp
 import net.exyz.app.ui.about.TestPreferencesDataStore
 import okhttp3.OkHttpClient
@@ -51,6 +66,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
 
 class CommunityNavigationTest {
     @get:Rule val compose = createComposeRule()
@@ -59,6 +75,8 @@ class CommunityNavigationTest {
     private val site = Site.E621
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+    private val allowSecondAccount = CompletableDeferred<Unit>()
+    private val secondSearches = ConcurrentLinkedQueue<String>()
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             val op = Json.parseToJsonElement(opJson).jsonObject
@@ -66,6 +84,10 @@ class CommunityNavigationTest {
             return when (op.getValue("op").jsonPrimitive.content) {
                 "verify" -> """{"ok":{"id":7,"name":"Reader"}}"""
                 "settings" -> {
+                    if (username == "Second") {
+                        runBlocking { withTimeout(15_000) { allowSecondAccount.await() } }
+                        return """{"ok":{"id":8,"name":"Second"}}"""
+                    }
                     val blocked = if (apiKey == "filtered") "userid:17" else ""
                     """{"ok":{"id":7,"name":"Reader","show_post_statistics":true,"blacklisted_tags":"$blocked","blacklist_users":true}}"""
                 }
@@ -80,9 +102,16 @@ class CommunityNavigationTest {
                 } else """{"ok":[]}"""
                 "user_profile" -> """{"ok":{"id":$id,"name":"Owner $id"}}"""
                 "public_favorites" -> """{"err":{"code":"denied","http_status":403}}"""
-                "search" -> if ("user_id:17" in opJson) {
-                    """{"ok":[{"id":101,"rating":"s"},{"id":102,"rating":"s"}]}"""
-                } else """{"ok":[]}"""
+                "search" -> {
+                    val tags = op.getValue("tags").jsonPrimitive.content
+                    if (username == "Second" && !tags.startsWith("id:") && "-id:" !in tags) secondSearches += tags
+                    when {
+                        "user_id:17" in tags -> """{"ok":[{"id":101,"rating":"s"},{"id":102,"rating":"s"}]}"""
+                        "bear" in tags -> """{"ok":[{"id":204,"rating":"s"}]}"""
+                        "fox" in tags -> """{"ok":[{"id":203,"rating":"s"}]}"""
+                        else -> """{"ok":[]}"""
+                    }
+                }
                 "favorites" -> """{"ok":{"posts":[],"raw_count":0}}"""
                 "pools", "notes" -> """{"ok":[]}"""
                 "avatar_previews", "tag_counts" -> """{"ok":{}}"""
@@ -99,6 +128,7 @@ class CommunityNavigationTest {
     )
 
     @After fun close() {
+        allowSecondAccount.complete(Unit)
         compose.runOnIdle { container.release() }
         db.close()
     }
@@ -109,7 +139,7 @@ class CommunityNavigationTest {
         withTimeout(5000) { container.session.preferences.state.first { it.ready } }
     }
 
-    private fun show(route: AppRoute) {
+    private fun show(route: AppRoute): NavBackStack<AppRoute> {
         settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(layoutMode = GalleryLayoutMode.LIST)) }
         signIn("expired")
         val stack = NavBackStack<AppRoute>(AppRoute.Browse, route)
@@ -120,6 +150,76 @@ class CommunityNavigationTest {
                 GalleryApp(site, container, settings, db, downloads, updates, backupActions = {}, backStack = stack, selectSite = {})
             }
         }
+        return stack
+    }
+
+    @Test fun delayedSettlementAfterLogoutCannotChangeTheSiteLibrary() = runBlocking {
+        signIn("active")
+        val libraries = container.libraries
+        val session = container.session
+        val model = LibraryViewModel(session, libraries, settings, scope)
+        val media = AndroidDownloadStore(context, db, settings)
+        val snapshot = LiveBackupStore(context, settings, { libraries }, DownloadCoordinator(context, db, settings, OkHttpClient(), native, scope))
+        val post = container.galleryGateway.post(1, session.credentials.get())
+        libraries.bookmarks.createFolder("Offline")
+        check(libraries.bookmarks.bookmarkInFolder(post, libraries.bookmarks.folders.value.single().folderId))
+        libraries.browsingHistory.record(post)
+        libraries.poolBookmarks.toggle(PoolSummary(5, "Series", "", "series", true, 2, listOf(1, 2)), null, null)
+        libraries.readingProgress.save(ReadingProgress(site, 5, 1, 0, 2, false, 7))
+        check(libraries.artistSubscriptions.subscribe("artist_one"))
+        libraries.artistSubscriptions.updateLastSeen(mapOf("artist_one" to 1L))
+        check(media.save(listOf(DownloadRecord(site.id, 1, "one.png", "image/png", "", state = DownloadState.FAILED))))
+        val before = snapshot.readLibrary(site, includeHistory = true)
+        val downloads = media.load()
+        assertEquals(1L, downloads.single().postId)
+        val stale = PoolPageRequest(PoolOrderSnapshot(site, 5, 0, listOf(1, 2)), session.epoch.get(), PoolPageRef(2, 1), { true }) { true }
+        withContext(Dispatchers.Main) { session.switchAccount(Credentials.ANONYMOUS) }
+        withTimeout(5_000) { session.preferences.state.first { it.ready } }
+        model.recordPoolReadingProgress(stale, PoolPageSettlement(2, 1, 2, true))
+        assertEquals(before, snapshot.readLibrary(site, includeHistory = true))
+        assertEquals(downloads, media.load())
+    }
+
+    @Test fun switchingAccountUnderPostReturnsToCurrentSearchAndRunsOnlyTheLatestFilteredDraft() {
+        val stack = show(AppRoute.Search("user_id:17"))
+        text(context.getString(R.string.advanced_search)).performClick()
+        text(context.getString(R.string.advanced_min_score)).performScrollTo().performTextReplacement("5")
+        text(context.getString(R.string.advanced_apply)).performClick()
+        text("#102").performSemanticsAction(SemanticsActions.OnClick)
+        text(context.getString(R.string.previous_artwork)).assertExists()
+        compose.runOnIdle { container.session.switchAccount(Credentials("Second", "other")) }
+        text("user_id:17").assertIsDisplayed()
+        compose.onNodeWithText("#102").assertDoesNotExist()
+        text(context.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("bear")
+        compose.onNode(hasSetTextAction()).performTextReplacement("blue fox")
+        compose.runOnIdle {
+            assertEquals("blue fox", AppNavigator(stack).activeSearchQuery())
+            assertEquals(emptyList<String>(), secondSearches.toList())
+            allowSecondAccount.complete(Unit)
+        }
+        text("#203").assertIsDisplayed()
+        compose.onNodeWithText("#102").assertDoesNotExist()
+        assertEquals("blue fox score:>=5", secondSearches.single().substringBefore(" rating:"))
+    }
+
+    @Test fun policyConfirmationRunsOnlyTheTopSearchAndDefersTheLatestDraftBelowIt() {
+        val stack = show(AppRoute.Search("user_id:17"))
+        val nav = AppNavigator(stack)
+        text("#102").assertIsDisplayed()
+        compose.runOnIdle { container.session.switchAccount(Credentials("Second", "other")) }
+        compose.onNode(hasSetTextAction()).performTextReplacement("dog")
+        compose.onNode(hasSetTextAction()).performTextReplacement("blue fox")
+        compose.runOnIdle { nav.openSearch("bear") }
+        text("bear").assertIsDisplayed()
+        assertEquals(emptyList<String>(), secondSearches.toList())
+        allowSecondAccount.complete(Unit)
+        text("#204").assertIsDisplayed()
+        assertEquals("bear", secondSearches.single().substringBefore(" rating:"))
+        compose.runOnIdle { nav.pop() }
+        text("blue fox").assertIsDisplayed()
+        text("#203").assertIsDisplayed()
+        assertEquals(listOf("bear", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
     }
 
     private fun text(value: String) = compose.onNodeWithText(value).also {

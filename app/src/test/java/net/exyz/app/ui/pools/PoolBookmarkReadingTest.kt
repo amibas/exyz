@@ -76,7 +76,7 @@ class PoolBookmarkReadingTest {
                 confirmSinglePost = { id, _ -> confirm(id) },
                 loadLocalEvidence = { mapOf(65L to copy.toPoolLocalEvidence(true)) },
             )
-            detail.setContentFilter(true, rules)
+            detail.setPolicy(PoolReadingPolicy(true, rules))
             detail.open(hundred, Site.E621)
             assertEquals((1L..12L).toList(), detail.state.value.visiblePosts.map(Post::id))
             batches.clear()

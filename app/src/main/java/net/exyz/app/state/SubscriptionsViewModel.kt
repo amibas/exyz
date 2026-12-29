@@ -38,9 +38,11 @@ internal class SubscriptionsViewModel(
     private val subscriptionRepository: ArtistSubscriptionRepository,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
     autoLoad: Boolean = false,
+    initialActive: Boolean = true,
     coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
+    private var active = initialActive
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
 
@@ -67,8 +69,9 @@ internal class SubscriptionsViewModel(
         },
         pageSize = ::currentPageSize,
         safeOnly = siteSession::isEffectiveSafe,
-        ready = siteSession::isPreferencesReady,
+        ready = siteSession::isFilterPolicyReady,
         autoLoad = autoLoad,
+        initialActive = initialActive,
         onLoaded = ::onPageLoaded,
     )
 
@@ -101,27 +104,17 @@ internal class SubscriptionsViewModel(
                 feed.onSubscriptionsChanged(items.map { it.artistTag })
             }
         }
-        vmScope.launch {
-            siteSession.sessionEpoch
-                .drop(1)
-                .collect {
-                    suggestionController.clear()
-                    _observedPosts.value = emptyMap()
-                    _sessionSeenPosts.value = emptySet()
-                    feed.reset()
-                    if (siteSession.isPreferencesReady()) feed.refresh(keepContent = false)
-                }
-        }
-        vmScope.launch {
-            combine(
-                siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
-            ) { safe, ready -> safe to ready }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect { (_, ready) ->
-                    if (ready) feed.refresh(keepContent = true)
-                }
+        siteSession.observeQueryPolicy(vmScope) { change, safe ->
+            if (change == QueryChange.SESSION) {
+                suggestionController.clear()
+                _observedPosts.value = emptyMap()
+                _sessionSeenPosts.value = emptySet()
+                feed.reset()
+                if (active && safe != null) feed.refresh(keepContent = false)
+            } else if (change == QueryChange.POLICY) {
+                if (active && safe != null) feed.refresh(keepContent = true)
+                else feed.markDirty(keepContent = true)
+            }
         }
         vmScope.launch {
             settingsRepository.settings
@@ -129,14 +122,22 @@ internal class SubscriptionsViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (siteSession.isPreferencesReady()) feed.refresh(keepContent = true)
+                    if (active && siteSession.isFilterPolicyReady()) feed.refresh(keepContent = true)
+                    else feed.markDirty(keepContent = true)
                 }
         }
+    }
+
+    fun setActive(active: Boolean) {
+        this.active = active
+        feed.setActive(active)
     }
 
     fun ensureLoaded() = feed.activate()
 
     fun refresh(keepContent: Boolean = feed.state.value.posts.isNotEmpty()) = feed.refresh(keepContent)
+
+    fun retry() = feed.retry()
 
     fun loadMore(allowRetry: Boolean = false) = feed.loadMore(allowRetry)
 

@@ -9,6 +9,7 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.Page
 import net.exyz.app.model.Post
+import net.exyz.app.model.filterBySafety
 import net.exyz.app.model.Site
 
 internal class GalleryFeed(
@@ -36,15 +37,23 @@ internal class GalleryFeed(
         current.value = state.copy(loading = false, loadingMore = false)
     }
 
-    fun clearContent() {
-        pager.invalidate()
-        current.value = GalleryUiState()
-    }
-
-    fun submit(query: String, filters: Map<String, String> = current.value.filters) {
+    fun setQuery(query: String, filters: Map<String, String> = current.value.filters) {
         pager.invalidate()
         current.update { GalleryUiState(query = query, filters = filters, sort = it.sort, rankingPeriod = it.rankingPeriod) }
-        refresh()
+    }
+
+    fun cancelInFlight() {
+        pager.invalidate()
+        current.update {
+            if (it.loading || it.loadingMore) it.copy(loading = false, loadingMore = false) else it
+        }
+    }
+
+    fun retainSafe() {
+        current.update { state ->
+            val filtered = state.posts.filterBySafety(safeOnly = true)
+            if (filtered.size == state.posts.size) state else state.copy(posts = filtered)
+        }
     }
 
     fun refresh() = load(reset = true)
@@ -115,21 +124,27 @@ internal class GalleryFeed(
             onStart = {
                 current.update {
                     if (reset) {
-                        if (keepContent) it.copy(loading = true, loadingMore = false, error = null)
-                        else it.copy(posts = emptyList(), page = 0, endReached = false, loading = true,
-                            loadingMore = false, error = null)
-                    } else it.copy(loadingMore = true, error = null)
+                        if (keepContent) {
+                            val kept = it.posts.filterBySafety(safe)
+                            it.copy(posts = kept, loading = true, loadingMore = false, error = null, refreshFailed = false)
+                        } else {
+                            it.copy(
+                                posts = emptyList(), page = 0, endReached = false, loading = true,
+                                loadingMore = false, error = null, refreshFailed = false,
+                            )
+                        }
+                    } else it.copy(loadingMore = true, error = null, refreshFailed = false)
                 }
             },
             fetch = {
                 if (requestSession != session() || !ready()) throw CancellationException()
-                Page(gateway.search(tags, page, limit, auth))
+                Page(gateway.search(tags, page, limit, auth) { requestSession == session() })
             },
             onSuccess = { loaded, endReached, wasReset ->
-                val visible = if (safe) loaded.items.filter { it.rating == "s" } else loaded.items
+                val visible = loaded.items.filterBySafety(safe)
                 current.update {
                     if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {
-                        it.copy(endReached = true, loadingMore = false)
+                        it.copy(endReached = true, loadingMore = false, refreshFailed = false)
                     } else {
                         it.copy(
                             posts = if (wasReset || replacePage) visible else pager.merge(it.posts, visible),
@@ -137,13 +152,21 @@ internal class GalleryFeed(
                             endReached = endReached,
                             loading = false,
                             loadingMore = false,
+                            refreshFailed = false,
                         )
                     }
                 }
                 onLoaded(requestSession, version, visible)
             },
             onFailure = { error ->
-                current.update { it.copy(loading = false, loadingMore = false, error = userMessage(error)) }
+                current.update {
+                    it.copy(
+                        loading = false,
+                        loadingMore = false,
+                        error = userMessage(error),
+                        refreshFailed = reset && it.posts.isNotEmpty(),
+                    )
+                }
             },
         )
     }

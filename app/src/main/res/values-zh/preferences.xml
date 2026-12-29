@@ -22,6 +22,7 @@
     <string name="pref_collapse">默认收起作品说明</string>
     <string name="pref_stats">显示评分和收藏数</string>
     <string name="pref_saved">已保存更改</string>
+    <string name="pref_cached_filter">当前使用本机已缓存的过滤规则，设置可能已过期。</string>
     <string name="pref_invalid">请输入有效整数。</string>
     <string name="filtered_page">本页作品均已被过滤。</string>
     <string name="filtered_post">已根据你的内容偏好隐藏此作品。</string>

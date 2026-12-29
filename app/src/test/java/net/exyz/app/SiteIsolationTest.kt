@@ -95,9 +95,18 @@ class SiteIsolationTest {
     @Test
     fun accountsAndSitesUseIndependentCacheAndPreferenceKeys() {
         val url = "https://media.example.org/same.jpg"
-        val original = MediaCacheScope(Site.E621, "alice")
-        assertEquals(3, Site.entries.map { MediaCacheScope(it, "alice").key(url) }.toSet().size)
-        assertNotEquals(original.key(url), MediaCacheScope(Site.E621, "bob").key(url))
+        val alice = Credentials("alice", "old")
+        val original = MediaCacheScope(Site.E621, alice)
+        assertEquals(3, Site.entries.map { MediaCacheScope(it, alice).key(url) }.toSet().size)
+        assertNotEquals(original.key(url), MediaCacheScope(Site.E621, Credentials("bob", "old")).key(url))
+        assertEquals(original.key(url), MediaCacheScope(Site.E621, Credentials("Alice", "new", "9")).key(url))
+        for (site in listOf(Site.BLEP, Site.FLOOFGENS)) {
+            val first = MediaCacheScope(site, Credentials("alice", "old", "9")).key(url)
+            assertEquals(first, MediaCacheScope(site, Credentials("renamed", "new", "9")).key(url))
+            assertNotEquals(first, MediaCacheScope(site, Credentials("alice", "old", "11")).key(url))
+            assertNotEquals(first, MediaCacheScope(site, Credentials("id:9", "old")).key(url))
+            assertNotEquals(first, MediaCacheScope(site, Credentials.ANONYMOUS).key(url))
+        }
         assertEquals(Credentials("alice", accountId = "9").scopeId(), Credentials("renamed", accountId = "9").scopeId())
         assertNotEquals(Credentials("alice", accountId = "9").scopeId(), Credentials("alice", accountId = "11").scopeId())
     }

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -22,16 +24,24 @@ import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.identityFor
 import net.exyz.app.data.passesContentFilter
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
+import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.Site
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal data class ViewerIdentity(val id: Long? = null, val problem: VoteProblem? = null)
+
+private data class SiteQueryPolicy(val epoch: Long, val safe: Boolean?)
+
+internal enum class QueryChange { INITIAL, SESSION, POLICY }
 
 /**
  * Slim per-[Site] session core owning cross-destination state:
@@ -115,22 +125,59 @@ internal class SiteSession(
 
     val preferences = PreferenceController(
         scope = scope,
-        fetch = preferencesGateway::fetch,
+        fetch = preferencesGateway::fetchWithOrigin,
         savePreferences = preferencesGateway::save,
         credentials = credentials::get,
         session = epoch::get,
-        fetchFresh = { preferencesGateway.fetch(it, allowOfflineFallback = false) },
+        fetchFresh = { preferencesGateway.fetchWithOrigin(it, allowOfflineFallback = false) },
     ) {
         onPreferencesApplied()
     }
 
     val effectiveSafe: StateFlow<Boolean> = combine(safeOnly, preferences.state) { localSafe, prefs ->
-        localSafe || prefs.value.safe || !prefs.ready
+        prefs.effectiveSafe(localSafe)
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
-        initialValue = initialSafeOnly || preferences.state.value.value.safe || !preferences.state.value.ready,
+        initialValue = preferences.state.value.effectiveSafe(initialSafeOnly),
     )
+
+    init {
+        scope.launch {
+            combine(safeOnly, preferences.state) { local, prefs -> local to prefs.filterPolicy }
+                .distinctUntilChanged().collect {
+                    synchronized(this@SiteSession) {
+                        if (postCache.revokedIds.value.isEmpty()) return@collect
+                        val prefs = preferences.state.value
+                        if (!prefs.filterReady) return@collect
+                        val safe = prefs.effectiveSafe(safeOnly.value)
+                        postCache.restoreFiltered { it.passesContentFilter(safe, prefs.value.rules, prefs.value.blockAuthors) }
+                    }
+                }
+        }
+    }
+
+    // Read readiness and safety together so one confirmation cannot submit two different Site queries.
+    private val queryPolicy = combine(sessionEpoch, safeOnly, preferences.state) { version, local, prefs ->
+        SiteQueryPolicy(version, if (prefs.filterReady) prefs.effectiveSafe(local) else null)
+    }.filter { it.epoch == epoch.get() }.distinctUntilChanged()
+
+    fun observeQueryPolicy(owner: CoroutineScope, onChange: (QueryChange, Boolean?) -> Unit) {
+        var previousEpoch = epoch.get()
+        owner.launch {
+            var initial = true
+            queryPolicy.collect { policy ->
+                val change = when {
+                    policy.epoch != previousEpoch -> QueryChange.SESSION
+                    initial -> QueryChange.INITIAL
+                    else -> QueryChange.POLICY
+                }
+                previousEpoch = policy.epoch
+                initial = false
+                onChange(change, policy.safe)
+            }
+        }
+    }
 
     private val _favoriteOverrides = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     val favoriteOverrides: StateFlow<Map<Long, Boolean>> = _favoriteOverrides.asStateFlow()
@@ -174,30 +221,46 @@ internal class SiteSession(
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
     val poolCoordinator = PoolSessionCoordinator(this, scope)
 
-    fun isEffectiveSafe(): Boolean {
-        val prefs = preferences.state.value
-        return safeOnly.value || prefs.value.safe || !prefs.ready
-    }
+    fun isEffectiveSafe(): Boolean = preferences.state.value.effectiveSafe(safeOnly.value)
 
     fun canReadOffline(record: DownloadRecord): Boolean {
         val prefs = preferences.state.value
-        return prefs.ready &&
+        return prefs.filterReady &&
             record.site == site.id &&
             record.postId !in postCache.revokedIds.value &&
+            record.postId !in poolCoordinator.deniedIds.value &&
             record.state == DownloadState.DONE &&
             !record.localUri.isNullOrBlank() &&
-            record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked))
+            record.passesContentFilter(prefs.effectiveSafe(safeOnly.value), prefs.value.rules, prefs.value.blockAuthors)
     }
 
-    fun poolReadingPolicy(): net.exyz.app.model.PoolReadingPolicy {
+    val poolPolicies = combine(
+        safeOnly, preferences.state, postCache.revokedIds, poolCoordinator.deniedIds,
+    ) { localSafe, prefs, revoked, denied -> prefs.poolReadingPolicy(localSafe, revoked, denied) }.distinctUntilChanged()
+
+    fun poolReadingPolicy(): PoolReadingPolicy = preferences.state.value.poolReadingPolicy(
+        safeOnly.value, postCache.revokedIds.value, poolCoordinator.deniedIds.value,
+    )
+
+    // Permission results and I/O may resume before the next composition.
+    fun isPolicyCurrent(expectedEpoch: Long, displayed: PoolReadingPolicy): Boolean {
         val prefs = preferences.state.value
-        return net.exyz.app.model.PoolReadingPolicy(
-            safe = isEffectiveSafe(), rules = Blacklist(prefs.value.blocked), blockAuthors = prefs.value.blockAuthors,
-            siteAccessDenied = !prefs.ready, revokedIds = postCache.revokedIds.value, deniedIds = poolCoordinator.deniedIds.value,
-        )
+        return epoch.get() == expectedEpoch && prefs.filterReady && !displayed.siteAccessDenied &&
+            prefs.effectiveSafe(safeOnly.value) == displayed.safe && prefs.value.rules == displayed.rules &&
+            prefs.value.blockAuthors == displayed.blockAuthors && postCache.revokedIds.value == displayed.revokedIds &&
+            poolCoordinator.deniedIds.value == displayed.deniedIds
     }
+
+    fun isFilterPolicyReady(): Boolean = preferences.state.value.filterReady
 
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
+
+    fun filterPolicyOrigin(): FilterPolicyOrigin = preferences.state.value.origin
+
+    fun currentFilterPolicy(): PostFilterPolicy? = preferences.state.value.filterPolicy
+
+    @Synchronized
+    fun onNetworkRecovered() = preferences.onNetworkRecovered()
 
     @Synchronized
     fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset = onReset)
@@ -280,6 +343,7 @@ internal class SiteSession(
         }
     }
 
+    @Synchronized
     fun refreshAfterBackup(
         restoredCredentials: Credentials?,
         restoredSavedSearches: List<String>? = null,
@@ -287,14 +351,20 @@ internal class SiteSession(
     ) {
         val nextAuth = restoredCredentials ?: Credentials.ANONYMOUS
         val currentAuth = credentials.get()
-        if (nextAuth != currentAuth) {
+        if (nextAuth.identityFor(site) != currentAuth.identityFor(site)) {
             switchAccount(nextAuth) {
                 onResetSearches(restoredSavedSearches.orEmpty())
             }
         } else {
+            if (nextAuth.key != currentAuth.key || nextAuth.username != currentAuth.username ||
+                nextAuth.accountId != currentAuth.accountId) {
+                preferences.replaceCredentials { credentials.set(nextAuth) }
+                account.update { it.copy(username = nextAuth.username) }
+            } else {
+                preferences.refresh()
+            }
             onResetSearches(restoredSavedSearches.orEmpty())
             _savedSearchesEpoch.update { it + 1L }
-            preferences.refresh()
         }
     }
 
@@ -343,7 +413,9 @@ internal class SiteSession(
 
     @Synchronized
     fun release() {
-        epoch.incrementAndGet()
+        val nextEpoch = epoch.incrementAndGet()
+        credentials.set(Credentials.ANONYMOUS)
+        account.value = AccountUiState()
         accountGeneration++
         commentVotes.values.toList().forEach { it.closeThreads() }
         verification?.cancel()
@@ -351,7 +423,9 @@ internal class SiteSession(
         _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
+        preferences.clear()
         clearCaches()
+        _sessionEpoch.value = nextEpoch
     }
 
     private fun clearCaches(preserveCommunityWait: Boolean = false) {

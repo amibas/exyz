@@ -6,9 +6,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.BridgeException
-import net.exyz.app.model.Blacklist
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.model.Post
+import net.exyz.app.model.passesContentFilter
 import net.exyz.app.model.Vote
 import net.exyz.app.model.VoteDirection
 
@@ -58,8 +58,8 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
 
     fun permits(post: Post): Boolean {
         val prefs = session.preferences.state.value
-        return prefs.ready && post.site == session.site && post.id == id &&
-            post.permittedBy(session.isEffectiveSafe(), Blacklist(prefs.value.blocked), prefs.value.blockAuthors, uploadOwner)
+        return prefs.filterReady && post.site == session.site && post.id == id &&
+            post.passesContentFilter(prefs.effectiveSafe(session.safeOnly.value), prefs.value.rules, prefs.value.blockAuthors, uploadOwner)
     }
 
     fun finishRead(token: Long, post: Post, direction: VoteDirection, problem: VoteProblem? = null) {
@@ -74,10 +74,14 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
         settle(Vote(post.score, direction), feedback, PostRead(post))
     }
 
-    fun revoke(error: Int, post: Post? = null) {
+    fun withhold(post: Post) {
         val owner = uploadOwner
-        val evidence = post?.let { if (it.uploaderId <= 0 && owner != null) it.copy(uploaderId = owner) else it }
+        val evidence = if (post.uploaderId <= 0 && owner != null) post.copy(uploaderId = owner) else post
         session.postCache.revoke(id, filteredPost = evidence)
+    }
+
+    fun revoke(error: Int, post: Post? = null) {
+        if (post == null) session.postCache.revoke(id) else withhold(post)
         state.value = PostSnapshot(PostRead(error = error))
     }
 

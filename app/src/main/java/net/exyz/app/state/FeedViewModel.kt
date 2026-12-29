@@ -34,8 +34,9 @@ internal class FeedViewModel(
     private val settingsRepository: SettingsRepository,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
     val page: GalleryPage,
-    queryRequired: Boolean = page == GalleryPage.SEARCH,
+    private val queryRequired: Boolean = page == GalleryPage.SEARCH,
     private val suggestDebounceMs: Long = SUGGEST_DEBOUNCE_MS,
+    initialActive: Boolean = true,
     coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
@@ -44,6 +45,9 @@ internal class FeedViewModel(
     private val recentLoadEpoch = AtomicLong(0)
     private val savedLoadEpoch = AtomicLong(0)
     private var suggestionsJob: Job? = null
+    private var draft = ""
+    private var active = initialActive
+    private var dirty = false
 
     private fun currentDisplay() = GalleryDisplayState(
         settingsRepository.settings.value.galleryDisplay,
@@ -59,7 +63,7 @@ internal class FeedViewModel(
         paginated = { currentDisplay().paginated },
         session = siteSession.epoch::get,
         safeOnly = siteSession::isEffectiveSafe,
-        ready = siteSession::isPreferencesReady,
+        ready = siteSession::isFilterPolicyReady,
         cacheVersion = siteSession.postCache::revocationVersion,
         onLoaded = { epoch, version, posts -> siteSession.cacheIfCurrent(epoch) { siteSession.postCache.putAll(posts, version) } },
         queryRequired = queryRequired,
@@ -83,38 +87,28 @@ internal class FeedViewModel(
     val savedSearches: StateFlow<List<String>> = _savedSearches.asStateFlow()
 
     init {
+        val savedVersion = siteSession.savedSearchesEpoch.value
         loadScopedSearches()
         vmScope.launch {
-            siteSession.sessionEpoch
-                .drop(1)
-                .collect {
+            siteSession.savedSearchesEpoch.collect { if (it != savedVersion) loadScopedSearches() }
+        }
+        siteSession.observeQueryPolicy(vmScope) { change, safe ->
+            when {
+                change == QueryChange.SESSION -> {
+                    dismissSuggestions()
                     resetSearchesForAccount()
-                    feed.clearContent()
-                    if (siteSession.isPreferencesReady()) feed.refresh()
+                    feed.setQuery(draft)
                 }
-        }
-        vmScope.launch {
-            siteSession.savedSearchesEpoch
-                .drop(1)
-                .collect {
-                    loadScopedSearches()
+                safe == null -> feed.cancelInFlight()
+                change == QueryChange.INITIAL -> {
+                    if (!dirty && (queryRequired || feed.state.value.page != 0 || feed.state.value.loading)) return@observeQueryPolicy
                 }
-        }
-        vmScope.launch {
-            var initialized = false
-            combine(
-                siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
-            ) { safe, ready -> safe to ready }
-                .distinctUntilChanged()
-                .collect { (_, ready) ->
-                    val isInitial = !initialized
-                    initialized = true
-                    if (!ready) return@collect
-                    if (!isInitial || (!queryRequired && feed.state.value.page == 0 && !feed.state.value.loading)) {
-                        feed.refresh()
-                    }
-                }
+                safe && !active -> feed.retainSafe()
+            }
+            dirty = !queryRequired || feed.state.value.hasSearch
+            if (dirty && safe != null) {
+                if (active) refresh() else feed.cancelInFlight()
+            }
         }
         vmScope.launch {
             settingsRepository.settings
@@ -123,19 +117,36 @@ internal class FeedViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (siteSession.isPreferencesReady()) feed.refresh()
+                    if (queryRequired && !feed.state.value.hasSearch) return@collect
+                    refresh()
+                    if (!active) feed.cancelInFlight()
                 }
         }
+    }
+
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active && dirty) refresh()
     }
 
     fun submit(query: String, filters: Map<String, String> = feed.state.value.filters) {
         val normalized = normalizeSearchQuery(query)
         if (normalized.isNotEmpty()) addRecentSearch(normalized)
         dismissSuggestions()
-        feed.submit(normalized, filters)
+        draft = normalized
+        feed.setQuery(normalized, filters)
+        refresh()
     }
 
-    fun refresh() = feed.refresh()
+    fun refresh() {
+        if (active && siteSession.isFilterPolicyReady()) {
+            dirty = false
+            feed.refresh()
+        } else {
+            dirty = !queryRequired || feed.state.value.hasSearch
+        }
+    }
 
     fun loadMore() = feed.loadMore()
 
@@ -143,13 +154,25 @@ internal class FeedViewModel(
 
     fun goToPage(target: Int) = feed.goToPage(target)
 
-    fun setSort(sort: SortMode) = feed.setSort(sort)
+    fun setSort(sort: SortMode) {
+        dirty = false
+        feed.setSort(sort)
+    }
 
-    fun setRankingPeriod(period: RankingPeriod) = feed.setRankingPeriod(period)
+    fun setRankingPeriod(period: RankingPeriod) {
+        dirty = false
+        feed.setRankingPeriod(period)
+    }
 
     fun toggleFavorite(post: Post) = siteSession.toggleFavorite(post)
 
     fun onQueryChange(text: String) {
+        draft = normalizeSearchQuery(text)
+        if (!siteSession.isFilterPolicyReady()) {
+            dismissSuggestions()
+            feed.setQuery(draft)
+            return
+        }
         val prefix = currentTagToken(text)
         suggestionsJob?.cancel()
         val epoch = suggestionEpoch.incrementAndGet()
@@ -226,8 +249,6 @@ internal class FeedViewModel(
     }
 
     private fun resetSearchesForAccount() {
-        recentLoadEpoch.incrementAndGet()
-        savedLoadEpoch.incrementAndGet()
         _recentSearches.value = emptyList()
         _savedSearches.value = emptyList()
         loadScopedSearches()
@@ -236,8 +257,8 @@ internal class FeedViewModel(
     private fun loadScopedSearches() {
         val account = siteSession.credentials.get().accountScope()
         val requestSession = siteSession.epoch.get()
-        val requestRecentEpoch = recentLoadEpoch.get()
-        val requestSavedEpoch = savedLoadEpoch.get()
+        val requestRecentEpoch = recentLoadEpoch.incrementAndGet()
+        val requestSavedEpoch = savedLoadEpoch.incrementAndGet()
         vmScope.launch {
             val recent = try {
                 settingsRepository.recentSearches(site, account)

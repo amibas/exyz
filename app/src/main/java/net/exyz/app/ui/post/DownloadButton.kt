@@ -42,10 +42,11 @@ import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadCoordinator
+import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.downloadKey
 import net.exyz.app.data.downloadSource
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
@@ -60,8 +61,8 @@ internal fun DownloadButton(
     defaultLocation: DownloadLocation,
     loadPool: suspend (Long) -> ArtworkPool,
     loadRelated: suspend (String) -> List<Post>,
-    safe: Boolean,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
+    canReadOffline: (DownloadRecord) -> Boolean,
     onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -75,8 +76,7 @@ internal fun DownloadButton(
     val poolDownload = rememberPoolDownloadAction(
         loadPool = { id -> loadPool(id) },
         loadRelated = loadRelated,
-        safe = safe,
-        rules = rules,
+        policy = policy,
         downloads = downloads,
         onPoolStarted = onDownloadStarted,
     )
@@ -203,10 +203,10 @@ internal fun DownloadButton(
                     )
                 }
             }
-            DownloadState.DONE -> {
+            DownloadState.DONE -> if (canReadOffline(record)) {
                 FilledTonalButton(onClick = {
                     scope.launch {
-                        if (!downloads.open(record)) {
+                        if (canReadOffline(record) && !downloads.open(record) { canReadOffline(record) } && canReadOffline(record)) {
                             Toast.makeText(context, R.string.download_open_failed, Toast.LENGTH_SHORT).show()
                         }
                     }

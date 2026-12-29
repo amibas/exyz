@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -108,6 +109,7 @@ internal fun ArtworkPoolReader(
     poolId: Long,
     currentPost: Long,
     policy: PoolReadingPolicy,
+    cachedNotice: (@Composable (Modifier) -> Unit)? = null,
     media: MediaPreferences,
     cache: ArtworkConnectionsCache,
     noteCache: NotesCache,
@@ -130,21 +132,23 @@ internal fun ArtworkPoolReader(
     orderVersion: Long = 0L,
     policyCurrent: () -> Boolean = { true },
     confirmSinglePost: (suspend (Long) -> PoolOnlineEvidence)? = null,
+    entered: MutableState<Boolean> = rememberSaveable(site, poolId, currentPost) { mutableStateOf(false) },
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val safe = policy.safe
-    val rules = policy.rules
     val offlineOnly = policy.offlineOnly
     var zoomTarget by remember(site, poolId, policy) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId, policy) { mutableStateOf<Pair<Long, Note>?>(null) }
     var settledPostId by remember(site, poolId, currentPost, sessionEpoch) { mutableStateOf<Long?>(null) }
     // Restore from Room, never from a saved pager index or the interrupted navigation target.
-    var entered by rememberSaveable(site, poolId, currentPost) { mutableStateOf(false) }
-    var restoring by remember(site, poolId, currentPost) { mutableStateOf(entered && loadProgress != null) }
+    var restoring by remember(site, poolId, currentPost) { mutableStateOf(entered.value && loadProgress != null) }
+    // Only a fresh open or a turn within the same pager can commit a media settlement.
+    var pendingOpen by remember(site, poolId, currentPost, sessionEpoch, policy) {
+        mutableStateOf(currentPost.takeUnless { entered.value })
+    }
     var lastPosition by rememberSaveable(site, poolId, currentPost) { mutableIntStateOf(0) }
     var startPost by remember(site, poolId, currentPost) { mutableStateOf<Long?>(currentPost) }
-    LaunchedEffect(site, poolId, currentPost) { entered = true }
+    LaunchedEffect(entered) { entered.value = true }
     val pageNotes = remember(site, poolId, policy) { mutableStateMapOf<Long, PageNoteState>() }
     val refreshInFlight = remember(site, poolId) { mutableSetOf<Long>() }
     LaunchedEffect(showNotes) { if (!showNotes) selectedNote = null }
@@ -211,10 +215,12 @@ internal fun ArtworkPoolReader(
         localPages = localPages - id
     }
     fun readableRecord(id: Long): DownloadRecord? = if (offlineOnly) localPages[id] else downloads[downloadKey(id, site)]
-        ?.takeIf { id !in missingFiles && !policy.siteAccessDenied && id !in policy.deniedIds && id !in policy.revokedIds && it.isReadablePoolPage(safe, rules) }
+        ?.takeIf { id !in missingFiles && it.isReadablePoolPage(policy) }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
-            Scaffold(topBar = {
+            Scaffold(bottomBar = {
+                cachedNotice?.invoke(Modifier.navigationBarsPadding())
+            }, topBar = {
                 TopAppBar(
                     title = {
                         val title = displayedPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')
@@ -334,7 +340,15 @@ internal fun ArtworkPoolReader(
                         val refusals = remember(snapshot) { mutableStateMapOf<Long, PoolOnlineEvidence>() }
                         val jump = remember(pager, pager.settledPage, pager.isScrollInProgress, policy, cache) { Any() }
                         val activeJump by rememberUpdatedState(jump)
-                        LaunchedEffect(pager.settledPage, snapshot) { selectedNote = null }
+                        var previousPage by remember(pager) { mutableIntStateOf(target) }
+                        LaunchedEffect(pager, pager.settledPage) {
+                            selectedNote = null
+                            val page = pager.settledPage
+                            if (page != previousPage) {
+                                previousPage = page
+                                pendingOpen = ids[page]
+                            }
+                        }
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f).fillMaxWidth()) {
                             HorizontalPager(pager, Modifier.fillMaxSize()) { page ->
@@ -398,11 +412,13 @@ internal fun ArtworkPoolReader(
                                                 media = media,
                                                 active = active,
                                                 stillCurrent = ::current,
-                                                onMediaSettled = { openedUri ->
+                                                onMediaSettled = mediaSettled@{ openedUri ->
                                                     fun settled() = activeJump === jump && !pager.isScrollInProgress && pager.settledPage == page && current()
                                                     if (settled()) {
                                                         lastPosition = slot
                                                         settledPostId = requested.postId
+                                                        if (pendingOpen != pageId) return@mediaSettled
+                                                        pendingOpen = null
                                                         fun complete() = if (offline) {
                                                             localRecord?.poolPosition == offlineCount - 1 && page == ids.lastIndex &&
                                                                 localRecords.hasFullDownload(offlineCount, ids.size) &&
@@ -419,7 +435,7 @@ internal fun ArtworkPoolReader(
                                                 loadNotes = loadNotes,
                                                 loadOfflineNotes = { target ->
                                                     val record = downloads[downloadKey(target)]
-                                                    if (record == null || record.isReadablePoolPage(safe, rules)) {
+                                                    if (record == null || record.isReadablePoolPage(policy)) {
                                                         loadOfflineNotes(target)
                                                     } else null
                                                 },
@@ -460,6 +476,7 @@ internal fun ArtworkPoolReader(
                                                     else stringResource(R.string.artwork_connections_error),
                                                 retryEnabled = !omitted || confirmation != null || confirmSinglePost == null,
                                                 onRetry = {
+                                                    pendingOpen = pageId
                                                     if (omitted && confirmSinglePost != null) {
                                                         confirmation = null
                                                         attempt++

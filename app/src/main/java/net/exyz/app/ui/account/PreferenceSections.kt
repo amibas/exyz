@@ -14,7 +14,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
@@ -29,18 +32,73 @@ private enum class Section(val title: Int, val hint: Int) {
 }
 
 @Composable
+internal fun retryWaitText(milliseconds: Long): String =
+    stringResource(R.string.vote_wait, 1 + (milliseconds - 1) / 1000)
+
+internal fun Int?.isActionableAccountError(): Boolean =
+    this == R.string.auth_error || this == R.string.denied
+
+@Composable
+internal fun CachedFilterNotice(
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+    error: Int? = null,
+    retryAfterMs: Long = 0L,
+    onRefresh: (() -> Unit)? = null,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(R.string.pref_cached_filter),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                val statusText = when {
+                    retryAfterMs > 0L -> retryWaitText(retryAfterMs)
+                    error == R.string.limited -> stringResource(R.string.limited)
+                    else -> null
+                }
+                if (statusText != null) {
+                    Text(
+                        text = statusText,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
+            }
+            if (onRefresh != null) {
+                TextButton(onClick = onRefresh, enabled = !refreshing && retryAfterMs == 0L) {
+                    Text(stringResource(R.string.retry))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PreferenceSections(
     controller: PreferenceController,
     signedIn: Boolean,
     site: Site,
     profileOnly: Boolean = false,
+    onSignIn: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val scopeLabel = stringResource(
         if (signedIn && site.capabilities.remotePreferences) R.string.pref_remote else R.string.pref_device,
         site.title,
     )
-    var section by rememberSaveable(signedIn, site) { mutableStateOf<Section?>(null) }
+    var section by rememberSaveable(signedIn, site, state.ready) { mutableStateOf<Section?>(null) }
     var saved by rememberSaveable(signedIn, site) { mutableIntStateOf(state.saved) }
     var confirmed by remember { mutableStateOf(false) }
     LaunchedEffect(state.saved) {
@@ -55,14 +113,47 @@ internal fun PreferenceSections(
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(scopeLabel, Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (signedIn) IconButton(controller::refresh, enabled = !state.loading && !state.saving) {
+        if (signedIn) IconButton(
+            onClick = controller::refresh,
+            enabled = !state.loading && !state.saving && state.retryAfterMs == 0L,
+        ) {
             Icon(Icons.Default.Refresh, stringResource(R.string.refresh))
         }
     }
     if (confirmed) Text(stringResource(R.string.pref_saved), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary)
     if (state.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-    if (section == null) state.error?.let {
-        Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+    if (state.isCachedFilter) {
+        CachedFilterNotice(
+            refreshing = state.loading,
+            error = state.error,
+            retryAfterMs = state.retryAfterMs,
+            onRefresh = controller::refresh,
+        )
+    }
+    if (section == null && !state.isCachedFilter) state.error?.let { error ->
+        val statusText = if (state.retryAfterMs > 0L) {
+            retryWaitText(state.retryAfterMs)
+        } else {
+            stringResource(error)
+        }
+        Text(
+            statusText,
+            Modifier.padding(horizontal = 16.dp).semantics { liveRegion = LiveRegionMode.Polite },
+            color = MaterialTheme.colorScheme.error,
+        )
+        Row(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = controller::refresh,
+                enabled = !state.loading && !state.saving && state.retryAfterMs == 0L,
+            ) {
+                Text(stringResource(R.string.retry))
+            }
+            if (error.isActionableAccountError() && onSignIn != null) {
+                TextButton(onClick = onSignIn) {
+                    Text(stringResource(R.string.sign_in))
+                }
+            }
+        }
     }
     if (signedIn && !state.ready) return
     for (entry in Section.entries) {
@@ -125,12 +216,25 @@ internal fun PreferenceSections(
                         }
                     }
                     if (!valid) Text(stringResource(R.string.pref_invalid), color = MaterialTheme.colorScheme.error)
-                    state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+                    val dialogError = when {
+                        state.retryAfterMs > 0L -> retryWaitText(state.retryAfterMs)
+                        else -> state.error?.let { stringResource(it) }
+                    }
+                    dialogError?.let {
+                        Text(
+                            it,
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
                     if (state.saving) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
-                TextButton({ controller.save(draft) }, enabled = !state.saving && valid && draft != data) {
+                TextButton(
+                    { controller.save(draft) },
+                    enabled = !state.saving && state.retryAfterMs == 0L && valid && draft != data,
+                ) {
                     Text(stringResource(R.string.pref_save))
                 }
             },

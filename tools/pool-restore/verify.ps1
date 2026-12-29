@@ -7,6 +7,7 @@ Installs a separate debug package (net.exyz.app.poolrestore) without modifying a
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Serial,
+    [ValidateSet('Guest', 'Changed', 'Eligible', 'Denied')][string]$Policy = 'Guest',
     [switch]$Offline
 )
 
@@ -35,6 +36,7 @@ $initialRotation = $null
 $installed = $false
 $taskId = $null
 $leftApp = $false
+$cachedNotice = 'Using cached filters from this device. Settings may be out of date.'
 
 function Invoke-Adb {
     param(
@@ -151,7 +153,7 @@ function Restore-Rotation([string]$Mode) {
     }
 }
 
-function Wait-ReaderPage([int]$Page, [switch]$Pending, [string]$ExpectedRotation) {
+function Wait-ReaderPage([int]$Page, [switch]$Pending, [string]$ExpectedRotation, [switch]$Cached) {
     $label = if ($Pending) { 'Loading artwork' } else { "Post #$Page" }
     $counter = "$Page / 100"
     Wait-Until -Seconds 20 -What "$label at $counter" -Condition {
@@ -160,13 +162,38 @@ function Wait-ReaderPage([int]$Page, [switch]$Pending, [string]$ExpectedRotation
         if ($ExpectedRotation -and $doc.DocumentElement.GetAttribute('rotation') -ne $ExpectedRotation) { return $null }
         $hasLabel = Find-Node $doc { param($n) $n.GetAttribute('text') -eq $label -or $n.GetAttribute('content-desc') -eq $label }
         $hasCounter = Find-Node $doc { param($n) $n.GetAttribute('text') -eq $counter -or $n.GetAttribute('content-desc') -eq $counter }
+        if ($Cached.IsPresent -ne [bool](Find-Node $doc { param($n) (Get-NodeLabel $n) -eq $cachedNotice })) { return $null }
         if ($hasLabel -and $hasCounter) { $doc } else { $null }
     }
 }
 
-function Get-RoomRow {
-    $entry = Get-ProbeLogs | Where-Object { $_.Message -like 'Room=*' } | Select-Object -Last 1
-    if ($entry) { $entry.Message.Substring('Room='.Length) } else { $null }
+function Wait-BlockedPage([string]$Reason) {
+    Wait-Until -What $Reason -Condition {
+        $doc = Get-Ui
+        if (!$doc) { return $null }
+        if (Find-Node $doc { param($n) (Get-NodeLabel $n) -in @('Post #12', $cachedNotice) }) { return $null }
+        if (Find-Node $doc { param($n) (Get-NodeLabel $n) -eq $Reason }) { $doc }
+    }
+}
+
+function Get-RoomRow([string]$ProcessId) {
+    $prefix = "task=$taskId Room="
+    $entry = Get-ProbeLogs | Where-Object { $_.Pid -eq $ProcessId -and $_.Message.StartsWith($prefix) } | Select-Object -Last 1
+    if ($entry) { $entry.Message.Substring($prefix.Length) }
+}
+
+# Trigger a fresh Room and DataStore read after each UI assertion without starting another Activity.
+function Get-Snapshot([string]$ProcessId, [int]$Index, [string]$Expected) {
+    [void](Invoke-Shell 'input keyevent KEYCODE_F1')
+    $prefix = "snapshot=$Index task=$taskId "
+    $entry = Wait-Until -Seconds 10 -What $prefix -Condition {
+        Get-ProbeLogs | Where-Object { $_.Pid -eq $ProcessId -and $_.Message.StartsWith($prefix) } | Select-Object -First 1
+    }
+    Write-Host "PID $ProcessId $($entry.Message)"
+    if ((Get-AppPid) -ne $ProcessId -or !(Test-TaskResumed $taskId)) { throw 'PID or task changed during probe.' }
+    $expectedPrefix = "${prefix}${Expected} Room="
+    if (!$entry.Message.StartsWith($expectedPrefix)) { throw "Expected $expectedPrefix" }
+    $entry.Message.Substring($expectedPrefix.Length)
 }
 
 try {
@@ -234,7 +261,7 @@ try {
     [void](Invoke-Adb -AdbArgs @('install', '--no-incremental', $apk))
     $installed = $true
 
-    [void](Invoke-Shell "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $activity --es probe $tag")
+    [void](Invoke-Shell "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $activity --es probe $tag --es policy $($Policy.ToLowerInvariant())")
     $leftApp = $true
 
     # 1. Cold start on Post #11.
@@ -249,12 +276,12 @@ try {
     $create1 = Wait-Until -Seconds 10 -What 'initial create log' -Condition {
         Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message -like 'create *' } | Select-Object -First 1
     }
-    $expectedCreate1 = "create task=$taskId saved=false priorRoom=null"
+    $expectedCreate1 = "create task=$taskId saved=false cache=absent priorRoom=null"
     if ($create1.Message -ne $expectedCreate1) {
         throw "Unexpected initial create log: '$($create1.Message)' (expected '$expectedCreate1')."
     }
     $room11 = Wait-Until -Seconds 10 -What 'initial Room write for post 11' -Condition {
-        $r = Get-RoomRow
+        $r = Get-RoomRow $pidA
         if ($r -and $r -match 'lastPostId=11, lastPageIndex=10,') { $r } else { $null }
     }
 
@@ -265,7 +292,7 @@ try {
 
     $u12 = Wait-ReaderPage -Page 12
     $room12 = Wait-Until -Seconds 10 -What 'Room write for post 12' -Condition {
-        $r = Get-RoomRow
+        $r = Get-RoomRow $pidA
         if ($r -and $r -match 'site=E621, poolId=42, lastPostId=12, lastPageIndex=11, totalPosts=100, completed=false, updatedAt=\d+') { $r } else { $null }
     }
     if ((Get-AppPid) -ne $pidA -or -not (Test-TaskResumed $taskId)) {
@@ -295,8 +322,10 @@ try {
     $hold = Wait-Until -Seconds 10 -What 'held batch id:13,' -Condition {
         Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message -like 'holding id:13,*' } | Select-Object -First 1
     }
-    $preKillRow = Get-RoomRow
-    if ($preKillRow -notmatch 'site=E621, poolId=42, lastPostId=12, lastPageIndex=11, totalPosts=100, completed=false, updatedAt=(\d+)') {
+    $guest = 'origin=GUEST_LOCAL filter=true full=true loading=false cache=absent calls=0'
+    $initial = if ($Policy -eq 'Guest') { $guest } else { 'origin=REMOTE_CONFIRMED filter=true full=true loading=false cache=initial calls=1' }
+    $preKillRow = Get-Snapshot $pidA 1 $initial
+    if ($preKillRow -ne $room12 -or $preKillRow -notmatch 'site=E621, poolId=42, lastPostId=12, lastPageIndex=11, totalPosts=100, completed=false, updatedAt=(\d+)') {
         throw "Unexpected pre-kill Room row: '$preKillRow'."
     }
     $preKillUpdatedAt = $Matches[1]
@@ -305,10 +334,11 @@ try {
     }
 
     # 5. Move Home, wait for saved state while PID A is alive, then kill process.
+    $priorSaves = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message -like "saved task=$taskId Room=*" }).Count
     [void](Invoke-Shell 'input keyevent KEYCODE_HOME')
     [void](Wait-Until -Seconds 10 -What 'task leaving foreground' -Condition { -not (Test-TaskResumed $taskId) })
     $saved = Wait-Until -Seconds 10 -What "saved task=$taskId log" -Condition {
-        Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message -like "saved task=$taskId Room=*" } | Select-Object -First 1
+        Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message -like "saved task=$taskId Room=*" } | Select-Object -Skip $priorSaves -First 1
     }
     if ($saved.Message -ne "saved task=$taskId Room=$preKillRow") {
         throw "Room changed on save: '$($saved.Message)' (expected Room=$preKillRow)."
@@ -319,8 +349,10 @@ try {
     }
 
     [void](Invoke-Shell "am kill $pkg")
-    $killed = Invoke-Adb -AdbArgs @('shell', "pidof $pkg") -OkExit @(1)
-    if ($killed.Text) { throw "Expected empty pidof after am kill, got '$($killed.Text)'." }
+    [void](Wait-Until -Seconds 10 -What 'process death' -Condition {
+        $killed = Invoke-Shell "pidof $pkg" -OkExit @(0, 1)
+        $killed.ExitCode -eq 1 -and !$killed.Text
+    })
 
     # 6. Verify task retention in Recents and tap the task card.
     [void](Invoke-Shell 'input keyevent KEYCODE_APP_SWITCH')
@@ -344,11 +376,12 @@ try {
     $pidB = Wait-Until -Seconds 10 -What 'new PID after resume' -Condition { Get-AppPid -OkExit @(0, 1) }
     if ($pidB -eq $pidA) { throw "Expected new PID after process death, still $pidA." }
 
-    [void](Wait-ReaderPage -Page 12)
+    $reader = Wait-ReaderPage -Page 12 -Cached:($Policy -ne 'Guest')
     $create2 = Wait-Until -Seconds 10 -What 'restored create log' -Condition {
         Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message -like 'create *' } | Select-Object -First 1
     }
-    $expectedCreate2 = "create task=$taskId saved=true priorRoom=$preKillRow"
+    $priorCache = if ($Policy -eq 'Guest') { 'absent' } else { 'initial' }
+    $expectedCreate2 = "create task=$taskId saved=true cache=$priorCache priorRoom=$preKillRow"
     if ($create2.Message -ne $expectedCreate2) {
         throw "Restored pre-composition state mismatch:`n  actual:   $($create2.Message)`n  expected: $expectedCreate2"
     }
@@ -356,7 +389,61 @@ try {
         throw 'PID or task changed after restoration settled.'
     }
 
-    $postRoom = Get-RoomRow
+    $restored = if ($Policy -eq 'Guest') { $guest } else { 'origin=CONFIRMED_CACHE filter=true full=false loading=false cache=initial calls=1' }
+    $postRoom = Get-Snapshot $pidB 1 $restored
+    if ($postRoom -ne $preKillRow) {
+        throw "Redisplay changed progress: '$postRoom' (pre-kill '$preKillRow')."
+    }
+    $finalPage = 'Post #12 (12 / 100)'
+    $finalRoom = $postRoom
+    if ($Policy -ne 'Guest') {
+        # 7. Recovery must start the second request on its own. Then overlap another event and Retry.
+        [void](Invoke-Shell 'input keyevent KEYCODE_F2')
+        [void](Wait-Until -Seconds 10 -What 'automatic settings revalidation' -Condition {
+            Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message -eq "holding settings task=$taskId" }
+        })
+        [void](Invoke-Shell 'input keyevent KEYCODE_F3')
+        [void](Wait-ReaderPage -Page 12 -Cached)
+        $held = Get-Snapshot $pidB 2 'origin=CONFIRMED_CACHE filter=true full=false loading=true cache=initial calls=2'
+        if ($held -ne $preKillRow) { throw 'Recovery changed progress while revalidating.' }
+        [void](Invoke-Shell 'input keyevent KEYCODE_F4')
+        if ($Policy -ne 'Denied') {
+            if ($Policy -eq 'Changed') {
+                $finalPage = 'No visible artwork here. It may be hidden by safe mode or filters.'
+                $reader = Wait-BlockedPage $finalPage
+                if (!(Find-Node $reader { param($n) (Get-NodeLabel $n) -eq '12 / 100' })) { throw 'Reader moved off page 12.' }
+            } else {
+                $reader = Wait-ReaderPage -Page 12
+            }
+            $confirmed = 'origin=REMOTE_CONFIRMED filter=true full=true loading=false cache=changed calls=2'
+            $finalRoom = Get-Snapshot $pidB 3 $confirmed
+        } else {
+            $denied = Wait-BlockedPage 'Access denied. Check your permissions or connection.'
+            $unknown = 'origin=UNKNOWN filter=false full=false loading=false cache=absent'
+            if ((Get-Snapshot $pidB 3 "$unknown calls=2") -ne $preKillRow) { throw 'Denial changed progress.' }
+            $retry = Find-Node $denied { param($n) (Get-NodeLabel $n) -eq 'Retry' }
+            if (!$retry) { throw 'Missing retry after denial.' }
+            Tap-Bounds $retry.GetAttribute('bounds')
+            $finalPage = 'Cannot reach the site. Check your connection and try again.'
+            [void](Wait-BlockedPage $finalPage)
+            $finalRoom = Get-Snapshot $pidB 4 "$unknown calls=3"
+        }
+        if ($finalRoom -ne $preKillRow) { throw 'Policy change altered pre-kill progress.' }
+    }
+
+    # 8. An explicit backward turn must still settle and replace the saved position.
+    $afterTurn = $null
+    if ($Policy -ne 'Denied') {
+        $previous = Find-Node $reader { param($n) (Get-NodeLabel $n) -eq 'Previous' }
+        if (!$previous) { throw 'Missing Previous on the restored page.' }
+        Tap-Bounds $previous.GetAttribute('bounds')
+        [void](Wait-ReaderPage -Page 11)
+        $afterTurn = if ($Policy -eq 'Guest') { Get-Snapshot $pidB 2 $guest } else { Get-Snapshot $pidB 4 $confirmed }
+        if ($afterTurn -notmatch 'site=E621, poolId=42, lastPostId=11, lastPageIndex=10, totalPosts=100, completed=false, updatedAt=(\d+)' -or
+            [long]$Matches[1] -le [long]$preKillUpdatedAt) {
+            throw "Expected a new settlement on Post #11, got '$afterTurn'."
+        }
+    }
     [pscustomobject]@{
         Status = 'PASSED'
         Commit = $sha
@@ -370,8 +457,11 @@ try {
         PreKillRoom = $preKillRow
         PreKillUpdatedAt = $preKillUpdatedAt
         PreCompositionCreate = $create2.Message
-        FinalRoom = $postRoom
-        FinalPage = 'Post #12 (12 / 100)'
+        Policy = $Policy
+        RestoredRoom = $postRoom
+        FinalRoom = $finalRoom
+        FinalPage = $finalPage
+        AfterPrevious = $afterTurn
     } | Format-List
 } finally {
     if ($initialRotation) {

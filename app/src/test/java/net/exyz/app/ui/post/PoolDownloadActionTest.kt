@@ -9,6 +9,7 @@ import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolStartResult
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
@@ -31,8 +32,7 @@ class PoolDownloadActionTest {
         scope = CoroutineScope(Dispatchers.Unconfined),
         loadPool = loadPool,
         loadRelated = loadRelated,
-        safe = { safe },
-        rules = { rules },
+        policy = { PoolReadingPolicy(safe, rules) },
         needsStoragePermission = needsStoragePermission,
         startPool = startPool,
         requestStoragePermission = requestStoragePermission,

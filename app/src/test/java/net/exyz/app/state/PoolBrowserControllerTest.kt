@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolCategoryFilter
@@ -161,11 +162,11 @@ class PoolBrowserControllerTest {
         controller.refresh()
         assertEquals("https://img.example.org/1-e.jpg", controller.state.value.covers[1L])
 
-        controller.setCoverFilter(safe = false, rules = Blacklist(""))
+        controller.setCoverFilter(PoolReadingPolicy(false, Blacklist("")))
         assertEquals("https://img.example.org/1-e.jpg", controller.state.value.covers[1L])
         assertEquals(listOf("id:1,2"), queries)
 
-        controller.setCoverFilter(safe = true, rules = Blacklist(""))
+        controller.setCoverFilter(PoolReadingPolicy(true, Blacklist("")))
         assertEquals("https://img.example.org/2-s.jpg", controller.state.value.covers[1L])
         assertEquals(listOf("id:1,2"), queries)
     }
@@ -198,7 +199,7 @@ class PoolBrowserControllerTest {
         gate.complete(Unit)
         assertEquals("https://img.example.org/fresh.jpg", controller.state.value.covers[1L])
 
-        controller.setCoverFilter(safe = true, rules = Blacklist(""))
+        controller.setCoverFilter(PoolReadingPolicy(true, Blacklist("")))
         assertEquals("https://img.example.org/fresh.jpg", controller.state.value.covers[1L])
         assertEquals(2, coverRequests)
     }

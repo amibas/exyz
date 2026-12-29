@@ -114,10 +114,14 @@ internal fun DownloadsScreen(
     onOpenPool: (Long, Long) -> Unit,
     readingProgress: Map<Long, ReadingProgress> = emptyMap(),
     noteActions: DownloadNoteActions = DownloadNoteActions(),
+    accessCurrent: () -> Boolean = { !policy.siteAccessDenied },
+    preferenceStatus: (@Composable () -> Unit)? = null,
 ) {
     val records by downloadCoordinator.records.collectAsStateWithLifecycle()
-    val speeds by downloadCoordinator.speeds.collectAsStateWithLifecycle()
-    LaunchedEffect(downloadCoordinator) { withContext(Dispatchers.IO) { downloadCoordinator.sync() } }
+    val speeds = if (policy.siteAccessDenied) emptyMap() else {
+        LaunchedEffect(downloadCoordinator) { withContext(Dispatchers.IO) { downloadCoordinator.sync() } }
+        downloadCoordinator.speeds.collectAsStateWithLifecycle().value
+    }
     DownloadsScreenContent(
         site,
         filter,
@@ -130,6 +134,8 @@ internal fun DownloadsScreen(
         speeds,
         downloadCoordinator = downloadCoordinator,
         noteActions = noteActions,
+        accessCurrent = accessCurrent,
+        preferenceStatus = preferenceStatus,
     )
 }
 
@@ -147,7 +153,13 @@ internal fun DownloadsScreenContent(
     downloadCoordinator: DownloadCoordinator? = null,
     noteActions: DownloadNoteActions = DownloadNoteActions(),
     displayUri: ((DownloadRecord) -> String?)? = null,
+    accessCurrent: () -> Boolean = { !policy.siteAccessDenied },
+    preferenceStatus: (@Composable () -> Unit)? = null,
 ) {
+    if (policy.siteAccessDenied) {
+        RedactedDownloads(site, allRecords, downloadCoordinator, snackbar, preferenceStatus)
+        return
+    }
     val onRefreshNotes = noteActions.refreshPost
     val onRefreshPoolNotes = noteActions.refreshPool
     val loadOfflineNotes = noteActions.loadOfflineNotes
@@ -190,8 +202,8 @@ internal fun DownloadsScreenContent(
     val openFailed = stringResource(R.string.download_open_failed)
     var deleteTarget by remember { mutableStateOf<DownloadRecord?>(null) }
     var deletePoolTarget by remember { mutableStateOf<DownloadPoolGroup?>(null) }
-    var pendingRetry by remember { mutableStateOf<DownloadKey?>(null) }
-    var pendingPoolRetry by remember { mutableStateOf<DownloadPoolKey?>(null) }
+    var pendingRetry by remember(policy) { mutableStateOf<DownloadKey?>(null) }
+    var pendingPoolRetry by remember(policy) { mutableStateOf<DownloadPoolKey?>(null) }
     var detailsPoolId by rememberSaveable(site.id) { mutableStateOf<Long?>(null) }
     var requestedPool by remember(pools, filter, policy) {
         mutableStateOf<Long?>(null)
@@ -209,11 +221,12 @@ internal fun DownloadsScreenContent(
         val poolId = requestedPool ?: return@LaunchedEffect
         val start = withContext(Dispatchers.IO) { selectPoolPost(poolId) }
         requestedPool = null
+        if (!accessCurrent()) return@LaunchedEffect
         if (start != null) onOpenPool(poolId, start) else detailsPoolId = poolId
     }
     var viewingRecord by remember { mutableStateOf<DownloadRecord?>(null) }
-    var pendingExport by remember { mutableStateOf<ExportTarget?>(null) }
-    var showExportPermissionRationale by remember { mutableStateOf(false) }
+    var pendingExport by remember(policy) { mutableStateOf<ExportTarget?>(null) }
+    var showExportPermissionRationale by remember(policy) { mutableStateOf(false) }
     var exporting by remember { mutableStateOf(false) }
     val exportEnabled = !exporting && pendingExport == null
     val storagePermission = Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -236,10 +249,10 @@ internal fun DownloadsScreenContent(
 
     fun mediaAllowed(record: DownloadRecord): Boolean = !policy.siteAccessDenied &&
         record.postId !in policy.revokedIds && record.postId !in policy.deniedIds &&
-        record.passesContentFilter(policy.safe, policy.rules)
+        record.passesContentFilter(policy.safe, policy.rules, policy.blockAuthors)
 
     fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
-        if (exporting) return
+        if (exporting || !accessCurrent()) return
         if (target is ExportTarget.File) {
             val selection = target.selection
             val record = allRecords[selection.key] ?: return
@@ -252,18 +265,13 @@ internal fun DownloadsScreenContent(
         scope.launch {
             val result = try {
                 when (target) {
-                    is ExportTarget.File -> coordinator.exportDownload(target.selection)
-                    is ExportTarget.Pool -> coordinator.exportPool(
-                        target.key,
-                        allRecords.values.asSequence()
-                            .filter { it.siteValue == target.key.site && it.inPool(target.key.poolId) != null }
-                            .filter { mediaAllowed(it) }
-                            .map { it.postId }.toSet(),
-                    )
+                    is ExportTarget.File -> coordinator.exportDownload(target.selection) { accessCurrent() && mediaAllowed(it) }
+                    is ExportTarget.Pool -> coordinator.exportPool(target.key) { accessCurrent() && mediaAllowed(it) }
                 }
             } finally {
                 exporting = false
             }
+            if (!accessCurrent()) return@launch
             when (result) {
                 DownloadExportResult.PermissionDenied -> onPermissionRequired()
                 is DownloadExportResult.Copies -> snackbar.showSnackbar(result.message(context))
@@ -274,7 +282,7 @@ internal fun DownloadsScreenContent(
     val exportPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val target = pendingExport
         pendingExport = null
-        if (target != null) {
+        if (target != null && accessCurrent()) {
             if (granted) {
                 export(target) { showExportPermissionDenied() }
             } else {
@@ -305,25 +313,29 @@ internal fun DownloadsScreenContent(
         pendingRetry = null
         pendingPoolRetry = null
         val coordinator = downloadCoordinator ?: return@rememberLauncherForActivityResult
+        if (!accessCurrent()) return@rememberLauncherForActivityResult
         if (pool != null) scope.launch(Dispatchers.IO) {
             // Missing permission is recorded as permission-denied by the engine.
-            coordinator.retryPoolFailed(pool.site, pool.poolId)
+            if (accessCurrent()) coordinator.retryPoolFailed(pool.site, pool.poolId)
         } else if (key != null) scope.launch(Dispatchers.IO) {
+            if (!accessCurrent()) return@launch
             if (granted) coordinator.retry(key) else coordinator.permissionDenied(key)
         }
     }
 
     fun retry(record: DownloadRecord) {
+        if (!accessCurrent()) return
         val coordinator = downloadCoordinator ?: return
         if (coordinator.needsStoragePermission(record.location)) {
             pendingRetry = record.key
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            scope.launch(Dispatchers.IO) { coordinator.retry(record.key) }
+            scope.launch(Dispatchers.IO) { if (accessCurrent()) coordinator.retry(record.key) }
         }
     }
 
     fun retryPoolFailed(site: Site, poolId: Long, records: List<DownloadRecord>) {
+        if (!accessCurrent()) return
         val coordinator = downloadCoordinator ?: return
         val needsPermission = records.any { record ->
             record.state == DownloadState.FAILED &&
@@ -334,32 +346,36 @@ internal fun DownloadsScreenContent(
             pendingPoolRetry = DownloadPoolKey(site, poolId)
             permissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         } else {
-            scope.launch(Dispatchers.IO) { coordinator.retryPoolFailed(site, poolId) }
+            scope.launch(Dispatchers.IO) { if (accessCurrent()) coordinator.retryPoolFailed(site, poolId) }
         }
     }
 
     fun openExternal(record: DownloadRecord) {
-        if (!mediaAllowed(record)) return
+        if (!accessCurrent() || !mediaAllowed(record)) return
         scope.launch {
-            if (downloadCoordinator?.open(record) != true) snackbar.showSnackbar(openFailed)
+            if (downloadCoordinator?.open(record, accessCurrent) != true && accessCurrent()) snackbar.showSnackbar(openFailed)
         }
     }
 
     fun share(record: DownloadRecord) {
-        if (!mediaAllowed(record)) return
+        if (!accessCurrent() || !mediaAllowed(record)) return
         scope.launch {
-            if (downloadCoordinator?.share(record) != true) snackbar.showSnackbar(resources.getString(R.string.download_share_failed))
+            if (downloadCoordinator?.share(record, accessCurrent) != true && accessCurrent()) {
+                snackbar.showSnackbar(resources.getString(R.string.download_share_failed))
+            }
         }
     }
 
     fun refreshNotes(action: suspend () -> OfflineNotesRefreshResult) {
         scope.launch {
-            snackbar.showSnackbar(runOfflineNotesRefresh(action).message(context))
+            if (!accessCurrent()) return@launch
+            val result = runOfflineNotesRefresh(action)
+            if (accessCurrent()) snackbar.showSnackbar(result.message(context))
         }
     }
 
     fun open(record: DownloadRecord) {
-        if (!mediaAllowed(record)) return
+        if (!accessCurrent() || !mediaAllowed(record)) return
         if (record.isCompletedImage && !record.localUri.isNullOrBlank()) {
             viewingRecord = record
         } else {
@@ -405,7 +421,7 @@ internal fun DownloadsScreenContent(
             },
             onOpen = ::open,
             onOpenExternal = ::openExternal,
-            onDetails = { onOpenDetails(it) },
+            onDetails = { if (accessCurrent()) onOpenDetails(it) },
             onDelete = { deleteTarget = it },
             onRefreshNotes = { record -> refreshNotes { onRefreshNotes(record) } },
             onRefreshPoolNotes = { refreshNotes { onRefreshPoolNotes(DownloadPoolKey(site, detailsId)) } },
@@ -484,7 +500,7 @@ internal fun DownloadsScreenContent(
                         record = record,
                         mediaAllowed = mediaAllowed(record),
                         speed = speeds[record.key] ?: 0L,
-                        onDetails = { onOpenDetails(record) },
+                        onDetails = { if (accessCurrent()) onOpenDetails(record) },
                         onCancel = { downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.cancel(DownloadSelection.Single(record.key)) } } },
                         onRetry = { retry(record) },
                         onRemove = { downloadCoordinator?.let { coordinator -> scope.launch(Dispatchers.IO) { coordinator.delete(DownloadSelection.Single(record.key)) } } },
@@ -514,7 +530,7 @@ internal fun DownloadsScreenContent(
             confirmButton = {
                 TextButton(onClick = {
                     showExportPermissionRationale = false
-                    exportPermissionLauncher.launch(storagePermission)
+                    if (accessCurrent()) exportPermissionLauncher.launch(storagePermission) else pendingExport = null
                 }) { Text(stringResource(R.string.download_export_permission_continue)) }
             },
             dismissButton = {
@@ -524,8 +540,10 @@ internal fun DownloadsScreenContent(
     }
 
     viewingRecord?.let { initial ->
-        val record = allRecords[initial.key] ?: initial
-        if (mediaAllowed(record)) {
+        val record = allRecords[initial.key]
+        if (record == null || !mediaAllowed(record)) {
+            SideEffect { viewingRecord = null }
+        } else {
             DownloadedImageViewer(
                 record = record,
                 resolveDisplayUri = resolveDisplayUri,

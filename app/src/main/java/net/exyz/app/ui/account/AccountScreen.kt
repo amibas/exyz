@@ -110,6 +110,7 @@ internal fun AccountScreen(
     onRemoveHistory: (Long) -> Unit,
     onClearBrowsingHistory: () -> Unit,
     backupActions: @Composable () -> Unit,
+    onSignIn: (() -> Unit)? = null,
 ) {
     if (section == SettingsSection.Gallery) {
         if (galleryPage != null) {
@@ -136,7 +137,7 @@ internal fun AccountScreen(
             .verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
             if (loginOnly || section == SettingsSection.Account) {
                 AccountCredentials(account, loginOnly, login, logout, site) {
-                    PreferenceSections(preferences, signedIn = true, profileOnly = true, site = site)
+                    PreferenceSections(preferences, signedIn = true, profileOnly = true, site = site, onSignIn = onSignIn)
                 }
             } else when (section) {
                 null -> SettingsSection.entries.forEach { entry ->
@@ -155,7 +156,7 @@ internal fun AccountScreen(
                     CornerRadiusSetting(cornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
-                    PreferenceSections(preferences, account.signedIn, site = site)
+                    PreferenceSections(preferences, account.signedIn, site = site, onSignIn = onSignIn)
                     HorizontalDivider()
                     Text(
                         stringResource(R.string.site_content_on_device, site.title),

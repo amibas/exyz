@@ -4,16 +4,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.BridgeException
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.UserProfile
+import net.exyz.app.model.passesContentFilter
 
 internal data class UserProfileState(
     val profile: UserProfile? = null,
@@ -35,17 +37,39 @@ internal class UserProfileViewModel(
     private val header = MutableStateFlow(UserProfileState())
     private var request: Job? = null
 
-    val state = combine(header, session.safeOnly, session.preferences.state, session.postCache.revokedIds) { current, safe, prefs, _ ->
+    // An account switch can finish before the queued epoch collector clears the header.
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    val state = object : StateFlow<UserProfileState> {
+        override val value get() = visibleHeader()
+        override val replayCache get() = listOf(value)
+        override suspend fun collect(collector: FlowCollector<UserProfileState>): Nothing {
+            combine(header, session.safeOnly, session.preferences.state, session.postCache.revokedIds) { _, _, _, _ ->
+                visibleHeader()
+            }.distinctUntilChanged().collect(collector)
+            error("Profile state flows never complete")
+        }
+    }
+
+    private fun visibleHeader(): UserProfileState {
+        if (accountGeneration != session.accountGeneration) return UserProfileState()
+        val current = header.value
+        val prefs = session.preferences.state.value
         val user = current.profile
         // Only a Post already available in this session can establish avatar visibility.
         val post = user?.avatarId?.let(session.postCache::get)
-        if (user == null || post == null || post.site != session.site || !prefs.ready ||
-            ((safe || prefs.value.safe) && post.rating != "s") || !post.preview.startsWith("https://")
-        ) return@combine current
-        val rules = Blacklist(prefs.value.blocked)
-        if (rules.hides(post) || (prefs.value.blockAuthors && rules.hidesAuthor(user.id, user.name))) current
-        else current.copy(avatarUrl = post.preview)
-    }.stateIn(scope, SharingStarted.Eagerly, header.value)
+        if (user == null || post == null || post.site != session.site || !prefs.filterReady ||
+            !post.preview.startsWith("https://")
+        ) {
+            return current
+        }
+        val rules = prefs.value.rules
+        if (!post.passesContentFilter(prefs.effectiveSafe(session.safeOnly.value), rules, prefs.value.blockAuthors) ||
+            (prefs.value.blockAuthors && rules.hidesAuthor(user.id, user.name))
+        ) {
+            return current
+        }
+        return current.copy(avatarUrl = post.preview)
+    }
 
     init {
         scope.launch {

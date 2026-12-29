@@ -74,18 +74,20 @@ class AppNavigatorTest {
         val navigator = AppNavigator(stack)
 
         navigator.openDestination(Destination.Search)
-        assertEquals(listOf(AppRoute.Browse, AppRoute.Search("")), stack)
+        assertEquals("", (navigator.current as AppRoute.Search).query)
+        assertEquals(2, stack.size)
 
         // First non-empty search replaces empty Search("") root so Back returns to Browse.
         navigator.openSearch("  fox   blue  ")
-        assertEquals(listOf(AppRoute.Browse, AppRoute.Search("fox blue")), stack)
+        val first = navigator.current as AppRoute.Search
+        assertEquals("fox blue", first.query)
+        assertEquals(listOf(AppRoute.Browse, first), stack)
 
         // Chaining a second search pushes instead of replacing.
         navigator.openSearch("wolf")
-        assertEquals(
-            listOf(AppRoute.Browse, AppRoute.Search("fox blue"), AppRoute.Search("wolf")),
-            stack,
-        )
+        val second = navigator.current as AppRoute.Search
+        assertEquals("wolf", second.query)
+        assertEquals(listOf(AppRoute.Browse, first, second), stack)
 
         // Opening the same search query again is a no-op.
         navigator.openSearch("wolf")
@@ -99,8 +101,8 @@ class AppNavigatorTest {
         assertEquals(
             listOf(
                 AppRoute.Browse,
-                AppRoute.Search("fox blue"),
-                AppRoute.Search("wolf"),
+                first,
+                second,
                 AppRoute.PostDetail(101L, PostDetailSource.SEARCH),
                 AppRoute.PostDetail(202L, PostDetailSource.SEARCH),
                 AppRoute.PostDetail(303L, PostDetailSource.SEARCH),
@@ -121,12 +123,27 @@ class AppNavigatorTest {
         assertTrue(navigator.pop())
         assertEquals(AppRoute.PostDetail(101L, PostDetailSource.SEARCH), navigator.current)
         assertTrue(navigator.pop())
-        assertEquals(AppRoute.Search("wolf"), navigator.current)
+        assertEquals(second, navigator.current)
         assertTrue(navigator.pop())
-        assertEquals(AppRoute.Search("fox blue"), navigator.current)
+        assertEquals(first, navigator.current)
         assertTrue(navigator.pop())
         assertEquals(AppRoute.Browse, navigator.current)
         assertFalse(navigator.pop())
+    }
+
+    @Test
+    fun accountSwitchKeepsTheLatestSearchEvenWhenOpenedFromAnOlderDetail() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openSearch("old")
+        navigator.openPost(11)
+        navigator.openSearch("latest")
+        val latest = navigator.current
+        navigator.openPost(12)
+        navigator.openLogin()
+        navigator.onAccountChanged(signedIn = true, switched = true)
+        assertEquals(listOf(AppRoute.Browse, latest), stack)
+        assertEquals("latest", navigator.activeSearchQuery())
     }
 
     @Test
@@ -144,6 +161,40 @@ class AppNavigatorTest {
         navigator.onAccountChanged(signedIn = true, switched = true)
         assertEquals(listOf(AppRoute.Browse, AppRoute.Favorites), stack)
     }
+
+    @Test
+    fun readingOverlaysKeepUnderlyingDestinationAndSearchEntryActive() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+
+        navigator.openPost(10)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+        navigator.openPoolDetail(20)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+        navigator.openPoolReader(20, 10)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+
+        navigator.openSearch("first")
+        val first = navigator.current as AppRoute.Search
+        assertEquals(Destination.Search, navigator.activeReadingDestination())
+        assertTrue(navigator.isSearchEntryActive(first.entryId))
+
+        navigator.openPost(11)
+        assertTrue(navigator.isSearchEntryActive(first.entryId))
+
+        navigator.openSearch("second")
+        val second = navigator.current as AppRoute.Search
+        assertFalse(navigator.isSearchEntryActive(first.entryId))
+        assertTrue(navigator.isSearchEntryActive(second.entryId))
+
+        navigator.openAbout()
+        assertNull(navigator.activeReadingDestination())
+        assertFalse(navigator.isSearchEntryActive(second.entryId))
+        navigator.pop()
+        assertTrue(navigator.isSearchEntryActive(second.entryId))
+    }
+
 
     @Test
     fun profileRoutesUseIdsAndClearOnAccountChanges() {
@@ -307,7 +358,7 @@ class AppNavigatorTest {
     fun appRouteSerializationRoundTripsEveryRouteVariant() {
         val routes: List<AppRoute> = listOf(
             AppRoute.Browse,
-            AppRoute.Search("fox blue"),
+            AppRoute.Search("fox blue", mapOf("type" to "png")),
             AppRoute.Popular,
             AppRoute.Pools,
             AppRoute.Subscriptions,

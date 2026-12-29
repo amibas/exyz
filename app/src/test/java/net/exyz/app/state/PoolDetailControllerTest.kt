@@ -117,19 +117,19 @@ class PoolDetailControllerTest {
             },
         )
         val rules = Blacklist("slime")
-        controller.setContentFilter(safe = true, rules = rules)
+        controller.setPolicy(PoolReadingPolicy(safe = true, rules = rules))
         controller.open(pool(listOf(3, 1, 2)), Site.E621)
 
         assertEquals(listOf(3L, 1L, 2L), controller.state.value.loadedPosts.map { it.id })
         assertEquals(listOf(3L), controller.state.value.visiblePosts.map { it.id })
 
-        controller.setContentFilter(safe = false, rules = rules)
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = rules))
         assertEquals(listOf(3L, 1L), controller.state.value.visiblePosts.map { it.id })
 
-        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(safe = true, rules = Blacklist("")))
         assertEquals(listOf(3L, 2L), controller.state.value.visiblePosts.map { it.id })
 
-        controller.setContentFilter(safe = false, rules = Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = Blacklist("")))
         assertEquals(listOf(3L, 1L, 2L), controller.state.value.visiblePosts.map { it.id })
     }
 
@@ -154,7 +154,7 @@ class PoolDetailControllerTest {
         assertEquals(PoolReadOutcome.OFFLINE_UNAVAILABLE, outcome())
         controller.open(pool(emptyList()), Site.E621)
         assertEquals(PoolReadOutcome.EMPTY_POOL, outcome())
-        controller.setContentFilter(true, Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(true, Blacklist("")))
         controller.open(pool(listOf(1, 2, 3)), Site.E621)
         assertEquals(PoolReadOutcome.FILTERED_ALL, outcome())
         assertTrue(controller.state.value.hasMore)
@@ -194,7 +194,7 @@ class PoolDetailControllerTest {
             },
             batchSize = 2,
         )
-        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(safe = true, rules = Blacklist("")))
         controller.open(pool(listOf(1, 2, 3, 4)), Site.BLEP)
 
         assertEquals(listOf(1L, 2L), controller.state.value.loadedPosts.map { it.id })
@@ -212,7 +212,7 @@ class PoolDetailControllerTest {
         assertTrue(controller.state.value.endReached)
         assertEquals(2, queries.size)
 
-        controller.setContentFilter(safe = false, rules = Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = Blacklist("")))
         assertEquals(listOf(1L, 2L, 3L, 4L), controller.state.value.visiblePosts.map { it.id })
         assertFalse(controller.state.value.filteredEmpty)
     }
@@ -438,7 +438,7 @@ class PoolDetailControllerTest {
             },
             batchSize = 2,
         )
-        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(safe = true, rules = Blacklist("")))
         controller.open(pool((1L..8L).toList()), Site.E621)
 
         assertTrue(controller.state.value.visiblePosts.isEmpty())
@@ -586,7 +586,7 @@ class PoolDetailControllerTest {
                 confirmResult
             },
         )
-        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(safe = true, rules = Blacklist("")))
         controller.open(pool((1L..72L).toList()), Site.E621)
         val progress = ReadingProgress(Site.E621, 1L, 65L, 64, 72, false, 1L)
 

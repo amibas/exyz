@@ -515,8 +515,13 @@ class ArtworkPoolReaderOfflineNotesTest {
         compose.runOnIdle { safe = false; rules = Blacklist("comic") }
         compose.waitUntil(5000) { compose.onAllNodesWithText(hidden).fetchSemanticsNodes().isNotEmpty() }
         compose.runOnIdle { rules = Blacklist(""); revoked = setOf(30L) }
-        compose.waitUntil(5000) { settled?.postId == 29L }
+        compose.waitUntil(5000) {
+            compose.onAllNodesWithContentDescription(context.getString(R.string.post, 29)).fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText(context.getString(R.string.artwork_page_number, 29, 100)).assertIsDisplayed()
+        compose.runOnIdle { assertEquals(PoolPageSettlement(30, 29, 100, false), settled) }
+        compose.onNodeWithContentDescription(context.getString(R.string.artwork_previous_page)).performClick()
+        compose.waitUntil(5000) { settled?.postId == 28L }
         compose.runOnIdle { revoked = (1L..30L).toSet() }
         val unavailable = context.getString(R.string.pool_bookmarks_pages_unavailable)
         compose.waitUntil(5000) { compose.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }

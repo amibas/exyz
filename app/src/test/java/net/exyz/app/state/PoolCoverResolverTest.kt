@@ -3,6 +3,7 @@ package net.exyz.app.state
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Site
@@ -24,7 +25,7 @@ class PoolCoverResolverTest {
             query.removePrefix("id:").split(',').map { id -> post(id.toLong()) }
         }
 
-        val covers = resolver.resolve(pools, safe = true, rules = Blacklist(""))
+        val covers = resolver.resolve(pools, PoolReadingPolicy(true, Blacklist("")))
 
         assertEquals(20, covers.size)
         pools.forEach { pool ->
@@ -48,13 +49,13 @@ class PoolCoverResolverTest {
             query.removePrefix("id:").split(',').mapNotNull { posts[it.toLong()] }
         }
 
-        val safeCovers = resolver.resolve(listOf(pool), safe = true, rules = Blacklist("blocked"))
+        val safeCovers = resolver.resolve(listOf(pool), PoolReadingPolicy(true, Blacklist("blocked")))
         assertEquals("https://img.example.org/3-preview.jpg", safeCovers[1L])
 
         val openResolver = PoolCoverResolver { query ->
             query.removePrefix("id:").split(',').mapNotNull { posts[it.toLong()] }
         }
-        val openCovers = openResolver.resolve(listOf(pool), safe = false, rules = Blacklist(""))
+        val openCovers = openResolver.resolve(listOf(pool), PoolReadingPolicy(false, Blacklist("")))
         assertEquals("https://img.example.org/1-preview.jpg", openCovers[1L])
     }
 
@@ -75,7 +76,7 @@ class PoolCoverResolverTest {
             query.removePrefix("id:").split(',').mapNotNull { posts[it.toLong()] }
         }
 
-        val covers = resolver.resolve(listOf(pool), safe = true, rules = Blacklist(""))
+        val covers = resolver.resolve(listOf(pool), PoolReadingPolicy(true, Blacklist("")))
 
         assertEquals("https://img.example.org/5-sample.jpg", covers[1L])
         assertEquals(2, queries.size)
@@ -90,7 +91,7 @@ class PoolCoverResolverTest {
         val urlResolver = PoolCoverResolver { query ->
             query.removePrefix("id:").split(',').mapNotNull { urlPosts[it.toLong()] }
         }
-        val urlCovers = urlResolver.resolve(listOf(urlPool), safe = true, rules = Blacklist(""))
+        val urlCovers = urlResolver.resolve(listOf(urlPool), PoolReadingPolicy(true, Blacklist("")))
         assertEquals("https://img.example.org/8-original.jpg", urlCovers[2L])
     }
 
@@ -110,7 +111,7 @@ class PoolCoverResolverTest {
             query.removePrefix("id:").split(',').mapNotNull { posts[it.toLong()] }
         }
 
-        val covers = resolver.resolve(pools, safe = true, rules = Blacklist("blocked"))
+        val covers = resolver.resolve(pools, PoolReadingPolicy(true, Blacklist("blocked")))
 
         assertEquals(mapOf(1L to null, 2L to null, 3L to null), covers)
     }
@@ -132,15 +133,15 @@ class PoolCoverResolverTest {
             query.removePrefix("id:").split(',').mapNotNull { posts[it.toLong()] }
         }
 
-        val open = resolver.resolve(listOf(pool), safe = false, rules = Blacklist(""))
+        val open = resolver.resolve(listOf(pool), PoolReadingPolicy(false, Blacklist("")))
         assertEquals("https://img.example.org/1-preview.jpg", open[1L])
         assertEquals(listOf("id:1,2,3,4"), queries)
 
-        val safe = resolver.resolve(listOf(pool), safe = true, rules = Blacklist("blocked"))
+        val safe = resolver.resolve(listOf(pool), PoolReadingPolicy(true, Blacklist("blocked")))
         assertEquals("https://img.example.org/5-preview.jpg", safe[1L])
         assertEquals(listOf("id:1,2,3,4", "id:5,6"), queries)
 
-        val cached = resolver.resolve(listOf(pool), safe = true, rules = Blacklist("blocked"))
+        val cached = resolver.resolve(listOf(pool), PoolReadingPolicy(true, Blacklist("blocked")))
         assertEquals(safe, cached)
         assertEquals(2, queries.size)
     }
@@ -153,9 +154,10 @@ class PoolCoverResolverTest {
             listOf(post(1, rating = "e"))
         }
         val pools = listOf(pool(1, listOf(1)))
-        assertTrue(resolver.resolve(pools, true, Blacklist("")).isEmpty())
+        val policy = PoolReadingPolicy(true, Blacklist(""))
+        assertTrue(resolver.resolve(pools, policy).isEmpty())
         fail = false
-        assertEquals(mapOf(1L to null), resolver.resolve(pools, true, Blacklist("")))
+        assertEquals(mapOf(1L to null), resolver.resolve(pools, policy))
     }
 
     @Test
@@ -163,7 +165,7 @@ class PoolCoverResolverTest {
         val resolver = PoolCoverResolver { throw CancellationException("stop") }
         assertThrows(CancellationException::class.java) {
             runBlocking {
-                resolver.resolve(listOf(pool(1, listOf(1))), safe = true, rules = Blacklist(""))
+                resolver.resolve(listOf(pool(1, listOf(1))), PoolReadingPolicy(true, Blacklist("")))
             }
         }
     }

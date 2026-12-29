@@ -227,8 +227,10 @@ class Ticket97ViewModelsTest {
         for (site in Site.entries) {
             val offline = java.util.concurrent.atomic.AtomicBoolean(false)
             val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val safeRequest = CompletableDeferred<Unit>()
             val (session, settings) = newSession(fakeTransport { op ->
                 requests.add(op)
+                if ("rating:s" in op) safeRequest.complete(Unit)
                 if (offline.get()) throw IOException("offline")
                 val unsafe = samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"")
                 """{"ok":[$unsafe,${samplePostJson(2)}]}"""
@@ -236,8 +238,10 @@ class Ticket97ViewModelsTest {
             val vm = ProfileUploadsViewModel(session, 17, settings, scope)
             assertEquals(listOf(1L, 2L), withTimeout(5000) { vm.state.first { it.page == 1 } }.posts.map { it.id })
             session.safeOnly.value = true
-            val safe = withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 } }
+            withTimeout(5000) { safeRequest.await() }
+            val safe = withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 && !it.loading } }
             assertEquals(listOf(2L), safe.posts.map { it.id })
+            assertEquals(2, requests.size)
             assertTrue(requests.last().contains("rating:s"))
             offline.set(true)
             vm.refresh()
@@ -344,6 +348,43 @@ class Ticket97ViewModelsTest {
         assertTrue(state.posts.isEmpty())
         assertFalse(state.filtered)
         assertTrue(state.endReached)
+    }
+
+    @Test
+    fun profileGridsKeepEligibleRowsDuringPolicyRefreshAndRetry() = runBlocking {
+        for (favorites in listOf(false, true)) {
+            val attempts = AtomicInteger()
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val (session, settings) = newSession(fakeTransport { op ->
+                val rows = when (attempts.incrementAndGet()) {
+                    1 -> samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"") + "," + samplePostJson(2)
+                    2 -> {
+                        started.complete(Unit)
+                        runBlocking { withTimeout(5000) { release.await() } }
+                        return@fakeTransport """{"err":{"code":"network"}}"""
+                    }
+                    else -> samplePostJson(3)
+                }
+                if ("owner_id" in op) """{"ok":{"posts":[$rows],"raw_count":2}}"""
+                else """{"ok":[$rows]}"""
+            })
+            val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = favorites)
+            withTimeout(5000) { vm.state.first { it.posts.size == 2 } }
+            try {
+                session.safeOnly.value = true
+                withTimeout(5000) { started.await() }
+                val pending = withTimeout(5000) { vm.state.first { it.loading } }
+                assertEquals(listOf(2L), pending.posts.map { it.id })
+            } finally {
+                release.complete(Unit)
+            }
+            val failed = withTimeout(5000) { vm.state.first { it.error != null } }
+            assertEquals(listOf(2L), failed.posts.map { it.id })
+            vm.retry()
+            withTimeout(5000) { vm.state.first { it.posts.singleOrNull()?.id == 3L } }
+            assertEquals(3, attempts.get())
+        }
     }
 
     @Test
@@ -546,10 +587,13 @@ class Ticket97ViewModelsTest {
 
     @Test
     fun removingBlacklistRestoresRowsWhileDetailRemainsOpen(): Unit = runBlocking {
+        val pages = AtomicInteger()
         val (session, settings) = newSession(fakeTransport { op ->
-            if ("tag_counts" in op) """{"ok":{}}"""
-            else if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
-            else """{"ok":[${samplePostJson(42)}]}"""
+            if ("tag_counts" in op) """{"ok":{}}""" else {
+                pages.incrementAndGet()
+                if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+                else """{"ok":[${samplePostJson(42)}]}"""
+            }
         })
         val tabs = listOf(ProfileUploadsViewModel(session, 17, settings, scope),
             ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true))
@@ -561,6 +605,7 @@ class Ticket97ViewModelsTest {
         for (tab in tabs) withTimeout(5000) { tab.state.first { it.page == 1 && it.posts.isEmpty() } }
         session.preferences.restoreGuest(SitePreferences())
         for (tab in tabs) withTimeout(5000) { tab.state.first { it.posts.singleOrNull()?.id == 42L } }
+        assertEquals(2, pages.get())
     }
 
     @Test
@@ -583,10 +628,10 @@ class Ticket97ViewModelsTest {
         val detail = PostDetailViewModel(session, 42, coroutineScope = scope)
         withTimeout(5000) { detail.state.first { it.error == net.exyz.app.R.string.denied } }
         session.preferences.restoreGuest(SitePreferences(blocked = "tag_42"))
-        withTimeout(5000) { tab.state.first { pages.get() >= 2 && it.page == 1 && !it.loading && it.posts.isEmpty() } }
+        assertTrue(tab.state.value.posts.isEmpty())
         session.preferences.restoreGuest(SitePreferences())
-        val reloaded = withTimeout(5000) { tab.state.first { pages.get() >= 3 && it.page == 1 && !it.loading } }
-        assertTrue(reloaded.posts.isEmpty())
+        assertTrue(tab.state.value.posts.isEmpty())
+        assertEquals(1, pages.get())
     }
 
     @Test
@@ -741,6 +786,36 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun backupReplacingSameNameWithDifferentCanonicalIdClearsProfileAndPoolCovers() = runBlocking {
+        var accountId = 7L
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                "settings" in op -> if (accountId == 7L) """{"ok":{"id":7,"name":"reader"}}"""
+                    else """{"err":{"code":"network"}}"""
+                "user_profile" in op -> """{"ok":{"id":17,"name":"Artist","favorite_count":15}}"""
+                "\"pools\"" in op -> """{"ok":[${samplePoolJson(11, listOf(1L))}]}"""
+                else -> """{"ok":[${samplePostJson(1)}]}"""
+            }
+        }, Site.BLEP)
+        session.switchAccount(Credentials("reader", "old", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        val profile = UserProfileViewModel(session, 17, scope)
+        val pools = PoolsViewModel(session, coroutineScope = scope)
+        pools.load()
+        withTimeout(2_000) {
+            profile.state.first { it.profile?.favoriteCount == 15L }
+            pools.state.first { it.covers[11L] != null }
+        }
+        accountId = 8L
+        session.refreshAfterBackup(Credentials("reader", "new", "8"))
+        withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertFalse(session.isFilterPolicyReady())
+        assertNull(profile.state.value.profile)
+        assertTrue(pools.state.value.covers.isEmpty())
+        assertNull(session.poolCache.get(11))
+    }
+
+    @Test
     fun sameVerifiedAccountRenewalReloadsProfileAndUploads(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { op ->
             when {
@@ -779,6 +854,27 @@ class Ticket97ViewModelsTest {
         assertNull(vm.state.value.avatarUrl)
         session.switchAccount(Credentials.ANONYMOUS)
         assertNull(vm.state.value.profile)
+    }
+
+    @Test
+    fun profileHidesPrivateCountsBeforeQueuedCollectorsResume() = runBlocking {
+        val (session, _) = newSession(fakeTransport { op ->
+            if ("settings" in op) """{"ok":{"id":7,"name":"reader"}}"""
+            else """{"ok":{"id":17,"name":"Owner","favorite_count":15}}"""
+        })
+        session.switchAccount(Credentials("reader", "key"))
+        withTimeout(2000) { session.preferences.state.first { it.ready } }
+        // Use this event loop so the switch and first observation happen in the same turn.
+        val entry = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val displayed = UserProfileViewModel(session, 17, entry).state
+            assertEquals(15L, withTimeout(2000) { displayed.first { !it.loading } }.profile?.favoriteCount)
+            session.switchAccount(Credentials.ANONYMOUS)
+            assertNull(displayed.value.profile)
+            assertNull(displayed.first().profile)
+        } finally {
+            entry.cancel()
+        }
     }
 
     @Test
@@ -961,6 +1057,32 @@ class Ticket97ViewModelsTest {
         val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(2, 1), { true }) { true }
         vm.recordPoolReadingProgress(request, PoolPageSettlement(postId = 2L, pageIndex = 1, totalPosts = 2, completed = true))
         withTimeout(2_000) { vm.readingProgress.first { it.any { p -> p.poolId == 7L && p.completed } } }
+    }
+
+    @Test
+    fun poolCoversFollowLocalRulesWithoutRefetchingTheListOrProbingMoreCandidates() = runBlocking {
+        val calls = AtomicInteger()
+        val (session, _) = newSession(fakeTransport { op ->
+            calls.incrementAndGet()
+            if ("\"pools\"" in op) """{"ok":[${samplePoolJson(11, (1L..8L).toList())}]}"""
+            else """{"ok":[${samplePostJson(1)},${samplePostJson(2)}]}"""
+        })
+        val vm = PoolsViewModel(session, coroutineScope = scope)
+        vm.load()
+        suspend fun cover(id: Long) = withTimeout(5000) {
+            vm.state.first { it.covers[11L] == "https://example.com/p$id.jpg" }
+        }
+        cover(1)
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_1"))
+        cover(2)
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_1", blockAuthors = true))
+        assertEquals("https://example.com/p2.jpg", vm.state.value.covers[11L])
+        session.preferences.restoreGuest(SitePreferences(blocked = "tag_*", blockAuthors = true))
+        assertEquals(11L, vm.state.value.pools.single().id)
+        assertTrue(vm.state.value.covers.isEmpty())
+        session.preferences.restoreGuest(SitePreferences())
+        cover(1)
+        assertEquals(2, calls.get())
     }
 
     @Test

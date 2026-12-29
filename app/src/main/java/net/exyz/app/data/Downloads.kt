@@ -206,6 +206,11 @@ internal class DownloadCoordinator(
     private val httpClient: OkHttpClient,
     private val nativeClient: NativeClient,
     private val applicationScope: CoroutineScope,
+    val needsStoragePermission: (DownloadLocation) -> Boolean = { location ->
+        requiresLegacyStoragePermission(location, Build.VERSION.SDK_INT) {
+            app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+    },
 ) {
     private val recordFlow = MutableStateFlow<Map<DownloadKey, DownloadRecord>>(emptyMap())
     val records: StateFlow<Map<DownloadKey, DownloadRecord>> = recordFlow.asStateFlow()
@@ -230,7 +235,7 @@ internal class DownloadCoordinator(
             },
             _records = recordFlow,
             _speeds = speedFlow,
-            permissionRequired = { location -> needsStoragePermission(location) },
+            permissionRequired = needsStoragePermission,
         )
     }
 
@@ -273,11 +278,6 @@ internal class DownloadCoordinator(
         }
 
     fun localRecord(post: Post): DownloadRecord? = localRecord(post.id, post.site)
-
-    fun needsStoragePermission(location: DownloadLocation): Boolean =
-        requiresLegacyStoragePermission(location, Build.VERSION.SDK_INT) {
-            app.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
-        }
 
     suspend fun initialize() = engine.initialize()
 
@@ -333,14 +333,15 @@ internal class DownloadCoordinator(
 
     suspend fun deletePool(pool: DownloadPoolKey): Int = engine.deletePool(pool)
 
-    suspend fun exportDownload(selection: DownloadSelection): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportDownload(selection) }
+    suspend fun exportDownload(selection: DownloadSelection, allowed: (DownloadRecord) -> Boolean): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportDownload(selection, allowed) }
 
-    suspend fun exportPool(pool: DownloadPoolKey, allowedPostIds: Set<Long>? = null): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportPool(pool, allowedPostIds) }
+    suspend fun exportPool(pool: DownloadPoolKey, allowed: (DownloadRecord) -> Boolean): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportPool(pool, allowed) }
 
-    suspend fun open(record: DownloadRecord): Boolean {
+    suspend fun open(record: DownloadRecord, accessCurrent: () -> Boolean = { true }): Boolean {
         val uri = withContext(Dispatchers.IO) { externalUri(record) } ?: return false
+        if (!accessCurrent()) return false
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, record.mime.ifBlank { "*/*" })
             grantMediaReadAccess(uri)
@@ -348,8 +349,9 @@ internal class DownloadCoordinator(
         return launchExternal(intent)
     }
 
-    suspend fun share(record: DownloadRecord): Boolean {
+    suspend fun share(record: DownloadRecord, accessCurrent: () -> Boolean): Boolean {
         val uri = withContext(Dispatchers.IO) { externalUri(record) } ?: return false
+        if (!accessCurrent()) return false
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = record.mime.ifBlank { "*/*" }
             putExtra(Intent.EXTRA_STREAM, uri)

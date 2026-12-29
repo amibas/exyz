@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolBrowserUiState
@@ -15,7 +16,6 @@ import net.exyz.app.model.PoolCategoryFilter
 import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
-import net.exyz.app.model.poolCoverFilterKey
 
 internal class PoolBrowserController(
     private val scope: CoroutineScope,
@@ -23,7 +23,6 @@ internal class PoolBrowserController(
     private val pageLimit: Int = 20,
     loadPosts: (suspend (String) -> List<Post>)? = null,
     private val coverResolver: PoolCoverResolver? = loadPosts?.let { PoolCoverResolver(loadPosts = it) },
-    private val resolveBookmarkCovers: (suspend (List<PoolSummary>, Boolean, Blacklist) -> Map<Long, String?>)? = null,
 ) {
     private val _state = MutableStateFlow(PoolBrowserUiState())
     val state: StateFlow<PoolBrowserUiState> = _state.asStateFlow()
@@ -31,8 +30,7 @@ internal class PoolBrowserController(
     private var job: Job? = null
     private var coverGeneration = 0L
     private var coverJob: Job? = null
-    private var coverSafe = false
-    private var coverRules = Blacklist("")
+    private var coverPolicy = PoolReadingPolicy(false, Blacklist(""))
     private var appliedQuery = PoolBrowserQuery()
     private var failedRequestWasLoadMore = false
 
@@ -131,19 +129,18 @@ internal class PoolBrowserController(
         updateQuery(_state.value.query.copy(sortOrder = order))
     }
 
-    fun setCoverFilter(safe: Boolean, rules: Blacklist) {
-        if (coverSafe == safe && coverRules == rules) return
-        coverSafe = safe
-        coverRules = rules
-        coverJob?.cancel()
-        coverGeneration++
-        val current = _state.value
-        if (current.pools.isEmpty()) {
-            if (current.covers.isNotEmpty()) _state.value = current.copy(covers = emptyMap())
-            return
-        }
-        _state.value = current.copy(covers = emptyMap())
-        startCoverResolution(generation, current.pools)
+    fun setCoverFilter(policy: PoolReadingPolicy) {
+        if (coverPolicy == policy) return
+        coverPolicy = policy
+        val pools = _state.value.pools
+        if (pools.isNotEmpty()) publishCovers(coverResolver?.cachedCovers(pools, policy).orEmpty())
+    }
+
+    private fun publishCovers(resolved: Map<Long, String?>) {
+        _state.value = _state.value.copy(
+            covers = resolved.mapNotNull { (id, url) -> url?.let { id to it } }.toMap(),
+            coverFilterKey = coverPolicy.coverFilterKey(),
+        )
     }
 
     fun resetForSite() {
@@ -151,8 +148,8 @@ internal class PoolBrowserController(
         coverGeneration++
         job?.cancel()
         coverJob?.cancel()
-        coverSafe = false
-        coverRules = Blacklist("")
+        coverPolicy = PoolReadingPolicy(false, Blacklist(""))
+        coverResolver?.clear()
         appliedQuery = PoolBrowserQuery()
         failedRequestWasLoadMore = false
         _state.value = PoolBrowserUiState()
@@ -162,15 +159,12 @@ internal class PoolBrowserController(
         val resolver = coverResolver ?: return
         coverJob?.cancel()
         val coverToken = ++coverGeneration
-        val safe = coverSafe
-        val rules = coverRules
+        val policy = coverPolicy
         coverJob = scope.launch {
             try {
-                val resolved = resolveBookmarkCovers?.invoke(pools, safe, rules) ?: resolver.resolve(pools, safe, rules)
-                val covers = resolved.mapNotNull { (id, url) -> url?.let { id to it } }.toMap()
+                val resolved = resolver.resolve(pools, policy)
                 if (token == generation && coverToken == coverGeneration) {
-                    val filterKey = poolCoverFilterKey(safe, rules)
-                    _state.value = _state.value.copy(covers = covers, coverFilterKey = filterKey)
+                    publishCovers(if (policy == coverPolicy) resolved else resolver.cachedCovers(pools, coverPolicy))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

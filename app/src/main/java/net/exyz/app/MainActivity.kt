@@ -54,6 +54,8 @@ class MainActivity : AppCompatActivity() {
                 SiteSessionHost(
                     createSession = appContainer::createSiteSession,
                     releaseSession = SiteSessionContainer::release,
+                    networkRecoveryMonitor = appContainer.networkRecoveryMonitor,
+                    onNetworkRecovered = { it.session.onNetworkRecovered() },
                 )
             }
         }
