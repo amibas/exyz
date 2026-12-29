@@ -8,6 +8,6 @@
     <string name="pool_bookmarks_save">Bookmark pool</string>
     <string name="pool_bookmarks_remove">Remove pool bookmark</string>
     <string name="pool_bookmarks_opening">Opening pool…</string>
-    <string name="pool_bookmarks_pages_unavailable">Connect to the internet to load this pool’s posts.</string>
+    <string name="pool_bookmarks_pages_unavailable">No pages are available offline for this pool.</string>
     <string name="pool_bookmarks_read_unavailable">No posts in this pool are available to read.</string>
 </resources>

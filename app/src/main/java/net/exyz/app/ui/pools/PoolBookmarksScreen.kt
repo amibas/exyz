@@ -10,6 +10,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -46,6 +47,8 @@ internal fun PoolBookmarksScreen(
     openingPool: Long?,
     onOpenPool: (PoolBookmark) -> Unit,
     onQuickRead: (PoolBookmark) -> Unit,
+    recovery: Pair<Long, net.exyz.app.model.PoolReadingDecision>? = null,
+    onOpenAlternative: (Long, Long) -> Unit = { _, _ -> },
 ) {
     if (bookmarks.isEmpty()) {
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
@@ -74,6 +77,26 @@ internal fun PoolBookmarksScreen(
                     is PoolBookmarkProgress.InProgress -> stringResource(R.string.pool_bookmarks_progress, reading.page, reading.total)
                 }
                 Text(progressLabel, style = MaterialTheme.typography.labelLarge)
+                val decision = recovery?.takeIf { it.first == bookmark.poolId }?.second
+                val target = decision?.unresolvedTarget
+                if (decision != null && target == null) {
+                    Text(stringResource(R.string.artwork_connections_error))
+                    TextButton(onClick = { onQuickRead(bookmark) }, enabled = openingPool == null) { Text(stringResource(R.string.retry)) }
+                }
+                if (target != null) {
+                    val alternative = decision.alternative
+                    val omitted = decision.decisionFor(target.postId)?.reason == net.exyz.app.model.PoolPageReason.OMITTED_IN_BATCH
+                    PoolStartRecoveryCard(
+                        message = stringResource(
+                            if (omitted) R.string.pool_detail_target_inconclusive else R.string.pool_detail_target_failed,
+                            target.slot + 1,
+                        ),
+                        retryEnabled = openingPool == null,
+                        onRetry = { onQuickRead(bookmark) },
+                        alternativeLabel = alternative?.let { stringResource(R.string.pool_detail_open_alternative, it.slot + 1) },
+                        onOpenAlternative = alternative?.let { { onOpenAlternative(bookmark.poolId, it.postId) } },
+                    )
+                }
                 Button(
                     onClick = { onQuickRead(bookmark) },
                     shape = appFullShape(),

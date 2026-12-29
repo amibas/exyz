@@ -6,6 +6,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import net.exyz.app.data.BridgeException
 import net.exyz.app.data.Credentials
 import net.exyz.app.model.SitePreferences
 
@@ -31,11 +32,13 @@ internal class PreferenceController(
     val state = current.asStateFlow()
     private var job: Job? = null
     private var generation = 0L
+    private var accessDenied = false
 
     fun switchAccount(requireFresh: Boolean = false) {
         job?.cancel()
         job = null
         current.value = PreferenceState()
+        accessDenied = false
         launchLoad(null, requireFresh = requireFresh)
     }
 
@@ -43,6 +46,7 @@ internal class PreferenceController(
         job?.cancel()
         job = null
         generation++
+        accessDenied = false
         current.value = PreferenceState(value = value, ready = true)
         applied(value)
     }
@@ -70,11 +74,12 @@ internal class PreferenceController(
             try {
                 if (requestSession != session() || requestGeneration != generation) throw CancellationException()
                 val settings = if (change == null) {
-                    if (requireFresh) fetchFresh(auth) else fetch(auth)
+                    if (requireFresh || accessDenied) fetchFresh(auth) else fetch(auth)
                 } else {
                     savePreferences(auth, before.value, change)
                 }
                 if (requestSession != session() || requestGeneration != generation) return@launch
+                accessDenied = false
                 current.value = PreferenceState(
                     value = settings,
                     ready = true,
@@ -85,7 +90,11 @@ internal class PreferenceController(
                 throw e
             } catch (e: Exception) {
                 if (requestSession != session() || requestGeneration != generation) return@launch
-                current.value = before.copy(loading = false, saving = false, error = userMessage(e))
+                // A failed retry must not reinstate a cached policy after a Site refusal.
+                if (change == null && (e is BridgeException.Auth || e is BridgeException.Denied)) accessDenied = true
+                current.value = before.copy(
+                    loading = false, saving = false, error = userMessage(e), ready = before.ready && !accessDenied,
+                )
             }
         }
     }

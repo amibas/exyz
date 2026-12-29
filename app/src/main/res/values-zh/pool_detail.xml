@@ -2,6 +2,9 @@
     <string name="pool_detail_loading">正在加载作品…</string>
     <string name="pool_detail_loading_more">正在加载更多作品…</string>
     <string name="pool_detail_empty">此作品集没有作品。</string>
+    <string name="pool_detail_partial">仅显示部分结果，部分页面加载失败。</string>
+    <string name="pool_detail_refused">站点已确认此页不可用。</string>
+    <string name="pool_detail_unconfirmed">站点未返回这些页面。</string>
     <string name="pool_detail_filtered_partial">已加载的作品均被安全分级或过滤规则隐藏。</string>
     <string name="pool_detail_filtered_all">此作品集中的作品均被安全分级或过滤规则隐藏。</string>
     <string name="pool_detail_load_more">加载更多</string>
@@ -10,4 +13,7 @@
     <string name="pool_detail_continue_reading">继续阅读（%1$d/%2$d）</string>
     <string name="pool_detail_download_pool">下载作品集</string>
     <string name="pool_detail_downloading_pool">正在下载作品集…</string>
+    <string name="pool_detail_target_failed">暂时无法加载第 %1$d 页，阅读进度未更改。</string>
+    <string name="pool_detail_target_inconclusive">暂时无法确认第 %1$d 页，阅读进度未更改。</string>
+    <string name="pool_detail_open_alternative">打开第 %1$d 页</string>
 </resources>

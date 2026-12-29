@@ -1,5 +1,6 @@
 package net.exyz.app.ui.downloads
 
+import net.exyz.app.model.PoolReadingPolicy
 import android.text.format.Formatter
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.remember
@@ -10,10 +11,15 @@ import net.exyz.app.state.DownloadGrouping
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
+import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.data.DownloadPauseReason
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -33,6 +39,41 @@ class DownloadsPoolTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun galleryDownloadsReadsRoomNotesAndMissingNotesWithoutAnySiteRequest() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.seedDownloads()
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent { gallery.Show(AppRoute.Downloads) }
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Local chapter").fetchSemanticsNodes().isNotEmpty() }
+            // Feed initialization is independent of the strict Downloads reader.
+            compose.runOnIdle { gallery.requests.clear() }
+            compose.onNodeWithText("Local chapter").performClick()
+            val note = context.getString(R.string.note_item, 65)
+            compose.waitUntil(8_000) { compose.onAllNodesWithContentDescription(note).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription(note).performClick()
+            compose.onNodeWithText("Saved translation").assertIsDisplayed()
+            compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+            compose.waitUntil(8_000) { gallery.progress().lastPostId == 66L }
+            restoration.emulateSavedInstanceStateRestore()
+            val number = context.getString(R.string.artwork_page_number, 66, 100)
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(number).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(number).assertIsDisplayed()
+            val open = SemanticsMatcher("Open local page") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == context.getString(R.string.open_image)
+            }
+            compose.waitUntil(8_000) { compose.onAllNodes(open).fetchSemanticsNodes().size == 1 }
+            compose.onNode(open).performSemanticsAction(SemanticsActions.OnClick)
+            val close = context.getString(R.string.close)
+            compose.waitUntil(8_000) { compose.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(context.getString(R.string.retry_notes)).assertDoesNotExist()
+            compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
+            compose.onNodeWithContentDescription(close).performClick()
+            compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Local chapter").fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(gallery.requests.toString(), gallery.requests.isEmpty())
+        }
+    }
+    @Test
     fun poolCardShowsFailureCountAndInlineActionsWhileBodyOpensReader() {
         val records = listOf(
             record(101L, DownloadState.DONE, "First", 0).copy(location = DownloadLocation.PRIVATE),
@@ -44,7 +85,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = records,
-            startPostId = 101L,
             matchCount = records.size,
         )
         var opened = 0
@@ -106,7 +146,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = records,
-            startPostId = 101L,
             matchCount = records.size,
         )
         compose.setContent {
@@ -135,6 +174,39 @@ class DownloadsPoolTest {
     }
 
     @Test
+    fun activeSearchSkipsAnUnavailableMatchAndRespectsRevocation() {
+        val records = listOf(
+            record(101, DownloadState.DONE, "Shared", 0),
+            record(103, DownloadState.DONE, "Shared", 2),
+        ).associateBy { it.key }
+        var revoked by mutableStateOf(emptySet<Long>())
+        val opened = mutableListOf<Pair<Long, Long>>()
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    Site.E621, DownloadFilter(query = "Shared"), PoolReadingPolicy(true, Blacklist(""), offlineOnly = true, revokedIds = revoked), remember { SnackbarHostState() },
+                    onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
+                    readingProgress = emptyMap(), allRecords = records, speeds = emptyMap(),
+                    displayUri = { item ->
+                        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+                        item.localUri.takeIf { item.postId != 101L }
+                    },
+                )
+            }
+        }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5_000) { opened.isNotEmpty() }
+        compose.runOnIdle {
+            assertEquals(listOf(48L to 103L), opened)
+            revoked = setOf(103L)
+        }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(context.getString(R.string.download_pool_read)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf(48L to 103L), opened) }
+    }
+
+    @Test
     fun downloadsResumesUnfilteredAndJumpsToAnActiveSearchMatch() {
         val records = listOf(
             record(101, DownloadState.DONE, "First", 0),
@@ -145,7 +217,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, filter, true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, filter, PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
                     readingProgress = mapOf(48L to ReadingProgress(Site.E621, 48, 103, 2, 3, false, 10)),
                     allRecords = records, speeds = emptyMap(),
@@ -153,8 +225,10 @@ class DownloadsPoolTest {
             }
         }
         compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5000) { opened.size == 1 }
         compose.runOnIdle { filter = DownloadFilter(query = "First") }
         compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5000) { opened.size == 2 }
         compose.runOnIdle {
             assertEquals(listOf(48L to 103L, 48L to 101L), opened)
             filter = DownloadFilter(query = "other")
@@ -178,7 +252,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, filter, true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, filter, PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
                     readingProgress = emptyMap(), allRecords = mapOf(shared.key to shared), speeds = emptyMap(),
                 )
@@ -190,6 +264,7 @@ class DownloadsPoolTest {
         compose.runOnIdle { filter = DownloadFilter(query = "River Walk") }
         compose.onNodeWithText("Forest Walk").assertDoesNotExist()
         compose.onNodeWithText("River Walk").performClick()
+        compose.waitUntil(5000) { opened.isNotEmpty() }
         compose.runOnIdle { assertEquals(listOf(49L to 101L), opened) }
     }
 
@@ -206,7 +281,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, DownloadFilter(), true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, DownloadFilter(), PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { _, _ -> error("Hidden page opened") },
                     readingProgress = emptyMap(), allRecords = mapOf(shared.key to shared), speeds = emptyMap(),
                 )
@@ -237,7 +312,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadsScreenContent(
-                    Site.E621, DownloadFilter(), true, Blacklist(""), remember { SnackbarHostState() },
+                    Site.E621, DownloadFilter(), PoolReadingPolicy(true, Blacklist(""), offlineOnly = true), remember { SnackbarHostState() },
                     onOpenDetails = {}, onOpenPool = { _, _ -> error("No readable post") },
                     readingProgress = emptyMap(), allRecords = records, speeds = emptyMap(),
                 )
@@ -385,7 +460,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = listOf(paused),
-            startPostId = 101L,
             matchCount = 1,
         )
         compose.setContent {
@@ -448,8 +522,7 @@ class DownloadsPoolTest {
                 DownloadsScreenContent(
                     site = Site.E621,
                     filter = DownloadFilter(),
-                    safeOnly = false,
-                    rules = Blacklist(""),
+                    policy = PoolReadingPolicy(false, Blacklist(""), offlineOnly = true),
                     snackbar = remember { SnackbarHostState() },
                     onOpenDetails = {},
                     onOpenPool = { _, _ -> },
@@ -486,7 +559,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = records,
-            startPostId = 101L,
             matchCount = records.size,
         )
         var poolRefresh = 0

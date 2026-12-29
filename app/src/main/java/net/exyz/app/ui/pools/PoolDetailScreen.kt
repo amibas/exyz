@@ -43,6 +43,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.ui.post.ProfileLink
 import net.exyz.app.data.ArtworkPool
@@ -64,8 +66,8 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
-import net.exyz.app.model.resolveResumeTarget
-import net.exyz.app.model.resolvePositionedResumeTarget
+import net.exyz.app.model.PoolPageReason
+import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.PostCard
@@ -105,16 +107,23 @@ internal fun PoolDetailScreen(
     onTogglePoolBookmark: (() -> Unit)? = null,
     localPosts: List<Post>? = null,
     loadingPool: Boolean = false,
+    orderError: Int? = null,
+    retryOrder: () -> Unit = controller::retry,
     localPagesFiltered: Boolean = false,
     localPositions: Map<Long, Int> = emptyMap(),
     localDisplayUris: Map<Long, String> = emptyMap(),
     chooseBookmarkFolder: ((Post) -> Unit)? = null,
     openProfile: ((Long, String) -> Unit)? = null,
+    manageController: Boolean = true,
+    progressReady: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
-    LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
+    if (manageController) {
+        LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
+        LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
+    }
 
+    val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val waitingForOpen = state.pool != pool
     val visiblePosts = if (waitingForOpen) emptyList() else state.visiblePosts
@@ -131,10 +140,15 @@ internal fun PoolDetailScreen(
         }
     }
 
-    val poolEmpty = !waitingForOpen && state.poolEmpty
-    val localPagesUnavailable = localPosts?.isEmpty() == true && pool.postCount > 0
+    val outcome = when {
+        waitingForOpen || (loadingPool && visiblePosts.isEmpty()) -> PoolReadOutcome.LOADING
+        localPosts?.isEmpty() == true && localPagesFiltered -> PoolReadOutcome.FILTERED_ALL
+        localPosts?.isEmpty() == true && !state.poolEmpty -> PoolReadOutcome.OFFLINE_UNAVAILABLE
+        !pool.orderKnown && orderError != null && localPosts == null -> PoolReadOutcome.FAILED
+        else -> state.outcome
+    }
     val resumePostId = remember(pool, state, readingProgress, localPositions) {
-        if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress, localPositions)
+        if (waitingForOpen) null else controller.resumeTarget(readingProgress, localPositions)
     }
     val progressPostId = resumePostId.takeIf { readingProgress != null && !readingProgress.completed }
 
@@ -174,10 +188,14 @@ internal fun PoolDetailScreen(
                 PoolHeaderCard(
                     pool = pool,
                     downloadEnabled = localPosts == null && pool.postIds.isNotEmpty(),
-                    visiblePosts = visiblePosts,
                     downloadAction = downloadAction,
-                    onStartReading = onStartReading,
-                    startPostId = resumePostId,
+                    onStartReading = {
+                        scope.launch {
+                            controller.resolveStart(readingProgress, localPositions)?.let(onStartReading)
+                        }
+                    },
+                    readingEnabled = progressReady && !waitingForOpen && !state.resolvingStart && resumePostId != null,
+                    resolvingStart = state.resolvingStart,
                     continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
                         val index = if (localPosts != null) localPositions[resumePostId]
                         else resumePostId?.let(pool.postIds::indexOf)?.takeIf { it >= 0 }
@@ -193,29 +211,41 @@ internal fun PoolDetailScreen(
                     PoolDescriptionCard(pool, site)
                 }
             }
-            when {
-                (poolEmpty || localPagesUnavailable) && loadingPool -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
-                    PoolDetailLoading(stringResource(R.string.pool_detail_loading))
-                }
-                poolEmpty || localPagesUnavailable -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
-                    PoolDetailEmptyState(
+            val startRecovery = state.startDecision?.takeIf { !waitingForOpen && it.unresolvedTarget != null }
+            val unresolvedTarget = startRecovery?.unresolvedTarget
+            if (startRecovery != null && unresolvedTarget != null) {
+                val targetPage = unresolvedTarget.slot + 1
+                val inconclusive = startRecovery.decisionFor(unresolvedTarget.postId)?.reason == PoolPageReason.OMITTED_IN_BATCH
+                val alternative = startRecovery.alternative
+                val alternativePage = alternative?.let { it.slot + 1 }
+                item(key = "pool_start_recovery", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolStartRecoveryCard(
                         message = stringResource(
-                            when {
-                                localPagesFiltered -> R.string.pool_detail_filtered_all
-                                localPagesUnavailable -> R.string.pool_bookmarks_pages_unavailable
-                                else -> R.string.pool_detail_empty
-                            },
+                            if (inconclusive) R.string.pool_detail_target_inconclusive else R.string.pool_detail_target_failed,
+                            targetPage,
                         ),
-                        showLoadMore = false,
-                        onLoadMore = {},
+                        retryEnabled = !state.resolvingStart,
+                        onRetry = {
+                            scope.launch {
+                                controller.resolveStart(readingProgress, localPositions, retryUnresolved = true)?.let(onStartReading)
+                            }
+                        },
+                        alternativeLabel = alternativePage?.let { stringResource(R.string.pool_detail_open_alternative, it) },
+                        onOpenAlternative = alternative?.let { alt ->
+                            {
+                                controller.clearStartRecovery()
+                                onStartReading(alt.postId)
+                            }
+                        },
                     )
                 }
-                waitingForOpen || (state.loading && visiblePosts.isEmpty()) -> item(
-                    key = "pool_loading",
-                    span = { GridItemSpan(maxLineSpan) },
-                ) {
+            }
+            when {
+                outcome == PoolReadOutcome.LOADING -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailLoading(stringResource(R.string.pool_detail_loading))
                 }
+                outcome == PoolReadOutcome.FAILED && !pool.orderKnown && orderError != null && localPosts == null ->
+                    item(key = "order_error", span = { GridItemSpan(maxLineSpan) }) { PoolDetailError(orderError, retryOrder) }
                 else -> {
                     items(visiblePosts, key = { it.id }) { post ->
                         val current = post.id == progressPostId
@@ -239,7 +269,10 @@ internal fun PoolDetailScreen(
                                 favoritePending = post.id in pendingFavorites,
                                 showStats = showStats && display.showScore,
                                 enabled = true,
-                                open = { openPost(post) },
+                                open = {
+                                    controller.clearStartRecovery()
+                                    openPost(post)
+                                },
                                 bookmark = { bookmark(post) },
                                 chooseBookmarkFolder = chooseBookmarkFolder?.let { choose -> { choose(post) } },
                                 favorite = { favorite(post) },
@@ -251,21 +284,22 @@ internal fun PoolDetailScreen(
                             PoolDetailLoading(stringResource(R.string.pool_detail_loading_more))
                         }
                     }
-                    if (state.error != null) {
+                    if (state.error != null && startRecovery == null) {
                         item(key = "pool_error", span = { GridItemSpan(maxLineSpan) }) {
-                            PoolDetailError(state.error!!, controller::retry)
+                            PoolDetailError(state.error!!, controller::retry, partial = outcome == PoolReadOutcome.PARTIAL)
                         }
-                    }
-                    if (!state.loading && !state.loadingMore && state.error == null && visiblePosts.isEmpty()) {
-                        val messageRes = when {
-                            state.filteredEmpty && !state.endReached -> R.string.pool_detail_filtered_partial
-                            state.filteredEmpty -> R.string.pool_detail_filtered_all
-                            else -> R.string.pool_detail_empty
+                    } else if (!state.loadingMore && startRecovery == null && outcome != PoolReadOutcome.READY) {
+                        val messageRes = when (outcome) {
+                            PoolReadOutcome.EMPTY_POOL -> R.string.pool_detail_empty
+                            PoolReadOutcome.OFFLINE_UNAVAILABLE -> R.string.pool_bookmarks_pages_unavailable
+                            PoolReadOutcome.FILTERED_ALL -> if (state.hasMore) R.string.pool_detail_filtered_partial else R.string.pool_detail_filtered_all
+                            PoolReadOutcome.PARTIAL -> R.string.pool_detail_partial
+                            else -> if (state.individualRefusal) R.string.pool_detail_refused else R.string.pool_detail_unconfirmed
                         }
                         item(key = "pool_empty_state", span = { GridItemSpan(maxLineSpan) }) {
                             PoolDetailEmptyState(
                                 message = stringResource(messageRes),
-                                showLoadMore = state.hasMore,
+                                showLoadMore = visiblePosts.isEmpty() && state.hasMore,
                                 onLoadMore = controller::loadMore,
                             )
                         }
@@ -281,10 +315,10 @@ internal fun PoolDetailScreen(
 private fun PoolHeaderCard(
     pool: PoolSummary,
     downloadEnabled: Boolean,
-    visiblePosts: List<Post>,
     downloadAction: PoolDownloadAction,
-    onStartReading: (Long) -> Unit,
-    startPostId: Long? = null,
+    onStartReading: () -> Unit,
+    readingEnabled: Boolean,
+    resolvingStart: Boolean,
     continuePage: Long? = null,
     poolBookmarked: Boolean,
     onTogglePoolBookmark: (() -> Unit)?,
@@ -350,13 +384,14 @@ private fun PoolHeaderCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
-                    onClick = {
-                        startPostId?.let(onStartReading)
-                            ?: visiblePosts.firstOrNull()?.let { onStartReading(it.id) }
-                    },
-                    enabled = startPostId != null || visiblePosts.isNotEmpty(),
+                    onClick = onStartReading,
+                    enabled = readingEnabled,
                     shape = appFullShape(),
                 ) {
+                    if (resolvingStart) {
+                        ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(
                         if (continuePage != null) {
                             stringResource(
@@ -438,8 +473,48 @@ private fun PoolDetailLoading(label: String) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit) {
+internal fun PoolStartRecoveryCard(
+    message: String,
+    retryEnabled: Boolean,
+    onRetry: () -> Unit,
+    alternativeLabel: String? = null,
+    onOpenAlternative: (() -> Unit)? = null,
+) {
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                message,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(onClick = onRetry, enabled = retryEnabled, shape = appFullShape()) {
+                    Text(stringResource(R.string.retry))
+                }
+                if (alternativeLabel != null && onOpenAlternative != null) {
+                    OutlinedButton(onClick = onOpenAlternative, shape = appFullShape()) {
+                        Text(alternativeLabel)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit, partial: Boolean = false) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -451,7 +526,7 @@ private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                stringResource(errorRes),
+                if (partial) stringResource(R.string.pool_detail_partial) else stringResource(errorRes),
                 Modifier.weight(1f),
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,
@@ -476,26 +551,6 @@ private fun PoolDetailEmptyState(message: String, showLoadMore: Boolean, onLoadM
                 Text(stringResource(R.string.pool_detail_load_more))
             }
         }
-    }
-}
-
-internal fun resolvePoolResumeTarget(
-    pool: PoolSummary,
-    state: net.exyz.app.state.PoolDetailUiState,
-    progress: ReadingProgress?,
-    localPositions: Map<Long, Int> = emptyMap(),
-): Long? {
-    if (state.visiblePosts.isEmpty()) return null
-    if (progress == null || progress.completed) return state.visiblePosts.first().id
-    val loadedVisibleIds = state.visiblePosts.map { it.id }
-    if (!state.endReached && progress.lastPostId in pool.postIds &&
-        state.loadedPosts.none { it.id == progress.lastPostId }
-    ) {
-        return progress.lastPostId
-    }
-    if (localPositions.isEmpty()) return resolveResumeTarget(pool.postIds, loadedVisibleIds, progress)
-    return resolvePositionedResumeTarget(pool.postIds, loadedVisibleIds, progress) { index ->
-        localPositions[pool.postIds[index]] ?: index
     }
 }
 

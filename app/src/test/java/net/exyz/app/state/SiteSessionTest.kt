@@ -20,6 +20,8 @@ import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.bootstrapSiteSession
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
@@ -96,6 +98,27 @@ class SiteSessionTest {
         )
     }
 
+    @Test
+    fun revocationDuringIndividualConfirmationCannotBeUndoneByTheOlderSuccess() = runBlocking {
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                entered.complete(Unit)
+                runBlocking { withTimeout(5_000) { release.await() } }
+                return """{"ok":{"id":65,"rating":"s","original":"https://example.test/65.png"}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val confirmation = async { session.poolCoordinator.confirmSinglePost(65) }
+        withTimeout(2_000) { entered.await() }
+        session.postCache.revoke(65)
+        release.complete(Unit)
+        val result = withTimeout(2_000) { runCatching { confirmation.await() } }
+        assertTrue("delayed confirmation restored a revoked Post", 65L in session.postCache.revokedIds.value)
+        assertNull(session.postCache.get(65))
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+    }
     @Test
     fun favoriteOverridesPropagateOptimisticallyAndRollbackOnFailure() = runBlocking {
         var shouldFail = false
@@ -331,6 +354,39 @@ class SiteSessionTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun deniedPreferenceRefreshClosesOfflineAccessUntilPolicyIsConfirmedAgain() = runBlocking {
+        val accepted = """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":""}}"""
+        var response = accepted
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+            override fun cancel(requestId: Long) = Unit
+        })
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+        )
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertTrue(session.canReadOffline(record))
+        assertFalse(session.canReadOffline(record.copy(site = Site.BLEP.id)))
+        session.postCache.revoke(12L)
+        assertFalse(session.canReadOffline(record))
+        response = """{"err":{"code":"denied"}}"""
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { it.error != null } }
+        assertFalse(session.canReadOffline(record.copy(postId = 13)))
+        response = """{"err":{"code":"network"}}"""
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertFalse(session.canReadOffline(record.copy(postId = 13)))
+        response = accepted
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertTrue(session.canReadOffline(record.copy(postId = 13)))
+        assertFalse(session.canReadOffline(record))
     }
 
     @Test

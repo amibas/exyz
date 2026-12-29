@@ -53,6 +53,7 @@ import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.TagDisplay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -112,7 +113,7 @@ internal fun PostDetailScreen(
     onRefreshNotes: suspend (Long) -> OfflineNotesRefreshResult = { OfflineNotesRefreshResult() },
     showNotes: Boolean,
     setShowNotes: (Boolean) -> Unit,
-    onPoolPageSettled: (Long, PoolPageSettlement) -> Unit = { _, _ -> },
+    onPoolPageSettled: suspend PoolPageRequest.(PoolPageSettlement) -> Unit = {},
     openRelated: (Post) -> Unit,
     previousPost: Post?,
     nextPost: Post?,
@@ -187,19 +188,21 @@ internal fun PostDetailScreen(
             site = post.site,
             poolId = poolId,
             currentPost = post.id,
-            safe = safe,
-            rules = rules,
+            policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, preferences.blockAuthors),
             media = mediaPreferences,
             cache = artworkConnectionsCache,
             noteCache = noteCache,
             loadPool = loadPool,
-            loadRelated = loadRelated,
+            loadBatch = { ids ->
+                val posts = loadRelated(ids.joinToString(",", prefix = "id:"))
+                net.exyz.app.state.PoolBatchFetchResult.from(ids, posts, post.site)
+            },
             loadNotes = loadNotes,
             loadOfflineNotes = loadOfflineNotes,
             onRefreshNotes = onRefreshNotes,
             showNotes = showNotes,
             onToggleShowNotes = setShowNotes,
-            onPageSettled = { onPoolPageSettled(poolId, it) },
+            onPageSettled = onPoolPageSettled,
             close = { readingPool = null },
             poolBookmarked = poolId in bookmarkedPoolIds,
             onTogglePoolBookmark = onTogglePoolBookmark,

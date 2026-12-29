@@ -172,6 +172,7 @@ internal class SiteSession(
     }
 
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
+    val poolCoordinator = PoolSessionCoordinator(this, scope)
 
     fun isEffectiveSafe(): Boolean {
         val prefs = preferences.state.value
@@ -180,8 +181,20 @@ internal class SiteSession(
 
     fun canReadOffline(record: DownloadRecord): Boolean {
         val prefs = preferences.state.value
-        return prefs.ready && record.state == DownloadState.DONE && !record.localUri.isNullOrBlank() &&
+        return prefs.ready &&
+            record.site == site.id &&
+            record.postId !in postCache.revokedIds.value &&
+            record.state == DownloadState.DONE &&
+            !record.localUri.isNullOrBlank() &&
             record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked))
+    }
+
+    fun poolReadingPolicy(): net.exyz.app.model.PoolReadingPolicy {
+        val prefs = preferences.state.value
+        return net.exyz.app.model.PoolReadingPolicy(
+            safe = isEffectiveSafe(), rules = Blacklist(prefs.value.blocked), blockAuthors = prefs.value.blockAuthors,
+            siteAccessDenied = !prefs.ready, revokedIds = postCache.revokedIds.value, deniedIds = poolCoordinator.deniedIds.value,
+        )
     }
 
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
@@ -292,11 +305,8 @@ internal class SiteSession(
         write()
     }
 
-    suspend fun loadPool(id: Long, requestSession: Long = epoch.get()): PoolSummary {
-        val pool = galleryGateway.poolSummary(id, credentials.get()) { requestSession == epoch.get() }
-        cacheIfCurrent(requestSession) { poolCache.put(pool) }
-        return pool
-    }
+    suspend fun loadPool(id: Long, requestSession: Long = epoch.get()): PoolSummary =
+        poolCoordinator.loadPoolSummary(id, requestSession)
 
     suspend fun tagCounts(tags: List<String>): Map<String, Long> {
         val requestSession = epoch.get()
@@ -356,6 +366,7 @@ internal class SiteSession(
         postCache.clear()
         poolCache.clear()
         notesCache.clearAll()
+        poolCoordinator.clear()
     }
 
     private companion object {

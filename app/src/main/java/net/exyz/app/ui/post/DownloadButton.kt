@@ -205,8 +205,10 @@ internal fun DownloadButton(
             }
             DownloadState.DONE -> {
                 FilledTonalButton(onClick = {
-                    if (!downloads.open(record)) {
-                        Toast.makeText(context, R.string.download_open_failed, Toast.LENGTH_SHORT).show()
+                    scope.launch {
+                        if (!downloads.open(record)) {
+                            Toast.makeText(context, R.string.download_open_failed, Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }, shape = appFullShape()) {
                     Text(stringResource(R.string.download_open))

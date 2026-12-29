@@ -51,7 +51,16 @@ class PoolMetadataLoaderTest {
     @Test
     fun permanentErrorsFailTheBatchWithoutRetrying() = runBlocking {
         val errors = listOf("auth", "denied", "not_found", "page_limit", "bad_request", "decode")
-            .map(::IOException) + IllegalArgumentException("invalid query")
+            .map(::IOException) + listOf(
+                BridgeException.Auth(),
+                BridgeException.Denied(),
+                BridgeException.NotFound(),
+                BridgeException.PageLimit(),
+                BridgeException.BadRequest("bad", 400),
+                BridgeException.Decode("decode"),
+                BridgeException.Unsupported(),
+                IllegalArgumentException("invalid query"),
+            )
         for (error in errors) {
             var calls = 0
             val result = PoolMetadataLoader.load(ArtworkPool("Trail", listOf(1L)), loadRelated = {
@@ -67,7 +76,7 @@ class PoolMetadataLoaderTest {
 
     @Test
     fun transientErrorsRetryTheBatchOnce() = runBlocking {
-        for (error in listOf(IOException("network"), IOException("limited"), SocketTimeoutException())) {
+        for (error in listOf(IOException("network"), IOException("limited"), BridgeException.Network(), BridgeException.Limited(429, null), SocketTimeoutException())) {
             var calls = 0
             val result = PoolMetadataLoader.load(ArtworkPool("Trail", listOf(1L)), loadRelated = {
                 if (++calls == 1) throw error

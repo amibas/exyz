@@ -1,5 +1,6 @@
 package net.exyz.app.ui.downloads
 
+import net.exyz.app.model.PoolReadingPolicy
 import android.net.Uri
 import android.util.Base64
 import androidx.compose.material3.SnackbarHostState
@@ -65,8 +66,7 @@ class DownloadsOfflineNotesTest {
                 DownloadsScreenContent(
                     site = Site.E621,
                     filter = DownloadFilter(),
-                    safeOnly = false,
-                    rules = Blacklist(""),
+                    policy = PoolReadingPolicy(false, Blacklist(""), offlineOnly = true),
                     snackbar = remember { SnackbarHostState() },
                     onOpenDetails = {},
                     onOpenPool = { _, _ -> },
@@ -118,8 +118,7 @@ class DownloadsOfflineNotesTest {
                 DownloadsScreenContent(
                     site = Site.E621,
                     filter = DownloadFilter(),
-                    safeOnly = false,
-                    rules = Blacklist(""),
+                    policy = PoolReadingPolicy(false, Blacklist(""), offlineOnly = true),
                     snackbar = remember { SnackbarHostState() },
                     onOpenDetails = {},
                     onOpenPool = { _, _ -> },
@@ -176,8 +175,7 @@ class DownloadsOfflineNotesTest {
                     DownloadsScreenContent(
                         site = Site.E621,
                         filter = DownloadFilter(),
-                        safeOnly = false,
-                        rules = Blacklist(""),
+                        policy = PoolReadingPolicy(false, Blacklist(""), offlineOnly = true),
                         snackbar = remember { SnackbarHostState() },
                         onOpenDetails = {},
                         onOpenPool = { _, _ -> },

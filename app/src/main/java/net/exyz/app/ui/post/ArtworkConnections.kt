@@ -17,11 +17,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.flow.first
-import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
@@ -32,38 +30,114 @@ import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.artworkCandidates
 import net.exyz.app.ui.theme.appFullShape
 
-internal class ArtworkConnectionsCache(scope: CoroutineScope) {
-    val searches = ConnectionRequests<String, List<Post>>(scope)
-    val pools = ConnectionRequests<Long, ArtworkPool>(scope)
+internal class ArtworkConnectionsCache(
+    scope: CoroutineScope,
+    isCurrent: () -> Boolean = { true },
+) {
+    val searches = ConnectionRequests<String, List<Post>>(scope, isCurrent)
+    val poolBatches = ConnectionRequests<List<Long>, net.exyz.app.state.PoolBatchFetchResult>(scope, isCurrent)
+    val pools = ConnectionRequests<Long, ArtworkPool>(scope, isCurrent)
+
+    fun clear() {
+        searches.clear()
+        poolBatches.clear()
+        pools.clear()
+    }
 }
 
-internal class ConnectionRequests<K, T>(private val scope: CoroutineScope) {
+internal class ConnectionRequests<K, T>(
+    private val scope: CoroutineScope,
+    private val isCurrent: () -> Boolean = { true },
+) {
     private val results = mutableStateMapOf<K, Result<T>?>()
+    private val waiters = mutableMapOf<K, CompletableDeferred<Result<T>>>()
+    private val generations = mutableMapOf<K, Long>()
+    private var nextGeneration = 0L
 
     operator fun get(request: K): Result<T>? = results[request]
 
     fun prime(request: K, value: T) {
-        results[request] = Result.success(value)
+        generations[request] = ++nextGeneration
+        val ok = Result.success(value)
+        results[request] = ok
+        waiters.remove(request)?.complete(ok)
+    }
+
+    fun clear() {
+        nextGeneration++
+        val pending = waiters.values.toList()
+        waiters.clear()
+        generations.clear()
+        results.clear()
+        val cancelled = CancellationException("Connection cache cleared")
+        pending.forEach { it.completeExceptionally(cancelled) }
     }
 
     suspend fun await(request: K, fetch: suspend (K) -> T, retry: Boolean = false): Result<T> {
-        load(request, fetch, retry)
-        return snapshotFlow { results[request] }.first { it != null }!!
+        val existing = results[request]
+        if (existing != null && !retry) return existing
+        return startOrJoin(request, fetch, retry).await()
     }
 
     fun load(request: K, fetch: suspend (K) -> T, retry: Boolean = false) {
-        if (request in results && !(retry && results[request]?.isFailure == true)) return
-        results[request] = null
-        scope.launch {
-            results[request] = try {
-                Result.success(fetch(request))
-            } catch (cancelled: CancellationException) {
-                results[request] = Result.failure(cancelled)
-                throw cancelled
-            } catch (error: IOException) {
-                Result.failure(error)
-            }
+        startOrJoin(request, fetch, retry)
+    }
+
+    private fun startOrJoin(
+        request: K,
+        fetch: suspend (K) -> T,
+        retry: Boolean,
+    ): CompletableDeferred<Result<T>> {
+        val existing = results[request]
+        if (existing != null && !retry) {
+            return CompletableDeferred(existing)
         }
+        waiters[request]?.let { if (it.isActive) return it }
+        val token = ++nextGeneration
+        generations[request] = token
+        results[request] = null
+        val deferred = CompletableDeferred<Result<T>>()
+        waiters[request] = deferred
+        scope.launch {
+            try {
+                val value = fetch(request)
+                if (generations[request] != token || !isCurrent()) {
+                    if (generations[request] == token) {
+                        results.remove(request)
+                        waiters.remove(request, deferred)
+                    }
+                    deferred.completeExceptionally(CancellationException("Stale connection response"))
+                    return@launch
+                }
+                val ok = Result.success(value)
+                results[request] = ok
+                waiters.remove(request, deferred)
+                deferred.complete(ok)
+            } catch (cancelled: CancellationException) {
+                if (generations[request] == token) {
+                    results.remove(request)
+                    waiters.remove(request, deferred)
+                }
+                deferred.completeExceptionally(cancelled)
+                throw cancelled
+            } catch (error: Exception) {
+                if (generations[request] == token && isCurrent()) {
+                    val fail = Result.failure<T>(error)
+                    results[request] = fail
+                    waiters.remove(request, deferred)
+                    deferred.complete(fail)
+                } else {
+                    if (generations[request] == token) {
+                        results.remove(request)
+                        waiters.remove(request, deferred)
+                    }
+                    deferred.completeExceptionally(CancellationException("Stale connection failure"))
+                }
+            }
+        }.invokeOnCompletion { cause ->
+            if (cause != null) deferred.completeExceptionally(cause)
+        }
+        return deferred
     }
 }
 

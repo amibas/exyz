@@ -1,11 +1,13 @@
 package net.exyz.app.data
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -226,19 +228,30 @@ internal class ReadingProgressRepository(
         }
     }
 
-    fun observe(poolId: Long): Flow<ReadingProgress?> = progress.map { items ->
+    val durableProgress = progress.onStart {
+        withContext(Dispatchers.IO) { mutex.withLock { ensureLoadedLocked() } }
+    }
+
+    fun observe(poolId: Long): Flow<ReadingProgress?> = durableProgress.map { items ->
         items.firstOrNull { it.poolId == poolId }
     }
 
-    suspend fun save(item: ReadingProgress): ReadingProgress = save(item, localSettlement = false)
+    suspend fun save(item: ReadingProgress): ReadingProgress = checkNotNull(save(item, localSettlement = false))
 
-    private suspend fun save(item: ReadingProgress, localSettlement: Boolean): ReadingProgress = withContext(Dispatchers.IO) {
+    private suspend fun save(
+        item: ReadingProgress,
+        localSettlement: Boolean,
+        completed: () -> Boolean = { item.completed },
+        canCommit: () -> Boolean = { true },
+    ): ReadingProgress? = withContext(Dispatchers.IO) {
         require(item.site == site)
         mutex.withLock {
             ensureLoadedLocked()
             val current = _progress.value.firstOrNull { it.poolId == item.poolId }
             if (!localSettlement && current != null && item.updatedAt < current.updatedAt) return@withLock current
-            val next = item.copy(updatedAt = maxOf(item.updatedAt, current?.updatedAt ?: item.updatedAt))
+            if (!canCommit()) return@withLock null
+            val next = item.copy(completed = completed(), updatedAt = maxOf(item.updatedAt, current?.updatedAt ?: item.updatedAt))
+            ensureActive()
             store.insert(next.toEntity())
             publish((_progress.value.filterNot { it.poolId == item.poolId } + next).sortedWith(order))
             next
@@ -250,10 +263,13 @@ internal class ReadingProgressRepository(
         lastPostId: Long?,
         lastPageIndex: Int,
         totalPosts: Int,
-        completed: Boolean,
-    ): ReadingProgress = save(
-        ReadingProgress(site, poolId, lastPostId, lastPageIndex, totalPosts, completed, now()),
+        completed: () -> Boolean,
+        canCommit: () -> Boolean = { true },
+    ): ReadingProgress? = save(
+        ReadingProgress(site, poolId, lastPostId, lastPageIndex, totalPosts, false, now()),
         localSettlement = true,
+        completed = completed,
+        canCommit = canCommit,
     )
 
     suspend fun readSnapshot(): List<ReadingProgress> = load()

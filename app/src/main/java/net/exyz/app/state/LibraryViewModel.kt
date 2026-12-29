@@ -8,9 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import net.exyz.app.data.BrowsingHistoryRecorder
 import net.exyz.app.data.BrowsingHistoryRepository
 import net.exyz.app.data.BookmarkRepository
@@ -21,10 +20,10 @@ import net.exyz.app.data.SiteLibraryRepositories
 import net.exyz.app.model.BookmarkFolder
 import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.PoolBookmark
+import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
-import net.exyz.app.model.ReadingProgress
 
 /**
  * Pure Navigation 3 entry-scoped [ViewModel] owning Local Library state:
@@ -57,7 +56,6 @@ internal class LibraryViewModel(
 
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val site = siteSession.site
-    private val progressWrites = Mutex()
 
     private val browsingHistoryRecorder = BrowsingHistoryRecorder(
         browsingHistoryRepository,
@@ -80,7 +78,7 @@ internal class LibraryViewModel(
 
     val poolBookmarks: StateFlow<List<PoolBookmark>> = poolBookmarkRepository.bookmarks
     val bookmarkedPoolIds: StateFlow<Set<Long>> = poolBookmarkRepository.bookmarkedIds
-    val readingProgress: StateFlow<List<ReadingProgress>> = readingProgressRepository.progress
+    val readingProgress = readingProgressRepository.durableProgress.shareIn(vmScope, SharingStarted.Eagerly, replay = 1)
 
     val recordBrowsingHistory: StateFlow<Boolean> = settingsRepository.settings
         .map { it.recordBrowsingHistory }
@@ -90,7 +88,6 @@ internal class LibraryViewModel(
         vmScope.launch { bookmarkRepository.load() }
         vmScope.launch { browsingHistoryRepository.load() }
         vmScope.launch { poolBookmarkRepository.load() }
-        vmScope.launch { readingProgressRepository.load() }
     }
 
     fun toggleBookmark(post: Post) {
@@ -133,21 +130,24 @@ internal class LibraryViewModel(
     }
 
     fun togglePoolBookmark(pool: PoolSummary, coverUrl: String? = null, filterKey: String? = null) {
-        siteSession.poolCache.put(pool)
         vmScope.launch { poolBookmarkRepository.toggle(pool, coverUrl, filterKey) }
     }
 
-    fun recordPoolReadingProgress(poolId: Long, settlement: PoolPageSettlement) {
-        vmScope.launch {
-            progressWrites.withLock {
-                readingProgressRepository.save(
-                    poolId = poolId,
-                    lastPostId = settlement.postId,
-                    lastPageIndex = settlement.pageIndex,
-                    totalPosts = settlement.totalPosts,
-                    completed = settlement.completed,
-                )
-            }
-        }
+    suspend fun recordPoolReadingProgress(request: PoolPageRequest, settlement: PoolPageSettlement) {
+        val order = request.order
+        val page = request.page
+        if (page.postId != settlement.postId || page.slot != settlement.pageIndex || order.site != site) return
+        fun current(): Boolean = request.epoch == siteSession.epoch.get() && siteSession.isPreferencesReady() &&
+            (order.orderVersion == 0L || order.orderVersion == siteSession.poolCoordinator.currentOrderVersion(order.poolId)) &&
+            page.postId !in siteSession.postCache.revokedIds.value && page.postId !in siteSession.poolCoordinator.deniedIds.value
+        if (!current()) return
+        readingProgressRepository.save(
+            poolId = order.poolId,
+            lastPostId = page.postId,
+            lastPageIndex = page.slot,
+            totalPosts = settlement.totalPosts,
+            completed = request.confirmedEnd,
+            canCommit = { request.stillReadable() && current() },
+        )
     }
 }

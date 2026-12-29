@@ -92,6 +92,13 @@ class ArtworkFallbackTest {
     }
 
     @Test
+    fun fallbackMediaAndZoomNeverOfferRemoteCandidates() {
+        val local = "file:///comic/1.jpg"
+        assertEquals(listOf(local), post().artworkLocalCandidates(local, ImageQuality.ORIGINAL, localOnly = true))
+        assertTrue(post().artworkLocalCandidates(null, ImageQuality.ORIGINAL, localOnly = true).isEmpty())
+    }
+
+    @Test
     fun brokenLocalDownloadFallsBackToRequestedRemoteChain() {
         val local = "file:///storage/emulated/0/Download/Exyz/singles/1.jpg"
         assertEquals(

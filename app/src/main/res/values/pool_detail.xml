@@ -2,6 +2,9 @@
     <string name="pool_detail_loading">Loading posts…</string>
     <string name="pool_detail_loading_more">Loading more posts…</string>
     <string name="pool_detail_empty">This pool has no posts.</string>
+    <string name="pool_detail_partial">Showing partial results. Some pages couldn’t be loaded.</string>
+    <string name="pool_detail_refused">The site confirmed that this page is unavailable.</string>
+    <string name="pool_detail_unconfirmed">The site didn’t return these pages.</string>
     <string name="pool_detail_filtered_partial">All loaded posts were hidden by safe mode or filters.</string>
     <string name="pool_detail_filtered_all">All posts in this pool are hidden by safe mode or filters.</string>
     <string name="pool_detail_load_more">Load more</string>
@@ -10,4 +13,7 @@
     <string name="pool_detail_continue_reading">Continue reading (%1$d/%2$d)</string>
     <string name="pool_detail_download_pool">Download pool</string>
     <string name="pool_detail_downloading_pool">Downloading pool…</string>
+    <string name="pool_detail_target_failed">Couldn’t load page %1$d. Your reading progress hasn’t changed.</string>
+    <string name="pool_detail_target_inconclusive">Couldn’t confirm page %1$d right now. Your reading progress hasn’t changed.</string>
+    <string name="pool_detail_open_alternative">Open page %1$d</string>
 </resources>

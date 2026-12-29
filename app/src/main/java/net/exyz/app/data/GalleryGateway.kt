@@ -171,9 +171,14 @@ internal class GalleryGateway(
         isCurrent: () -> Boolean = { true },
     ): PoolSummary = withContext(Dispatchers.IO) {
         val op = wireOperation("pool", wireFields("id" to JsonPrimitive(id)))
-        BridgeJson.decodeFromJsonElement<WirePoolDto>(
-            nativeClient.request(site, op, auth.username, auth.key, isCurrent),
-        ).toDomain()
+        val result = nativeClient.request(site, op, auth.username, auth.key, isCurrent)
+        val pool = try {
+            BridgeJson.decodeFromJsonElement<WirePoolDto>(result).toDomain()
+        } catch (error: IllegalArgumentException) {
+            throw BridgeException.Decode("Invalid Pool response", error)
+        }
+        if (pool.id != id) throw BridgeException.Decode("Unexpected Pool ID")
+        pool
     }
 
     suspend fun pools(
@@ -273,7 +278,8 @@ internal fun WirePoolDto.toDomain() = PoolSummary(
     category = category,
     isActive = isActive,
     postCount = postCount,
-    postIds = postIds,
+    postIds = postIds.orEmpty(),
+    summaryOnly = postIds == null,
     createdAt = createdAt,
     updatedAt = updatedAt,
     creatorName = creatorName,

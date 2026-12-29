@@ -11,6 +11,6 @@ internal fun DownloadRecord.passesContentFilter(safeOnly: Boolean, rules: Blackl
     if (safeOnly && normalizedRating != "s") return false
     if (rules.isEmpty) return true
     if (normalizedRating == null || tags.isEmpty()) return false
-    return !rules.hides(toLocalPost())
+    return !rules.hidesDownload(toLocalPost())
 }
 
