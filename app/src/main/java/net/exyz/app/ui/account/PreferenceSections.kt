@@ -29,11 +29,43 @@ private enum class Section(val title: Int, val hint: Int) {
 }
 
 @Composable
+internal fun CachedFilterNotice(
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+    onRefresh: (() -> Unit)? = null,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.secondaryContainer,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.pref_cached_filter),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+            )
+            if (onRefresh != null) {
+                TextButton(onClick = onRefresh, enabled = !refreshing) {
+                    Text(stringResource(R.string.retry))
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PreferenceSections(
     controller: PreferenceController,
     signedIn: Boolean,
     site: Site,
     profileOnly: Boolean = false,
+    onSignIn: (() -> Unit)? = null,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     val scopeLabel = stringResource(
@@ -61,8 +93,14 @@ internal fun PreferenceSections(
     }
     if (confirmed) Text(stringResource(R.string.pref_saved), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.primary)
     if (state.loading) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+    if (state.isCachedFilter) CachedFilterNotice(refreshing = state.loading)
     if (section == null) state.error?.let {
         Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+        if (it == R.string.auth_error && onSignIn != null) {
+            TextButton(onClick = onSignIn, modifier = Modifier.padding(horizontal = 16.dp)) {
+                Text(stringResource(R.string.sign_in))
+            }
+        }
     }
     if (signedIn && !state.ready) return
     for (entry in Section.entries) {

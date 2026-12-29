@@ -52,6 +52,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -153,6 +154,7 @@ import net.exyz.app.ui.about.isActiveUpdateTransfer
 import net.exyz.app.ui.about.openWeb
 import net.exyz.app.ui.about.isStartupSheetDismissedForSkip
 import net.exyz.app.ui.account.AccountScreen
+import net.exyz.app.ui.account.CachedFilterNotice
 import net.exyz.app.ui.account.SettingsSection
 import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
@@ -242,10 +244,11 @@ internal fun ReaderPreferenceGate(
     preferences: PreferenceState,
     retry: () -> Unit,
     offlineOnly: Boolean = false,
+    login: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     when {
-        preferences.ready -> content()
+        preferences.filterReady -> content()
         preferences.loading -> LinearWavyProgressIndicator(Modifier.fillMaxWidth())
         else -> Column(
             modifier = Modifier.fillMaxSize().padding(24.dp),
@@ -257,7 +260,12 @@ internal fun ReaderPreferenceGate(
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (!offlineOnly) Button(retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
+            if (!offlineOnly) {
+                Button(retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
+                if (preferences.error == R.string.auth_error && login != null) {
+                    OutlinedButton(login, shape = appFullShape()) { Text(stringResource(R.string.sign_in)) }
+                }
+            }
         }
     }
 }
@@ -420,8 +428,10 @@ internal fun GalleryApp(
     val favoriteFilter = favoritesState.filter
     val prefState by siteSession.preferences.state.collectAsStateWithLifecycle()
     val prefs = prefState.value
+    val fullPrefs = prefState.fullPreferences
+    val showStats = fullPrefs?.showStats == true
     val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
-    val waiting = !prefState.ready
+    val waiting = !prefState.filterReady
     val safe = safeOnly || prefs.safe || waiting
     val knownFavorites = remember(favoritesState.posts) { favoritesState.posts.mapTo(HashSet()) { it.id } }
     val historyPosts = remember(browsingHistory, safe, rules, waiting, knownFavorites, historyFavoriteChanges) {
@@ -430,8 +440,8 @@ internal fun GalleryApp(
         }
     }
     val coverFilterKey = remember(safe, rules, waiting) { if (waiting) null else poolCoverFilterKey(safe, rules) }
-    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefState.ready) {
-        if (!prefState.ready) {
+    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefState.filterReady) {
+        if (!prefState.filterReady) {
             SubscriptionUnreadState()
         } else {
             val visibleObserved = observedSubscriptionPosts.values.filter { (!safe || it.rating == "s") && !rules.hides(it) }
@@ -525,8 +535,8 @@ internal fun GalleryApp(
 
     val popular = activeDestination == Destination.Popular
     val remote = activeDestination == Destination.Favorites
-    LaunchedEffect(popular, board.needsLoad, prefState.ready) {
-        if (popular && board.needsLoad && prefState.ready) popularVm.load(board.period)
+    LaunchedEffect(popular, board.needsLoad, prefState.filterReady) {
+        if (popular && board.needsLoad && prefState.filterReady) popularVm.load(board.period)
     }
     LaunchedEffect(board.period) { popularGrid.reset() }
 
@@ -559,7 +569,7 @@ internal fun GalleryApp(
         val raw = sourceFor(target)
         return when {
             target == Destination.History -> raw
-            !prefState.ready -> emptyList()
+            !prefState.filterReady -> emptyList()
             else -> raw.filter { (!safe || it.rating == "s") && !rules.hides(it) }
         }
     }
@@ -694,7 +704,7 @@ internal fun GalleryApp(
     val showBottomBar = barVisible && !bottomBarHidden
 
     val preferenceStatus: @Composable () -> Unit = {
-        ReaderPreferenceGate(prefState, siteSession.preferences::refresh) {}
+        ReaderPreferenceGate(prefState, siteSession.preferences::refresh, login = navigator::openLogin) {}
     }
 
     val shell: @Composable (Destination, SettingsSection?, GalleryPage?, FeedViewModel?) -> Unit = { target, section, settingsPage, entrySearchVm ->
@@ -747,7 +757,7 @@ internal fun GalleryApp(
         val visiblePosts = remember(target, rawPosts, historyPosts, safe, rules, prefState.ready) {
             when {
                 target == Destination.History -> historyPosts
-                !prefState.ready -> emptyList()
+                !prefState.filterReady -> emptyList()
                 else -> rawPosts.filter { (!safe || it.rating == "s") && !rules.hides(it) }
             }
         }
@@ -755,6 +765,9 @@ internal fun GalleryApp(
         val barOnPage = !useRail && appSettings.showBottomBar &&
             target != Destination.Account && target != Destination.Downloads && !loginPage
         val pageContent: @Composable () -> Unit = {
+            if (!accountPage && prefState.isCachedFilter) {
+                CachedFilterNotice(refreshing = prefState.loading, onRefresh = siteSession.preferences::refresh)
+            }
             if (target == Destination.Bookmarks) {
                 BookmarksSwitcher(pools = bookmarksPools) { selected ->
                     quickReadBookmark = null
@@ -792,7 +805,7 @@ internal fun GalleryApp(
                     contentFiltered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
                     grid = bookmarksGrid,
                     display = targetDisplay,
-                    showStats = prefs.showStats,
+                    showStats = showStats,
                     pendingFavorites = account.pendingFavoriteIds,
                     open = {
                         siteSession.postCache.put(it)
@@ -825,7 +838,7 @@ internal fun GalleryApp(
                     downloadCoordinator = downloads,
                     filter = downloadFilter,
                     policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors, offlineOnly = true,
-                        revokedIds = revokedIds, deniedIds = deniedIds, siteAccessDenied = !prefState.ready || progressItems == null),
+                        revokedIds = revokedIds, deniedIds = deniedIds,                     siteAccessDenied = !prefState.filterReady || progressItems == null),
                     snackbar = snacks,
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
@@ -950,6 +963,7 @@ internal fun GalleryApp(
                         onRemoveHistory = libraryVm::removeBrowsingHistory,
                         onClearBrowsingHistory = libraryVm::clearBrowsingHistory,
                         backupActions = backupActions,
+                        onSignIn = navigator::openLogin,
                     )
                 } else if (target == Destination.History) {
                     HistoryScreen(
@@ -960,7 +974,7 @@ internal fun GalleryApp(
                         saved = savedIds,
                         states = historyGrid,
                         display = targetDisplay,
-                        showStats = prefs.showStats,
+                        showStats = showStats,
                         pendingFavorites = account.pendingFavoriteIds,
                         onToggleRecording = libraryVm::setRecordBrowsingHistory,
                         onRemove = libraryVm::removeBrowsingHistory,
@@ -988,7 +1002,7 @@ internal fun GalleryApp(
                         saved = savedIds,
                         states = subscriptionsGrid,
                         display = targetDisplay,
-                        showStats = prefs.showStats,
+                        showStats = showStats,
                         pendingFavorites = account.pendingFavoriteIds,
                         onSelectArtist = subscriptionsVm::selectArtist,
                         onRefresh = { subscriptionsVm.refresh(keepContent = true) },
@@ -1070,7 +1084,7 @@ internal fun GalleryApp(
                         bookmark = libraryVm::toggleBookmark,
                         chooseBookmarkFolder = { bookmarkPickerPost = it },
                         pendingFavorites = account.pendingFavoriteIds,
-                        showStats = prefs.showStats,
+                        showStats = showStats,
                         filtered = visiblePosts.isEmpty() && (rawPosts.isNotEmpty() || when {
                             hasGallery -> galleryState.page > 0 && !galleryState.endReached
                             remotePage -> favoritesState.page > 0 && !favoritesState.endReached
@@ -1399,7 +1413,7 @@ internal fun GalleryApp(
                                         scroll = if (favoritesTab) favoriteGrid else uploadGrid,
                                         display = displays.global, tab = tab, favoriteCount = profileState.profile?.favoriteCount,
                                         waiting = waiting, saved = savedIds, pendingFavorites = account.pendingFavoriteIds,
-                                        showStats = prefs.showStats, login = navigator::openLogin,
+                                        showStats = showStats, login = navigator::openLogin,
                                         open = { navigator.openPost(it.id, PostDetailSource.PROFILE, tab) },
                                         bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = { bookmarkPickerPost = it },
                                         favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
@@ -1501,7 +1515,10 @@ internal fun GalleryApp(
                                         query = if (route.source == PostDetailSource.SEARCH) navigator.activeSearchQuery() else "",
                                         tagDisplay = tagDisplay,
                                         mediaPreferences = mediaPreferences,
-                                        preferences = prefs,
+                                        preferences = fullPrefs,
+                                        blockAuthors = prefs.blockAuthors,
+                                        cachedFilter = prefState.isCachedFilter,
+                                        onRefreshPreferences = siteSession.preferences::refresh,
                                         rules = rules,
                                         updateTags = { display ->
                                             settingsStore.edit { s -> s.updateContent(site) { it.copy(tagDisplay = display) } }
@@ -1611,7 +1628,7 @@ internal fun GalleryApp(
                                         downloadAction = poolDownloadAction,
                                         saved = savedIds,
                                         display = displays.global,
-                                        showStats = prefs.showStats,
+                                        showStats = showStats,
                                         safe = safe,
                                         rules = rules,
                                         pendingFavorites = account.pendingFavoriteIds,
@@ -1649,7 +1666,7 @@ internal fun GalleryApp(
                                 }
                             }
                             entry<AppRoute.PoolReader> { route ->
-                                ReaderPreferenceGate(prefState, siteSession.preferences::refresh, route.offlineOnly) {
+                                ReaderPreferenceGate(prefState, siteSession.preferences::refresh, route.offlineOnly, login = navigator::openLogin) {
                                     if (route.offlineOnly && !downloadsReady) {
                                         RouteFallbackScreen(
                                             loading = true,
@@ -1695,7 +1712,7 @@ internal fun GalleryApp(
                                         orderVersion = version ?: 0L,
                                         policyCurrent = {
                                             val live = siteSession.preferences.state.value
-                                            navigator.current === route && siteSession.epoch.get() == epoch && live.ready &&
+                                            navigator.current === route && siteSession.epoch.get() == epoch && live.filterReady &&
                                                 (version == null || siteSession.poolCoordinator.currentOrderVersion(route.poolId) == version) &&
                                                 (settingsStore.settings.value.contentFor(site).safeOnly || live.value.safe) == safe &&
                                                 live.value.blocked == prefs.blocked && live.value.blockAuthors == prefs.blockAuthors &&

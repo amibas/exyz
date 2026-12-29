@@ -7,7 +7,9 @@ import kotlinx.coroutines.withTimeout
 import net.exyz.app.R
 import net.exyz.app.data.AccountIdentity
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.FetchedPreferences
 import net.exyz.app.data.scopeId
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
 import org.junit.Assert.assertEquals
@@ -54,7 +56,7 @@ class GalleryAccountSessionTest {
             scope = this,
             fetch = { auth ->
                 requested.complete(auth)
-                sync.await()
+                FetchedPreferences(sync.await(), FilterPolicyOrigin.REMOTE_CONFIRMED)
             },
             savePreferences = { _, _, updated -> updated },
             credentials = session.credentials::get,
@@ -80,7 +82,7 @@ class GalleryAccountSessionTest {
             scope = this,
             fetch = { auth ->
                 if (!online) throw IOException("offline")
-                SitePreferences(id = 19, name = auth.username)
+                FetchedPreferences(SitePreferences(id = 19, name = auth.username), FilterPolicyOrigin.REMOTE_CONFIRMED)
             },
             savePreferences = { _, _, updated -> updated },
             credentials = session.credentials::get,

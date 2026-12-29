@@ -6,9 +6,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.IOException
+import net.exyz.app.R
 import net.exyz.app.data.BridgeException
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.FetchedPreferences
+import net.exyz.app.model.FilterPolicyOrigin
+import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.SitePreferences
+import net.exyz.app.model.toFilterPolicy
 
 internal data class PreferenceState(
     val value: SitePreferences = SitePreferences(),
@@ -17,15 +23,21 @@ internal data class PreferenceState(
     val error: Int? = null,
     val saved: Int = 0,
     val ready: Boolean = false,
-)
+    val filterReady: Boolean = ready,
+    val origin: FilterPolicyOrigin = if (ready) FilterPolicyOrigin.REMOTE_CONFIRMED else FilterPolicyOrigin.UNKNOWN,
+) {
+    val filterPolicy: PostFilterPolicy? get() = value.toFilterPolicy().takeIf { filterReady }
+    val fullPreferences: SitePreferences? get() = value.takeIf { ready }
+    val isCachedFilter: Boolean get() = filterReady && origin == FilterPolicyOrigin.CONFIRMED_CACHE
+}
 
 internal class PreferenceController(
     private val scope: CoroutineScope,
-    private val fetch: suspend (Credentials) -> SitePreferences,
+    private val fetch: suspend (Credentials) -> FetchedPreferences,
     private val savePreferences: suspend (Credentials, SitePreferences, SitePreferences) -> SitePreferences,
     private val credentials: () -> Credentials,
     private val session: () -> Long,
-    private val fetchFresh: suspend (Credentials) -> SitePreferences = fetch,
+    private val fetchFresh: suspend (Credentials) -> FetchedPreferences = fetch,
     private val applied: (SitePreferences) -> Unit,
 ) {
     private val current = MutableStateFlow(PreferenceState())
@@ -47,7 +59,12 @@ internal class PreferenceController(
         job = null
         generation++
         accessDenied = false
-        current.value = PreferenceState(value = value, ready = true)
+        current.value = PreferenceState(
+            value = value,
+            ready = true,
+            filterReady = true,
+            origin = FilterPolicyOrigin.GUEST_LOCAL,
+        )
         applied(value)
     }
 
@@ -73,29 +90,47 @@ internal class PreferenceController(
         job = scope.launch {
             try {
                 if (requestSession != session() || requestGeneration != generation) throw CancellationException()
-                val settings = if (change == null) {
-                    if (requireFresh || accessDenied) fetchFresh(auth) else fetch(auth)
+                val result = if (change == null) {
+                    if (requireFresh || accessDenied || before.ready) fetchFresh(auth) else fetch(auth)
                 } else {
-                    savePreferences(auth, before.value, change)
+                    FetchedPreferences(
+                        value = savePreferences(auth, before.value, change),
+                        origin = before.origin,
+                    )
                 }
                 if (requestSession != session() || requestGeneration != generation) return@launch
                 accessDenied = false
+                val fullReady = !result.filterOnly
                 current.value = PreferenceState(
-                    value = settings,
-                    ready = true,
+                    value = result.value,
+                    ready = fullReady,
+                    filterReady = true,
+                    origin = result.origin,
+                    error = if (result.filterOnly) R.string.network_error else null,
                     saved = before.saved + if (change == null) 0 else 1,
                 )
-                applied(settings)
+                applied(result.value)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (requestSession != session() || requestGeneration != generation) return@launch
                 // A failed retry must not reinstate a cached policy after a Site refusal.
-                if (change == null && (e is BridgeException.Auth || e is BridgeException.Denied)) accessDenied = true
-                current.value = before.copy(
-                    loading = false, saving = false, error = userMessage(e), ready = before.ready && !accessDenied,
-                )
+                if (change == null && isAccessRefusal(e)) {
+                    accessDenied = true
+                    current.value = PreferenceState(error = userMessage(e), saved = before.saved)
+                } else {
+                    current.value = before.copy(
+                        loading = false,
+                        saving = false,
+                        error = userMessage(e),
+                    )
+                }
             }
         }
     }
+
+    private fun isAccessRefusal(error: Throwable): Boolean =
+        error is BridgeException.Auth ||
+            error is BridgeException.Denied ||
+            (error is IOException && (error.message == "auth" || error.message == "denied"))
 }

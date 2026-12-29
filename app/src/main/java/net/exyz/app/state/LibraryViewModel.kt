@@ -137,7 +137,7 @@ internal class LibraryViewModel(
         val order = request.order
         val page = request.page
         if (page.postId != settlement.postId || page.slot != settlement.pageIndex || order.site != site) return
-        fun current(): Boolean = request.epoch == siteSession.epoch.get() && siteSession.isPreferencesReady() &&
+        fun current(): Boolean = request.epoch == siteSession.epoch.get() && siteSession.isFilterPolicyReady() &&
             (order.orderVersion == 0L || order.orderVersion == siteSession.poolCoordinator.currentOrderVersion(order.poolId)) &&
             page.postId !in siteSession.postCache.revokedIds.value && page.postId !in siteSession.poolCoordinator.deniedIds.value
         if (!current()) return

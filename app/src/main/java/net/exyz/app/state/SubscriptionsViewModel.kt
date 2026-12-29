@@ -67,7 +67,7 @@ internal class SubscriptionsViewModel(
         },
         pageSize = ::currentPageSize,
         safeOnly = siteSession::isEffectiveSafe,
-        ready = siteSession::isPreferencesReady,
+        ready = siteSession::isFilterPolicyReady,
         autoLoad = autoLoad,
         onLoaded = ::onPageLoaded,
     )
@@ -109,13 +109,13 @@ internal class SubscriptionsViewModel(
                     _observedPosts.value = emptyMap()
                     _sessionSeenPosts.value = emptySet()
                     feed.reset()
-                    if (siteSession.isPreferencesReady()) feed.refresh(keepContent = false)
+                    if (siteSession.isFilterPolicyReady()) feed.refresh(keepContent = false)
                 }
         }
         vmScope.launch {
             combine(
                 siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
+                siteSession.preferences.state.map { it.filterReady }.distinctUntilChanged(),
             ) { safe, ready -> safe to ready }
                 .distinctUntilChanged()
                 .drop(1)
@@ -129,7 +129,7 @@ internal class SubscriptionsViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (siteSession.isPreferencesReady()) feed.refresh(keepContent = true)
+                    if (siteSession.isFilterPolicyReady()) feed.refresh(keepContent = true)
                 }
         }
     }

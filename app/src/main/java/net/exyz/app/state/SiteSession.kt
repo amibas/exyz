@@ -24,8 +24,10 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.passesContentFilter
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.Site
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicLong
@@ -115,21 +117,21 @@ internal class SiteSession(
 
     val preferences = PreferenceController(
         scope = scope,
-        fetch = preferencesGateway::fetch,
+        fetch = preferencesGateway::fetchWithOrigin,
         savePreferences = preferencesGateway::save,
         credentials = credentials::get,
         session = epoch::get,
-        fetchFresh = { preferencesGateway.fetch(it, allowOfflineFallback = false) },
+        fetchFresh = { preferencesGateway.fetchWithOrigin(it, allowOfflineFallback = false) },
     ) {
         onPreferencesApplied()
     }
 
     val effectiveSafe: StateFlow<Boolean> = combine(safeOnly, preferences.state) { localSafe, prefs ->
-        localSafe || prefs.value.safe || !prefs.ready
+        localSafe || prefs.value.safe || !prefs.filterReady
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
-        initialValue = initialSafeOnly || preferences.state.value.value.safe || !preferences.state.value.ready,
+        initialValue = initialSafeOnly || preferences.state.value.value.safe || !preferences.state.value.filterReady,
     )
 
     private val _favoriteOverrides = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
@@ -176,12 +178,12 @@ internal class SiteSession(
 
     fun isEffectiveSafe(): Boolean {
         val prefs = preferences.state.value
-        return safeOnly.value || prefs.value.safe || !prefs.ready
+        return safeOnly.value || prefs.value.safe || !prefs.filterReady
     }
 
     fun canReadOffline(record: DownloadRecord): Boolean {
         val prefs = preferences.state.value
-        return prefs.ready &&
+        return prefs.filterReady &&
             record.site == site.id &&
             record.postId !in postCache.revokedIds.value &&
             record.state == DownloadState.DONE &&
@@ -193,11 +195,17 @@ internal class SiteSession(
         val prefs = preferences.state.value
         return net.exyz.app.model.PoolReadingPolicy(
             safe = isEffectiveSafe(), rules = Blacklist(prefs.value.blocked), blockAuthors = prefs.value.blockAuthors,
-            siteAccessDenied = !prefs.ready, revokedIds = postCache.revokedIds.value, deniedIds = poolCoordinator.deniedIds.value,
+            siteAccessDenied = !prefs.filterReady, revokedIds = postCache.revokedIds.value, deniedIds = poolCoordinator.deniedIds.value,
         )
     }
 
+    fun isFilterPolicyReady(): Boolean = preferences.state.value.filterReady
+
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
+
+    fun filterPolicyOrigin(): FilterPolicyOrigin = preferences.state.value.origin
+
+    fun currentFilterPolicy(): PostFilterPolicy? = preferences.state.value.filterPolicy
 
     @Synchronized
     fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset = onReset)

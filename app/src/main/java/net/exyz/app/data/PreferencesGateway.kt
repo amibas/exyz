@@ -15,11 +15,19 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import net.exyz.app.NativeClient
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteCapabilities
 import net.exyz.app.model.SitePreferences
 import org.json.JSONObject
 import java.io.IOException
+
+internal data class FetchedPreferences(
+    val value: SitePreferences,
+    val origin: FilterPolicyOrigin,
+) {
+    val filterOnly: Boolean get() = origin == FilterPolicyOrigin.CONFIRMED_CACHE
+}
 
 internal class PreferencesGateway(
     private val site: Site,
@@ -52,7 +60,9 @@ internal class PreferencesGateway(
                     val id = json["id"]?.jsonPrimitive?.longOrNull
                     val safe = json["safe"]?.jsonPrimitive?.booleanOrNull
                     val blocked = json["blocked"]?.jsonPrimitive?.contentOrNull
-                    val blockAuthors = json["blockAuthors"]?.jsonPrimitive?.booleanOrNull ?: false
+                    val rawBlockAuthors = json["blockAuthors"]
+                    val blockAuthors = if (rawBlockAuthors == null) false
+                    else rawBlockAuthors.jsonPrimitive.booleanOrNull ?: return@let null
                     if (id == null || safe == null || blocked == null) null
                     else SitePreferences(id = id, safe = safe, blocked = blocked, blockAuthors = blockAuthors)
                 } catch (_: Exception) { null }
@@ -72,21 +82,39 @@ internal class PreferencesGateway(
     )
 
     suspend fun fetch(auth: Credentials, allowOfflineFallback: Boolean = true): SitePreferences =
+        fetchWithOrigin(auth, allowOfflineFallback).value
+
+    suspend fun fetchWithOrigin(auth: Credentials, allowOfflineFallback: Boolean = true): FetchedPreferences =
         withContext(Dispatchers.IO) {
-            if (!usesRemotePreferences(auth)) return@withContext readLocal(site).withSupportedAvatar()
+            if (!usesRemotePreferences(auth)) {
+                return@withContext FetchedPreferences(
+                    value = readLocal(site).withSupportedAvatar(),
+                    origin = FilterPolicyOrigin.GUEST_LOCAL,
+                )
+            }
             val settings = try {
                 fetchRemote(site, auth)
             } catch (error: IOException) {
-                if (!allowOfflineFallback || (error is BridgeException && error !is BridgeException.Network)) throw error
-                return@withContext readConfirmed(site, auth)
+                if (
+                    !allowOfflineFallback ||
+                    (error is BridgeException && error !is BridgeException.Network) ||
+                    error.isPermanentBridgeError()
+                ) throw error
+                val cached = readConfirmed(site, auth)
                     ?.takeIf { it.id > 0 && (auth.accountId == null || auth.accountId == it.id.toString()) }
                     ?: throw error
+                return@withContext FetchedPreferences(
+                    value = cached.filterPolicy(),
+                    origin = FilterPolicyOrigin.CONFIRMED_CACHE,
+                )
             }
-        if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) throw BridgeException.Auth()
-        val confirmed = settings.withSupportedAvatar()
-        writeConfirmed(site, auth, confirmed.filterPolicy())
-        confirmed
-    }
+            if (settings.id <= 0 || auth.accountId?.let { it != settings.id.toString() } == true) {
+                throw BridgeException.Auth()
+            }
+            val confirmed = settings.withSupportedAvatar()
+            writeConfirmed(site, auth, confirmed.filterPolicy())
+            FetchedPreferences(value = confirmed, origin = FilterPolicyOrigin.REMOTE_CONFIRMED)
+        }
 
     suspend fun save(auth: Credentials, before: SitePreferences, updated: SitePreferences): SitePreferences =
         withContext(Dispatchers.IO) {

@@ -58,7 +58,7 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
 
     fun permits(post: Post): Boolean {
         val prefs = session.preferences.state.value
-        return prefs.ready && post.site == session.site && post.id == id &&
+        return prefs.filterReady && post.site == session.site && post.id == id &&
             post.permittedBy(session.isEffectiveSafe(), Blacklist(prefs.value.blocked), prefs.value.blockAuthors, uploadOwner)
     }
 

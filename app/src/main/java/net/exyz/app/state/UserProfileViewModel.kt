@@ -39,7 +39,7 @@ internal class UserProfileViewModel(
         val user = current.profile
         // Only a Post already available in this session can establish avatar visibility.
         val post = user?.avatarId?.let(session.postCache::get)
-        if (user == null || post == null || post.site != session.site || !prefs.ready ||
+        if (user == null || post == null || post.site != session.site || !prefs.filterReady ||
             ((safe || prefs.value.safe) && post.rating != "s") || !post.preview.startsWith("https://")
         ) return@combine current
         val rules = Blacklist(prefs.value.blocked)

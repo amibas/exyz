@@ -66,7 +66,7 @@ internal class ProfileUploadsViewModel(
         }
         scope.launch {
             combine(session.sessionEpoch, session.safeOnly, session.preferences.state, settings.settings) { version, safe, prefs, app ->
-                GridRequest(version, safe || prefs.value.safe, prefs.ready, prefs.error.takeUnless { prefs.ready },
+                GridRequest(version, safe || prefs.value.safe, prefs.filterReady, prefs.error.takeUnless { prefs.filterReady },
                     prefs.value.blocked, prefs.value.blockAuthors, app.galleryDisplay.pageSize, app.galleryDisplay.paginated)
             }.distinctUntilChanged().collect { request ->
                 if (request.epoch != session.epoch.get()) return@collect
@@ -109,7 +109,7 @@ internal class ProfileUploadsViewModel(
     fun refresh() = load(true)
     fun retry() {
         if (epoch != session.epoch.get()) return
-        if (!session.isPreferencesReady()) session.preferences.refresh() else load(failedRefresh, failedPage)
+        if (!session.isFilterPolicyReady()) session.preferences.refresh() else load(failedRefresh, failedPage)
     }
     fun loadMore() {
         val ui = current.value
@@ -125,7 +125,7 @@ internal class ProfileUploadsViewModel(
     }
 
     private fun load(reset: Boolean, target: Int? = null) {
-        if (epoch != session.epoch.get() || !session.isPreferencesReady() || userId <= 0 || current.value.retryBlocked ||
+        if (epoch != session.epoch.get() || !session.isFilterPolicyReady() || userId <= 0 || current.value.retryBlocked ||
             (publicFavorites && !session.site.capabilities.publicFavorites)) return
         val requestGeneration = ++generation
         val requestEpoch = epoch

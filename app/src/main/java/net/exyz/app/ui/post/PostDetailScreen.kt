@@ -73,6 +73,7 @@ import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.media.PlaybackActions
 import net.exyz.app.ui.media.FullscreenVideo
+import net.exyz.app.ui.account.CachedFilterNotice
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -99,7 +100,10 @@ internal fun PostDetailScreen(
     query: String,
     tagDisplay: TagDisplay,
     mediaPreferences: MediaPreferences,
-    preferences: SitePreferences,
+    preferences: SitePreferences?,
+    blockAuthors: Boolean = false,
+    cachedFilter: Boolean = false,
+    onRefreshPreferences: (() -> Unit)? = null,
     rules: Blacklist,
     updateTags: (TagDisplay) -> Unit,
     loadCounts: suspend (List<String>) -> Map<String, Long>,
@@ -130,8 +134,12 @@ internal fun PostDetailScreen(
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val link = post.site.postUrl(post.id)
+    val showStats = preferences?.showStats == true
+    val hideComments = preferences == null || preferences.hideComments
+    val commentThreshold = preferences?.threshold
+    val collapseDescription = preferences?.collapseDescription ?: true
     val voting = signedIn && post.site.capabilities.postVoting && post.id > 0
-    if (preferences.showStats && voting) VoteSnackbar(vote.problem, snacks, login)
+    if (showStats && voting) VoteSnackbar(vote.problem, snacks, login)
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
     val localRecord = downloadRecords[downloadKey(post)]?.takeIf { it.isReadablePoolPage(safe, rules) }
@@ -188,7 +196,7 @@ internal fun PostDetailScreen(
             site = post.site,
             poolId = poolId,
             currentPost = post.id,
-            policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, preferences.blockAuthors),
+            policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, blockAuthors),
             media = mediaPreferences,
             cache = artworkConnectionsCache,
             noteCache = noteCache,
@@ -214,12 +222,12 @@ internal fun PostDetailScreen(
     var zoom by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     var zoomOriginal by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
     var discussion by rememberSaveable(post.site, post.id) { mutableStateOf(false) }
-    if (discussion && !preferences.hideComments) {
+    if (discussion && !hideComments && commentThreshold != null) {
         val state by thread.state.collectAsStateWithLifecycle()
-        val visible = remember(state.comments, preferences, rules, post.site) {
+        val visible = remember(state.comments, commentThreshold, blockAuthors, rules, post.site) {
             state.comments.filter { comment ->
-                comment.score >= preferences.threshold &&
-                    (!preferences.blockAuthors || !rules.hidesAuthor(comment.authorId, comment.author))
+                comment.score >= commentThreshold &&
+                    (!blockAuthors || !rules.hidesAuthor(comment.authorId, comment.author))
             }
         }
         LaunchedEffect(post.site, post.id) { thread.open(post.id) }
@@ -356,7 +364,7 @@ internal fun PostDetailScreen(
                 )
                 Text("${post.width} × ${post.height}   ${post.ext.uppercase()}   ${stringResource(R.string.rating, post.rating.uppercase())}",
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                PostStatistics(post.id, post.score, post.favorites, preferences.showStats, voting, vote, onVote, retryVote)
+                PostStatistics(post.id, post.score, post.favorites, showStats, voting, vote, onVote, retryVote)
                 if (notesAvailable) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedButton(onClick = {
@@ -371,7 +379,7 @@ internal fun PostDetailScreen(
             }
             HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!preferences.hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
+                if (!hideComments) Button({ discussion = true }, shape = appFullShape()) { Text(stringResource(R.string.comments_title)) }
                 DownloadButton(
                     post = post,
                     downloads = downloads,
@@ -415,7 +423,7 @@ internal fun PostDetailScreen(
     }
     val descriptionCard: @Composable () -> Unit = {
         DetailCard {
-            var expanded by rememberSaveable(post.site, post.id) { mutableStateOf(!preferences.collapseDescription) }
+            var expanded by rememberSaveable(post.site, post.id) { mutableStateOf(!collapseDescription) }
             Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.description_title), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -508,12 +516,15 @@ internal fun PostDetailScreen(
                     state = list,
                     contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp),
                 ) {
+                    if (cachedFilter) item(key = "cached-filter") {
+                        CachedFilterNotice(onRefresh = onRefreshPreferences)
+                    }
                     item(key = "info") { infoCard() }
                     if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
                     item(key = "related") {
                         key(post.site, post.id, safe, accountName) {
                             ArtworkConnections(
-                                post, safe, rules, preferences.showStats, loadRelated,
+                                post, safe, rules, showStats, loadRelated,
                                 { poolId -> onOpenPoolReader?.invoke(poolId, post.id) ?: run { readingPool = poolId } },
                                 openRelated, search,
                                 artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,
@@ -530,12 +541,15 @@ internal fun PostDetailScreen(
                     media(Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(mediaRatio))
                 }
                 if (player != null) item { videoActions() }
+                if (cachedFilter) item {
+                    CachedFilterNotice(onRefresh = onRefreshPreferences)
+                }
                 item { infoCard() }
                 if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
                 item(key = "related") {
                     key(post.site, post.id, safe, accountName) {
                         ArtworkConnections(
-                            post, safe, rules, preferences.showStats, loadRelated,
+                            post, safe, rules, showStats, loadRelated,
                             { poolId -> onOpenPoolReader?.invoke(poolId, post.id) ?: run { readingPool = poolId } },
                             openRelated, search,
                             artworkConnectionsCache, subscribedArtists, onToggleArtistSubscription,

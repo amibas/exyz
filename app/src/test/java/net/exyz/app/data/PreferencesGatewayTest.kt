@@ -1,12 +1,15 @@
 package net.exyz.app.data
 
 import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteCapabilities
 import net.exyz.app.model.SitePreferences
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
 
@@ -80,11 +83,89 @@ class PreferencesGatewayTest {
         val alice = Credentials("alice", "key-a", "42")
         val bob = Credentials("bob", "key-b", "43")
         val e621 = gateway(Site.E621)
-        assertEquals("fox", e621.fetch(alice).blocked)
+        val fresh = e621.fetchWithOrigin(alice)
+        assertEquals(FilterPolicyOrigin.REMOTE_CONFIRMED, fresh.origin)
+        assertFalse(fresh.filterOnly)
+        assertEquals("fox", fresh.value.blocked)
         online = false
-        assertEquals(SitePreferences(id = 42, safe = true, blocked = "fox"), e621.fetch(alice))
-        assertThrows(IOException::class.java) { runBlocking { e621.fetch(bob) } }
-        assertThrows(IOException::class.java) { runBlocking { gateway(Site.BLEP).fetch(alice) } }
+        val cached = e621.fetchWithOrigin(alice)
+        assertEquals(FilterPolicyOrigin.CONFIRMED_CACHE, cached.origin)
+        assertTrue(cached.filterOnly)
+        assertEquals(SitePreferences(id = 42, safe = true, blocked = "fox"), cached.value)
+        assertThrows(IOException::class.java) { runBlocking { e621.fetchWithOrigin(bob) } }
+        assertThrows(IOException::class.java) { runBlocking { gateway(Site.BLEP).fetchWithOrigin(alice) } }
+        Unit
+    }
+
+    @Test
+    fun cachedFilterStripsFullPreferenceFieldsAndRejectsAuthOrRefusalErrors() = runBlocking {
+        val alice = Credentials("alice", "key-a", "42")
+        var stored: SitePreferences? = SitePreferences(
+            id = 42, name = "alice", about = "bio", safe = true, blocked = "fox", blockAuthors = true,
+            threshold = 5, hideComments = true, showStats = false,
+        )
+        var failure: IOException = BridgeException.Network("offline")
+        val gateway = PreferencesGateway(
+            site = Site.E621,
+            readLocal = { SitePreferences() }, writeLocal = { _, _ -> },
+            readConfirmed = { _, _ -> stored }, writeConfirmed = { _, _, value -> stored = value },
+            fetchRemote = { _, _ -> throw failure },
+            saveRemote = { _, _, _, updated -> updated },
+        )
+        val cached = gateway.fetchWithOrigin(alice)
+        assertEquals(FilterPolicyOrigin.CONFIRMED_CACHE, cached.origin)
+        assertEquals(SitePreferences(id = 42, safe = true, blocked = "fox", blockAuthors = true), cached.value)
+
+        // Mismatched or invalid cached account IDs must never grant access.
+        stored = SitePreferences(id = 99, safe = false, blocked = "")
+        assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
+        stored = SitePreferences(id = 0, safe = false, blocked = "")
+        assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
+
+        // Auth/denial errors (typed or raw IOException) must never fall back to cache.
+        stored = SitePreferences(id = 42, safe = true, blocked = "fox", blockAuthors = true)
+        for (refusal in listOf(BridgeException.Auth(), BridgeException.Denied(), IOException("auth"), IOException("denied"))) {
+            failure = refusal
+            assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
+        }
+        Unit
+    }
+
+    @Test
+    fun guestLocalPreferencesReportGuestOrigin() = runBlocking {
+        val gateway = PreferencesGateway(
+            site = Site.E621,
+            readLocal = { SitePreferences(blocked = "guest_tag", blockAuthors = true) },
+            writeLocal = { _, _ -> },
+            fetchRemote = { _, _ -> error("Unexpected remote fetch") },
+            saveRemote = { _, _, _, _ -> error("Unexpected remote save") },
+        )
+        val result = gateway.fetchWithOrigin(Credentials.ANONYMOUS)
+        assertEquals(FilterPolicyOrigin.GUEST_LOCAL, result.origin)
+        assertFalse(result.filterOnly)
+        assertEquals("guest_tag", result.value.blocked)
+        assertTrue(result.value.blockAuthors)
+    }
+
+    @Test
+    fun malformedConfirmedBlockAuthorsJsonIsRejected() = runBlocking {
+        val settings = SettingsRepository(
+            net.exyz.app.state.InMemoryPreferencesDataStore(),
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Unconfined),
+        )
+        val alice = Credentials("alice", "key", "42")
+        settings.setConfirmedFilters(
+            Site.E621,
+            requireNotNull(alice.accountScope()),
+            """{"id":42,"safe":false,"blocked":"fox","blockAuthors":"yes"}""",
+        )
+        val native = net.exyz.app.NativeClient(object : net.exyz.app.NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                """{"err":{"code":"network"}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        val gateway = PreferencesGateway(Site.E621, settings, native)
+        assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
         Unit
     }
 

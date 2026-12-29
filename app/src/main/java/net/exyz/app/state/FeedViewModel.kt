@@ -59,7 +59,7 @@ internal class FeedViewModel(
         paginated = { currentDisplay().paginated },
         session = siteSession.epoch::get,
         safeOnly = siteSession::isEffectiveSafe,
-        ready = siteSession::isPreferencesReady,
+        ready = siteSession::isFilterPolicyReady,
         cacheVersion = siteSession.postCache::revocationVersion,
         onLoaded = { epoch, version, posts -> siteSession.cacheIfCurrent(epoch) { siteSession.postCache.putAll(posts, version) } },
         queryRequired = queryRequired,
@@ -90,7 +90,7 @@ internal class FeedViewModel(
                 .collect {
                     resetSearchesForAccount()
                     feed.clearContent()
-                    if (siteSession.isPreferencesReady()) feed.refresh()
+                    if (siteSession.isFilterPolicyReady()) feed.refresh()
                 }
         }
         vmScope.launch {
@@ -104,7 +104,7 @@ internal class FeedViewModel(
             var initialized = false
             combine(
                 siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
+                siteSession.preferences.state.map { it.filterReady }.distinctUntilChanged(),
             ) { safe, ready -> safe to ready }
                 .distinctUntilChanged()
                 .collect { (_, ready) ->
@@ -123,7 +123,7 @@ internal class FeedViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (siteSession.isPreferencesReady()) feed.refresh()
+                    if (siteSession.isFilterPolicyReady()) feed.refresh()
                 }
         }
     }

@@ -103,10 +103,10 @@ internal class PostDetailViewModel(
         }
         hydrate()
         vmScope.launch {
-            combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.value.takeIf { prefs.ready } }
+            combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.filterPolicy }
                 .distinctUntilChanged().collect {
                     synchronized(siteSession) {
-                        if (ownerAccount != siteSession.accountGeneration || !siteSession.isPreferencesReady()) return@collect
+                        if (ownerAccount != siteSession.accountGeneration || !siteSession.isFilterPolicyReady()) return@collect
                         val post = votes.state.value.read?.post ?: baseState.value.post ?: return@collect
                         if (!votes.permits(post)) votes.revoke(R.string.filtered_post, post)
                     }
@@ -148,7 +148,7 @@ internal class PostDetailViewModel(
         detailJob = vmScope.launch {
             var token: Long? = null
             try {
-                siteSession.preferences.state.first { it.ready }
+                siteSession.preferences.state.first { it.filterReady }
                 if (!isCurrent()) return@launch
                 val previous = votes.state.value.read
                 val cached = if (forceRemote) baseState.value.post else siteSession.postCache.get(postId)

@@ -69,7 +69,7 @@ internal class FavoritesViewModel(
                 .collect {
                     paginator.invalidate()
                     current.value = FavoritesUiState()
-                    if (siteSession.credentials.get().isSignedIn && siteSession.isPreferencesReady()) {
+                    if (siteSession.credentials.get().isSignedIn && siteSession.isFilterPolicyReady()) {
                         load(reset = true)
                     }
                 }
@@ -78,7 +78,7 @@ internal class FavoritesViewModel(
             var initialized = false
             combine(
                 siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.ready }.distinctUntilChanged(),
+                siteSession.preferences.state.map { it.filterReady }.distinctUntilChanged(),
             ) { safe, ready -> safe to ready }
                 .distinctUntilChanged()
                 .collect { (_, ready) ->
@@ -97,7 +97,7 @@ internal class FavoritesViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (siteSession.credentials.get().isSignedIn && siteSession.isPreferencesReady()) {
+                    if (siteSession.credentials.get().isSignedIn && siteSession.isFilterPolicyReady()) {
                         load(reset = true)
                     }
                 }
@@ -151,7 +151,7 @@ internal class FavoritesViewModel(
 
     private fun load(reset: Boolean, step: Int = 1, targetPage: Int? = null) {
         val creds = siteSession.credentials.get()
-        if (!creds.isSignedIn || !siteSession.isPreferencesReady()) return
+        if (!creds.isSignedIn || !siteSession.isFilterPolicyReady()) return
         val ui = current.value
         val display = currentDisplay()
         val requestSession = siteSession.epoch.get()

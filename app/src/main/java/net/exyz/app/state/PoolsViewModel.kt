@@ -58,7 +58,7 @@ internal class PoolsViewModel(
                 .drop(1)
                 .collect {
                     controller.resetForSite()
-                    if (siteSession.isPreferencesReady()) {
+                    if (siteSession.isFilterPolicyReady()) {
                         controller.refresh(keepContent = false)
                         resolveCovers()
                     }
@@ -67,7 +67,7 @@ internal class PoolsViewModel(
         vmScope.launch {
             combine(
                 siteSession.effectiveSafe,
-                siteSession.preferences.state.map { it.ready to it.value.blocked }.distinctUntilChanged(),
+                siteSession.preferences.state.map { it.filterReady to it.value.blocked }.distinctUntilChanged(),
             ) { safe, (ready, blocked) -> Triple(safe, ready, blocked) }
                 .distinctUntilChanged()
                 .drop(1)

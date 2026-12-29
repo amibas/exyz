@@ -25,8 +25,10 @@ import net.exyz.app.data.DownloadState
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.Site
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -357,6 +359,180 @@ class SiteSessionTest {
     }
 
     @Test
+    fun cachedFilterDoesNotAllowUnconfirmedAccountSettingsToBeSaved() = runBlocking {
+        var saves = 0
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = """{"err":{"code":"network"}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        val gateway = PreferencesGateway(
+            site = Site.E621, readLocal = { net.exyz.app.model.SitePreferences() }, writeLocal = { _, _ -> },
+            fetchRemote = { _, _ -> throw java.io.IOException("offline") },
+            saveRemote = { _, _, _, updated -> saves++; updated },
+            readConfirmed = { _, _ -> net.exyz.app.model.SitePreferences(id = 7, safe = false, blocked = "fox", blockAuthors = true) },
+        )
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), gateway)
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+        )
+        session.switchAccount(Credentials("alice", "test", "7"))
+        val cached = withTimeout(2_000) { session.preferences.state.first { it.filterReady } }
+        assertFalse(cached.ready)
+        assertTrue(cached.isCachedFilter)
+        assertEquals(FilterPolicyOrigin.CONFIRMED_CACHE, cached.origin)
+        assertEquals(PostFilterPolicy(safe = false, blocked = "fox", blockAuthors = true), cached.filterPolicy)
+        assertNull(cached.fullPreferences)
+        assertEquals(net.exyz.app.R.string.network_error, cached.error)
+        assertTrue(session.isFilterPolicyReady())
+        assertFalse(session.isPreferencesReady())
+        assertEquals(FilterPolicyOrigin.CONFIRMED_CACHE, session.filterPolicyOrigin())
+        assertTrue(session.canReadOffline(record))
+        session.preferences.save(cached.value.copy(about = "unconfirmed"))
+        kotlinx.coroutines.delay(100)
+        assertEquals(0, saves)
+    }
+
+    @Test
+    fun firstSignedInFetchRefusalDoesNotFallBackToConfirmedCache() = runBlocking {
+        for ((code, expectedMessage) in listOf(
+            "auth" to net.exyz.app.R.string.auth_error,
+            "denied" to net.exyz.app.R.string.denied,
+        )) {
+            val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                var response = """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"fox","blacklist_users":true}}"""
+                val native = NativeClient(object : NativeBridgeTransport {
+                    override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+                    override fun cancel(requestId: Long) = Unit
+                })
+                val settings = SettingsRepository(InMemoryPreferencesDataStore(), workerScope)
+                val first = SiteSession(Site.E621, workerScope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+                first.switchAccount(Credentials("alice", "test", "7"))
+                withTimeout(2_000) { first.preferences.state.first { it.ready } }
+
+                val record = DownloadRecord(
+                    site = Site.E621.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+                    state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+                )
+                response = """{"err":{"code":"$code"}}"""
+                val second = SiteSession(Site.E621, workerScope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+                second.switchAccount(Credentials("alice", "test", "7"))
+                val refused = withTimeout(2_000) { second.preferences.state.first { it.error != null } }
+                assertFalse(refused.filterReady)
+                assertFalse(refused.ready)
+                assertEquals(FilterPolicyOrigin.UNKNOWN, refused.origin)
+                assertEquals(expectedMessage, refused.error)
+                assertTrue(second.isEffectiveSafe())
+                assertFalse(second.canReadOffline(record))
+
+                response = """{"err":{"code":"network"}}"""
+                second.preferences.refresh()
+                val retried = withTimeout(2_000) { second.preferences.state.first { !it.loading } }
+                assertFalse(retried.filterReady)
+                assertFalse(retried.ready)
+                assertEquals(FilterPolicyOrigin.UNKNOWN, retried.origin)
+                assertFalse(second.canReadOffline(record))
+            } finally {
+                workerScope.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun firstSignedInFetchWithMismatchedOrInvalidCacheLeavesFilterUnknown() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val native = NativeClient(object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                    """{"err":{"code":"network"}}"""
+                override fun cancel(requestId: Long) = Unit
+            })
+            val settings = SettingsRepository(InMemoryPreferencesDataStore(), workerScope)
+            val record = DownloadRecord(
+                site = Site.E621.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+                state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+            )
+            // Seed alice's confirmed cache on e621.
+            settings.setConfirmedFilters(Site.E621, "id:7", """{"id":7,"safe":false,"blocked":"","blockAuthors":false}""")
+            // Seed an invalid id<=0 entry for carol on e621.
+            settings.setConfirmedFilters(Site.E621, "id:9", """{"id":0,"safe":false,"blocked":"","blockAuthors":false}""")
+
+            val cases = listOf(
+                Site.E621 to Credentials("miss", "key", "99"),
+                Site.E621 to Credentials("bob", "key", "8"),
+                Site.BLEP to Credentials("alice", "key", "7"),
+                Site.E621 to Credentials("carol", "key", "9"),
+                Site.E621 to Credentials("bad", "key", "not-an-id"),
+            )
+            for ((site, auth) in cases) {
+                val session = SiteSession(site, workerScope, GalleryGateway(site, native), PreferencesGateway(site, settings, native))
+                session.switchAccount(auth)
+                val failed = withTimeout(2_000) { session.preferences.state.first { it.error != null } }
+                assertFalse("$site/$auth should not expose filter", failed.filterReady)
+                assertFalse("$site/$auth should not expose full prefs", failed.ready)
+                assertEquals(FilterPolicyOrigin.UNKNOWN, failed.origin)
+                assertTrue(session.isEffectiveSafe())
+                assertFalse(session.canReadOffline(record.copy(site = site.id)))
+            }
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun invalidRemoteIdentityDoesNotCacheOrExposeFilterPolicy() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            var response = """{"ok":{"id":0,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"secret"}}"""
+            val native = NativeClient(object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+                override fun cancel(requestId: Long) = Unit
+            })
+            val settings = SettingsRepository(InMemoryPreferencesDataStore(), workerScope)
+            val session = SiteSession(Site.E621, workerScope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+            session.switchAccount(Credentials("alice", "key", "7"))
+            val failed = withTimeout(2_000) { session.preferences.state.first { it.error != null } }
+            assertFalse(failed.filterReady)
+            assertFalse(failed.ready)
+            assertEquals(FilterPolicyOrigin.UNKNOWN, failed.origin)
+            assertEquals(net.exyz.app.R.string.auth_error, failed.error)
+            assertNull(settings.confirmedFilters(Site.E621, "id:7"))
+
+            response = """{"err":{"code":"network"}}"""
+            session.preferences.refresh()
+            val retried = withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+            assertFalse(retried.filterReady)
+            assertEquals(FilterPolicyOrigin.UNKNOWN, retried.origin)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun offlineRefreshReportsFailureAndKeepsConfirmedProfileAndCommentRules() = runBlocking {
+        var response = """{"ok":{"id":7,"name":"alice","profile_about":"artist","comment_threshold":12,"hide_comments":true,"enable_safe_mode":true,"blacklisted_tags":"fox","blacklist_users":true}}"""
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.switchAccount(Credentials("alice", "test", "7"))
+        val confirmed = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertEquals(FilterPolicyOrigin.REMOTE_CONFIRMED, confirmed.origin)
+        assertTrue(confirmed.filterReady)
+        response = """{"err":{"code":"network"}}"""
+        session.preferences.refresh()
+        val failed = withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertEquals(confirmed.value, failed.value)
+        assertEquals(confirmed.value, failed.fullPreferences)
+        assertEquals(FilterPolicyOrigin.REMOTE_CONFIRMED, failed.origin)
+        assertEquals(net.exyz.app.R.string.network_error, failed.error)
+        assertTrue(failed.ready)
+        assertTrue(failed.filterReady)
+        assertFalse(failed.isCachedFilter)
+    }
+
+    @Test
     fun deniedPreferenceRefreshClosesOfflineAccessUntilPolicyIsConfirmedAgain() = runBlocking {
         val accepted = """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":""}}"""
         var response = accepted
@@ -376,15 +552,21 @@ class SiteSessionTest {
         assertFalse(session.canReadOffline(record))
         response = """{"err":{"code":"denied"}}"""
         session.preferences.refresh()
-        withTimeout(2_000) { session.preferences.state.first { it.error != null } }
+        val denied = withTimeout(2_000) { session.preferences.state.first { it.error != null } }
+        assertFalse(denied.filterReady)
+        assertFalse(denied.ready)
+        assertEquals(FilterPolicyOrigin.UNKNOWN, denied.origin)
         assertFalse(session.canReadOffline(record.copy(postId = 13)))
         response = """{"err":{"code":"network"}}"""
         session.preferences.refresh()
-        withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        val retried = withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertFalse(retried.filterReady)
+        assertEquals(FilterPolicyOrigin.UNKNOWN, retried.origin)
         assertFalse(session.canReadOffline(record.copy(postId = 13)))
         response = accepted
         session.preferences.refresh()
-        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        val recovered = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertEquals(FilterPolicyOrigin.REMOTE_CONFIRMED, recovered.origin)
         assertTrue(session.canReadOffline(record.copy(postId = 13)))
         assertFalse(session.canReadOffline(record))
     }
@@ -407,7 +589,7 @@ class SiteSessionTest {
                             if (offline) throw java.io.IOException("offline")
                             assertEquals("alice", username)
                             assertEquals("secret", apiKey)
-                            """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"gore"}}"""
+                            """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":"gore","blacklist_users":true}}"""
                         }
                         else -> """{"ok":{}}"""
                     }
@@ -443,8 +625,12 @@ class SiteSessionTest {
                 preferencesGateway = PreferencesGateway(Site.E621, settings, native),
             )
             restarted.switchAccount(Credentials("alice", "secret", "7"))
-            val cached = withTimeout(2_000) { restarted.preferences.state.first { it.ready } }
-            assertEquals("gore", cached.value.blocked)
+            val cached = withTimeout(2_000) { restarted.preferences.state.first { it.filterReady } }
+            assertFalse(cached.ready)
+            assertTrue(cached.isCachedFilter)
+            assertEquals(FilterPolicyOrigin.CONFIRMED_CACHE, cached.origin)
+            assertEquals(PostFilterPolicy(safe = false, blocked = "gore", blockAuthors = true), cached.filterPolicy)
+            assertNull(cached.fullPreferences)
             assertEquals(7L, cached.value.id)
             assertTrue(settings.readBackupSettings().guestPreferences.isEmpty())
 
@@ -491,6 +677,8 @@ class SiteSessionTest {
 
             assertFalse(session.account.value.signedIn)
             val ready = withTimeout(2_000) { session.preferences.state.first { it.ready } }
+            assertTrue(ready.filterReady)
+            assertEquals(FilterPolicyOrigin.GUEST_LOCAL, ready.origin)
             assertNull(ready.error)
         } finally {
             workerScope.cancel()
