@@ -4,8 +4,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import net.exyz.app.data.BridgeException
 import net.exyz.app.data.toPoolOnlineErrorEvidence
 import net.exyz.app.model.PoolOnlineEvidence
@@ -30,6 +28,8 @@ internal data class PoolQueryKey(
     val accountEpoch: Long,
     val kind: PoolQueryKind,
     val key: String,
+    val poolId: Long? = null,
+    val orderVersion: Long? = null,
 )
 
 internal data class PoolBatchFetchResult(
@@ -64,8 +64,7 @@ internal class PoolSessionCoordinator(
     private val inFlight = HashMap<PoolQueryKey, InFlight>()
     private val orderSnapshots = HashMap<Long, PoolOrderSnapshot>()
     private val nextOrderVersion = AtomicLong(0L)
-    private val denied = MutableStateFlow<Set<Long>>(emptySet())
-    val deniedIds = denied.asStateFlow()
+    val deniedIds = session.postCache.withheldIds
 
     fun freezeOrderSnapshot(pool: PoolSummary, forceRefresh: Boolean = false): PoolOrderSnapshot =
         synchronized(lock) {
@@ -122,12 +121,15 @@ internal class PoolSessionCoordinator(
         if (orderedDistinct.isEmpty()) return PoolBatchFetchResult(emptyMap())
         verifyCurrent(requestSession, poolId, expectedOrderVersion)
 
+        val readVersion = session.postCache.revocationVersion()
+        fun eligible(id: Long) = id !in deniedIds.value && id !in session.postCache.revokedIds.value &&
+            !session.postCache.revokedSince(id, readVersion)
         val cached = LinkedHashMap<Long, Post>()
         val missing = ArrayList<Long>()
         val revoked = session.postCache.revokedIds.value
         for (id in orderedDistinct) {
-            val hit = if (!bypassCache && id !in revoked) {
-                session.postCache.get(id)?.takeIf { it.site == session.site }
+            val hit = if (!bypassCache && id !in revoked && id !in deniedIds.value) {
+                session.postCache.get(id, requireSite = true)?.takeIf { it.site == session.site }
             } else {
                 null
             }
@@ -141,15 +143,16 @@ internal class PoolSessionCoordinator(
         val missingSet = canonicalMissing.toHashSet()
         val auth = session.credentials.get()
         val query = canonicalMissing.joinToString(",", prefix = "id:")
-        val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.POST_BATCH, query)
+        val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.POST_BATCH, query, poolId, expectedOrderVersion)
 
         return try {
             val found = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion, publish = { result, cacheVersion ->
                 result.onSuccess { matched ->
-                    session.postCache.putAll(matched.values, cacheVersion)
-                    if (matched.keys.any { it in denied.value }) denied.value -= matched.keys
+                    session.postCache.publishBatch(matched.values, missingSet - matched.keys, cacheVersion)
                 }.onFailure { error ->
-                    if (error.toPoolOnlineErrorEvidence() is PoolOnlineEvidence.AccessDenied) denied.value += missingSet
+                    if (error.toPoolOnlineErrorEvidence() is PoolOnlineEvidence.AccessDenied) {
+                        session.postCache.publishBatch(emptyList(), missingSet, cacheVersion)
+                    }
                 }
             }) {
                 val loaded = session.galleryGateway.search(
@@ -171,17 +174,17 @@ internal class PoolSessionCoordinator(
             val merged = LinkedHashMap<Long, Post>(cached.size + found.size)
             for (id in orderedDistinct) {
                 val post = cached[id] ?: found[id] ?: continue
-                merged[id] = post
+                if (eligible(id)) merged[id] = post
             }
             PoolBatchFetchResult(
                 postsById = merged,
-                omittedIds = missingSet - found.keys,
+                omittedIds = orderedDistinct.toSet() - merged.keys,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
             PoolBatchFetchResult(
-                postsById = cached,
+                postsById = cached.filterKeys(::eligible),
                 failedIds = missingSet,
                 error = error,
             )
@@ -196,14 +199,13 @@ internal class PoolSessionCoordinator(
     ): PoolOnlineEvidence {
         verifyCurrent(requestSession, poolId, expectedOrderVersion)
         val auth = session.credentials.get()
-        val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.SINGLE_POST, postId.toString())
+        val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.SINGLE_POST, postId.toString(), poolId, expectedOrderVersion)
         return try {
             val post = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion, publish = { result, cacheVersion ->
                 result.onSuccess { confirmed ->
                     session.postCache.acceptDetail(confirmed, cacheVersion)
-                    if (postId in denied.value) denied.value -= postId
                 }.onFailure { error ->
-                    if (error is BridgeException.Denied || error is BridgeException.NotFound) session.postCache.revoke(postId)
+                    if (error is BridgeException.Denied || error is BridgeException.NotFound) session.postCache.revoke(postId, version = cacheVersion)
                 }
             }) {
                 session.galleryGateway.postDetail(postId, auth) {
@@ -223,7 +225,6 @@ internal class PoolSessionCoordinator(
             val copy = inFlight.values.map(InFlight::deferred)
             inFlight.clear()
             orderSnapshots.clear()
-            denied.value = emptySet()
             copy
         }
         toCancel.forEach { it.cancel() }
@@ -254,7 +255,7 @@ internal class PoolSessionCoordinator(
                 existing.waiters++
                 existing
             } else {
-                val cacheVersion = session.postCache.revocationVersion()
+                val cacheVersion = session.postCache.beginPoolRequest()
                 lateinit var created: InFlight
                 val deferred = scope.async<Any?> {
                     try {

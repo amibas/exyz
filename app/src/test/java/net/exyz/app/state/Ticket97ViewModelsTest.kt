@@ -1101,7 +1101,7 @@ class Ticket97ViewModelsTest {
             }
             batch65Started.await()
             val readerJob = async(start = CoroutineStart.UNDISPATCHED) {
-                session.poolCoordinator.loadPosts((61L..72L).toList(), poolId = 7L)
+                session.poolCoordinator.loadPosts((61L..72L).toList(), poolId = 7L, expectedOrderVersion = vm.state.value.orderVersion)
             }
             assertEquals(1, batch65Calls.get())
 
