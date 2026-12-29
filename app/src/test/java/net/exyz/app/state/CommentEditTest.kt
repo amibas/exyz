@@ -279,6 +279,7 @@ class CommentEditTest {
         next("update_comment").reply("""{"ok":{}}""")
         next("comment").reply("""{"err":{"code":"network"}}""")
         val failed = thread.await { !it.sending }
+        assertFalse(9L in failed.pendingEdits)
         assertEquals("changed", failed.draft)
         assertEquals("[b]Hi[/b]", failed.comments.single().body)
         assertEquals(R.string.comment_edit_unconfirmed, failed.sendError)
@@ -286,16 +287,21 @@ class CommentEditTest {
         thread.send()
         next("comment").reply("""{"ok":${row(body = "changed")}}""")
         val checked = thread.await { !it.sending }
+        assertFalse(9L in checked.pendingEdits)
         assertEquals("changed further", checked.draft)
         assertEquals(9L, checked.editingId)
         assertTrue(calls.tryReceive().isFailure)
         thread.send()
         next("update_comment").reply("""{"err":{"code":"bad_request","http_status":422}}""")
-        assertEquals(R.string.comment_edit_rejected, thread.await { !it.sending }.sendError)
+        val rejected = thread.await { !it.sending }
+        assertFalse(9L in rejected.pendingEdits)
+        assertEquals(R.string.comment_edit_rejected, rejected.sendError)
         thread.send()
         next("update_comment").reply("""{"err":{"code":"network"}}""")
         next("comment").reply("""{"ok":${row(body = "changed further")}}""")
-        assertNull(thread.await { !it.sending }.editingId)
+        val finished = thread.await { !it.sending }
+        assertFalse(9L in finished.pendingEdits)
+        assertNull(finished.editingId)
         assertTrue(calls.tryReceive().isFailure)
     }
 

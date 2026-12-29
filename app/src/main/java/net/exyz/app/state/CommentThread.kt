@@ -463,6 +463,12 @@ internal class CommentThread(
         current.update { it.copy(sending = true, sendError = null, editSaved = false) }
         sendJob?.cancel()
         sendJob = scope.launch {
+            var ownsEdit = edit != null
+            fun releaseEditLocked() {
+                if (!ownsEdit) return
+                ownsEdit = false
+                shared?.finishEdit(edit!!.id, this@CommentThread)
+            }
             try {
                 if (requestGeneration != generation || requestSession != session()) throw CancellationException()
                 if (edit != null) {
@@ -486,6 +492,7 @@ internal class CommentThread(
                         shared?.publishDetail(saved)
                         if (!saved.isOwnedBy(before.viewerId) || saved.hidden) throw BridgeException.Decode("Unconfirmed comment edit")
                         val matches = saved.body == expected
+                        releaseEditLocked()
                         current.update {
                             when {
                                 matches && body == expected -> it.copy(edit = null, draft = edit.reply, sending = false, editSaved = true)
@@ -525,6 +532,7 @@ internal class CommentThread(
                         else -> userMessage(e)
                     }
                     val waitMs = (e as? BridgeException.Limited)?.waitMs ?: 0L
+                    releaseEditLocked()
                     current.update {
                         val uncertain = edit != null && e is BridgeException.Limited && e.httpStatus == 503
                         it.copy(sending = false, sendError = message,
@@ -533,7 +541,7 @@ internal class CommentThread(
                     if (waitMs > 0) startSendCooldown(waitMs, requestGeneration, requestSession)
                 }
             } finally {
-                if (edit != null) synchronized(siteSession ?: this@CommentThread) { shared?.finishEdit(edit.id, this@CommentThread) }
+                if (ownsEdit) synchronized(siteSession ?: this@CommentThread) { releaseEditLocked() }
             }
         }
     }
