@@ -816,6 +816,27 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun profileHidesPrivateCountsBeforeQueuedCollectorsResume() = runBlocking {
+        val (session, _) = newSession(fakeTransport { op ->
+            if ("settings" in op) """{"ok":{"id":7,"name":"reader"}}"""
+            else """{"ok":{"id":17,"name":"Owner","favorite_count":15}}"""
+        })
+        session.switchAccount(Credentials("reader", "key"))
+        withTimeout(2000) { session.preferences.state.first { it.ready } }
+        // Use this event loop so the switch and first observation happen in the same turn.
+        val entry = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val displayed = UserProfileViewModel(session, 17, entry).state
+            assertEquals(15L, withTimeout(2000) { displayed.first { !it.loading } }.profile?.favoriteCount)
+            session.switchAccount(Credentials.ANONYMOUS)
+            assertNull(displayed.value.profile)
+            assertNull(displayed.first().profile)
+        } finally {
+            entry.cancel()
+        }
+    }
+
+    @Test
     fun unauthorizedProfileOffersSignInAndWaitsForRateLimitBeforeRetry(): Unit = runBlocking {
         val (authSession, _) = newSession(fakeTransport { """{"err":{"code":"auth"}}""" })
         val auth = UserProfileViewModel(authSession, 17, scope)
