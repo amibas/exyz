@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
+import net.exyz.app.data.BridgeException
 import net.exyz.app.data.toPoolOnlineErrorEvidence
 import net.exyz.app.model.PoolOnlineEvidence
 import net.exyz.app.model.PoolOrderSnapshot
@@ -186,8 +187,17 @@ internal class PoolSessionCoordinator(
         val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.SINGLE_POST, postId.toString())
         return try {
             val post = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion) {
-                val detail = session.galleryGateway.postDetail(postId, auth) {
-                    requestSession == session.epoch.get()
+                val detail = try {
+                    session.galleryGateway.postDetail(postId, auth) {
+                        requestSession == session.epoch.get()
+                    }
+                } catch (error: Throwable) {
+                    if (error is BridgeException.Denied || error is BridgeException.NotFound) {
+                        session.cacheIfCurrent(requestSession) {
+                            session.postCache.revoke(postId)
+                        }
+                    }
+                    throw error
                 }
                 session.cacheIfCurrent(requestSession) {
                     session.postCache.acceptDetail(detail.post)
