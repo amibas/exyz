@@ -73,7 +73,10 @@ class PreferencesGatewayTest {
             site = site,
             readLocal = { SitePreferences() }, writeLocal = { _, _ -> },
             readConfirmed = { s, auth -> cache[s to requireNotNull(auth.accountScope())] },
-            writeConfirmed = { s, auth, value -> cache[s to requireNotNull(auth.accountScope())] = value },
+            writeConfirmed = { s, auth, value, _ ->
+                val key = s to requireNotNull(auth.accountScope())
+                if (value == null) cache.remove(key) else cache[key] = value
+            },
             fetchRemote = { _, auth ->
                 if (!online) throw IOException("offline")
                 SitePreferences(id = auth.accountId!!.toLong(), name = auth.username, safe = true, blocked = "fox")
@@ -108,7 +111,7 @@ class PreferencesGatewayTest {
         val gateway = PreferencesGateway(
             site = Site.E621,
             readLocal = { SitePreferences() }, writeLocal = { _, _ -> },
-            readConfirmed = { _, _ -> stored }, writeConfirmed = { _, _, value -> stored = value },
+            readConfirmed = { _, _ -> stored }, writeConfirmed = { _, _, value, _ -> stored = value },
             fetchRemote = { _, _ -> throw failure },
             saveRemote = { _, _, _, updated -> updated },
         )
@@ -123,9 +126,11 @@ class PreferencesGatewayTest {
         assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
 
         // Auth/denial errors (typed or raw IOException) must never fall back to cache.
-        stored = SitePreferences(id = 42, safe = true, blocked = "fox", blockAuthors = true)
         for (refusal in listOf(BridgeException.Auth(), BridgeException.Denied(), IOException("auth"), IOException("denied"))) {
+            stored = SitePreferences(id = 42, safe = true, blocked = "fox", blockAuthors = true)
             failure = refusal
+            assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
+            failure = BridgeException.Network()
             assertThrows(IOException::class.java) { runBlocking { gateway.fetchWithOrigin(alice) } }
         }
         Unit

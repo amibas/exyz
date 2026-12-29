@@ -197,6 +197,7 @@ internal fun PostDetailScreen(
             poolId = poolId,
             currentPost = post.id,
             policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, blockAuthors),
+            cachedFilter = cachedFilter,
             media = mediaPreferences,
             cache = artworkConnectionsCache,
             noteCache = noteCache,
@@ -230,7 +231,6 @@ internal fun PostDetailScreen(
                     (!blockAuthors || !rules.hidesAuthor(comment.authorId, comment.author))
             }
         }
-        LaunchedEffect(post.site, post.id) { thread.open(post.id) }
         if (state.postId == post.id) CommentSheet(
             state = state.copy(comments = visible),
             site = post.site,

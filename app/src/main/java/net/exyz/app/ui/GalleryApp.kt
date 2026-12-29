@@ -754,7 +754,7 @@ internal fun GalleryApp(
             else -> null
         }
         val rawPosts = if (searchPage) searchStateValue.posts else sourceFor(target)
-        val visiblePosts = remember(target, rawPosts, historyPosts, safe, rules, prefState.ready) {
+        val visiblePosts = remember(target, rawPosts, historyPosts, safe, rules, prefState.filterReady) {
             when {
                 target == Destination.History -> historyPosts
                 !prefState.filterReady -> emptyList()
@@ -1695,6 +1695,7 @@ internal fun GalleryApp(
                                         currentPost = route.startPostId,
                                         policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors,
                                             offlineOnly = route.offlineOnly, revokedIds = revokedIds, deniedIds = deniedIds),
+                                        cachedFilter = prefState.isCachedFilter,
                                         media = mediaPreferences,
                                         cache = cache,
                                         noteCache = siteSession.notesCache,

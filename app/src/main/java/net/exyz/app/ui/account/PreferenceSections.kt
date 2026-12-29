@@ -72,7 +72,7 @@ internal fun PreferenceSections(
         if (signedIn && site.capabilities.remotePreferences) R.string.pref_remote else R.string.pref_device,
         site.title,
     )
-    var section by rememberSaveable(signedIn, site) { mutableStateOf<Section?>(null) }
+    var section by rememberSaveable(signedIn, site, state.ready) { mutableStateOf<Section?>(null) }
     var saved by rememberSaveable(signedIn, site) { mutableIntStateOf(state.saved) }
     var confirmed by remember { mutableStateOf(false) }
     LaunchedEffect(state.saved) {

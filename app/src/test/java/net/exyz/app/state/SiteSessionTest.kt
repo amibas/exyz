@@ -433,9 +433,52 @@ class SiteSessionTest {
                 assertFalse(retried.ready)
                 assertEquals(FilterPolicyOrigin.UNKNOWN, retried.origin)
                 assertFalse(second.canReadOffline(record))
+
+                val reopened = SiteSession(Site.E621, workerScope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+                reopened.switchAccount(Credentials("alice", "test", "7"))
+                val offline = withTimeout(2_000) { reopened.preferences.state.first { it.error != null } }
+                assertEquals(FilterPolicyOrigin.UNKNOWN, offline.origin)
+                assertFalse(reopened.canReadOffline(record))
+                assertTrue(reopened.poolReadingPolicy().siteAccessDenied)
             } finally {
                 workerScope.cancel()
             }
+        }
+    }
+
+    @Test
+    fun lateSettingsResultCannotUndoANewerConfirmationOrRefusalForTheSameAccount() = runBlocking {
+        val accepted = """{"ok":{"id":7,"name":"alice","blacklisted_tags":"fox"}}"""
+        val denied = """{"err":{"code":"denied"}}"""
+        val offline = """{"err":{"code":"network"}}"""
+        val auth = Credentials("alice", "test", "7")
+        for ((slow, fast) in listOf(denied to accepted, accepted to denied)) {
+            val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            fun open(response: () -> String): SiteSession {
+                val native = NativeClient(object : NativeBridgeTransport {
+                    override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response()
+                    override fun cancel(requestId: Long) = Unit
+                })
+                return SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+                    .also { it.switchAccount(auth) }
+            }
+            suspend fun SiteSession.loaded() = withTimeout(2_000) { preferences.state.first { !it.loading } }
+
+            assertTrue(open { accepted }.loaded().ready)
+            val older = open {
+                started.complete(Unit)
+                runBlocking { withTimeout(5_000) { release.await() } }
+                slow
+            }
+            withTimeout(2_000) { started.await() }
+            assertEquals(fast == accepted, open { fast }.loaded().ready)
+            release.complete(Unit)
+            older.loaded()
+            val reopened = open { offline }.loaded()
+            assertEquals(fast == accepted, reopened.isCachedFilter)
+            assertEquals(if (fast == accepted) "fox" else null, reopened.filterPolicy?.blocked)
         }
     }
 

@@ -9,6 +9,7 @@ import androidx.navigation3.runtime.NavBackStack
 import androidx.room3.Room
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -60,14 +61,17 @@ internal class PoolGalleryFixture : AutoCloseable {
     @Volatile var summaryOnly = false
     @Volatile var omitSaved = false
     @Volatile var confirmationTimeout = false
+    @Volatile private var settingsFailure: String? = null
     private fun post(id: String) =
         """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8}"""
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             requests += opJson
-            check(username.isEmpty() && apiKey.isEmpty())
+            if (settingsFailure == null) check(username.isEmpty() && apiKey.isEmpty())
             val op = Json.parseToJsonElement(opJson).jsonObject
             return when (op.getValue("op").jsonPrimitive.content) {
+                "settings" -> """{"err":{"code":"$settingsFailure"}}"""
+                "favorites" -> """{"ok":{"posts":[],"raw_count":0}}"""
                 "pool" -> {
                     runBlocking { withTimeout(10_000) { orderReady.await() } }
                     if (summaryOnly) """{"ok":{"id":42,"name":"Online chapter","post_count":100}}"""
@@ -108,12 +112,25 @@ internal class PoolGalleryFixture : AutoCloseable {
         }
     }
 
+    fun openOfflineAccount() = runBlocking {
+        settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":true,"blocked":"blocked","blockAuthors":false}""")
+        settingsFailure = "network"
+        withContext(Dispatchers.Main) { session.session.switchAccount(Credentials("reader", "key", "7")) }
+        withTimeout(5_000) { session.session.preferences.state.first { it.isCachedFilter } }
+    }
+
+    fun denyAccess() {
+        settingsFailure = "denied"
+        session.session.preferences.refresh()
+    }
+
     fun seedDownloads(includeSaved: Boolean = true) = runBlocking {
         val records = (if (includeSaved) 65L..66L else 66L..66L).map { id ->
             DownloadRecord(
                 site = site.id, postId = id, filename = "$id.png", mime = "image/png", sourceUrl = "",
                 state = DownloadState.DONE, localUri = image.toURI().toString(), rating = "s", ext = "png",
                 width = 8, height = 8, hasNotes = true,
+                tags = listOf(if (id == 65L) "comic" else "blocked"),
             ).withSelections(false, listOf(PoolMembership(42, "Local chapter", id.toInt() - 1, 100)))
         }
         check(AndroidDownloadStore(context, db, settings).save(records))

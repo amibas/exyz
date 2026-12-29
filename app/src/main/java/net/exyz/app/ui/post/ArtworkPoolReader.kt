@@ -66,6 +66,7 @@ import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.normalizeNotes
 import net.exyz.app.model.supportsNotes
+import net.exyz.app.ui.account.CachedFilterNotice
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.downloads.message
 import net.exyz.app.ui.media.ArtworkImage
@@ -108,6 +109,7 @@ internal fun ArtworkPoolReader(
     poolId: Long,
     currentPost: Long,
     policy: PoolReadingPolicy,
+    cachedFilter: Boolean = false,
     media: MediaPreferences,
     cache: ArtworkConnectionsCache,
     noteCache: NotesCache,
@@ -214,7 +216,9 @@ internal fun ArtworkPoolReader(
         ?.takeIf { id !in missingFiles && !policy.siteAccessDenied && id !in policy.deniedIds && id !in policy.revokedIds && it.isReadablePoolPage(safe, rules) }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
-            Scaffold(topBar = {
+            Scaffold(bottomBar = {
+                if (cachedFilter) CachedFilterNotice(Modifier.navigationBarsPadding())
+            }, topBar = {
                 TopAppBar(
                     title = {
                         val title = displayedPool?.name?.takeIf { it.isNotBlank() }?.replace('_', ' ')

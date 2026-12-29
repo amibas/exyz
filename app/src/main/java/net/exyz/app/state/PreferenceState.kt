@@ -6,11 +6,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
-import java.io.IOException
 import net.exyz.app.R
-import net.exyz.app.data.BridgeException
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.FetchedPreferences
+import net.exyz.app.data.isAccessRefusal
 import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.SitePreferences
@@ -115,7 +114,7 @@ internal class PreferenceController(
             } catch (e: Exception) {
                 if (requestSession != session() || requestGeneration != generation) return@launch
                 // A failed retry must not reinstate a cached policy after a Site refusal.
-                if (change == null && isAccessRefusal(e)) {
+                if (e.isAccessRefusal()) {
                     accessDenied = true
                     current.value = PreferenceState(error = userMessage(e), saved = before.saved)
                 } else {
@@ -128,9 +127,4 @@ internal class PreferenceController(
             }
         }
     }
-
-    private fun isAccessRefusal(error: Throwable): Boolean =
-        error is BridgeException.Auth ||
-            error is BridgeException.Denied ||
-            (error is IOException && (error.message == "auth" || error.message == "denied"))
 }

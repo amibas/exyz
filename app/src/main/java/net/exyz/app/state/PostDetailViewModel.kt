@@ -112,13 +112,33 @@ internal class PostDetailViewModel(
                     }
                 }
         }
-        if (comments != null) vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
+        if (comments != null) {
+            vmScope.launch { siteSession.viewer.collect { comments.updateViewer() } }
+            vmScope.launch {
+                combine(baseState, siteSession.preferences.state, siteSession.sessionEpoch) { detail, prefs, session ->
+                    // Preserve drafts during same-viewer renewal until preference loading settles.
+                    if (detail.post == null || !prefs.filterReady && prefs.error == null) null
+                    else session to (prefs.fullPreferences?.hideComments == false)
+                }.distinctUntilChanged().collect { access ->
+                    if (access == null) return@collect
+                    synchronized(siteSession) {
+                        if (ownerAccount != siteSession.accountGeneration || access.first != siteSession.epoch.get()) return@collect
+                        if (!access.second) {
+                            comments.reset()
+                            return@collect
+                        }
+                        val post = baseState.value.post ?: return@collect
+                        if (siteSession.preferences.state.value.fullPreferences?.hideComments != false || !votes.permits(post)) return@collect
+                        if (comments.state.value.postId == postId) comments.reauthenticate() else comments.open(postId)
+                    }
+                }
+            }
+        }
         vmScope.launch {
             siteSession.sessionEpoch.collect { next ->
                 if (next != epoch) {
                     epoch = next
                     if (ownerAccount == siteSession.accountGeneration) {
-                        comments?.reauthenticate()
                         hydrate(forceRemote = true)
                     } else {
                         opening++
@@ -217,7 +237,6 @@ internal class PostDetailViewModel(
             error = null,
         )
         if (opened) return
-        comments?.open(post.id)
         loadNotes(post)
         loadTagCounts(post)
     }
