@@ -1,8 +1,10 @@
 package net.exyz.app.data
 
 import android.content.Context
+import androidx.room3.ColumnInfo
 import androidx.room3.Dao
 import androidx.room3.Database
+import androidx.room3.Embedded
 import androidx.room3.Entity
 import androidx.room3.Insert
 import androidx.room3.OnConflictStrategy
@@ -61,6 +63,14 @@ internal data class DownloadEntity(
     val width: Int? = null,
     val height: Int? = null,
     val hasNotes: Boolean? = null,
+    @ColumnInfo(defaultValue = "1") val standalone: Boolean,
+)
+
+@Entity(tableName = "download_pools", primaryKeys = ["site", "postId", "poolId"])
+internal data class DownloadPoolEntity(
+    val site: String,
+    val postId: Long,
+    @Embedded val membership: PoolMembership,
 )
 
 @Entity(tableName = "offline_notes", primaryKeys = ["site", "postId"])
@@ -374,22 +384,37 @@ internal abstract class DownloadDao {
     @Query("SELECT * FROM downloads ORDER BY createdAt ASC")
     abstract suspend fun loadAll(): List<DownloadEntity>
 
+    @Query("SELECT * FROM download_pools ORDER BY rowid")
+    protected abstract suspend fun loadPools(): List<DownloadPoolEntity>
+
+    @Transaction
+    open suspend fun loadSnapshot() = DownloadSnapshot(loadAll(), loadPools())
+
+    @Query("DELETE FROM download_pools")
+    protected abstract suspend fun clearPools()
+
+    @Insert
+    protected abstract suspend fun insertPools(items: List<DownloadPoolEntity>)
+
     @Query("DELETE FROM downloads")
-    abstract suspend fun clear()
+    protected abstract suspend fun clear()
 
     @Query("DELETE FROM offline_notes WHERE site = :site AND postId = :postId")
     abstract suspend fun deleteOfflineNote(site: String, postId: Long)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    abstract suspend fun insertAll(items: List<DownloadEntity>)
+    @Insert
+    protected abstract suspend fun insertAll(items: List<DownloadEntity>)
 
     @Transaction
     open suspend fun replaceAll(
         items: List<DownloadEntity>,
+        pools: List<DownloadPoolEntity>,
         removedOfflineNotes: Collection<DownloadKey> = emptyList(),
     ) {
+        clearPools()
         clear()
         insertAll(items)
+        insertPools(pools)
         for (key in removedOfflineNotes) deleteOfflineNote(key.site, key.postId)
     }
 }
@@ -529,18 +554,36 @@ internal val MIGRATION_8_9 = object : Migration(8, 9) {
     }
 }
 
+private val MIGRATION_9_10 = object : Migration(9, 10) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE downloads ADD COLUMN standalone INTEGER NOT NULL DEFAULT 1")
+        connection.execute("UPDATE downloads SET standalone = 0 WHERE poolId IS NOT NULL")
+        connection.execute(
+            "CREATE TABLE download_pools (" +
+                "site TEXT NOT NULL, postId INTEGER NOT NULL, poolId INTEGER NOT NULL, " +
+                "poolName TEXT, poolPosition INTEGER, poolPostCount INTEGER, " +
+                "PRIMARY KEY(site, postId, poolId))",
+        )
+        connection.execute(
+            "INSERT INTO download_pools (site, postId, poolId, poolName, poolPosition, poolPostCount) " +
+                "SELECT site, postId, poolId, poolName, poolPosition, poolPostCount FROM downloads WHERE poolId IS NOT NULL",
+        )
+    }
+}
+
 @Database(
     entities = [
         BookmarkEntity::class,
         BookmarkFolderEntity::class,
         DownloadEntity::class,
+        DownloadPoolEntity::class,
         ArtistSubscriptionEntity::class,
         PoolBookmarkEntity::class,
         ReadingProgressEntity::class,
         OfflineNoteEntity::class,
         BrowsingHistoryEntity::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
@@ -554,8 +597,8 @@ internal abstract class AppDatabase : RoomDatabase() {
     abstract fun browsingHistoryDao(): BrowsingHistoryDao
 
     companion object {
-        fun create(context: Context): AppDatabase =
-            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "exyz.db")
+        fun create(context: Context, name: String = "exyz.db"): AppDatabase =
+            Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, name)
                 .addMigrations(
                     MIGRATION_1_2,
                     MIGRATION_2_3,
@@ -565,6 +608,7 @@ internal abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_6_7,
                     MIGRATION_7_8,
                     MIGRATION_8_9,
+                    MIGRATION_9_10,
                 )
                 .build()
     }

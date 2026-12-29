@@ -1,7 +1,4 @@
-package net.exyz.app.ui.downloads
-
-import net.exyz.app.data.DownloadRecord
-import net.exyz.app.data.toLocalPost
+package net.exyz.app.data
 import net.exyz.app.model.Blacklist
 
 /**

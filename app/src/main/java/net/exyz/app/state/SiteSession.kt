@@ -20,6 +20,10 @@ import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SessionLruCache
 import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
+import net.exyz.app.data.passesContentFilter
+import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -100,7 +104,7 @@ internal class SiteSession(
         synchronized(this) {
             if (epoch.get() != requestEpoch) throw CancellationException()
             save(auth)
-            activate(auth, identity.id) {}
+            activate(auth, identity.id, requireFresh = true) {}
         }
     }
 
@@ -115,6 +119,7 @@ internal class SiteSession(
         savePreferences = preferencesGateway::save,
         credentials = credentials::get,
         session = epoch::get,
+        fetchFresh = { preferencesGateway.fetch(it, allowOfflineFallback = false) },
     ) {
         onPreferencesApplied()
     }
@@ -173,12 +178,23 @@ internal class SiteSession(
         return safeOnly.value || prefs.value.safe || !prefs.ready
     }
 
+    fun canReadOffline(record: DownloadRecord): Boolean {
+        val prefs = preferences.state.value
+        return prefs.ready && record.state == DownloadState.DONE && !record.localUri.isNullOrBlank() &&
+            record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked))
+    }
+
     fun isPreferencesReady(): Boolean = preferences.state.value.ready
 
     @Synchronized
-    fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset)
+    fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset = onReset)
 
-    private fun activate(auth: Credentials, verifiedId: Long?, onReset: () -> Unit) {
+    private fun activate(
+        auth: Credentials,
+        verifiedId: Long?,
+        requireFresh: Boolean = false,
+        onReset: () -> Unit,
+    ) {
         val sameViewer = verifiedId != null && verifiedId == viewerId
         verification?.cancel()
         verification = null
@@ -189,7 +205,7 @@ internal class SiteSession(
         _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
-        accountSession.switchAccount(auth, preferences) {
+        accountSession.switchAccount(auth, preferences, requireFresh = requireFresh) {
             clearCaches(preserveCommunityWait = sameViewer)
             onReset()
         }

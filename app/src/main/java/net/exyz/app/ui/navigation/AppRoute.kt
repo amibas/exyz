@@ -89,6 +89,7 @@ internal sealed interface AppRoute : NavKey {
     @Serializable data class PoolReader(
         val poolId: Long,
         val startPostId: Long,
+        val offlineOnly: Boolean = false,
     ) : AppRoute
 
     @Serializable data class Settings(

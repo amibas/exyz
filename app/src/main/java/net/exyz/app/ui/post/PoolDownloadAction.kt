@@ -27,6 +27,7 @@ import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolDownloadPreparation
 import net.exyz.app.data.PoolDownloadReady
+import net.exyz.app.data.PoolStartResult
 import net.exyz.app.data.PoolDownloads
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
@@ -45,7 +46,7 @@ internal class PoolDownloadAction(
     private val safe: () -> Boolean,
     private val rules: () -> Blacklist,
     private val needsStoragePermission: suspend (List<Post>) -> Boolean,
-    private val startPool: suspend (PoolDownloadReady) -> Int,
+    private val startPool: suspend (PoolDownloadReady) -> PoolStartResult,
     private val requestStoragePermission: ((Boolean) -> Unit) -> Unit,
     private val report: (PoolDownloadFeedback) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
@@ -98,10 +99,10 @@ internal class PoolDownloadAction(
 
     private suspend fun enqueue(ready: PoolDownloadReady, permissionGranted: Boolean) {
         try {
-            val queued = withContext(io) { startPool(ready) }
+            val result = withContext(io) { startPool(ready) }
             loading = false
-            report(PoolDownloads.queuedFeedback(ready, permissionGranted, queued))
-            if (queued > 0) onPoolStarted(ready.posts)
+            report(PoolDownloads.queuedFeedback(ready, permissionGranted, result))
+            if (result.queued > 0 || result.reused > 0) onPoolStarted(ready.posts)
         } catch (cancelled: CancellationException) {
             loading = false
             throw cancelled
@@ -146,7 +147,7 @@ internal fun rememberPoolDownloadAction(
             rules = { currentRules },
             needsStoragePermission = { posts -> downloads?.poolNeedsStoragePermission(posts) ?: false },
             startPool = { ready ->
-                downloads?.startPool(ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds) ?: 0
+                downloads?.startPool(ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds) ?: PoolStartResult(0, 0)
             },
             requestStoragePermission = { result ->
                 pendingPermission = result

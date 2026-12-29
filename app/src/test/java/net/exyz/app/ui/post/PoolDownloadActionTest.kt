@@ -7,6 +7,7 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.data.PoolDownloadFeedback
+import net.exyz.app.data.PoolStartResult
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
@@ -23,7 +24,7 @@ class PoolDownloadActionTest {
         safe: Boolean = false,
         rules: Blacklist = Blacklist(""),
         needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-        startPool: suspend (PoolDownloadReady) -> Int = { 0 },
+        startPool: suspend (PoolDownloadReady) -> PoolStartResult = { PoolStartResult(0, 0) },
         requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
         report: (PoolDownloadFeedback) -> Unit = {},
     ) = PoolDownloadAction(
@@ -62,7 +63,7 @@ class PoolDownloadActionTest {
                 val name = pool.name
                 startCalls++
                 started = Triple(poolId, name, posts.map { it.id })
-                posts.size
+                PoolStartResult(posts.size, 0)
             },
             report = { feedbacks += it },
         )
@@ -92,7 +93,7 @@ class PoolDownloadActionTest {
         val subject = action(
             loadRelated = { listOf(post(1)) },
             needsStoragePermission = { true },
-            startPool = { startCalls++; 0 },
+            startPool = { startCalls++; PoolStartResult(0, 0) },
             requestStoragePermission = { pending += it },
             report = { feedbacks += it },
         )
@@ -116,7 +117,7 @@ class PoolDownloadActionTest {
         val subject = action(
             loadRelated = { listOf(post(1)) },
             needsStoragePermission = { true },
-            startPool = { it.posts.size },
+            startPool = { PoolStartResult(it.posts.size, 0) },
             requestStoragePermission = { pending += it },
             report = { feedbacks += it },
         )

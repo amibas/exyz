@@ -122,8 +122,8 @@ internal class AppNavigator(
         }
     }
 
-    fun openPoolReader(poolId: Long, startPostId: Long) {
-        val next = AppRoute.PoolReader(poolId, startPostId)
+    fun openPoolReader(poolId: Long, startPostId: Long, offlineOnly: Boolean = false) {
+        val next = AppRoute.PoolReader(poolId, startPostId, offlineOnly)
         if (current != next) {
             backStack.add(next)
         }

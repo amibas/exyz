@@ -9,6 +9,9 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -18,6 +21,7 @@ import net.exyz.app.R
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolDownloadReady
+import net.exyz.app.data.PoolStartResult
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
@@ -145,6 +149,29 @@ class PoolDetailScreenTest {
         composeRule.runOnIdle { assertEquals(1L, openedPost) }
     }
 
+    @Test
+    fun offlineThumbnailsDoNotEnterBookmarkOrFolderMetadata() {
+        val pool = PoolSummary(11, "offline", "", "series", true, 1, listOf(1))
+        val portable = post(1).copy(preview = "", sample = "", original = "https://example.org/1.jpg")
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { error("offline") })
+        var bookmarked: Post? = null
+        var picked: Post? = null
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool, Site.E621, controller, downloadAction(), back = {}, openPost = {},
+                    localPosts = listOf(portable), localDisplayUris = mapOf(1L to "content://local/private"),
+                    bookmark = { bookmarked = it }, chooseBookmarkFolder = { picked = it },
+                )
+            }
+        }
+        composeRule.onNodeWithContentDescription(context.getString(R.string.save)).performClick()
+        composeRule.onNodeWithContentDescription(context.getString(R.string.save)).performTouchInput { longClick() }
+        composeRule.runOnIdle {
+            assertEquals(portable, bookmarked)
+            assertEquals(portable, picked)
+        }
+    }
     @Test
     fun showsFilteredEmptyStateAndLoadsNextBatchWhenMoreRemain() {
         val pool = PoolSummary(
@@ -455,7 +482,7 @@ class PoolDetailScreenTest {
             startPool = { ready ->
                 startCalls++
                 queued = Triple(ready.poolId, ready.pool.name, ready.posts.map { it.id })
-                ready.posts.size
+                PoolStartResult(ready.posts.size, 0)
             },
             requestStoragePermission = { error("permission not required") },
             report = { feedbacks += it },
@@ -507,7 +534,7 @@ class PoolDetailScreenTest {
         safe: Boolean = false,
         rules: Blacklist = Blacklist(""),
         needsStoragePermission: suspend (List<Post>) -> Boolean = { false },
-        startPool: suspend (PoolDownloadReady) -> Int = { 0 },
+        startPool: suspend (PoolDownloadReady) -> PoolStartResult = { PoolStartResult(0, 0) },
         requestStoragePermission: ((Boolean) -> Unit) -> Unit = { it(true) },
         report: (PoolDownloadFeedback) -> Unit = {},
     ) = PoolDownloadAction(

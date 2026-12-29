@@ -33,8 +33,9 @@
     <string name="download_open">打开</string>
     <string name="download_delete">删除</string>
     <string name="download_delete_title">删除下载？</string>
-    <string name="download_delete_message">将删除 %1$s 及本地文件。</string>
-    <string name="download_delete_pool_message">删除「%1$s」的全部下载文件？</string>
+    <string name="download_delete_message">从此下载中移除 %1$s？其他下载使用的媒体文件将保留。</string>
+    <string name="download_delete_pool_message">从下载中移除「%1$s」？其他下载使用的媒体文件将保留。</string>
+    <string name="download_delete_pool_retained">为其他下载保留的文件：%1$s</string>
     <string name="download_empty_title">还没有下载</string>
     <string name="download_empty_hint">在作品详情点“下载”保存原文件后会显示在这里。</string>
     <string name="download_section_active">正在下载</string>
@@ -72,7 +73,7 @@
     <string name="download_pool_details_title">作品集下载详情</string>
     <string name="download_pool_read">阅读作品集</string>
     <plurals name="download_pool_metadata_warning">
-        <item quantity="other">有 %1$d 个作品无法加载，已加入 %2$d 个下载任务。</item>
+        <item quantity="other">有 %1$d 个作品无法加载，已加入 %2$d 个下载任务，复用 %3$d 页。</item>
     </plurals>
     <plurals name="download_pool_metadata_failed">
         <item quantity="other">有 %1$d 个作品无法加载。</item>
@@ -85,6 +86,8 @@
     <plurals name="download_pool_queued">
         <item quantity="other">已加入 %1$d 个下载任务</item>
     </plurals>
+    <string name="download_pool_reused">已加入 %1$d 个下载任务，复用 %2$d 页。</string>
+    <string name="download_pool_permission_denied">已加入 %1$d 个下载任务，复用 %2$d 页。%3$d 页因存储权限被拒绝，%4$d 页的元数据不可用。</string>
     <string name="download_pool_empty">作品集中没有可下载的作品。</string>
     <string name="download_pool_load_failed">无法加载作品集。</string>
     <string name="download_remove">移除</string>

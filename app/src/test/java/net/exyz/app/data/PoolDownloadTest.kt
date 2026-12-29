@@ -107,18 +107,36 @@ class PoolDownloadTest {
     fun queuedFeedbackCoversPartialMetadataAndDeniedPermission() {
         val partial = PoolDownloadReady(1, ArtworkPool("P", listOf(1)), listOf(post(1)), failedCount = 2)
         assertEquals(
-            PoolDownloadFeedback(R.plurals.download_pool_metadata_warning, listOf(2, 1), quantity = 2),
-            PoolDownloads.queuedFeedback(partial, permissionGranted = true, queued = 1),
+            PoolDownloadFeedback(R.plurals.download_pool_metadata_warning, listOf(2, 1, 0), quantity = 2),
+            PoolDownloads.queuedFeedback(partial, permissionGranted = true, result = PoolStartResult(1, 0)),
         )
 
         val complete = PoolDownloadReady(1, ArtworkPool("P", listOf(1)), listOf(post(1)), failedCount = 0)
         assertEquals(
             PoolDownloadFeedback(R.string.download_permission),
-            PoolDownloads.queuedFeedback(complete, permissionGranted = false, queued = 0),
+            PoolDownloads.queuedFeedback(complete, permissionGranted = false, result = PoolStartResult(0, 0)),
         )
         assertEquals(
             PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(1), quantity = 1),
-            PoolDownloads.queuedFeedback(complete, permissionGranted = true, queued = 1),
+            PoolDownloads.queuedFeedback(complete, permissionGranted = true, result = PoolStartResult(1, 0)),
+        )
+    }
+
+    @Test
+    fun feedbackCountsQueuedAndReusedPagesAlongsideMetadataFailures() {
+        val partial = PoolDownloadReady(1, ArtworkPool("P", listOf(1, 2)), listOf(post(1)), failedCount = 1)
+        assertEquals(
+            PoolDownloadFeedback(R.plurals.download_pool_metadata_warning, listOf(1, 0, 1), quantity = 1),
+            PoolDownloads.queuedFeedback(partial, permissionGranted = false, result = PoolStartResult(0, 1)),
+        )
+        val complete = partial.copy(failedCount = 0)
+        assertEquals(
+            PoolDownloadFeedback(R.string.download_pool_permission_denied, listOf(0, 1, 1, 0)),
+            PoolDownloads.queuedFeedback(complete, permissionGranted = false, result = PoolStartResult(0, 1, 1)),
+        )
+        assertEquals(
+            PoolDownloadFeedback(R.string.download_pool_reused, listOf(0, 1)),
+            PoolDownloads.queuedFeedback(complete, permissionGranted = true, result = PoolStartResult(0, 1)),
         )
     }
 

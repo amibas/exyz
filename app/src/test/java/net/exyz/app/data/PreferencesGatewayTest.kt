@@ -63,6 +63,32 @@ class PreferencesGatewayTest {
     }
 
     @Test
+    fun offlineFilterCacheIsScopedToSiteAndAccountAndRequiresConfirmation() = runBlocking {
+        val cache = mutableMapOf<Pair<Site, String>, SitePreferences>()
+        var online = true
+        fun gateway(site: Site) = PreferencesGateway(
+            site = site,
+            readLocal = { SitePreferences() }, writeLocal = { _, _ -> },
+            readConfirmed = { s, auth -> cache[s to requireNotNull(auth.accountScope())] },
+            writeConfirmed = { s, auth, value -> cache[s to requireNotNull(auth.accountScope())] = value },
+            fetchRemote = { _, auth ->
+                if (!online) throw IOException("offline")
+                SitePreferences(id = auth.accountId!!.toLong(), name = auth.username, safe = true, blocked = "fox")
+            },
+            saveRemote = { _, _, _, updated -> updated },
+        )
+        val alice = Credentials("alice", "key-a", "42")
+        val bob = Credentials("bob", "key-b", "43")
+        val e621 = gateway(Site.E621)
+        assertEquals("fox", e621.fetch(alice).blocked)
+        online = false
+        assertEquals(SitePreferences(id = 42, safe = true, blocked = "fox"), e621.fetch(alice))
+        assertThrows(IOException::class.java) { runBlocking { e621.fetch(bob) } }
+        assertThrows(IOException::class.java) { runBlocking { gateway(Site.BLEP).fetch(alice) } }
+        Unit
+    }
+
+    @Test
     fun canonicalAccountIdMustMatchTheRemotePreferences() {
         val gateway = PreferencesGateway(
             site = Site.BLEP,

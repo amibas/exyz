@@ -32,7 +32,23 @@ internal data class DownloadKey(val site: String, val postId: Long)
 
 internal data class DownloadPoolKey(val site: Site, val poolId: Long)
 
+internal sealed interface DownloadSelection {
+    val key: DownloadKey
+    data class Single(override val key: DownloadKey) : DownloadSelection
+    data class Pool(override val key: DownloadKey, val poolId: Long) : DownloadSelection
+}
+
+internal fun DownloadRecord.selection(): DownloadSelection = poolId?.let { DownloadSelection.Pool(key, it) }
+    ?: DownloadSelection.Single(key)
+
 internal enum class DownloadState { QUEUED, DOWNLOADING, DONE, FAILED }
+
+internal data class PoolMembership(
+    val poolId: Long,
+    val poolName: String?,
+    val poolPosition: Int?,
+    val poolPostCount: Int?,
+)
 
 internal data class DownloadRecord(
     val site: String,
@@ -63,6 +79,10 @@ internal data class DownloadRecord(
     val height: Int? = null,
     val hasNotes: Boolean? = null,
     val pauseReason: DownloadPauseReason? = null,
+    val standalone: Boolean = poolId == null,
+    val memberships: List<PoolMembership> = poolId?.let {
+        listOf(PoolMembership(it, poolName, poolPosition, poolPostCount))
+    } ?: emptyList(),
 ) {
     val key: DownloadKey get() = DownloadKey(site, postId)
     val siteValue: Site get() = Site.fromId(site) ?: Site.E621
@@ -80,6 +100,46 @@ internal data class DownloadRecord(
     val hasNoteProjectionMetadata: Boolean
         get() = (width ?: 0) > 0 && (height ?: 0) > 0 && hasNotes != null
 }
+
+internal fun DownloadRecord.inPool(poolId: Long): DownloadRecord? {
+    val membership = memberships.firstOrNull { it.poolId == poolId } ?: return null
+    return copy(
+        poolId = membership.poolId,
+        poolName = membership.poolName,
+        poolPosition = membership.poolPosition,
+        poolPostCount = membership.poolPostCount,
+    )
+}
+
+internal fun DownloadRecord.asSingle(): DownloadRecord? = if (standalone) {
+    copy(poolId = null, poolName = null, poolPosition = null, poolPostCount = null)
+} else {
+    null
+}
+
+internal fun DownloadRecord.withSelections(
+    standalone: Boolean,
+    memberships: List<PoolMembership>,
+): DownloadRecord {
+    val membership = if (standalone) null else memberships.firstOrNull()
+    return copy(
+        standalone = standalone,
+        memberships = memberships,
+        poolId = membership?.poolId,
+        poolName = membership?.poolName,
+        poolPosition = membership?.poolPosition,
+        poolPostCount = membership?.poolPostCount,
+    )
+}
+
+internal fun Collection<DownloadRecord>.downloadedPoolRecords(site: String, poolId: Long): List<DownloadRecord> =
+    mapNotNull { if (it.site == site) it.inPool(poolId) else null }.inPoolOrder()
+
+internal fun List<DownloadRecord>.inPoolOrder(): List<DownloadRecord> =
+    sortedWith(compareBy<DownloadRecord> { it.poolPosition ?: Int.MAX_VALUE }.thenBy { it.createdAt })
+
+internal fun List<DownloadRecord>.poolPositions(): Map<Long, Int> =
+    mapIndexed { index, record -> record.postId to (record.poolPosition ?: index) }.toMap()
 
 /** Post projection metadata persisted with a download for offline Notes. */
 internal data class PostNoteMetadata(
@@ -257,7 +317,7 @@ internal class DownloadCoordinator(
         poolName: String,
         posts: List<Post>,
         poolPostIds: List<Long>,
-    ): Int = engine.startPool(poolId, poolName, posts, poolPostIds)
+    ): PoolStartResult = engine.startPool(poolId, poolName, posts, poolPostIds)
 
     suspend fun retry(key: DownloadKey): Boolean = engine.retry(key)
 
@@ -267,17 +327,17 @@ internal class DownloadCoordinator(
 
     suspend fun permissionDenied(key: DownloadKey) = engine.permissionDenied(key)
 
-    suspend fun cancel(key: DownloadKey): Boolean = engine.cancel(key)
+    suspend fun cancel(selection: DownloadSelection): Boolean = engine.cancel(selection)
 
-    suspend fun delete(key: DownloadKey): Boolean = engine.delete(key)
+    suspend fun delete(selection: DownloadSelection): Boolean = engine.delete(selection)
 
     suspend fun deletePool(pool: DownloadPoolKey): Int = engine.deletePool(pool)
 
-    suspend fun exportDownload(key: DownloadKey): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportDownload(key) }
+    suspend fun exportDownload(selection: DownloadSelection): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportDownload(selection) }
 
-    suspend fun exportPool(pool: DownloadPoolKey): DownloadExportResult =
-        withContext(Dispatchers.IO) { engine.exportPool(pool) }
+    suspend fun exportPool(pool: DownloadPoolKey, allowedPostIds: Set<Long>? = null): DownloadExportResult =
+        withContext(Dispatchers.IO) { engine.exportPool(pool, allowedPostIds) }
 
     fun open(record: DownloadRecord): Boolean {
         val uri = externalUri(record) ?: return false
@@ -347,17 +407,14 @@ internal inline fun requiresLegacyStoragePermission(
     permissionGranted: () -> Boolean,
 ): Boolean = location != DownloadLocation.PRIVATE && sdkInt <= Build.VERSION_CODES.P && !permissionGranted()
 
-private class AndroidDownloadStore(
+internal class AndroidDownloadStore(
     private val app: Context,
     private val database: AppDatabase,
     private val settingsRepository: SettingsRepository,
 ) : DownloadStore {
     override suspend fun load(): List<DownloadRecord> {
         val downloadDao = database.downloadDao()
-        val loaded = LinkedHashMap<DownloadKey, DownloadRecord>()
-        for (entity in downloadDao.loadAll()) {
-            entity.toRecord()?.let { loaded[it.key] = it }
-        }
+        val loaded = downloadDao.loadSnapshot().toRecords()
         var migrated = false
         for (record in readRecords()) {
             if (loaded[record.key] == null) {
@@ -371,16 +428,23 @@ private class AndroidDownloadStore(
                 migrated = true
             }
         }
-        if (migrated) {
-            if (persist(downloadDao, loaded.values)) dataFile().delete()
-        } else {
-            dataFile().delete()
-        }
+        if (!migrated || persist(downloadDao, loaded.values)) retireLegacy()
         return loaded.values.toList()
     }
 
-    override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean =
-        persist(database.downloadDao(), records, removedNotes)
+    override suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey>): Boolean {
+        val saved = persist(database.downloadDao(), records, removedNotes)
+        if (saved) retireLegacy()
+        return saved
+    }
+
+    private fun retireLegacy() {
+        dataFile().delete()
+        val prefs = app.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit {
+            prefs.all.keys.filter { it.startsWith(LEGACY_KEY_PREFIX) }.forEach { remove(it) }
+        }
+    }
 
     override suspend fun loadPreferences(): DownloadPreferences = settingsRepository.readDownloadPreferences()
 
@@ -396,6 +460,13 @@ private class AndroidDownloadStore(
         try {
             downloadDao.replaceAll(
                 items = records.sortedBy { it.createdAt }.map { it.toEntity() },
+                pools = buildList {
+                    for (record in records) {
+                        for (membership in record.memberships) {
+                            add(DownloadPoolEntity(record.site, record.postId, membership))
+                        }
+                    }
+                },
                 removedOfflineNotes = removedNotes.distinct(),
             )
             true
@@ -427,9 +498,6 @@ private class AndroidDownloadStore(
                 updatedAt = now,
             )
             migrated[record.key] = record
-        }
-        prefs.edit {
-            entries.keys.forEach { remove(it) }
         }
         return migrated
     }
@@ -501,6 +569,7 @@ private class AndroidDownloadStore(
             poolId = nullableLong("poolId"),
             poolName = nullableString("poolName"),
             poolPosition = if (has("poolPosition") && !isNull("poolPosition")) optInt("poolPosition") else null,
+            poolPostCount = nullableInt("poolPostCount"),
             width = nullableInt("width"),
             height = nullableInt("height"),
             hasNotes = if (has("hasNotes") && !isNull("hasNotes")) optBoolean("hasNotes") else null,

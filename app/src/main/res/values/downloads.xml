@@ -34,8 +34,9 @@
     <string name="download_open">Open</string>
     <string name="download_delete">Delete</string>
     <string name="download_delete_title">Delete download?</string>
-    <string name="download_delete_message">This will delete %1$s and its local file.</string>
-    <string name="download_delete_pool_message">Delete all downloaded files in %1$s?</string>
+    <string name="download_delete_message">Remove %1$s from this download? Media used by other downloads will remain.</string>
+    <string name="download_delete_pool_message">Remove %1$s from Downloads? Media used by other downloads will remain.</string>
+    <string name="download_delete_pool_retained">Files kept for other downloads: %1$s</string>
     <string name="download_empty_title">No downloads yet</string>
     <string name="download_empty_hint">Download an original file from an artwork to see it here.</string>
     <string name="download_section_active">Downloading</string>
@@ -77,8 +78,8 @@
     <string name="download_pool_details_title">Pool Download Details</string>
     <string name="download_pool_read">Read Pool</string>
     <plurals name="download_pool_metadata_warning">
-        <item quantity="one">Could not load %1$d post. Downloads queued: %2$d.</item>
-        <item quantity="other">Could not load %1$d posts. Downloads queued: %2$d.</item>
+        <item quantity="one">Could not load %1$d post. Queued: %2$d. Reused: %3$d.</item>
+        <item quantity="other">Could not load %1$d posts. Queued: %2$d. Reused: %3$d.</item>
     </plurals>
     <plurals name="download_pool_metadata_failed">
         <item quantity="one">Could not load %1$d post.</item>
@@ -93,6 +94,8 @@
         <item quantity="one">Queued %1$d download</item>
         <item quantity="other">Queued %1$d downloads</item>
     </plurals>
+    <string name="download_pool_reused">Queued %1$d downloads; reused %2$d pages.</string>
+    <string name="download_pool_permission_denied">Queued %1$d downloads; reused %2$d pages. Storage permission denied for %3$d pages; metadata unavailable for %4$d pages.</string>
     <string name="download_pool_empty">No downloadable artworks in this pool.</string>
     <string name="download_pool_load_failed">Cannot load the pool.</string>
     <string name="download_remove">Remove</string>

@@ -81,13 +81,18 @@ internal object PoolDownloads {
         )
     }
 
-    fun queuedFeedback(ready: PoolDownloadReady, permissionGranted: Boolean, queued: Int): PoolDownloadFeedback = when {
+    fun queuedFeedback(ready: PoolDownloadReady, permissionGranted: Boolean, result: PoolStartResult): PoolDownloadFeedback = when {
+        !permissionGranted && result.denied > 0 -> PoolDownloadFeedback(
+            R.string.download_pool_permission_denied,
+            listOf(result.queued, result.reused, result.denied, ready.failedCount),
+        )
         ready.failedCount > 0 -> PoolDownloadFeedback(
             R.plurals.download_pool_metadata_warning,
-            listOf(ready.failedCount, queued),
+            listOf(ready.failedCount, result.queued, result.reused),
             quantity = ready.failedCount,
         )
-        !permissionGranted && queued == 0 -> PoolDownloadFeedback(R.string.download_permission)
-        else -> PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(queued), quantity = queued)
+        !permissionGranted && result.queued == 0 && result.reused == 0 -> PoolDownloadFeedback(R.string.download_permission)
+        result.reused > 0 -> PoolDownloadFeedback(R.string.download_pool_reused, listOf(result.queued, result.reused))
+        else -> PoolDownloadFeedback(R.plurals.download_pool_queued, listOf(result.queued), quantity = result.queued)
     }
 }

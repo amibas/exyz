@@ -4,6 +4,22 @@ import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Site
 import org.json.JSONArray
 
+internal data class DownloadSnapshot(
+    val downloads: List<DownloadEntity>,
+    val pools: List<DownloadPoolEntity>,
+) {
+    fun toRecords(): LinkedHashMap<DownloadKey, DownloadRecord> {
+        val memberships = pools.groupBy({ DownloadKey(it.site, it.postId) }, { it.membership })
+        val records = LinkedHashMap<DownloadKey, DownloadRecord>()
+        for (download in downloads) {
+            val key = DownloadKey(download.site, download.postId)
+            val record = download.toRecord(memberships[key].orEmpty()) ?: continue
+            records[record.key] = record
+        }
+        return records
+    }
+}
+
 internal fun DownloadRecord.toEntity(): DownloadEntity = DownloadEntity(
     site = site,
     postId = postId,
@@ -23,10 +39,7 @@ internal fun DownloadRecord.toEntity(): DownloadEntity = DownloadEntity(
     permissionDenied = permissionDenied,
     createdAt = createdAt,
     updatedAt = updatedAt,
-    poolId = poolId,
-    poolName = poolName,
-    poolPosition = poolPosition,
-    poolPostCount = poolPostCount,
+    standalone = standalone,
     rating = rating,
     tags = JSONArray(tags).toString(),
     width = width,
@@ -47,7 +60,7 @@ private fun decodeStringList(raw: String?): List<String> {
     }.getOrDefault(emptyList())
 }
 
-internal fun DownloadEntity.toRecord(): DownloadRecord? {
+private fun DownloadEntity.toRecord(memberships: List<PoolMembership>): DownloadRecord? {
     if (postId <= 0L || filename.isBlank()) return null
     return DownloadRecord(
         site = site.ifBlank { Site.E621.id },
@@ -70,12 +83,10 @@ internal fun DownloadEntity.toRecord(): DownloadRecord? {
         permissionDenied = permissionDenied,
         createdAt = createdAt,
         updatedAt = updatedAt,
-        poolId = poolId,
-        poolName = poolName,
-        poolPosition = poolPosition,
-        poolPostCount = poolPostCount,
+        standalone = standalone,
+        memberships = memberships,
         width = width,
         height = height,
         hasNotes = hasNotes,
-    )
+    ).withSelections(standalone, memberships)
 }

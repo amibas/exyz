@@ -202,7 +202,9 @@ class OfflineNotesCoordinatorTest {
             hasNotes = false,
         )
         val failed = record(43, state = DownloadState.FAILED, position = 3)
-        val otherPool = record(44, state = DownloadState.DONE, position = 0).copy(poolId = 49L)
+        val otherPool = record(44, state = DownloadState.DONE).withSelections(
+            standalone = false, memberships = listOf(PoolMembership(49, "Other", 0, 1)),
+        )
         val records = mutableListOf(legacy, known, noNotes, failed, otherPool)
         val metadataCalls = mutableListOf<Long>()
         val notesPosts = mutableListOf<Long>()
@@ -244,6 +246,28 @@ class OfflineNotesCoordinatorTest {
         assertEquals(emptyList<Note>(), repository.load(42)?.notes)
         assertNull(repository.load(43))
         assertNull(repository.load(44))
+    }
+
+    @Test
+    fun refreshingASecondPoolKeepsSharedNotesWhenThatPoolIsRemovedDuringFetch() = runBlocking {
+        val repository = OfflineNotesRepository(FakeOfflineNotesStore(), Site.E621, now = { 10L })
+        val shared = record(20, DownloadState.DONE)
+        val both = shared.withSelections(false, shared.memberships + PoolMembership(49, "Other", 1, 2))
+        val records = mutableListOf(both, both.copy(site = Site.BLEP.id), record(21, DownloadState.DONE))
+        val loaded = mutableListOf<Long>()
+        val coordinator = coordinator(
+            repository = repository,
+            records = { records },
+            loadNotes = { post ->
+                loaded += post.id
+                records[0] = shared
+                listOf(activeNote)
+            },
+        )
+
+        assertEquals(OfflineNotesRefreshResult(updated = 1), coordinator.refreshPool(49))
+        assertEquals(listOf(20L), loaded)
+        assertEquals(listOf(activeNote), repository.load(20)?.notes)
     }
 
     @Test

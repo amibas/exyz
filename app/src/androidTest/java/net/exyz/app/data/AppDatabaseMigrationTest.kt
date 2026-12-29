@@ -1,9 +1,14 @@
 package net.exyz.app.data
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.database.sqlite.SQLiteDatabase
-import androidx.room3.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,9 +29,156 @@ class AppDatabaseMigrationTest {
     @Test
     fun v8PreservesLibraryAndSupportsBookmarkFoldersAndBrowsingHistory() = verifyMigration(8)
 
-    private fun verifyMigration(version: Int) = runBlocking {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val name = "migration-$version-9-${System.nanoTime()}.db"
+    @Test
+    fun v9PreservesDownloadsNotesAndReadingProgressAcrossSnapshotWritesAndRestart() = withLegacyDatabase(9) { context, name ->
+        val first = PoolMembership(80, "Legacy Pool", 1, 2)
+        val second = PoolMembership(40, "Second", 0, 4)
+        val shared = DownloadKey("e621", 12)
+        val single = DownloadKey("e621", 7)
+        val partial = DownloadKey("e621", 13)
+        withDownloadStore(context, name) { database, store ->
+            val records = store.load().associateBy { it.key }
+            assertEquals(3, records.size)
+            val page = records.getValue(shared)
+            assertFalse(page.standalone)
+            assertEquals(listOf(first), page.memberships)
+            assertEquals(DownloadState.DONE, page.state)
+            assertEquals("Translation", loadStoredOfflineNotes(database, Site.E621, 12)?.single()?.body)
+            assertTrue(records.getValue(single).standalone)
+            assertTrue(records.getValue(single).memberships.isEmpty())
+            val unfinished = records.getValue(partial)
+            assertEquals(DownloadState.QUEUED, unfinished.state)
+            assertEquals(25L, unfinished.bytesDownloaded)
+            assertFalse(unfinished.standalone)
+            assertEquals(listOf(PoolMembership(90, null, null, null)), unfinished.memberships)
+
+            assertFalse(store.save(records.values.map {
+                if (it.key == shared) it.withSelections(false, listOf(first, first)) else it
+            }, listOf(shared)))
+            assertEquals(listOf(first), store.load().single { it.key == shared }.memberships)
+            assertEquals("Translation", loadStoredOfflineNotes(database, Site.E621, 12)?.single()?.body)
+
+            assertTrue(store.save(records.values.map {
+                when (it.key) {
+                    shared, single -> it.withSelections(it.standalone, it.memberships + second)
+                    else -> it
+                }
+            }))
+            assertTrue(store.save(store.load().map {
+                if (it.key == partial) it.copy(progress = 0.5f, bytesDownloaded = 50) else it
+            }))
+        }
+        withDownloadStore(context, name) { database, store ->
+            val records = store.load().associateBy { it.key }
+            val page = records.getValue(shared)
+            assertEquals(listOf(first, second), page.memberships)
+            assertFalse(page.standalone)
+            assertEquals(DownloadLocation.PRIVATE, page.location)
+            assertEquals("file:///private/12.png", page.localUri)
+            assertEquals("pools/80/12.png", page.relativePath)
+            assertEquals(800, page.width)
+            assertEquals(600, page.height)
+            assertEquals(true, page.hasNotes)
+            assertEquals(listOf("forest"), page.tags)
+            val standalone = records.getValue(single)
+            assertTrue(standalone.standalone)
+            assertEquals(listOf(second), standalone.memberships)
+            assertEquals("content://local/7", standalone.localUri)
+            assertEquals(DownloadLocation.DOWNLOADS, standalone.location)
+            val unfinished = records.getValue(partial)
+            assertEquals(50L, unfinished.bytesDownloaded)
+            assertEquals(100L, unfinished.totalBytes)
+            assertEquals(0.5f, unfinished.progress)
+            assertEquals(DownloadState.QUEUED, unfinished.state)
+            assertEquals(DownloadLocation.PICTURES, unfinished.location)
+            assertEquals("pools/90/13.png", unfinished.relativePath)
+            assertEquals(listOf(PoolMembership(90, null, null, null)), unfinished.memberships)
+
+            assertTrue(store.save(records.values.map {
+                if (it.key == shared) it.withSelections(false, listOf(first)) else it
+            }))
+            val retained = store.load()
+            assertEquals(listOf(first), retained.single { it.key == shared }.memberships)
+            assertEquals("Translation", loadStoredOfflineNotes(database, Site.E621, 12)?.single()?.body)
+            assertTrue(store.save(retained.filterNot { it.key == shared }, listOf(shared)))
+            assertNull(loadStoredOfflineNotes(database, Site.E621, 12))
+            assertEquals(emptyList<Any>(), loadStoredOfflineNotes(database, Site.E621, 7))
+            assertEquals(
+                ReadingProgressEntity("e621", 80, 7, 0, 2, false, 300),
+                RoomReadingProgressStore(database.readingProgressDao()).loadAll("e621").single(),
+            )
+        }
+        withDownloadStore(context, name) { database, store ->
+            assertFalse(store.load().any { it.key == shared })
+            assertTrue(store.load().single { it.key == single }.standalone)
+            assertNull(loadStoredOfflineNotes(database, Site.E621, 12))
+            assertEquals(7L, RoomReadingProgressStore(database.readingProgressDao()).loadAll("e621").single().lastPostId)
+        }
+    }
+
+    @Test
+    fun legacyDownloadFileImportsPoolMembershipAndStandaloneSelection() = withLegacyDatabase(9) { context, name ->
+        context.filesDir.mkdirs()
+        context.filesDir.resolve("downloads.json").writeText(
+            """[{"site":"blep","postId":101,"filename":"page.png","poolId":44,"poolName":"Legacy","poolPosition":0,"poolPostCount":3},{"site":"blep","postId":102,"filename":"single.png"}]""",
+        )
+        withDownloadStore(context, name) { _, store ->
+            val records = store.load().associateBy { it.key }
+            val grouped = records.getValue(DownloadKey("blep", 101))
+            assertFalse(grouped.standalone)
+            assertEquals(listOf(PoolMembership(44, "Legacy", 0, 3)), grouped.memberships)
+            assertTrue(records.getValue(DownloadKey("blep", 102)).standalone)
+        }
+        withDownloadStore(context, name) { _, store ->
+            val records = store.load().associateBy { it.key }
+            assertEquals(listOf(PoolMembership(44, "Legacy", 0, 3)), records.getValue(DownloadKey("blep", 101)).memberships)
+            assertTrue(records.getValue(DownloadKey("blep", 102)).standalone)
+        }
+    }
+
+    @Test
+    fun failedLegacyImportIsRetiredAfterFirstSuccessfulSnapshot() = withLegacyDatabase(9) { context, name ->
+        withDownloadStore(context, name) { _, store ->
+            store.load()
+            context.getSharedPreferences("exyz_downloads", Context.MODE_PRIVATE).edit().putLong("post_555", 987L).commit()
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use { raw ->
+                raw.execSQL("CREATE TRIGGER reject_legacy BEFORE INSERT ON downloads WHEN NEW.postId = 555 BEGIN SELECT RAISE(FAIL, 'reject'); END")
+                val imported = store.load()
+                assertTrue(imported.any { it.postId == 555L })
+                raw.execSQL("DROP TRIGGER reject_legacy")
+                assertTrue(store.save(imported.filterNot { it.postId == 555L }))
+            }
+        }
+        withDownloadStore(context, name) { _, store ->
+            assertFalse(store.load().any { it.postId == 555L })
+        }
+    }
+
+    private suspend fun withDownloadStore(
+        context: Context,
+        name: String,
+        check: suspend (AppDatabase, DownloadStore) -> Unit,
+    ) {
+        val database = AppDatabase.create(context, name)
+        val scope = CoroutineScope(Dispatchers.IO)
+        try {
+            val settings = SettingsRepository.create(InstrumentationRegistry.getInstrumentation().targetContext, scope)
+            check(database, AndroidDownloadStore(context, database, settings))
+        } finally {
+            scope.cancel()
+            database.close()
+        }
+    }
+
+    private fun withLegacyDatabase(version: Int, verify: suspend (Context, String) -> Unit) = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().targetContext
+        val name = "migration-$version-${System.nanoTime()}.db"
+        // Isolate legacy downloads.json and preferences from the running application.
+        val context = object : ContextWrapper(target) {
+            override fun getApplicationContext(): Context = this
+            override fun getFilesDir() = target.cacheDir.resolve(name)
+            override fun getSharedPreferences(key: String, mode: Int) = target.getSharedPreferences(name, mode)
+        }
         val file = context.getDatabasePath(name)
         file.parentFile?.mkdirs()
         context.deleteDatabase(name)
@@ -93,18 +245,43 @@ class AppDatabaseMigrationTest {
                 )
                 database.execSQL("INSERT INTO offline_notes VALUES ('e621', 7, '[]', 1000)")
             }
+            if (version == 9) {
+                database.execSQL("ALTER TABLE bookmarks ADD COLUMN folderId TEXT")
+                database.execSQL(
+                    "CREATE TABLE bookmark_folders (site TEXT NOT NULL, folderId TEXT NOT NULL, " +
+                        "name TEXT NOT NULL, createdAt INTEGER NOT NULL, PRIMARY KEY(site, folderId))",
+                )
+                database.execSQL(
+                    "CREATE TABLE browsing_history (site TEXT NOT NULL, postId INTEGER NOT NULL, " +
+                        "viewedAt INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(site, postId))",
+                )
+                database.execSQL(
+                    "INSERT INTO downloads (site, postId, filename, mime, sourceUrl, artists, ext, location, state, " +
+                        "progress, bytesDownloaded, totalBytes, localUri, relativePath, permissionDenied, createdAt, " +
+                        "updatedAt, poolId, poolName, poolPosition, poolPostCount, width, height, hasNotes, tags) VALUES " +
+                        "('e621', 12, '12.png', 'image/png', 'https://e621.net/12.png', '[]', 'png', 'PRIVATE', " +
+                        "'DONE', 1, 40, 40, 'file:///private/12.png', 'pools/80/12.png', 0, 10, 20, 80, 'Legacy Pool', " +
+                        "1, 2, 800, 600, 1, '[\"forest\"]'), " +
+                        "('e621', 13, '13.png', 'image/png', 'https://e621.net/13.png', '[]', 'png', 'PICTURES', " +
+                        "'QUEUED', 0.25, 25, 100, NULL, 'pools/90/13.png', 0, 30, 40, 90, NULL, NULL, NULL, NULL, NULL, NULL, '[]')",
+                )
+                database.execSQL(
+                    """INSERT INTO offline_notes VALUES ('e621', 12, '[{"id":1,"postId":12,"x":2,"y":3,"width":40,"height":10,"isActive":true,"body":"Translation"}]', 2000)""",
+                )
+            }
             database.version = version
         }
-
-        val migrations = when (version) {
-            4 -> arrayOf(MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
-            6 -> arrayOf(MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
-            7 -> arrayOf(MIGRATION_7_8, MIGRATION_8_9)
-            else -> arrayOf(MIGRATION_8_9)
+        try {
+            verify(context, name)
+        } finally {
+            context.deleteDatabase(name)
+            target.deleteSharedPreferences(name)
+            context.filesDir.deleteRecursively()
         }
-        val database = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(*migrations)
-            .build()
+    }
+
+    private fun verifyMigration(version: Int) = withLegacyDatabase(version) { context, name ->
+        val database = AppDatabase.create(context, name)
         try {
             val bookmarks = database.bookmarkDao().loadAll(Site.E621.id)
             assertEquals(1, bookmarks.size)
@@ -178,7 +355,6 @@ class AppDatabaseMigrationTest {
             if (version == 8) verifyBrowsingHistory(database)
         } finally {
             database.close()
-            context.deleteDatabase(name)
         }
     }
 
@@ -195,6 +371,7 @@ class AppDatabaseMigrationTest {
         val downloads = database.downloadDao()
         downloads.replaceAll(
             items = downloads.loadAll().map { it.copy(width = 800, height = 600, hasNotes = true) },
+            pools = emptyList(),
             removedOfflineNotes = listOf(DownloadKey("e621", 7)),
         )
         assertNull(notes.load("e621", 7))
@@ -203,7 +380,7 @@ class AppDatabaseMigrationTest {
         assertEquals(600, migrated.height)
         assertEquals(true, migrated.hasNotes)
 
-        downloads.replaceAll(items = emptyList())
+        downloads.replaceAll(items = emptyList(), pools = emptyList())
         assertFalse(notes.upsertIfDownloaded(e621))
         assertNull(notes.load("e621", 7))
     }

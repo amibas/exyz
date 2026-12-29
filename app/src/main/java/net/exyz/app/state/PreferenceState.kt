@@ -24,6 +24,7 @@ internal class PreferenceController(
     private val savePreferences: suspend (Credentials, SitePreferences, SitePreferences) -> SitePreferences,
     private val credentials: () -> Credentials,
     private val session: () -> Long,
+    private val fetchFresh: suspend (Credentials) -> SitePreferences = fetch,
     private val applied: (SitePreferences) -> Unit,
 ) {
     private val current = MutableStateFlow(PreferenceState())
@@ -31,11 +32,11 @@ internal class PreferenceController(
     private var job: Job? = null
     private var generation = 0L
 
-    fun switchAccount() {
+    fun switchAccount(requireFresh: Boolean = false) {
         job?.cancel()
         job = null
         current.value = PreferenceState()
-        launchLoad(null)
+        launchLoad(null, requireFresh = requireFresh)
     }
 
     fun restoreGuest(value: SitePreferences) {
@@ -54,7 +55,7 @@ internal class PreferenceController(
         if (!current.value.saving && !current.value.loading && current.value.ready) launchLoad(value)
     }
 
-    private fun launchLoad(change: SitePreferences?) {
+    private fun launchLoad(change: SitePreferences?, requireFresh: Boolean = false) {
         job?.cancel()
         val auth = credentials()
         val before = current.value
@@ -69,7 +70,7 @@ internal class PreferenceController(
             try {
                 if (requestSession != session() || requestGeneration != generation) throw CancellationException()
                 val settings = if (change == null) {
-                    fetch(auth)
+                    if (requireFresh) fetchFresh(auth) else fetch(auth)
                 } else {
                     savePreferences(auth, before.value, change)
                 }

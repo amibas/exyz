@@ -32,13 +32,13 @@ import net.exyz.app.ui.navigation.PageTitle
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.data.DownloadCoordinator
-import net.exyz.app.data.DownloadState
 import net.exyz.app.data.downloadKey
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.OfflineNotesRefreshResult
 import net.exyz.app.data.runOfflineNotesRefresh
 import net.exyz.app.ui.downloads.message
+import net.exyz.app.ui.pools.isReadablePoolPage
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.model.displayArtists
@@ -133,9 +133,7 @@ internal fun PostDetailScreen(
     if (preferences.showStats && voting) VoteSnackbar(vote.problem, snacks, login)
     var menuOpen by remember(post.site, post.id) { mutableStateOf(false) }
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
-    val localRecord = downloadRecords[downloadKey(post)]?.takeIf {
-        it.state == DownloadState.DONE && !it.localUri.isNullOrBlank()
-    }
+    val localRecord = downloadRecords[downloadKey(post)]?.takeIf { it.isReadablePoolPage(safe, rules) }
     val localUri = localRecord?.let { downloads.displayUri(it) }
     val localVideo = localRecord?.isVideo == true
     val localImageUri = localUri?.takeIf { !localVideo }
@@ -153,7 +151,7 @@ internal fun PostDetailScreen(
     var noteError by remember(post.site, post.id) { mutableStateOf(false) }
     var retryNotes by remember(post.site, post.id) { mutableIntStateOf(0) }
     var selectedNoteId by remember(post.site, post.id) { mutableStateOf<Long?>(null) }
-    LaunchedEffect(post.site, post.id, retryNotes) {
+    LaunchedEffect(post.site, post.id, retryNotes, localRecord != null) {
         selectedNoteId = null
         noteError = false
         if (localVideo || !post.supportsNotes) {
@@ -163,7 +161,7 @@ internal fun PostDetailScreen(
                 loadedNotes = noteCache.getWithFallback(
                     post,
                     load = { loadNotes(post) },
-                    fallback = { loadOfflineNotes(post) },
+                    fallback = { if (localRecord != null) loadOfflineNotes(post) else null },
                 )
             } catch (error: Exception) {
                 if (error is CancellationException) throw error
@@ -247,12 +245,14 @@ internal fun PostDetailScreen(
             onToggleShowNotes = setShowNotes,
             noteLoadError = noteError,
             onRetryNotes = { retryNotes++ },
-            onRefreshNotes = {
-                scope.launch {
-                    val result = runOfflineNotesRefresh { onRefreshNotes(post.id) }
-                    noteCache.remove(post.site, post.id)
-                    retryNotes++
-                    snacks.showSnackbar(result.message(context))
+            onRefreshNotes = localRecord?.let {
+                {
+                    scope.launch {
+                        val result = runOfflineNotesRefresh { onRefreshNotes(post.id) }
+                        noteCache.remove(post.site, post.id)
+                        retryNotes++
+                        snacks.showSnackbar(result.message(context))
+                    }
                 }
             },
         ) { zoom = false }
