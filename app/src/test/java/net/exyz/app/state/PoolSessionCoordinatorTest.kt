@@ -3,13 +3,13 @@ package net.exyz.app.state
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.yield
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.data.Credentials
@@ -73,15 +73,14 @@ class PoolSessionCoordinatorTest {
         })
 
         // Two equivalent requests with different ID order must share a single in-flight fetch.
-        val waiterA = async(Dispatchers.Default) { session.poolCoordinator.loadPosts(listOf(2L, 1L)) }
-        val waiterB = async(Dispatchers.Default) { session.poolCoordinator.loadPosts(listOf(1L, 2L, 1L)) }
+        val waiterA = async(start = CoroutineStart.UNDISPATCHED) { session.poolCoordinator.loadPosts(listOf(2L, 1L)) }
         withTimeout(2_000) { started.await() }
-        // Give both waiters a chance to attach before canceling waiterA.
-        yield()
-        kotlinx.coroutines.delay(50)
+        val waiterB = async(start = CoroutineStart.UNDISPATCHED) { session.poolCoordinator.loadPosts(listOf(1L, 2L, 1L)) }
         assertEquals(1, searchCalls.get())
 
         waiterA.cancel()
+        waiterA.join()
+        assertTrue(waiterA.isCancelled)
         gate.complete("""{"ok":[${postJson(1L)},${postJson(2L)}]}""")
 
         val resultB = withTimeout(2_000) { waiterB.await() }
@@ -129,6 +128,72 @@ class PoolSessionCoordinatorTest {
     }
 
     @Test
+    fun supersededOrderCannotPublishLatePostsOrAccessDecisions() = runBlocking {
+        for (response in listOf("success", "denied", "not_found")) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val session = createSession(transport = object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5_000) { release.await() } }
+                    return if (response == "success") """{"ok":[${postJson(65)}]}"""
+                    else """{"err":{"code":"$response"}}"""
+                }
+                override fun cancel(requestId: Long) = Unit
+            })
+            val coordinator = session.poolCoordinator
+            val pool = PoolSummary(7, "Pool", "", "series", true, 2, listOf(65, 66))
+            val original = coordinator.freezeOrderSnapshot(pool)
+            val pending = async {
+                if (response == "not_found") {
+                    coordinator.confirmSinglePost(65, poolId = 7, expectedOrderVersion = original.orderVersion)
+                } else {
+                    coordinator.loadPosts(listOf(65), 7, original.orderVersion)
+                }
+            }
+            withTimeout(2_000) { started.await() }
+            coordinator.freezeOrderSnapshot(pool.copy(postIds = listOf(66, 65)), forceRefresh = true)
+            release.complete(Unit)
+            val result = withTimeout(2_000) { runCatching { pending.await() } }
+            assertTrue("obsolete $response reached the caller", result.exceptionOrNull() is CancellationException)
+            assertNull("obsolete success entered the next order", session.postCache.get(65))
+            assertFalse("obsolete refusal hid the current page", 65L in coordinator.deniedIds.value)
+            assertFalse("obsolete absence revoked the current page", 65L in session.postCache.revokedIds.value)
+        }
+    }
+
+    @Test
+    fun releasingASiteDropsTheLateBatchEvenWhenItsTransportReturnsSuccessfully() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val returned = CompletableDeferred<Unit>()
+        val transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (siteId == Site.E621.id) {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5_000) { release.await() } }
+                    returned.complete(Unit)
+                }
+                return """{"ok":[${postJson(65)}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        }
+        val previous = createSession(Site.E621, transport)
+        val pending = async { previous.poolCoordinator.loadPosts(listOf(65)) }
+        withTimeout(2_000) { started.await() }
+        previous.release()
+        val active = createSession(Site.BLEP, transport)
+        assertEquals(Site.BLEP, active.poolCoordinator.loadPosts(listOf(65)).postsById[65]?.site)
+        release.complete(Unit)
+        withTimeout(2_000) {
+            returned.await()
+            assertTrue(runCatching { pending.await() }.exceptionOrNull() is CancellationException)
+        }
+        assertNull(previous.postCache.get(65))
+        assertEquals(Site.BLEP, active.postCache.get(65)?.site)
+    }
+
+    @Test
     fun discardsLateResponseAfterAccountSwitchOrOrderRefresh() = runBlocking {
         val firstGate = CompletableDeferred<String>()
         val started = CompletableDeferred<Unit>()
@@ -167,13 +232,8 @@ class PoolSessionCoordinatorTest {
         session.switchAccount(Credentials("alice", "key", accountId = "10"))
         // Late response arrives after account switch — must NOT populate postCache or return to stale waiter.
         firstGate.complete("""{"ok":[${postJson(1L)},${postJson(2L)}]}""")
-        var cancelled = false
-        try {
-            withTimeout(2_000) { staleJob.await() }
-        } catch (_: kotlinx.coroutines.CancellationException) {
-            cancelled = true
-        }
-        assertTrue(cancelled)
+        val stale = withTimeout(2_000) { runCatching { staleJob.await() } }
+        assertTrue(stale.exceptionOrNull() is CancellationException)
         assertNull(session.postCache.get(1L))
         assertNull(session.postCache.get(2L))
 

@@ -17,13 +17,13 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.*
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
 import net.exyz.app.data.*
 import net.exyz.app.model.*
 import net.exyz.app.state.DownloadFilter
@@ -148,6 +148,28 @@ class SharedPoolSmokeTest {
         SmokeFixture.settings = null
     }
 
+    @Test fun browseContinuesAtTheDistantSavedPageAndReturnsToDetail() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.orderReady.complete(Unit)
+            compose.setContent { gallery.Show(AppRoute.Pools) }
+            fun waitFor(text: String) {
+                compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+            }
+            waitFor("Online chapter")
+            compose.onNodeWithText("Online chapter").performClick()
+            val resume = target.getString(R.string.pool_detail_continue_reading, 65, 100)
+            waitFor(resume)
+            compose.onNodeWithText(resume).performClick()
+            waitFor(target.getString(R.string.artwork_page_number, 65, 100))
+            compose.waitUntil(8_000) { gallery.progress().updatedAt > 1L }
+            assertEquals(64, gallery.progress().lastPageIndex)
+            assertFalse(gallery.progress().completed)
+            compose.onNodeWithContentDescription(target.getString(R.string.back)).performClick()
+            waitFor(resume)
+            assertEquals(1, gallery.requests.count { "id:61,62,63,64,65,66,67,68,69,70,71,72" in it })
+        }
+    }
+
     @Test fun sharedPoolActionsProgressNotesAndBookmarkSurviveHostRecreation() = runBlocking {
         context = object : ContextWrapper(target) {
             override fun getApplicationContext(): Context = this
@@ -183,9 +205,10 @@ class SharedPoolSmokeTest {
         SmokeFixture.context = context
         SmokeFixture.database = database
         SmokeFixture.settings = settings
+        fun attach(activity: ComponentActivity) = activity.setContent { SharedPoolSmokeHost() }
         callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-                if (activity is ComponentActivity) activity.setContent { SharedPoolSmokeHost() }
+                if (activity is ComponentActivity) attach(activity)
             }
             override fun onActivityStarted(activity: Activity) = Unit
             override fun onActivityResumed(activity: Activity) = Unit
@@ -194,8 +217,7 @@ class SharedPoolSmokeTest {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         }.also { (target.applicationContext as Application).registerActivityLifecycleCallbacks(it) }
-        val restoration = StateRestorationTester(compose)
-        restoration.setContent { SharedPoolSmokeHost() }
+        compose.activityRule.scenario.onActivity { attach(it) }
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Forest").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("Forest").performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(target.getString(R.string.note_item, 11)).fetchSemanticsNodes().isNotEmpty() }
@@ -208,15 +230,18 @@ class SharedPoolSmokeTest {
                 delay(10)
             }
         }
-        restoration.emulateSavedInstanceStateRestore()
+        compose.activityRule.scenario.recreate()
         compose.waitUntil(10_000) { compose.onAllNodesWithText(target.getString(R.string.artwork_page_number, 2, 3)).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(target.getString(R.string.note_item, 12)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(target.getString(R.string.note_item, 12)).performClick()
+        compose.onNodeWithText("Shared translation").assertIsDisplayed()
         compose.onNodeWithContentDescription(target.getString(R.string.artwork_next_page)).performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText(target.getString(R.string.artwork_page_number, 3, 3)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(target.getString(R.string.download_refresh_notes)).assertDoesNotExist()
         compose.onNodeWithText(target.getString(R.string.retry_notes)).assertDoesNotExist()
         withTimeout(10_000) {
             val saved = ReadingProgressRepository(RoomReadingProgressStore(database.readingProgressDao()), Site.E621)
-            while (saved.load(42)?.lastPostId != 14L) delay(10)
+            while (saved.load().single { it.poolId == 42L }.lastPostId != 14L) delay(10)
         }
         val openImage = target.getString(R.string.open_image)
         compose.onNode(SemanticsMatcher("Open downloaded image") {
@@ -230,7 +255,7 @@ class SharedPoolSmokeTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(target.getString(R.string.note_item, 12)).fetchSemanticsNodes().isNotEmpty() }
         withTimeout(10_000) {
             val saved = ReadingProgressRepository(RoomReadingProgressStore(database.readingProgressDao()), Site.E621)
-            while (saved.load(42)?.lastPostId != 12L) delay(10)
+            while (saved.load().single { it.poolId == 42L }.lastPostId != 12L) delay(10)
         }
         compose.onNodeWithContentDescription(target.getString(R.string.back)).performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText("River").fetchSemanticsNodes().isNotEmpty() }

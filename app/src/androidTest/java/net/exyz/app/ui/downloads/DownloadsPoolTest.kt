@@ -10,10 +10,15 @@ import net.exyz.app.state.DownloadGrouping
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
+import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.data.DownloadPauseReason
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -32,6 +37,41 @@ class DownloadsPoolTest {
 
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @Test
+    fun galleryDownloadsReadsRoomNotesAndMissingNotesWithoutAnySiteRequest() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.seedDownloads()
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent { gallery.Show(AppRoute.Downloads) }
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Local chapter").fetchSemanticsNodes().isNotEmpty() }
+            // Feed initialization is independent of the strict Downloads reader.
+            compose.runOnIdle { gallery.requests.clear() }
+            compose.onNodeWithText("Local chapter").performClick()
+            val note = context.getString(R.string.note_item, 65)
+            compose.waitUntil(8_000) { compose.onAllNodesWithContentDescription(note).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription(note).performClick()
+            compose.onNodeWithText("Saved translation").assertIsDisplayed()
+            compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
+            compose.waitUntil(8_000) { gallery.progress().lastPostId == 66L }
+            restoration.emulateSavedInstanceStateRestore()
+            val number = context.getString(R.string.artwork_page_number, 66, 100)
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(number).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(number).assertIsDisplayed()
+            val open = SemanticsMatcher("Open local page") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == context.getString(R.string.open_image)
+            }
+            compose.waitUntil(8_000) { compose.onAllNodes(open).fetchSemanticsNodes().size == 1 }
+            compose.onNode(open).performSemanticsAction(SemanticsActions.OnClick)
+            val close = context.getString(R.string.close)
+            compose.waitUntil(8_000) { compose.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(context.getString(R.string.retry_notes)).assertDoesNotExist()
+            compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
+            compose.onNodeWithContentDescription(close).performClick()
+            compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
+            compose.waitUntil(8_000) { compose.onAllNodesWithText("Local chapter").fetchSemanticsNodes().isNotEmpty() }
+            assertTrue(gallery.requests.toString(), gallery.requests.isEmpty())
+        }
+    }
     @Test
     fun poolCardShowsFailureCountAndInlineActionsWhileBodyOpensReader() {
         val records = listOf(

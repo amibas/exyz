@@ -27,6 +27,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
+import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -156,6 +158,26 @@ class ArtworkPoolReaderOfflineNotesTest {
         compose.onNodeWithContentDescription(context.getString(R.string.artwork_next_page)).performClick()
         waitForPage(43, PoolPageSettlement(14, 1, 2, true))
         assertEquals(0, requests.get())
+    }
+
+    @Test
+    fun timedOutGalleryBatchOpensLocalPage65AndReadsItsRoomNotes() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        PoolGalleryFixture().use { gallery ->
+            gallery.seedDownloads()
+            gallery.timeout = true
+            gallery.orderReady.complete(Unit)
+            compose.setContent { gallery.Show(AppRoute.PoolReader(42, 65)) }
+            val note = context.getString(R.string.note_item, 65)
+            compose.waitUntil(8_000) { compose.onAllNodesWithContentDescription(note).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithContentDescription(note).performClick()
+            compose.onNodeWithText("Saved translation").assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
+            compose.waitUntil(8_000) { gallery.progress().updatedAt > 1L }
+            assertEquals(64, gallery.progress().lastPageIndex)
+            assertTrue(gallery.requests.any { "id:61,62,63,64,65,66,67,68,69,70,71,72" in it })
+            assertFalse(gallery.requests.any { "\"notes\"" in it })
+        }
     }
 
     @Test
@@ -297,11 +319,36 @@ class ArtworkPoolReaderOfflineNotesTest {
         compose.onNodeWithContentDescription(close).assertDoesNotExist()
     }
     @Test
+    fun localVideoSettlesAfterFirstFrameWithoutSiteAccess() {
+        // Silent one-second 64x64 blue H.264 baseline clip generated from a solid color.
+        val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("pool-blue.mp4").use { it.readBytes() }
+        val settlements = openOfflineVideo(bytes)
+        compose.waitUntil(10_000) { settlements.isNotEmpty() }
+        compose.runOnIdle {
+            assertEquals(PoolPageSettlement(7, 0, 1, true), settlements.single())
+            // Dispose Media3 listeners on the main thread before the test scheduler shuts down.
+            showVideo = false
+        }
+        compose.waitForIdle()
+    }
+
+    @Test
     fun unreadableVideoNeverSettlesOrRequestsSiteMedia() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val file = File.createTempFile("broken_video", ".mp4", context.cacheDir)
+        val settlements = openOfflineVideo(byteArrayOf(1, 2, 3))
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.download_open_failed)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.runOnIdle { assertTrue(settlements.isEmpty()) }
+    }
+
+    private var showVideo by mutableStateOf(true)
+
+    private fun openOfflineVideo(bytes: ByteArray): List<PoolPageSettlement> {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("pool_video", ".mp4", context.cacheDir)
         tempFiles += file
-        file.writeBytes(byteArrayOf(1, 2, 3))
+        file.writeBytes(bytes)
         val record = DownloadRecord(
             site = Site.E621.id, postId = 7, filename = "7.mp4", mime = "video/mp4", sourceUrl = "",
             state = DownloadState.DONE, localUri = Uri.fromFile(file).toString(), rating = "s", ext = "mp4",
@@ -309,6 +356,7 @@ class ArtworkPoolReaderOfflineNotesTest {
         )
         val settlements = mutableListOf<PoolPageSettlement>()
         compose.setContent {
+            if (!showVideo) return@setContent
             val scope = rememberCoroutineScope()
             ArtworkPoolReader(
                 site = Site.E621, poolId = 42, currentPost = 7, offlineOnly = true,
@@ -320,11 +368,9 @@ class ArtworkPoolReaderOfflineNotesTest {
                 resolveDisplayUri = { it.localUri.takeIf { file.isFile } }, onPageSettled = { settlements += it },
             )
         }
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText(context.getString(R.string.download_open_failed)).fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.runOnIdle { assertTrue(settlements.isEmpty()) }
+        return settlements
     }
+
     @Test
     fun disappearingFileBetweenSelectionAndOpeningCannotSettle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -356,7 +402,9 @@ class ArtworkPoolReaderOfflineNotesTest {
             )
         }
         compose.waitUntil(5_000) { checks.get() >= 2 }
-        compose.waitForIdle()
+        val unavailable = context.getString(R.string.pool_bookmarks_pages_unavailable)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(unavailable).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(unavailable).assertIsDisplayed()
         compose.runOnIdle { assertTrue(settlements.isEmpty()) }
     }
 

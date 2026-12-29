@@ -55,7 +55,9 @@ internal class PoolSessionCoordinator(
 ) {
     private class InFlight(
         val deferred: Deferred<Any?>,
+        val cacheVersion: Long,
         var waiters: Int = 0,
+        var published: Boolean = false,
     )
 
     private val lock = Any()
@@ -137,13 +139,19 @@ internal class PoolSessionCoordinator(
 
         val canonicalMissing = missing.sorted()
         val missingSet = canonicalMissing.toHashSet()
-        val cacheVersion = session.postCache.revocationVersion()
         val auth = session.credentials.get()
         val query = canonicalMissing.joinToString(",", prefix = "id:")
         val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.POST_BATCH, query)
 
         return try {
-            val found = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion) {
+            val found = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion, publish = { result, cacheVersion ->
+                result.onSuccess { matched ->
+                    session.postCache.putAll(matched.values, cacheVersion)
+                    if (matched.keys.any { it in denied.value }) denied.value -= matched.keys
+                }.onFailure { error ->
+                    if (error.toPoolOnlineErrorEvidence() is PoolOnlineEvidence.AccessDenied) denied.value += missingSet
+                }
+            }) {
                 val loaded = session.galleryGateway.search(
                     tags = query,
                     page = 1,
@@ -157,10 +165,6 @@ internal class PoolSessionCoordinator(
                     if (post.site == session.site && post.id in missingSet) {
                         matched.putIfAbsent(post.id, post)
                     }
-                }
-                session.cacheIfCurrent(requestSession) {
-                    session.postCache.putAll(matched.values, cacheVersion)
-                    if (matched.keys.any { it in denied.value }) denied.value -= matched.keys
                 }
                 matched
             }
@@ -176,9 +180,6 @@ internal class PoolSessionCoordinator(
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
-            if (error.toPoolOnlineErrorEvidence() is PoolOnlineEvidence.AccessDenied) {
-                session.cacheIfCurrent(requestSession) { denied.value += missingSet }
-            }
             PoolBatchFetchResult(
                 postsById = cached,
                 failedIds = missingSet,
@@ -197,24 +198,17 @@ internal class PoolSessionCoordinator(
         val auth = session.credentials.get()
         val key = PoolQueryKey(session.site, requestSession, PoolQueryKind.SINGLE_POST, postId.toString())
         return try {
-            val post = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion) {
-                val detail = try {
-                    session.galleryGateway.postDetail(postId, auth) {
-                        requestSession == session.epoch.get()
-                    }
-                } catch (error: Throwable) {
-                    if (error is BridgeException.Denied || error is BridgeException.NotFound) {
-                        session.cacheIfCurrent(requestSession) {
-                            session.postCache.revoke(postId)
-                        }
-                    }
-                    throw error
-                }
-                session.cacheIfCurrent(requestSession) {
-                    session.postCache.acceptDetail(detail.post)
+            val post = awaitSingleflight(key, requestSession, poolId, expectedOrderVersion, publish = { result, cacheVersion ->
+                result.onSuccess { confirmed ->
+                    session.postCache.acceptDetail(confirmed, cacheVersion)
                     if (postId in denied.value) denied.value -= postId
+                }.onFailure { error ->
+                    if (error is BridgeException.Denied || error is BridgeException.NotFound) session.postCache.revoke(postId)
                 }
-                detail.post
+            }) {
+                session.galleryGateway.postDetail(postId, auth) {
+                    requestSession == session.epoch.get()
+                }.post
             }
             PoolOnlineEvidence.Available(post)
         } catch (cancelled: CancellationException) {
@@ -250,6 +244,7 @@ internal class PoolSessionCoordinator(
         requestSession: Long,
         poolId: Long?,
         expectedOrderVersion: Long?,
+        publish: (Result<T>, Long) -> Unit = { _, _ -> },
         work: suspend () -> T,
     ): T {
         val entry = synchronized(lock) {
@@ -259,6 +254,7 @@ internal class PoolSessionCoordinator(
                 existing.waiters++
                 existing
             } else {
+                val cacheVersion = session.postCache.revocationVersion()
                 lateinit var created: InFlight
                 val deferred = scope.async<Any?> {
                     try {
@@ -269,15 +265,25 @@ internal class PoolSessionCoordinator(
                         }
                     }
                 }
-                created = InFlight(deferred, waiters = 1)
+                created = InFlight(deferred, cacheVersion, waiters = 1)
                 inFlight[key] = created
                 created
             }
         }
         return try {
-            val value = entry.deferred.await() as T
-            verifyCurrent(requestSession, poolId, expectedOrderVersion)
-            value
+            val result = runCatching { entry.deferred.await() as T }
+            result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+            // A shared query can outlive its first caller. Only a current waiter can publish it.
+            session.cacheIfCurrent(requestSession) {
+                synchronized(lock) {
+                    verifyCurrent(requestSession, poolId, expectedOrderVersion)
+                    if (!entry.published) {
+                        publish(result, entry.cacheVersion)
+                        entry.published = true
+                    }
+                }
+            }
+            result.getOrThrow()
         } finally {
             var cancelUpstream: Deferred<Any?>? = null
             synchronized(lock) {

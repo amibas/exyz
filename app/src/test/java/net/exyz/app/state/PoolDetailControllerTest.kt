@@ -454,6 +454,41 @@ class PoolDetailControllerTest {
     }
 
     @Test
+    fun policyTightenedDuringRetryHidesLoadedAndIncomingPagesImmediately() = runBlocking {
+        val retry = CompletableDeferred<List<Post>>()
+        var attempts = 0
+        fun pages(first: Long) = listOf(
+            post(first, rating = "e"), post(first + 1, tags = listOf("blocked")),
+            post(first + 2).copy(uploaderId = 17), post(first + 3), post(first + 4),
+        )
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), batchSize = 5, loadBatch = {
+            when (++attempts) {
+                1 -> pages(1)
+                2 -> throw IOException("timeout")
+                else -> retry.await()
+            }
+        })
+        controller.open(pool((1L..10L).toList()), Site.E621)
+        controller.loadMore()
+        assertEquals(PoolReadOutcome.PARTIAL, controller.state.value.outcome)
+        controller.retry()
+        assertTrue(controller.state.value.loadingMore)
+        assertEquals((1L..5L).toList(), controller.state.value.visiblePosts.map(Post::id))
+        controller.setPolicy(PoolReadingPolicy(
+            safe = true, rules = Blacklist("blocked\nuserid:17"), blockAuthors = true, revokedIds = setOf(4, 9),
+        ))
+        assertEquals(listOf(5L), controller.state.value.visiblePosts.map(Post::id))
+        retry.complete(pages(6))
+        val ready = controller.state.value
+        assertEquals(listOf(5L, 10L), ready.visiblePosts.map(Post::id))
+        assertEquals(PoolPageReason.FILTERED_SAFE_MODE, ready.decision?.decisionFor(6)?.reason)
+        assertEquals(PoolPageReason.FILTERED_BLACKLIST, ready.decision?.decisionFor(7)?.reason)
+        assertEquals(PoolPageReason.FILTERED_AUTHOR, ready.decision?.decisionFor(8)?.reason)
+        assertEquals(PoolPageReason.REVOKED, ready.decision?.decisionFor(9)?.reason)
+        assertEquals(3, attempts)
+        assertNull(ready.error)
+    }
+    @Test
     fun userRequestedStartCancelsSpeculativeLoadMoreAndPreservesCursor() = runBlocking {
         val batch1Started = CompletableDeferred<Unit>()
         val batch1Canceled = CompletableDeferred<Boolean>()
