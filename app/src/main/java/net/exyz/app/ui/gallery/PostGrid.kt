@@ -202,7 +202,8 @@ internal fun PostGrid(
         )
     }
     val padding = galleryContentPadding(reserveBottomBar, bottomBarHeight)
-    val infiniteMore = previousPage == null && hasMore
+    // Retained rows belong to the previous query until the refresh succeeds.
+    val infiniteMore = previousPage == null && hasMore && !loading && !refreshError
     val scrolling: ScrollableState = when (display.layoutMode) {
         GalleryLayoutMode.MASONRY -> states.masonry
         GalleryLayoutMode.GRID -> states.grid
@@ -243,7 +244,7 @@ internal fun PostGrid(
                     when {
                         (loading || pageChanging) && !refreshRequested -> LoadingGallery(display)
                         error != null && (previousPage == null || page == 0) ->
-                            GridMessage(error, if (page > 0 && infiniteMore && !refreshError) more else retry)
+                            GridMessage(error, if (page > 0 && infiniteMore) more else retry)
                         filtered && infiniteMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(stringResource(R.string.filtered_page))
                             TextButton(more) { Text(stringResource(R.string.filtered_more)) }
@@ -252,7 +253,7 @@ internal fun PostGrid(
                     }
                 }
             } else {
-                if (error != null && previousPage == null && (refreshError || !infiniteMore)) {
+                if (error != null && previousPage == null && !infiniteMore) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -291,7 +292,7 @@ internal fun PostGrid(
                     ) {
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, null) }
                         if (infiniteMore) item(span = StaggeredGridItemSpan.FullLine) {
-                            LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress)
+                            LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -317,7 +318,7 @@ internal fun PostGrid(
                     ) { previewSize ->
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
                         if (infiniteMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                            LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress)
+                            LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -361,7 +362,7 @@ internal fun PostGrid(
                                 onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
                             )
                         }
-                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress) }
+                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress) }
                         if (previousPage != null && page > 0) {
                             item(key = "page_controls_bottom") {
                                 PageControlsSection(
