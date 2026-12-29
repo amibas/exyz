@@ -2,6 +2,9 @@
     <string name="search_downloads">Search files, artists, tags, pools or IDs</string>
     <string name="search_favorites">Search favorites by tag, artist or post ID</string>
     <string name="download_status">Status</string>
+    <string name="download_hidden">Media and details are hidden until your content filters are available.</string>
+    <string name="download_number">Download %1$d</string>
+    <string name="download_remove_failed">Could not remove the download. Try again.</string>
     <string name="library_media">Media</string>
     <string name="library_images">Images</string>
     <string name="library_videos">Videos</string>

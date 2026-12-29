@@ -2,6 +2,9 @@
     <string name="search_downloads">搜索文件、作者、标签、作品集或 ID</string>
     <string name="search_favorites">搜索收藏中的标签、作者或作品 ID</string>
     <string name="download_status">下载状态</string>
+    <string name="download_hidden">内容过滤规则可用前，媒体和下载详情将保持隐藏。</string>
+    <string name="download_number">下载项 %1$d</string>
+    <string name="download_remove_failed">无法移除下载项，请重试。</string>
     <string name="library_media">媒体类型</string>
     <string name="library_images">图片</string>
     <string name="library_videos">视频</string>

@@ -210,7 +210,7 @@ internal fun DownloadButton(
             DownloadState.DONE -> if (canReadOffline(record)) {
                 FilledTonalButton(onClick = {
                     scope.launch {
-                        if (canReadOffline(record) && !downloads.open(record)) {
+                        if (canReadOffline(record) && !downloads.open(record) { canReadOffline(record) } && canReadOffline(record)) {
                             Toast.makeText(context, R.string.download_open_failed, Toast.LENGTH_SHORT).show()
                         }
                     }

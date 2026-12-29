@@ -111,6 +111,58 @@ class DownloadEngineTest {
     }
 
     @Test
+    fun cancellationWhileCopyingDoesNotPublishPrivateMedia() = runBlocking {
+        val path = "singles/e621_119_artist.jpg"
+        val source = file(DownloadLocation.PRIVATE, path, "private single")
+        val record = record(119, source.name, path, DownloadState.DONE, source.toURI().toString(),
+            listOf("Artist"), location = DownloadLocation.PRIVATE)
+        val copying = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val delayedStorage = object : LocalDownloadStorage(roots) {
+            override fun openInputStream(uri: String) = object : java.io.FilterInputStream(source.inputStream()) {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    copying.complete(Unit)
+                    runBlocking { withTimeout(5_000) { resume.await() } }
+                    return super.read(buffer, offset, length)
+                }
+            }
+        }
+        val engine = DownloadEngine(MemoryStore(listOf(record)), delayedStorage, FakeTransfer())
+        val export = launch(Dispatchers.IO) { engine.exportDownload(DownloadSelection.Single(record.key)) }
+        withTimeout(5_000) { copying.await() }
+        export.cancel()
+        resume.complete(Unit)
+        export.join()
+        assertFalse(File(root(DownloadLocation.DOWNLOADS), path).exists())
+        assertEquals("private single", source.readText())
+    }
+
+    @Test
+    fun revokedPoolAccessWhileCopyingDoesNotPublishTheFileOrStartTheNextPage() = runBlocking {
+        var allowed = true
+        val pages = (1L..2L).map { id ->
+            val path = "singles/page$id.jpg"
+            val source = file(DownloadLocation.PRIVATE, path, "page $id")
+            record(id, source.name, path, DownloadState.DONE, source.toURI().toString(), emptyList(),
+                location = DownloadLocation.PRIVATE, poolId = 10, poolName = "Chapter", poolPosition = id.toInt() - 1)
+        }
+        val interrupted = object : LocalDownloadStorage(roots) {
+            override fun openInputStream(uri: String) = object : java.io.FilterInputStream(super.openInputStream(uri)) {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    allowed = false
+                    return super.read(buffer, offset, length)
+                }
+            }
+        }
+        val engine = DownloadEngine(MemoryStore(pages), interrupted, FakeTransfer())
+        val export = launch { engine.exportPool(DownloadPoolKey(Site.E621, 10)) { allowed } }
+        export.join()
+        assertTrue(export.isCancelled)
+        assertTrue(filesUnder(DownloadLocation.DOWNLOADS).isEmpty())
+        assertEquals(setOf("singles/page1.jpg", "singles/page2.jpg"), filesUnder(DownloadLocation.PRIVATE))
+    }
+
+    @Test
     fun exportingAPoolPreservesItsFolderAndCopiesOnlyCompletedPrivateMembers() = runBlocking {
         val firstPath = "pools/e621_48_森林/001_e621_119_artist.jpg"
         val secondPath = "pools/e621_48_森林/002_e621_120_artist.jpg"
@@ -214,7 +266,7 @@ class DownloadEngineTest {
         assertEquals(DownloadExportResult.Copies(1, 0), engine.exportDownload(DownloadSelection.Pool(downloadKey(shared), 2)))
         assertEquals(
             DownloadExportResult.Copies(1, 0),
-            engine.exportPool(DownloadPoolKey(Site.E621, 1), allowedPostIds = setOf(12L)),
+            engine.exportPool(DownloadPoolKey(Site.E621, 1)) { it.postId == 12L },
         )
         assertEquals(
             setOf("pools/e621_1_Forest/002_e621_12_artist.jpg", "pools/e621_2_Lake/001_e621_12_artist.jpg"),
