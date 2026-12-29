@@ -54,7 +54,7 @@ internal class PoolReadingOracle(
         /** Successful search batch omitted this ID; wire format gives no per-Post cause. */
         data object OMITTED : OnlineState
 
-        /** Temporary failure (timeout, network, HTTP 429, decode, page_limit, bad_request). */
+        /** Temporary failure (timeout, network, HTTP 429 or server failure). */
         data class TRANSIENT_ERROR(val code: String = "network") : OnlineState
 
         /** Explicit Site refusal (HTTP 403 denied / HTTP 401 auth). Blocks local fallback. */
@@ -458,11 +458,7 @@ internal class PoolReadingOracle(
                 if (local.status == Status.READABLE) local
                 else PageDecision(page, Status.UNKNOWN, Reason.TRANSIENT_FAILURE)
             }
-            OnlineState.NOT_LOADED -> {
-                val local = evaluateLocal(page, evidence.local, PageDecision.Source.LOCAL_FALLBACK)
-                if (local.status == Status.READABLE) local
-                else PageDecision(page, Status.UNKNOWN, Reason.NOT_LOADED)
-            }
+            OnlineState.NOT_LOADED -> PageDecision(page, Status.UNKNOWN, Reason.NOT_LOADED)
         }
     }
 

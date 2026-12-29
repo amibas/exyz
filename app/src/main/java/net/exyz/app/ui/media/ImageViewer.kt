@@ -62,6 +62,7 @@ internal fun ImageViewer(
     noteLoadError: Boolean = false,
     onRetryNotes: (() -> Unit)? = null,
     onRefreshNotes: (() -> Unit)? = null,
+    localOnly: Boolean = false,
     close: () -> Unit,
 ) {
     var scale by remember(post.site, post.id) { mutableFloatStateOf(1f) }
@@ -88,14 +89,14 @@ internal fun ImageViewer(
             pan = Offset((pan.x + offset.x).coerceIn(-x, x), (pan.y + offset.y).coerceIn(-y, y))
         }
         val local = localUri?.takeIf { it.isNotBlank() }
-        val target = local ?: post.resolveImage(quality)
-        val urls = remember(post, quality, local) {
-            if (local != null) post.artworkLocalCandidates(local, quality) else post.artworkRemoteCandidates(quality)
+        val target = local ?: if (localOnly) "" else post.resolveImage(quality)
+        val urls = remember(post, quality, local, localOnly) {
+            if (local != null || localOnly) post.artworkLocalCandidates(local, quality, localOnly) else post.artworkRemoteCandidates(quality)
         }
         val context = LocalContext.current
         val cache = LocalMediaCacheScope.current
-        val preview = remember(context, cache, post, target, local) {
-            if (local != null) "" else when {
+        val preview = remember(context, cache, post, target, local, localOnly) {
+            if (local != null || localOnly) "" else when {
                 target == post.preview -> ""
                 target == post.sample ->
                     post.preview.takeIf { it.isNotBlank() && it != target }.orEmpty()

@@ -55,22 +55,24 @@ internal fun Throwable.isPermanentBridgeError(): Boolean = when (this) {
     else -> false
 }
 
+internal fun Throwable.allowsPoolFallback(): Boolean = this is IOException && !isPermanentBridgeError()
+
 internal fun Throwable.toPoolOnlineErrorEvidence(singlePost: Boolean = false): PoolOnlineEvidence = when (this) {
     is BridgeException.Auth -> PoolOnlineEvidence.AccessDenied("auth")
     is BridgeException.Denied -> PoolOnlineEvidence.AccessDenied("denied")
-    is BridgeException.NotFound -> if (singlePost) PoolOnlineEvidence.ConfirmedAbsent else PoolOnlineEvidence.TransientError("not_found")
+    is BridgeException.NotFound -> if (singlePost) PoolOnlineEvidence.ConfirmedAbsent else PoolOnlineEvidence.TransientError("not_found", false)
     is BridgeException.Limited -> PoolOnlineEvidence.TransientError("limited")
     is BridgeException.Network -> PoolOnlineEvidence.TransientError("network")
     // android-bridge/src/wire.rs maps HTTP 410 to PageLimit; never infer deletion from it.
-    is BridgeException.PageLimit -> PoolOnlineEvidence.TransientError("page_limit")
-    is BridgeException.BadRequest -> PoolOnlineEvidence.TransientError("bad_request")
-    is BridgeException.Decode -> PoolOnlineEvidence.TransientError("decode")
-    is BridgeException.Unsupported -> PoolOnlineEvidence.TransientError("unsupported")
+    is BridgeException.PageLimit -> PoolOnlineEvidence.TransientError("page_limit", false)
+    is BridgeException.BadRequest -> PoolOnlineEvidence.TransientError("bad_request", false)
+    is BridgeException.Decode -> PoolOnlineEvidence.TransientError("decode", false)
+    is BridgeException.Unsupported -> PoolOnlineEvidence.TransientError("unsupported", false)
     is IOException -> when (message) {
         "auth" -> PoolOnlineEvidence.AccessDenied("auth")
         "denied" -> PoolOnlineEvidence.AccessDenied("denied")
-        "not_found" -> if (singlePost) PoolOnlineEvidence.ConfirmedAbsent else PoolOnlineEvidence.TransientError("not_found")
-        else -> PoolOnlineEvidence.TransientError(message ?: "io")
+        "not_found" -> if (singlePost) PoolOnlineEvidence.ConfirmedAbsent else PoolOnlineEvidence.TransientError("not_found", false)
+        else -> PoolOnlineEvidence.TransientError(message ?: "io", allowsPoolFallback())
     }
-    else -> PoolOnlineEvidence.TransientError("error")
+    else -> PoolOnlineEvidence.TransientError("error", false)
 }

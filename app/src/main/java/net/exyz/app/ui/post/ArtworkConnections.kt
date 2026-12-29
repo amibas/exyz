@@ -36,10 +36,12 @@ internal class ArtworkConnectionsCache(
     isCurrent: () -> Boolean = { true },
 ) {
     val searches = ConnectionRequests<String, List<Post>>(scope, isCurrent)
+    val poolBatches = ConnectionRequests<List<Long>, net.exyz.app.state.PoolBatchFetchResult>(scope, isCurrent)
     val pools = ConnectionRequests<Long, ArtworkPool>(scope, isCurrent)
 
     fun clear() {
         searches.clear()
+        poolBatches.clear()
         pools.clear()
     }
 }
@@ -74,7 +76,7 @@ internal class ConnectionRequests<K, T>(
 
     suspend fun await(request: K, fetch: suspend (K) -> T, retry: Boolean = false): Result<T> {
         val existing = results[request]
-        if (existing != null && !(retry && existing.isFailure)) return existing
+        if (existing != null && !retry) return existing
         return startOrJoin(request, fetch, retry).await()
     }
 
@@ -88,7 +90,7 @@ internal class ConnectionRequests<K, T>(
         retry: Boolean,
     ): CompletableDeferred<Result<T>> {
         val existing = results[request]
-        if (existing != null && !(retry && existing.isFailure)) {
+        if (existing != null && !retry) {
             return CompletableDeferred(existing)
         }
         waiters[request]?.let { if (it.isActive) return it }

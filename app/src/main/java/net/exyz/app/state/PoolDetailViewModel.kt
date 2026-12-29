@@ -4,6 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import net.exyz.app.data.DownloadCoordinator
+import net.exyz.app.data.downloadKey
+import net.exyz.app.ui.pools.toPoolLocalEvidence
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.exyz.app.data.BridgeException
-import net.exyz.app.data.isPermanentBridgeError
+import net.exyz.app.data.allowsPoolFallback
 import net.exyz.app.data.PoolBookmarkRepository
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolReadingPolicy
@@ -32,6 +37,7 @@ internal class PoolDetailViewModel(
     private val poolId: Long,
     private val poolBookmarkRepository: PoolBookmarkRepository? = null,
     coroutineScope: CoroutineScope? = null,
+    downloads: DownloadCoordinator? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val loadingPool = MutableStateFlow(false)
@@ -48,6 +54,19 @@ internal class PoolDetailViewModel(
         },
         loadBatchResult = ::loadBatchInternal,
         confirmSinglePost = ::confirmSinglePostInternal,
+        loadLocalEvidence = downloads?.let { coordinator ->
+            { ids ->
+                withContext(Dispatchers.IO) {
+                    val records = coordinator.records.value
+                    buildMap {
+                        for (id in ids) {
+                            val record = records[downloadKey(id, siteSession.site)] ?: continue
+                            put(id, record.toPoolLocalEvidence(coordinator.displayUri(record) != null))
+                        }
+                    }
+                }
+            }
+        },
     )
     private val controller get() = detailController
 
@@ -85,7 +104,8 @@ internal class PoolDetailViewModel(
                 siteSession.effectiveSafe,
                 siteSession.preferences.state.map { it.value.blocked to it.value.blockAuthors }.distinctUntilChanged(),
                 siteSession.postCache.revokedIds,
-            ) { safe, rulesPair, revoked -> Triple(safe, rulesPair, revoked) }
+                siteSession.poolCoordinator.deniedIds,
+            ) { safe, rulesPair, revoked, denied -> Triple(safe, rulesPair, revoked to denied) }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -135,7 +155,7 @@ internal class PoolDetailViewModel(
             } catch (error: Exception) {
                 if (requestSession == siteSession.epoch.get()) {
                     poolError.value = userMessage(error)
-                    orderRefreshFailed.value = error is java.io.IOException && !error.isPermanentBridgeError()
+                    orderRefreshFailed.value = error.allowsPoolFallback()
                 }
             } finally {
                 if (requestSession == siteSession.epoch.get()) loadingPool.value = false
@@ -161,6 +181,7 @@ internal class PoolDetailViewModel(
                 rules = Blacklist(prefs.value.blocked),
                 blockAuthors = prefs.value.blockAuthors,
                 revokedIds = siteSession.postCache.revokedIds.value,
+                deniedIds = siteSession.poolCoordinator.deniedIds.value,
             ),
         )
     }

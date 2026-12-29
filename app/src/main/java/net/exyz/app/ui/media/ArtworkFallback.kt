@@ -24,8 +24,8 @@ internal fun Post.artworkRemoteCandidates(quality: ImageQuality): List<String> =
     ImageQuality.PREVIEW -> artworkCandidates(preview)
 }
 
-internal fun Post.artworkLocalCandidates(localUri: String?, quality: ImageQuality): List<String> =
-    cleanArtworkCandidates(listOf(localUri) + artworkRemoteCandidates(quality))
+internal fun Post.artworkLocalCandidates(localUri: String?, quality: ImageQuality, localOnly: Boolean = false): List<String> =
+    if (localOnly) artworkCandidates(localUri) else cleanArtworkCandidates(listOf(localUri) + artworkRemoteCandidates(quality))
 
 internal data class ArtworkThumbnail(val urls: List<String>, val preview: String?, val staticFrame: Boolean)
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import net.exyz.app.R
+import net.exyz.app.ui.pools.toPoolLocalEvidence
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
@@ -583,6 +584,93 @@ class PoolDetailControllerTest {
         assertNull(controller.state.value.error)
         assertEquals(1, queries.count { it.startsWith("id:1,2,") })
         assertEquals(2, queries.count { it.startsWith("id:61,62,") })
+    }
+
+    @Test
+    fun outageOpensOnlyVerifiedPagesAndKeepsTheMissingNeighborRetryable() = runBlocking {
+        val record = net.exyz.app.data.DownloadRecord(
+            site = Site.E621.id, postId = 65, filename = "65.png", mime = "image/png", sourceUrl = "",
+            state = net.exyz.app.data.DownloadState.DONE, localUri = "file:///65.png", rating = "s",
+            tags = listOf("comic"), poolId = 1, poolPosition = 4,
+        )
+        var filePresent = true
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                if (query.startsWith("id:61,")) throw java.net.SocketTimeoutException()
+                query.removePrefix("id:").split(",").map { post(it.toLong()) }
+            },
+            loadLocalEvidence = { ids ->
+                if (65L in ids) mapOf(65L to record.toPoolLocalEvidence(filePresent)) else emptyMap()
+            },
+        )
+        controller.open(pool((1L..100L).toList()), Site.E621)
+        val saved = ReadingProgress(Site.E621, 1, 65, 64, 100, false, 1)
+        assertEquals(65L, controller.resolveStart(saved))
+        val target = controller.state.value.decision?.decisionFor(65)
+        assertEquals(PoolPageReason.LOCAL_FALLBACK, target?.reason)
+        assertEquals(64, target?.page?.slot)
+        assertNull(controller.resolveStart(saved.copy(lastPostId = 66, lastPageIndex = 65)))
+        val recovery = controller.state.value.startDecision!!
+        assertEquals(66L, recovery.unresolvedTarget?.postId)
+        assertEquals(65L, recovery.alternative?.postId)
+        assertTrue(recovery.actions.contains(net.exyz.app.model.PoolReadAction.RetryTarget(recovery.unresolvedTarget!!, false)))
+        filePresent = false
+        assertNull(controller.resolveStart(saved))
+        assertEquals(65L, controller.state.value.startDecision?.unresolvedTarget?.postId)
+    }
+
+    @Test
+    fun retryAfterAnAccessDenialCannotOpenTheStaleCopyOnTimeout() = runBlocking {
+        var error: IOException = net.exyz.app.data.BridgeException.Denied()
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { throw error },
+            loadLocalEvidence = { mapOf(13L to net.exyz.app.model.PoolLocalEvidence.Complete("s", setOf("comic"))) },
+        )
+        controller.open(pool(listOf(13L)), Site.E621)
+        error = java.net.SocketTimeoutException()
+        controller.retry()
+        assertNull(controller.resolveStart(ReadingProgress(Site.E621, 1, 13, 0, 1, false, 1)))
+        assertEquals(PoolPageReason.ACCESS_DENIED, controller.state.value.decision?.decisionFor(13)?.reason)
+    }
+
+    @Test
+    fun onlyTemporaryBatchFailuresCanExposeAStoredPage() = runBlocking {
+        val copy = net.exyz.app.model.PoolLocalEvidence.Complete("s", setOf("comic"), downloadMetadata = true)
+        var failure: Throwable = net.exyz.app.data.BridgeException.PageLimit()
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { throw failure },
+            loadLocalEvidence = { mapOf(13L to copy) },
+        )
+        val saved = ReadingProgress(Site.E621, 1, 13, 0, 1, false, 1)
+        for (error in listOf(
+            net.exyz.app.data.BridgeException.PageLimit(),
+            net.exyz.app.data.BridgeException.NotFound(),
+            net.exyz.app.data.BridgeException.Denied(),
+            net.exyz.app.data.BridgeException.Auth(),
+            net.exyz.app.data.BridgeException.Decode("bad data"),
+            net.exyz.app.data.BridgeException.BadRequest("bad request"),
+            net.exyz.app.data.BridgeException.Unsupported(),
+            IllegalArgumentException("invalid"),
+        )) {
+            failure = error
+            controller.close()
+            controller.open(pool(listOf(13L)), Site.E621)
+            assertNull(error.message, controller.resolveStart(saved))
+        }
+        for (error in listOf(
+            net.exyz.app.data.BridgeException.Limited(429, null),
+            net.exyz.app.data.BridgeException.Limited(503, null),
+            net.exyz.app.data.BridgeException.Network(),
+            java.net.SocketTimeoutException(),
+        )) {
+            failure = error
+            controller.close()
+            controller.open(pool(listOf(13L)), Site.E621)
+            assertEquals(13L, controller.resolveStart(saved))
+        }
     }
 
     @Test
