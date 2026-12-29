@@ -263,6 +263,69 @@ class ArtworkPoolReaderOfflineNotesTest {
     }
 
     @Test
+    fun onlineReaderRevalidatesTheDisplayedDownloadBeforeZoom() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("removed_before_zoom", ".png", context.cacheDir)
+        tempFiles += file
+        file.writeBytes(Base64.decode(ONE_PIXEL_PNG, Base64.DEFAULT))
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 7, filename = "7.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = Uri.fromFile(file).toString(), rating = "s", ext = "png",
+            poolId = 42, poolPosition = 0, poolPostCount = 1,
+        )
+        val settled = java.util.concurrent.atomic.AtomicBoolean()
+        val missing = java.util.concurrent.atomic.AtomicBoolean()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7, safe = true, rules = Blacklist(""),
+                media = MediaPreferences(), cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
+                loadPool = { ArtworkPool("comic", listOf(7L)) }, loadRelated = { listOf(post(7)) },
+                loadNotes = { emptyList() }, showNotes = false, onToggleShowNotes = {}, close = {},
+                downloadRecords = remember { MutableStateFlow(mapOf(record.key to record)) },
+                resolveDisplayUri = { item ->
+                    if (file.isFile) item.localUri else { missing.set(true); null }
+                },
+                onPageSettled = { settled.set(true) },
+            )
+        }
+        compose.waitUntil(5_000) { settled.get() }
+        assertTrue(file.delete())
+        compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
+        val close = context.getString(R.string.close)
+        compose.waitUntil(5_000) { missing.get() || compose.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription(close).assertDoesNotExist()
+    }
+    @Test
+    fun unreadableVideoNeverSettlesOrRequestsSiteMedia() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File.createTempFile("broken_video", ".mp4", context.cacheDir)
+        tempFiles += file
+        file.writeBytes(byteArrayOf(1, 2, 3))
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 7, filename = "7.mp4", mime = "video/mp4", sourceUrl = "",
+            state = DownloadState.DONE, localUri = Uri.fromFile(file).toString(), rating = "s", ext = "mp4",
+            poolId = 42, poolPosition = 0, poolPostCount = 1,
+        )
+        val settlements = mutableListOf<PoolPageSettlement>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7, offlineOnly = true,
+                safe = true, rules = Blacklist(""), media = MediaPreferences(),
+                cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
+                loadPool = { error("offline") }, loadRelated = { error("offline") }, loadNotes = { error("offline") },
+                showNotes = false, onToggleShowNotes = {}, close = {},
+                downloadRecords = remember { MutableStateFlow(mapOf(record.key to record)) },
+                resolveDisplayUri = { it.localUri.takeIf { file.isFile } }, onPageSettled = { settlements += it },
+            )
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.download_open_failed)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.runOnIdle { assertTrue(settlements.isEmpty()) }
+    }
+    @Test
     fun disappearingFileBetweenSelectionAndOpeningCannotSettle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("disappearing", ".png", context.cacheDir)
@@ -633,7 +696,11 @@ class ArtworkPoolReaderOfflineNotesTest {
     fun onlinePoolReaderFallsBackToOfflineNotesWhenLiveFetchFails() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        val post = post(7)
+        val file = File.createTempFile("online_notes", ".png", context.cacheDir)
+        tempFiles += file
+        file.writeBytes(Base64.decode(ONE_PIXEL_PNG, Base64.DEFAULT))
+        val uri = Uri.fromFile(file).toString()
+        val post = post(7).copy(sample = uri, original = uri, preview = uri)
         val cache = ArtworkConnectionsCache(scope)
         cache.pools.load(42L, { ArtworkPool("comic", listOf(7L)) })
         compose.setContent {

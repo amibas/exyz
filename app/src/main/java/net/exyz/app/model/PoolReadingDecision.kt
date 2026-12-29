@@ -341,7 +341,7 @@ internal fun evaluatePoolReading(
 
     val canCompleteSelected = selected?.let { page ->
         val denseIdx = snapshot.denseIndexOf(page.postId) ?: return@let false
-        canCompleteAt(denseIdx, pageDecisions, effectiveCount, snapshot.rawIds.size, ::originalPositionOf)
+        snapshot.confirmedEnd(denseIdx, originalPositionOf(page), effectiveCount) { pageDecisions[it] }
     } ?: false
 
     val outcome = when {
@@ -369,16 +369,16 @@ internal fun evaluatePoolReading(
     )
 }
 
-private fun evaluatePage(
+internal fun evaluatePage(
     page: PoolPageRef,
     evidence: PoolPageEvidence?,
     policy: PoolReadingPolicy,
 ): PoolPageDecision {
     if (policy.siteAccessDenied || page.postId in policy.deniedIds) {
-        return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.ACCESS_DENIED)
+        return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.ACCESS_DENIED, confirmedIndividual = evidence?.confirmedIndividual == true)
     }
     if (page.postId in policy.revokedIds) {
-        return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.REVOKED)
+        return PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.REVOKED, confirmedIndividual = evidence?.confirmedIndividual == true)
     }
     val resolved = evidence ?: PoolPageEvidence()
     if (policy.offlineOnly) {
@@ -479,20 +479,22 @@ private fun evaluateLocal(
     }
 }
 
-private fun canCompleteAt(
+internal inline fun PoolOrderSnapshot.confirmedEnd(
     denseIndex: Int,
-    decisions: List<PoolPageDecision>,
-    effectiveCount: Int,
-    rawCount: Int,
-    originalPositionOf: (PoolPageRef) -> Int,
+    slot: Int,
+    total: Int,
+    later: (Int) -> PoolPageDecision?,
 ): Boolean {
-    val settled = decisions.getOrNull(denseIndex) ?: return false
-    if (settled.status != PoolPageStatus.READABLE) return false
-    if (effectiveCount > rawCount && originalPositionOf(settled.page) < effectiveCount - 1) {
-        return false
-    }
-    for (i in denseIndex + 1 until decisions.size) {
-        if (decisions[i].status != PoolPageStatus.CONFIRMED_UNREADABLE) return false
+    if (!orderKnown || (total > rawIds.size && slot < total - 1)) return false
+    for (index in denseIndex + 1 until entries.size) {
+        val decision = later(index) ?: return false
+        if (decision.status != PoolPageStatus.CONFIRMED_UNREADABLE) return false
+        when (decision.reason) {
+            PoolPageReason.LOCAL_MISSING_FILE, PoolPageReason.LOCAL_NOT_DONE,
+            PoolPageReason.LOCAL_INCOMPLETE_METADATA -> return false
+            PoolPageReason.ACCESS_DENIED -> if (!decision.confirmedIndividual) return false
+            else -> Unit
+        }
     }
     return true
 }

@@ -113,9 +113,10 @@ private fun SharedPoolSmokeHost() {
                         loadOfflineNotes = resolver::loadOffline,
                         onRefreshNotes = { downloads.refreshOfflineNotesSingle(Site.E621, it) },
                         showNotes = true, onToggleShowNotes = {}, close = { navigator.pop() },
-                        onPageSettled = { settled -> scope.launch {
-                            progress.save(route.poolId, settled.postId, settled.pageIndex, settled.totalPosts, settled.completed)
-                        } },
+                        loadProgress = progress::load,
+                        onPageSettled = { settled ->
+                            progress.save(route.poolId, settled.postId, settled.pageIndex, settled.totalPosts, settled.completed, stillReadable)
+                        },
                         downloadRecords = downloads.records, resolveDisplayUri = downloads::displayUri,
                     )
                     else -> Unit

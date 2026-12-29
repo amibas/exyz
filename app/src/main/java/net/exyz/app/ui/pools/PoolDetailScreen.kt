@@ -70,6 +70,7 @@ import net.exyz.app.model.PoolOnlineEvidence
 import net.exyz.app.model.PoolOrderSnapshot
 import net.exyz.app.model.PoolPageEvidence
 import net.exyz.app.model.PoolPageReason
+import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.evaluatePoolReading
 import net.exyz.app.state.PoolDetailController
@@ -119,6 +120,7 @@ internal fun PoolDetailScreen(
     chooseBookmarkFolder: ((Post) -> Unit)? = null,
     openProfile: ((Long, String) -> Unit)? = null,
     manageController: Boolean = true,
+    progressReady: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
     if (manageController) {
@@ -143,8 +145,13 @@ internal fun PoolDetailScreen(
         }
     }
 
-    val poolEmpty = !waitingForOpen && state.poolEmpty
-    val localPagesUnavailable = localPosts?.isEmpty() == true && pool.postCount > 0
+    val outcome = when {
+        waitingForOpen || (loadingPool && visiblePosts.isEmpty()) -> PoolReadOutcome.LOADING
+        localPosts?.isEmpty() == true && localPagesFiltered -> PoolReadOutcome.FILTERED_ALL
+        localPosts?.isEmpty() == true && !state.poolEmpty -> PoolReadOutcome.OFFLINE_UNAVAILABLE
+        !pool.orderKnown && orderError != null && localPosts == null -> PoolReadOutcome.FAILED
+        else -> state.outcome
+    }
     val resumePostId = remember(pool, state, readingProgress, localPositions) {
         if (waitingForOpen) null else resolvePoolResumeTarget(pool, state, readingProgress, localPositions)
     }
@@ -192,7 +199,7 @@ internal fun PoolDetailScreen(
                             controller.resolveStart(readingProgress, localPositions)?.let(onStartReading)
                         }
                     },
-                    readingEnabled = !waitingForOpen && !state.resolvingStart && (
+                    readingEnabled = progressReady && !waitingForOpen && !state.resolvingStart && (
                         resumePostId != null || (!state.loading && state.hasMore &&
                             (state.error == null || state.decision?.readable?.isNotEmpty() == true))
                     ),
@@ -242,31 +249,11 @@ internal fun PoolDetailScreen(
                 }
             }
             when {
-                !pool.orderKnown && orderError != null && localPosts == null -> item(key = "order_error", span = { GridItemSpan(maxLineSpan) }) {
-                    PoolDetailError(orderError, retryOrder)
-                }
-                (!pool.orderKnown && localPosts == null) || ((poolEmpty || localPagesUnavailable) && loadingPool) -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
+                outcome == PoolReadOutcome.LOADING -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailLoading(stringResource(R.string.pool_detail_loading))
                 }
-                poolEmpty || localPagesUnavailable -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
-                    PoolDetailEmptyState(
-                        message = stringResource(
-                            when {
-                                localPagesFiltered -> R.string.pool_detail_filtered_all
-                                localPagesUnavailable -> R.string.pool_bookmarks_pages_unavailable
-                                else -> R.string.pool_detail_empty
-                            },
-                        ),
-                        showLoadMore = false,
-                        onLoadMore = {},
-                    )
-                }
-                waitingForOpen || (state.loading && visiblePosts.isEmpty()) -> item(
-                    key = "pool_loading",
-                    span = { GridItemSpan(maxLineSpan) },
-                ) {
-                    PoolDetailLoading(stringResource(R.string.pool_detail_loading))
-                }
+                outcome == PoolReadOutcome.FAILED && !pool.orderKnown && orderError != null && localPosts == null ->
+                    item(key = "order_error", span = { GridItemSpan(maxLineSpan) }) { PoolDetailError(orderError, retryOrder) }
                 else -> {
                     items(visiblePosts, key = { it.id }) { post ->
                         val current = post.id == progressPostId
@@ -305,21 +292,22 @@ internal fun PoolDetailScreen(
                             PoolDetailLoading(stringResource(R.string.pool_detail_loading_more))
                         }
                     }
-                    if (state.error != null) {
+                    if (state.error != null && startRecovery == null) {
                         item(key = "pool_error", span = { GridItemSpan(maxLineSpan) }) {
-                            PoolDetailError(state.error!!, controller::retry)
+                            PoolDetailError(state.error!!, controller::retry, partial = outcome == PoolReadOutcome.PARTIAL)
                         }
-                    }
-                    if (!state.loading && !state.loadingMore && state.error == null && visiblePosts.isEmpty()) {
-                        val messageRes = when {
-                            state.filteredEmpty && !state.endReached -> R.string.pool_detail_filtered_partial
-                            state.filteredEmpty -> R.string.pool_detail_filtered_all
-                            else -> R.string.pool_detail_empty
+                    } else if (!state.loadingMore && startRecovery == null && outcome != PoolReadOutcome.READY) {
+                        val messageRes = when (outcome) {
+                            PoolReadOutcome.EMPTY_POOL -> R.string.pool_detail_empty
+                            PoolReadOutcome.OFFLINE_UNAVAILABLE -> R.string.pool_bookmarks_pages_unavailable
+                            PoolReadOutcome.FILTERED_ALL -> if (state.hasMore) R.string.pool_detail_filtered_partial else R.string.pool_detail_filtered_all
+                            PoolReadOutcome.PARTIAL -> R.string.pool_detail_partial
+                            else -> if (state.individualRefusal) R.string.pool_detail_refused else R.string.pool_detail_unconfirmed
                         }
                         item(key = "pool_empty_state", span = { GridItemSpan(maxLineSpan) }) {
                             PoolDetailEmptyState(
                                 message = stringResource(messageRes),
-                                showLoadMore = state.hasMore,
+                                showLoadMore = visiblePosts.isEmpty() && state.hasMore,
                                 onLoadMore = controller::loadMore,
                             )
                         }
@@ -534,7 +522,7 @@ internal fun PoolStartRecoveryCard(
 }
 
 @Composable
-private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit) {
+private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit, partial: Boolean = false) {
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
@@ -546,7 +534,7 @@ private fun PoolDetailError(errorRes: Int, onRetry: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                stringResource(errorRes),
+                if (partial) stringResource(R.string.pool_detail_partial) else stringResource(errorRes),
                 Modifier.weight(1f),
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,
@@ -595,9 +583,9 @@ internal fun resolvePoolResumeTarget(
         val online = when {
             id in visibleIds -> PoolOnlineEvidence.Available(loadedById.getValue(id))
             id in loadedById -> PoolOnlineEvidence.Deleted
-            state.endReached -> PoolOnlineEvidence.ConfirmedAbsent
             id in state.omittedIds -> PoolOnlineEvidence.Omitted
             id in state.failedIds -> PoolOnlineEvidence.TransientError()
+            state.endReached -> PoolOnlineEvidence.ConfirmedAbsent
             else -> PoolOnlineEvidence.NotLoaded
         }
         evidence[id] = PoolPageEvidence(online = online)

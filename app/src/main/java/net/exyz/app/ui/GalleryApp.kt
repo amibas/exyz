@@ -400,8 +400,8 @@ internal fun GalleryApp(
     var bookmarkPickerPost by remember(site) { mutableStateOf<Post?>(null) }
     val browsingHistory by libraryVm.browsingHistory.collectAsStateWithLifecycle()
     val historyFavoriteChanges by libraryVm.historyFavoriteOverrides.collectAsStateWithLifecycle()
-    val progressItems by libraryVm.readingProgress.collectAsStateWithLifecycle()
-    val readingProgress = remember(progressItems) { progressItems.associateBy { it.poolId } }
+    val progressItems by libraryVm.readingProgress.collectAsStateWithLifecycle(initialValue = null)
+    val readingProgress = remember(progressItems) { progressItems.orEmpty().associateBy { it.poolId } }
     val poolBookmarks by libraryVm.poolBookmarks.collectAsStateWithLifecycle()
     val bookmarkedPoolIds by libraryVm.bookmarkedPoolIds.collectAsStateWithLifecycle()
     val subscribedArtists by subscriptionsVm.subscribedArtistTags.collectAsStateWithLifecycle()
@@ -826,8 +826,8 @@ internal fun GalleryApp(
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
                     readingProgress = readingProgress,
-                    revokedIds = revokedIds,
-                    preferencesReady = prefState.ready,
+                    revokedIds = revokedIds + deniedIds,
+                    preferencesReady = prefState.ready && progressItems != null,
                     blockAuthors = prefs.blockAuthors,
                     noteActions = DownloadNoteActions(
                         refreshPost = { record -> downloads.refreshOfflineNotesSingle(site, record.postId) },
@@ -1632,6 +1632,7 @@ internal fun GalleryApp(
                                         orderError = poolDetailState.error,
                                         retryOrder = poolDetailVm::retry,
                                         readingProgress = readingProgress[detail.id],
+                                        progressReady = progressItems != null,
                                         bookmark = libraryVm::toggleBookmark,
                                         chooseBookmarkFolder = { bookmarkPickerPost = it },
                                         favorite = {
@@ -1657,6 +1658,12 @@ internal fun GalleryApp(
                                         )
                                         return@ReaderPreferenceGate
                                     }
+                                    val displayedRevocations = revokedIds
+                                    val displayedDenials = deniedIds
+                                    val epoch = remember(route) { sessionEpoch }
+                                    val version = remember(route, epoch) {
+                                        if (route.offlineOnly) null else siteSession.poolCoordinator.currentOrderVersion(route.poolId)
+                                    }
                                     ArtworkPoolReader(
                                         offlineOnly = route.offlineOnly,
                                         site = site,
@@ -1674,9 +1681,21 @@ internal fun GalleryApp(
                                         showNotes = appSettings.showNotes,
                                         onToggleShowNotes = settingsStore::setShowNotes,
                                         loadRelated = ::poolPosts,
-                                        loadBatchResult = { ids -> siteSession.poolCoordinator.loadPosts(ids, poolId = route.poolId) },
-                                        confirmSinglePost = { id -> siteSession.poolCoordinator.confirmSinglePost(id, poolId = route.poolId) },
-                                        onPageSettled = { libraryVm.recordPoolReadingProgress(route.poolId, it) },
+                                        sessionEpoch = epoch,
+                                        orderVersion = version ?: 0L,
+                                        policyCurrent = {
+                                            val live = siteSession.preferences.state.value
+                                            navigator.current === route && siteSession.epoch.get() == epoch && live.ready &&
+                                                (version == null || siteSession.poolCoordinator.currentOrderVersion(route.poolId) == version) &&
+                                                (settingsStore.settings.value.contentFor(site).safeOnly || live.value.safe) == safe &&
+                                                live.value.blocked == prefs.blocked && live.value.blockAuthors == prefs.blockAuthors &&
+                                                siteSession.postCache.revokedIds.value == displayedRevocations &&
+                                                siteSession.poolCoordinator.deniedIds.value == displayedDenials
+                                        },
+                                        loadBatchResult = { ids -> siteSession.poolCoordinator.loadPosts(ids, route.poolId, version, epoch) },
+                                        confirmSinglePost = { id -> siteSession.poolCoordinator.confirmSinglePost(id, epoch, route.poolId, version) },
+                                        onPageSettled = libraryVm::recordPoolReadingProgress,
+                                        loadProgress = session.libraries.readingProgress::load,
                                         knownPoolPostCount = poolBookmarks.firstOrNull { it.poolId == route.poolId }?.postCount,
                                         close = { navigator.pop() },
                                         poolBookmarked = route.poolId in bookmarkedPoolIds,

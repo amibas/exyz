@@ -32,6 +32,9 @@ import net.exyz.app.data.ReadingProgressStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.GalleryPage
+import net.exyz.app.model.PoolPageRequest
+import net.exyz.app.model.PoolPageRef
+import net.exyz.app.model.PoolOrderSnapshot
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
@@ -860,6 +863,21 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun revokedPageCannotReplaceCommittedProgress(): Unit = runBlocking {
+        val (session, settings) = newSession(fakeTransport { error("No Site request") })
+        val vm = library(session, settings)
+        val order = PoolOrderSnapshot(Site.E621, 7, 0, (1L..100L).toList())
+        fun request(id: Long) = PoolPageRequest(order, session.epoch.get(), PoolPageRef(id, id.toInt() - 1)) { true }
+        vm.recordPoolReadingProgress(request(12), PoolPageSettlement(12, 11, 100, false))
+        withTimeout(2_000) { vm.readingProgress.first { items -> items.any { it.lastPostId == 12L } } }
+        session.postCache.revoke(65L)
+        vm.recordPoolReadingProgress(request(65), PoolPageSettlement(65, 64, 100, false))
+        val other = PoolPageRequest(PoolOrderSnapshot(Site.E621, 8, 0, listOf(66)), session.epoch.get(), PoolPageRef(66, 0)) { true }
+        vm.recordPoolReadingProgress(other, PoolPageSettlement(66, 0, 1, true))
+        val progress = withTimeout(2_000) { vm.readingProgress.first { items -> items.any { it.poolId == 8L } } }
+        assertEquals(12L, progress.single { it.poolId == 7L }.lastPostId)
+    }
+    @Test
     fun libraryViewModelOverlaysFavoriteOverridesAndPersistsPoolBookmarksAndProgress(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { """{"ok":[]}""" })
         val vm = library(session, settings)
@@ -876,7 +894,9 @@ class Ticket97ViewModelsTest {
         vm.togglePoolBookmark(pool)
         withTimeout(2_000) { vm.poolBookmarks.first { it.any { p -> p.poolId == 7L } } }
 
-        vm.recordPoolReadingProgress(7L, PoolPageSettlement(postId = 2L, pageIndex = 1, totalPosts = 2, completed = true))
+        val order = session.poolCoordinator.freezeOrderSnapshot(pool)
+        val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(2, 1)) { true }
+        vm.recordPoolReadingProgress(request, PoolPageSettlement(postId = 2L, pageIndex = 1, totalPosts = 2, completed = true))
         withTimeout(2_000) { vm.readingProgress.first { it.any { p -> p.poolId == 7L && p.completed } } }
     }
 

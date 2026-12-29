@@ -37,6 +37,12 @@ class PoolDetailResumeTest {
     }
 
     @Test
+    fun exhaustedGridDoesNotTurnAnOmittedSavedPageIntoAConfirmedAbsence() {
+        val progress = ReadingProgress(Site.E621, 7, 2, 1, 4, false, 10)
+        val exhausted = state(1, 3, 4).copy(omittedIds = setOf(2L))
+        assertEquals(2L, resolvePoolResumeTarget(pool, exhausted, progress))
+    }
+    @Test
     fun fullyLoadedFilteredSavedPostFallsForwardThenBack() {
         val progress = ReadingProgress(Site.E621, 7, 2, 1, 2, false, 10)
         assertEquals(3L, resolvePoolResumeTarget(pool, state(1, 3), progress))

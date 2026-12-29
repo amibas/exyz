@@ -375,6 +375,11 @@ internal class PoolReadingOracle(
         }
         for (i in decisionIndex + 1 until decisions.size) {
             if (decisions[i].status != Status.CONFIRMED_UNREADABLE) return false
+            val next = decisions[i]
+            if (next.reason == Reason.LOCAL_MISSING_FILE || next.reason == Reason.LOCAL_NOT_DONE ||
+                next.reason == Reason.LOCAL_INCOMPLETE_METADATA) return false
+            val evidence = evidenceById[next.page.postId]
+            if (next.reason == Reason.ACCESS_DENIED && evidence != null && !evidence.confirmedIndividual) return false
         }
         return true
     }
