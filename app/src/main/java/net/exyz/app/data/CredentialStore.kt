@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.core.content.edit
+import net.exyz.app.model.IdentityMode
 import net.exyz.app.model.Site
 import org.json.JSONObject
 import java.security.KeyStore
@@ -25,8 +26,16 @@ class Credentials(
     }
 }
 
-internal fun Credentials.scopeId(): String =
-    accountId?.let { "id:$it" } ?: username.trim().lowercase(java.util.Locale.ROOT)
+private fun Credentials.normalizedUsername() = username.trim().lowercase(java.util.Locale.ROOT)
+
+internal fun Credentials.scopeId(): String = accountId?.let { "id:$it" } ?: normalizedUsername()
+
+// Legacy Backups may lack a canonical ID. Keep that username distinct from an ID with the same text.
+internal fun Credentials.identityFor(site: Site): String = when {
+    !isSignedIn -> ""
+    site.identityPolicy.identityMode == IdentityMode.SERVER_CANONICAL_WITH_ID && accountId != null -> "id:$accountId"
+    else -> "user:${normalizedUsername()}"
+}
 
 internal fun Credentials.accountScope(): String? = if (isSignedIn) scopeId().takeIf { it.isNotBlank() } else null
 

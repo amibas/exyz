@@ -745,6 +745,36 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun backupReplacingSameNameWithDifferentCanonicalIdClearsProfileAndPoolCovers() = runBlocking {
+        var accountId = 7L
+        val (session, _) = newSession(fakeTransport { op ->
+            when {
+                "settings" in op -> if (accountId == 7L) """{"ok":{"id":7,"name":"reader"}}"""
+                    else """{"err":{"code":"network"}}"""
+                "user_profile" in op -> """{"ok":{"id":17,"name":"Artist","favorite_count":15}}"""
+                "\"pools\"" in op -> """{"ok":[${samplePoolJson(11, listOf(1L))}]}"""
+                else -> """{"ok":[${samplePostJson(1)}]}"""
+            }
+        }, Site.BLEP)
+        session.switchAccount(Credentials("reader", "old", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        val profile = UserProfileViewModel(session, 17, scope)
+        val pools = PoolsViewModel(session, coroutineScope = scope)
+        pools.load()
+        withTimeout(2_000) {
+            profile.state.first { it.profile?.favoriteCount == 15L }
+            pools.state.first { it.covers[11L] != null }
+        }
+        accountId = 8L
+        session.refreshAfterBackup(Credentials("reader", "new", "8"))
+        withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertFalse(session.isFilterPolicyReady())
+        assertNull(profile.state.value.profile)
+        assertTrue(pools.state.value.covers.isEmpty())
+        assertNull(session.poolCache.get(11))
+    }
+
+    @Test
     fun sameVerifiedAccountRenewalReloadsProfileAndUploads(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { op ->
             when {

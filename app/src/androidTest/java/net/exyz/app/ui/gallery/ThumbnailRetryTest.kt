@@ -9,6 +9,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -19,15 +21,25 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.fetch.FetchResult
 import coil.fetch.Fetcher
+import coil.intercept.Interceptor
+import coil.request.ImageRequest
+import coil.request.ImageResult
 import coil.request.Options
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import net.exyz.app.R
+import net.exyz.app.data.Credentials
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import net.exyz.app.model.Site
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.ui.media.ArtworkImage
+import net.exyz.app.ui.media.LocalMediaCacheScope
+import net.exyz.app.ui.media.MediaCacheScope
+import net.exyz.app.ui.pools.PoolCard
+import net.exyz.app.ui.post.CommentAvatar
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -83,6 +95,45 @@ class ThumbnailRetryTest {
                 }
             }
         }
+    }
+
+    @Test fun profileAvatarAndPoolCoverUseTheActiveAccountsMemoryAndDiskKeys() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val requests = CopyOnWriteArrayList<ImageRequest>()
+        imageLoader = ImageLoader.Builder(context).components {
+            add(object : Interceptor {
+                override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+                    requests.add(chain.request)
+                    throw IOException("Offline")
+                }
+            })
+        }.build()
+        Coil.setImageLoader(imageLoader)
+        val active = mutableStateOf(MediaCacheScope(Site.BLEP, Credentials("reader", "old", "7")))
+        val pool = PoolSummary(1, "Test", "", "series", true, 1, listOf(post.id))
+        val cover = "https://example.invalid/cover.png"
+        compose.setContent {
+            CompositionLocalProvider(LocalMediaCacheScope provides active.value) {
+                Column {
+                    CommentAvatar(thumbnailUrl, "Author")
+                    PoolCard(pool, cover, onOpenPool = {})
+                }
+            }
+        }
+        fun checkRequests() {
+            compose.waitUntil(5_000) { requests.map { it.data }.containsAll(listOf(cover, thumbnailUrl)) }
+            for (request in requests) {
+                val key = active.value.key(request.data.toString())
+                assertEquals(key, request.memoryCacheKey?.key)
+                assertEquals(key, request.diskCacheKey)
+            }
+        }
+        checkRequests()
+        compose.runOnIdle {
+            requests.clear()
+            active.value = MediaCacheScope(Site.BLEP, Credentials("reader", "new", "8"))
+        }
+        checkRequests()
     }
 
     private fun assertRetryAndOpen(

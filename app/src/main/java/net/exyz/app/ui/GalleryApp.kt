@@ -1259,7 +1259,7 @@ internal fun GalleryApp(
     }
 
     val immersiveUi = remember { ImmersiveUiState() }
-    val mediaScope = remember(site, account.username) { MediaCacheScope(site, account.username) }
+    val mediaScope = remember(siteSession, sessionEpoch) { MediaCacheScope(site, siteSession.credentials.get()) }
     val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
 
     CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {

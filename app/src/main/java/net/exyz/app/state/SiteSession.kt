@@ -24,6 +24,7 @@ import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
+import net.exyz.app.data.identityFor
 import net.exyz.app.data.passesContentFilter
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.FilterPolicyOrigin
@@ -71,7 +72,6 @@ internal class SiteSession(
     @Volatile var accountGeneration: Long = 0
         private set
     private var verification: Job? = null
-    @Volatile private var released = false
 
     @Synchronized
     fun verifyViewer() {
@@ -233,10 +233,8 @@ internal class SiteSession(
 
     fun currentFilterPolicy(): PostFilterPolicy? = preferences.state.value.filterPolicy
 
-    fun onNetworkRecovered() {
-        if (released || !credentials.get().isSignedIn) return
-        preferences.onNetworkRecovered()
-    }
+    @Synchronized
+    fun onNetworkRecovered() = preferences.onNetworkRecovered()
 
     @Synchronized
     fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset = onReset)
@@ -327,16 +325,20 @@ internal class SiteSession(
     ) {
         val nextAuth = restoredCredentials ?: Credentials.ANONYMOUS
         val currentAuth = credentials.get()
-        // Credentials deliberately has reference equality. Backup decoding creates a fresh instance.
-        if (nextAuth.accountId != currentAuth.accountId || nextAuth.username != currentAuth.username ||
-            nextAuth.key != currentAuth.key) {
+        if (nextAuth.identityFor(site) != currentAuth.identityFor(site)) {
             switchAccount(nextAuth) {
                 onResetSearches(restoredSavedSearches.orEmpty())
             }
         } else {
+            if (nextAuth.key != currentAuth.key || nextAuth.username != currentAuth.username ||
+                nextAuth.accountId != currentAuth.accountId) {
+                preferences.replaceCredentials { credentials.set(nextAuth) }
+                account.update { it.copy(username = nextAuth.username) }
+            } else {
+                preferences.refresh()
+            }
             onResetSearches(restoredSavedSearches.orEmpty())
             _savedSearchesEpoch.update { it + 1L }
-            preferences.refresh()
         }
     }
 
@@ -385,8 +387,9 @@ internal class SiteSession(
 
     @Synchronized
     fun release() {
-        released = true
         val nextEpoch = epoch.incrementAndGet()
+        credentials.set(Credentials.ANONYMOUS)
+        account.value = AccountUiState()
         accountGeneration++
         commentVotes.values.toList().forEach { it.closeThreads() }
         verification?.cancel()

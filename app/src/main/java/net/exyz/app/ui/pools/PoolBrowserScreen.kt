@@ -72,6 +72,7 @@ import net.exyz.app.state.PoolBrowserController
 import net.exyz.app.ui.gallery.BookmarkIcon
 import net.exyz.app.ui.gallery.IconActionToggle
 import net.exyz.app.ui.gallery.SavedStarColor
+import net.exyz.app.ui.media.rememberMediaRequest
 import net.exyz.app.ui.theme.appFullShape
 
 @Composable
@@ -293,13 +294,14 @@ internal fun PoolCard(
                     .background(MaterialTheme.colorScheme.surfaceVariant),
                 contentAlignment = Alignment.Center,
             ) {
-                var coverLoaded by remember(coverUrl) { mutableStateOf(false) }
+                val request = coverUrl?.let { rememberMediaRequest(it) }
+                var coverLoaded by remember(request) { mutableStateOf(false) }
                 if (!coverLoaded) {
                     Text(stringResource(R.string.pools_cover_placeholder), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                if (coverUrl != null) {
+                if (request != null) {
                     AsyncImage(
-                        model = coverUrl,
+                        model = request,
                         contentDescription = stringResource(R.string.pools_cover_description, title),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

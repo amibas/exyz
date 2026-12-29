@@ -108,6 +108,13 @@ internal class PreferenceController(
         }
     }
 
+    // A load or save using the old key cannot satisfy this refresh, even for the same account.
+    @Synchronized
+    fun replaceCredentials(replace: () -> Unit) {
+        replace()
+        if (!blockedByCooldown(current.value)) launchLoad(null)
+    }
+
     fun onNetworkRecovered() {
         synchronized(this) {
             val state = current.value

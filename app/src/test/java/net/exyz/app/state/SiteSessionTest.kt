@@ -19,6 +19,7 @@ import kotlinx.coroutines.withTimeout
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.bootstrapSiteSession
+import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -36,6 +37,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 internal class InMemoryPreferencesDataStore(
     initial: Preferences = emptyPreferences(),
@@ -225,6 +228,85 @@ class SiteSessionTest {
         assertEquals(epoch, session.sessionEpoch.value)
         assertEquals(testPost(12), session.postCache.get(12))
         assertEquals(true, session.favoriteOverrides.value[12])
+    }
+
+    @Test
+    fun backupRotatesKeyForTheSameUsername() = rotateKey(Site.E621, Credentials("alice", "old"))
+
+    @Test
+    fun backupRotatesKeyForTheSameCanonicalAccount() = rotateKey(Site.FLOOFGENS, Credentials("alice", "old", "7"))
+
+    @Test
+    fun backupAcceptsCanonicalRenameWithoutSwitchingAccounts() =
+        rotateKey(Site.BLEP, Credentials("original", "old", "7"))
+
+    private fun rotateKey(site: Site, original: Credentials) = runBlocking {
+        val calls = mutableListOf<String>()
+        val client = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                calls += "$username/$apiKey"
+                return """{"ok":{"id":7,"name":"$username","blacklisted_tags":"$apiKey"}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        val session = SiteSession(site, scope, GalleryGateway(site, client), PreferencesGateway(site, settings, client))
+        session.switchAccount(original)
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        val epoch = session.sessionEpoch.value
+        val post = testPost(73, site)
+        session.postCache.put(post)
+        session.setFavoriteOverride(post.id, true)
+
+        session.refreshAfterBackup(BackupAccount(site, "alice", "rotated", original.accountId).toCredentials())
+        val refreshed = withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertEquals(listOf("${original.username}/old", "alice/rotated"), calls)
+        assertEquals("rotated", refreshed.fullPreferences?.blocked)
+        assertEquals("alice", session.account.value.username)
+        assertEquals(epoch, session.sessionEpoch.value)
+        assertEquals(post, session.postCache.get(post.id))
+        assertEquals(true, session.favoriteOverrides.value[post.id])
+    }
+
+    @Test
+    fun backupRotationSupersedesRecoveryAndItsLateDenialCannotRevokeTheNewPolicy() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        val site = Site.FLOOFGENS
+        settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":false,"blocked":"cached"}""")
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val workers = Executors.newFixedThreadPool(2)
+        val client = NativeClient(object : NativeBridgeTransport {
+            var offline = true
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (apiKey == "rotated") return """{"ok":{"id":7,"name":"alice","blacklisted_tags":"fresh"}}"""
+                if (offline) {
+                    offline = false
+                    return """{"err":{"code":"network"}}"""
+                }
+                started.complete(Unit)
+                runBlocking { withTimeout(5_000) { release.await() } }
+                return """{"err":{"code":"denied"}}"""
+            }
+            override fun cancel(requestId: Long) { cancelled.complete(Unit) }
+        }, workers)
+        val session = SiteSession(site, scope, GalleryGateway(site, client), PreferencesGateway(site, settings, client))
+        try {
+            session.switchAccount(Credentials("alice", "old", "7"))
+            withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+            session.onNetworkRecovered()
+            withTimeout(2_000) { started.await() }
+            session.refreshAfterBackup(Credentials("alice", "rotated", "7"))
+            withTimeout(2_000) { session.preferences.state.first { it.ready } }
+            assertTrue(cancelled.isCompleted)
+        } finally {
+            release.complete(Unit)
+            workers.shutdown()
+            assertTrue(workers.awaitTermination(2, TimeUnit.SECONDS))
+        }
+        assertEquals("fresh", session.preferences.state.value.fullPreferences?.blocked)
+        assertTrue(settings.confirmedFilters(site, "id:7")!!.contains("fresh"))
     }
 
     @Test
@@ -789,7 +871,63 @@ class SiteSessionTest {
         val before = calls.get()
         session.release()
         session.onNetworkRecovered()
+        // A connectivity callback already dispatched to preferences can arrive after release.
+        session.preferences.onNetworkRecovered()
+        val state = withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertNull(state.error)
+        assertFalse(state.filterReady)
         assertEquals(before, calls.get())
+    }
+
+    @Test
+    fun releasingDuringRecoveryPreservesOnlyThePreviousSitesConfirmedFilter() = runBlocking {
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        val cached = """{"id":7,"safe":false,"blocked":"cached"}"""
+        val alice = Credentials("alice", "key", "7")
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val workers = Executors.newFixedThreadPool(2)
+        val client = NativeClient(object : NativeBridgeTransport {
+            val offline = mutableSetOf(Site.FLOOFGENS.id, Site.BLEP.id)
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (offline.remove(siteId)) return """{"err":{"code":"network"}}"""
+                if (siteId == Site.FLOOFGENS.id) {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5_000) { release.await() } }
+                }
+                return """{"err":{"code":"denied"}}"""
+            }
+            override fun cancel(requestId: Long) { cancelled.complete(Unit) }
+        }, workers)
+        suspend fun open(site: Site): SiteSession {
+            settings.setConfirmedFilters(site, "id:7", cached)
+            val session = SiteSession(site, scope, GalleryGateway(site, client), PreferencesGateway(site, settings, client))
+            session.switchAccount(alice)
+            withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+            session.postCache.put(testPost(73, site))
+            return session
+        }
+        try {
+            val old = open(Site.FLOOFGENS)
+            old.onNetworkRecovered()
+            withTimeout(2_000) { started.await() }
+            old.release()
+            assertTrue(cancelled.isCompleted)
+            val active = open(Site.BLEP)
+            release.complete(Unit)
+            assertNull(old.postCache.get(73))
+            assertEquals(Site.BLEP, active.postCache.get(73)?.site)
+            active.onNetworkRecovered()
+            withTimeout(2_000) { active.preferences.state.first { it.error == net.exyz.app.R.string.denied } }
+            assertFalse(active.isFilterPolicyReady())
+        } finally {
+            release.complete(Unit)
+            workers.shutdown()
+            assertTrue(workers.awaitTermination(2, TimeUnit.SECONDS))
+        }
+        assertNull(settings.confirmedFilters(Site.BLEP, "id:7"))
+        assertEquals(cached, settings.confirmedFilters(Site.FLOOFGENS, "id:7"))
     }
 
     @Test
