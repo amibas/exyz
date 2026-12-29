@@ -30,6 +30,7 @@ internal fun PoolBookmark.toPoolSummary(postIds: List<Long> = emptyList()) = Poo
     isActive = true,
     postCount = postCount,
     postIds = postIds,
+    summaryOnly = postIds.isEmpty(),
 )
 
 internal sealed interface PoolBookmarkProgress {

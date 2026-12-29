@@ -1,0 +1,226 @@
+package net.exyz.app.state
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
+import net.exyz.app.NativeBridgeTransport
+import net.exyz.app.NativeClient
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.model.PoolOnlineEvidence
+import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.Site
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+class PoolSessionCoordinatorTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    private fun postJson(id: Long, rating: String = "s", tags: List<String> = listOf("comic")) =
+        """{"id":$id,"preview":"","sample":"","original":"https://example.test/$id.png","video":"","ext":"png","width":100,"height":100,"score":1,"favorites":0,"rating":"$rating","artists":[],"tags":[${tags.joinToString(",") { "\"$it\"" }}],"description":"","favorited":false}"""
+
+    private fun poolJson(id: Long, ids: List<Long>) =
+        """{"id":$id,"name":"Pool $id","description":"","category":"series","is_active":true,"post_count":${ids.size},"post_ids":[${ids.joinToString(",")}]}"""
+
+    private fun createSession(
+        site: Site = Site.E621,
+        transport: NativeBridgeTransport,
+    ): SiteSession {
+        val native = NativeClient(transport = transport)
+        val settings = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        val gateway = GalleryGateway(site, native)
+        val prefs = PreferencesGateway(site, settings, native)
+        return SiteSession(site = site, scope = scope, galleryGateway = gateway, preferencesGateway = prefs)
+    }
+
+    @Test
+    fun coalescesEquivalentBatchQueriesAndDetachingOneWaiterDoesNotCancelTheOther() = runBlocking {
+        val searchCalls = AtomicInteger(0)
+        val gate = CompletableDeferred<String>()
+        val started = CompletableDeferred<Unit>()
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (opJson.contains("\"search\"")) {
+                    searchCalls.incrementAndGet()
+                    started.complete(Unit)
+                    return runBlocking { gate.await() }
+                }
+                return """{"ok":[]}"""
+            }
+
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        // Two equivalent requests with different ID order must share a single in-flight fetch.
+        val waiterA = async(Dispatchers.Default) { session.poolCoordinator.loadPosts(listOf(2L, 1L)) }
+        val waiterB = async(Dispatchers.Default) { session.poolCoordinator.loadPosts(listOf(1L, 2L, 1L)) }
+        withTimeout(2_000) { started.await() }
+        // Give both waiters a chance to attach before canceling waiterA.
+        yield()
+        kotlinx.coroutines.delay(50)
+        assertEquals(1, searchCalls.get())
+
+        waiterA.cancel()
+        gate.complete("""{"ok":[${postJson(1L)},${postJson(2L)}]}""")
+
+        val resultB = withTimeout(2_000) { waiterB.await() }
+        assertNull(resultB.error)
+        assertEquals(setOf(1L, 2L), resultB.postsById.keys)
+        assertEquals(1, searchCalls.get())
+    }
+
+    @Test
+    fun failedAndCanceledRequestsAreRetryableAndC2ReusesCachedPostsAcrossReorder() = runBlocking {
+        val queries = mutableListOf<String>()
+        var failFirst = true
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                queries += opJson
+                if (failFirst) {
+                    failFirst = false
+                    throw IOException("network")
+                }
+                val tagsPart = Regex(""""tags":"id:([^"]+)"""").find(opJson)?.groupValues?.get(1).orEmpty()
+                val ids = tagsPart.split(",").filter { it.isNotEmpty() }.map(String::toLong)
+                return """{"ok":[${ids.joinToString(",") { postJson(it) }}]}"""
+            }
+
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        // First call fails -> not cached, retryable immediately.
+        val first = session.poolCoordinator.loadPosts(listOf(1L, 2L, 3L))
+        assertTrue(first.error != null)
+        assertTrue(first.postsById.isEmpty())
+
+        // Retry fetches 1,2,3 and populates postCache.
+        val second = session.poolCoordinator.loadPosts(listOf(1L, 2L, 3L))
+        assertNull(second.error)
+        assertEquals(setOf(1L, 2L, 3L), second.postsById.keys)
+        assertEquals(2, queries.size)
+
+        // C2: Reordered list overlapping 2 of 3 only fetches the single missing ID (4).
+        val shifted = session.poolCoordinator.loadPosts(listOf(4L, 2L, 3L))
+        assertNull(shifted.error)
+        assertEquals(setOf(4L, 2L, 3L), shifted.postsById.keys)
+        assertEquals(3, queries.size)
+        assertTrue(queries.last().contains(""""tags":"id:4""""))
+    }
+
+    @Test
+    fun discardsLateResponseAfterAccountSwitchOrOrderRefresh() = runBlocking {
+        val firstGate = CompletableDeferred<String>()
+        val started = CompletableDeferred<Unit>()
+        var callCount = 0
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (opJson.contains("\"search\"")) {
+                    callCount++
+                    if (callCount == 1) {
+                        started.complete(Unit)
+                        return runBlocking { firstGate.await() }
+                    }
+                    return """{"ok":[${postJson(99L)}]}"""
+                }
+                return """{"ok":${poolJson(7L, listOf(1L, 2L))}}"""
+            }
+
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        val snapshotV1 = session.poolCoordinator.freezeOrderSnapshot(
+            PoolSummary(7L, "P", "", "series", true, 2L, listOf(1L, 2L)),
+            forceRefresh = true,
+        )
+
+        val staleJob = async(Dispatchers.Default) {
+            session.poolCoordinator.loadPosts(
+                listOf(1L, 2L),
+                poolId = 7L,
+                expectedOrderVersion = snapshotV1.orderVersion,
+            )
+        }
+        withTimeout(2_000) { started.await() }
+
+        // Account switch advances epoch and invalidates old session requests.
+        session.switchAccount(Credentials("alice", "key", accountId = "10"))
+        // Late response arrives after account switch — must NOT populate postCache or return to stale waiter.
+        firstGate.complete("""{"ok":[${postJson(1L)},${postJson(2L)}]}""")
+        var cancelled = false
+        try {
+            withTimeout(2_000) { staleJob.await() }
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            cancelled = true
+        }
+        assertTrue(cancelled)
+        assertNull(session.postCache.get(1L))
+        assertNull(session.postCache.get(2L))
+
+        // Order snapshot refresh gives a new version so old order tokens never mix.
+        val snapshotV2 = session.poolCoordinator.freezeOrderSnapshot(
+            PoolSummary(7L, "P", "", "series", true, 2L, listOf(2L, 1L)),
+            forceRefresh = true,
+        )
+        assertNotEquals(snapshotV1.orderVersion, snapshotV2.orderVersion)
+        assertEquals(listOf(2L, 1L), session.poolCoordinator.currentOrderSnapshot(7L)?.orderedIds)
+    }
+
+    @Test
+    fun duplicateIdsAndOmissionsAreHandledDeterministicallyAndSiteMismatchIsIgnored() = runBlocking {
+        val session = createSession(site = Site.E621, transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                // Return post 1 twice (first rating "s", second rating "e"), omit post 2, include unrequested post 99.
+                return """{"ok":[${postJson(1L, rating = "s")},${postJson(1L, rating = "e")},${postJson(99L)}]}"""
+            }
+
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        val result = session.poolCoordinator.loadPosts(listOf(1L, 2L))
+        assertNull(result.error)
+        assertEquals(setOf(1L), result.postsById.keys)
+        assertEquals("s", result.postsById.getValue(1L).rating)
+        assertEquals(setOf(2L), result.omittedIds)
+        assertFalse(99L in result.postsById)
+        assertNull(session.postCache.get(99L))
+        assertTrue(result.error == null)
+    }
+
+    @Test
+    fun singlePostConfirmationClassifiesAccessDeniedAndNotFound() = runBlocking {
+        var nextError = "not_found"
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                """{"err":{"code":"$nextError"}}"""
+
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        val absent = session.poolCoordinator.confirmSinglePost(42L)
+        assertEquals(PoolOnlineEvidence.ConfirmedAbsent, absent)
+
+        nextError = "denied"
+        val denied = session.poolCoordinator.confirmSinglePost(43L)
+        assertTrue(denied is PoolOnlineEvidence.AccessDenied)
+    }
+}

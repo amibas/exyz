@@ -8,88 +8,136 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.data.PoolMetadataLoader
+import net.exyz.app.data.toPoolOnlineErrorEvidence
 import net.exyz.app.model.Blacklist
-import net.exyz.app.model.Post
-import net.exyz.app.model.passesContentFilter
+import net.exyz.app.model.PoolLocalEvidence
+import net.exyz.app.model.PoolOnlineEvidence
+import net.exyz.app.model.PoolOrderSnapshot
+import net.exyz.app.model.PoolPageEvidence
+import net.exyz.app.model.PoolPageStatus
+import net.exyz.app.model.PoolReadOutcome
+import net.exyz.app.model.PoolReadingDecision
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PoolSummary
+import net.exyz.app.model.Post
 import net.exyz.app.model.Site
+import net.exyz.app.model.evaluatePoolReading
 
 internal data class PoolDetailUiState(
     val pool: PoolSummary? = null,
     val site: Site? = null,
+    val orderVersion: Long = 0L,
     val loadedPosts: List<Post> = emptyList(),
     val visiblePosts: List<Post> = emptyList(),
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
     val error: Int? = null,
     val endReached: Boolean = false,
+    val decision: PoolReadingDecision? = null,
+    val omittedIds: Set<Long> = emptySet(),
+    val failedIds: Set<Long> = emptySet(),
 ) {
-    val hasMore: Boolean get() = pool != null && !endReached
-    val poolEmpty: Boolean get() = pool != null && pool.postIds.isEmpty()
+    val hasMore: Boolean get() = pool?.orderKnown == true && !endReached
+    val poolEmpty: Boolean get() = pool?.orderKnown == true && pool.postIds.isEmpty()
     val filteredEmpty: Boolean get() = loadedPosts.isNotEmpty() && visiblePosts.isEmpty()
+    val outcome: PoolReadOutcome get() = decision?.outcome ?: PoolReadOutcome.LOADING
 }
 
 /**
- * Loads a single [PoolSummary]'s Posts in [PoolSummary.postIds] order, one batch at a time.
- * Filtering is applied to the already-ordered loaded Posts so safe mode and blacklist changes
- * never expose hidden Posts.
+ * Loads a single [PoolSummary]'s Posts in a frozen [PoolOrderSnapshot], one batch at a time.
+ * Metadata knowledge, paging progress, and content/access [PoolReadingPolicy] stay independent
+ * so safe-mode, blacklist, author-block, and revocation changes take effect immediately without
+ * re-fetching or disturbing loaded readable pages.
  */
 internal class PoolDetailController(
     private val scope: CoroutineScope,
     private val loadBatch: suspend (String) -> List<Post>,
     private val batchSize: Int = PoolMetadataLoader.BATCH_SIZE,
+    private val loadBatchResult: (suspend (List<Long>, Long?) -> PoolBatchFetchResult)? = null,
 ) {
     private val _state = MutableStateFlow(PoolDetailUiState())
     val state: StateFlow<PoolDetailUiState> = _state.asStateFlow()
 
     private var generation = 0L
+    private var nextOrderVersion = 0L
     private var job: Job? = null
     private var currentPool: PoolSummary? = null
     private var currentSite: Site? = null
     private var currentLocalPosts: List<Post>? = null
-    private var orderedIds: List<Long> = emptyList()
+    private var orderSnapshot: PoolOrderSnapshot? = null
     private var batches: List<List<Long>> = emptyList()
     private var nextBatch = 0
     private var failedBatch: Int? = null
-    private val fetched = HashMap<Long, Post>()
-    private var accept: (Post) -> Boolean = { true }
+    private val fetched = LinkedHashMap<Long, Post>()
+    private val omitted = HashSet<Long>()
+    private val failed = HashSet<Long>()
+    private val failedEvidence = HashMap<Long, PoolOnlineEvidence>()
+    private var policy = PoolReadingPolicy(safe = false, rules = Blacklist(""))
+    private var customAccept: ((Post) -> Boolean)? = null
 
     /**
-     * Opens [pool] on [site]. Calling this again for the same Pool and Site keeps the loaded state;
-     * switching Pool or Site cancels any in-flight batch and discards late results.
+     * Opens [pool] on [site]. When [keepFrozenOrder] is true and a known order snapshot is already
+     * active for the same Pool and Site, remote ordering edits do not disturb the active session.
      */
-    fun open(pool: PoolSummary, site: Site, localPosts: List<Post>? = null) {
-        if (currentPool == pool && currentSite == site && currentLocalPosts == localPosts) return
+    fun open(
+        pool: PoolSummary,
+        site: Site,
+        localPosts: List<Post>? = null,
+        keepFrozenOrder: Boolean = false,
+        orderVersionOverride: Long? = null,
+    ) {
+        val sameTarget = currentPool?.id == pool.id && currentSite == site && currentLocalPosts == localPosts
+        if (sameTarget && currentPool == pool) return
+        if (sameTarget && keepFrozenOrder && currentPool?.orderKnown == true && pool.orderKnown) return
+
         val token = ++generation
         job?.cancel()
         currentPool = pool
         currentSite = site
         currentLocalPosts = localPosts
-        orderedIds = pool.postIds.distinct()
-        batches = if (localPosts == null) orderedIds.chunked(batchSize) else emptyList()
+        val version = orderVersionOverride ?: ++nextOrderVersion
+        val snapshot = PoolOrderSnapshot.from(pool, site, version)
+        orderSnapshot = snapshot
+        batches = if (localPosts == null && snapshot.orderKnown) snapshot.orderedIds.chunked(batchSize) else emptyList()
         nextBatch = 0
         failedBatch = null
         fetched.clear()
+        omitted.clear()
+        failed.clear()
+        failedEvidence.clear()
+
         val empty = batches.isEmpty()
-        _state.value = PoolDetailUiState(
-            pool = pool,
-            site = site,
-            loading = !empty,
-            endReached = empty,
-        )
         if (localPosts != null) {
-            for (post in localPosts) fetched[post.id] = post
+            for (post in localPosts) {
+                if (post.site == site) fetched.putIfAbsent(post.id, post)
+            }
+            _state.value = PoolDetailUiState(
+                pool = pool,
+                site = site,
+                orderVersion = version,
+                loading = false,
+                endReached = snapshot.orderKnown,
+            )
             publish()
-        } else if (!empty) {
-            job = scope.launch { fetch(token, batchIndex = 0) }
+        } else {
+            _state.value = PoolDetailUiState(
+                pool = pool,
+                site = site,
+                orderVersion = version,
+                loading = !empty,
+                endReached = empty && snapshot.orderKnown,
+            )
+            if (empty) {
+                publish()
+            } else {
+                job = scope.launch { fetch(token, batchIndex = 0) }
+            }
         }
     }
 
     fun loadMore() {
         val current = _state.value
-        if (current.pool == null || current.loading || current.loadingMore ||
-            current.endReached || current.error != null
-        ) return
+        if (!current.hasMore || current.loading || current.loadingMore || current.error != null) return
         val batch = nextBatch
         if (batch >= batches.size) {
             _state.value = current.copy(endReached = true)
@@ -116,16 +164,20 @@ internal class PoolDetailController(
     }
 
     fun setContentFilter(safe: Boolean, rules: Blacklist) {
-        updateFilter { post ->
-            post.passesContentFilter(safe, rules)
-        }
+        customAccept = null
+        policy = policy.copy(safe = safe, rules = rules)
+        if (_state.value.pool != null) publish(keepFlags = true)
+    }
+
+    fun setPolicy(nextPolicy: PoolReadingPolicy) {
+        customAccept = null
+        policy = nextPolicy
+        if (_state.value.pool != null) publish(keepFlags = true)
     }
 
     fun updateFilter(accept: (Post) -> Boolean) {
-        this.accept = accept
-        val current = _state.value
-        if (current.pool == null) return
-        _state.value = current.copy(visiblePosts = current.loadedPosts.filter(accept))
+        customAccept = accept
+        if (_state.value.pool != null) publish(keepFlags = true)
     }
 
     fun close() {
@@ -135,20 +187,65 @@ internal class PoolDetailController(
         currentPool = null
         currentSite = null
         currentLocalPosts = null
-        orderedIds = emptyList()
+        orderSnapshot = null
         batches = emptyList()
         nextBatch = 0
         failedBatch = null
         fetched.clear()
+        omitted.clear()
+        failed.clear()
+        failedEvidence.clear()
         _state.value = PoolDetailUiState()
     }
 
     private suspend fun fetch(token: Long, batchIndex: Int) {
-        val query = batches[batchIndex].joinToString(",", prefix = "id:")
+        val batchIds = batches[batchIndex]
+        val requestedSet = batchIds.toHashSet()
+        val activeSite = currentSite
+        val activeOrderVersion = orderSnapshot?.orderVersion
         try {
-            val posts = loadBatch(query)
+            val result = if (loadBatchResult != null) {
+                loadBatchResult.invoke(batchIds, activeOrderVersion)
+            } else {
+                val query = batchIds.joinToString(",", prefix = "id:")
+                val posts = loadBatch(query)
+                val byId = LinkedHashMap<Long, Post>()
+                for (post in posts) {
+                    if (post.id in requestedSet && (activeSite == null || post.site == activeSite)) {
+                        byId.putIfAbsent(post.id, post)
+                    }
+                }
+                PoolBatchFetchResult(postsById = byId, omittedIds = requestedSet - byId.keys)
+            }
             if (token != generation) return
-            for (post in posts) fetched[post.id] = post
+            for ((id, post) in result.postsById) {
+                if (id in requestedSet && (activeSite == null || post.site == activeSite)) {
+                    fetched.putIfAbsent(id, post)
+                    omitted.remove(id)
+                    failed.remove(id)
+                    failedEvidence.remove(id)
+                }
+            }
+            for (id in result.omittedIds) {
+                if (id in requestedSet && id !in fetched) {
+                    omitted += id
+                    failed.remove(id)
+                    failedEvidence.remove(id)
+                }
+            }
+            val batchError = result.error
+            if (batchError != null) {
+                val onlineError = batchError.toPoolOnlineErrorEvidence(singlePost = requestedSet.size == 1)
+                for (id in result.failedIds.ifEmpty { requestedSet - result.postsById.keys }) {
+                    if (id !in fetched) {
+                        failed += id
+                        failedEvidence[id] = onlineError
+                    }
+                }
+                failedBatch = batchIndex
+                publish(error = userMessage(batchError))
+                return
+            }
             nextBatch = batchIndex + 1
             failedBatch = null
             publish()
@@ -160,25 +257,70 @@ internal class PoolDetailController(
                 throw error
             }
             if (token != generation) return
+            val onlineError = error.toPoolOnlineErrorEvidence(singlePost = requestedSet.size == 1)
+            for (id in requestedSet) {
+                if (id !in fetched) {
+                    failed += id
+                    failedEvidence[id] = onlineError
+                }
+            }
             failedBatch = batchIndex
-            _state.value = _state.value.copy(
-                loading = false,
-                loadingMore = false,
-                error = userMessage(error),
-            )
+            publish(error = userMessage(error))
         }
     }
 
-    private fun publish() {
-        val ordered = orderedIds.mapNotNull(fetched::get)
-        val visible = ordered.filter(accept)
-        _state.value = _state.value.copy(
+    private fun publish(keepFlags: Boolean = false, error: Int? = null) {
+        val snapshot = orderSnapshot ?: return
+        val localMode = currentLocalPosts != null
+        val effectivePolicy = if (localMode) policy.copy(offlineOnly = true) else policy
+        val evidence = HashMap<Long, PoolPageEvidence>(snapshot.orderedIds.size)
+        for (id in snapshot.orderedIds) {
+            val loaded = fetched[id]
+            evidence[id] = when {
+                localMode -> if (loaded != null) {
+                    PoolPageEvidence(
+                        local = PoolLocalEvidence.Complete(
+                            rating = loaded.rating,
+                            tags = loaded.tags.toSet(),
+                            artists = loaded.artists,
+                            uploaderId = loaded.uploaderId,
+                            uploaderName = loaded.uploaderName,
+                            fileReadable = true,
+                            post = loaded,
+                        ),
+                    )
+                } else {
+                    PoolPageEvidence(local = PoolLocalEvidence.None)
+                }
+                loaded != null -> PoolPageEvidence(online = PoolOnlineEvidence.Available(loaded))
+                id in omitted -> PoolPageEvidence(online = PoolOnlineEvidence.Omitted)
+                id in failed -> PoolPageEvidence(online = failedEvidence[id] ?: PoolOnlineEvidence.TransientError())
+                else -> PoolPageEvidence(online = PoolOnlineEvidence.NotLoaded)
+            }
+        }
+        val decision = evaluatePoolReading(snapshot, evidence, effectivePolicy)
+        val ordered = snapshot.orderedIds.mapNotNull(fetched::get)
+        val accept = customAccept
+        val visible = if (accept != null) {
+            ordered.filter(accept)
+        } else {
+            val readableIds = decision.decisions
+                .filter { it.status == PoolPageStatus.READABLE }
+                .mapTo(HashSet()) { it.page.postId }
+            ordered.filter { it.id in readableIds }
+        }
+        val prev = _state.value
+        _state.value = prev.copy(
+            orderVersion = snapshot.orderVersion,
             loadedPosts = ordered,
             visiblePosts = visible,
-            loading = false,
-            loadingMore = false,
-            error = null,
-            endReached = nextBatch >= batches.size,
+            loading = if (keepFlags) prev.loading else false,
+            loadingMore = if (keepFlags) prev.loadingMore else false,
+            error = if (keepFlags) prev.error else error,
+            endReached = if (localMode) snapshot.orderKnown else (snapshot.orderKnown && nextBatch >= batches.size),
+            decision = decision,
+            omittedIds = omitted.toSet(),
+            failedIds = failed.toSet(),
         )
     }
 }

@@ -64,8 +64,11 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
-import net.exyz.app.model.resolveResumeTarget
-import net.exyz.app.model.resolvePositionedResumeTarget
+import net.exyz.app.model.PoolOnlineEvidence
+import net.exyz.app.model.PoolOrderSnapshot
+import net.exyz.app.model.PoolPageEvidence
+import net.exyz.app.model.PoolReadingPolicy
+import net.exyz.app.model.evaluatePoolReading
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.PostCard
@@ -110,10 +113,13 @@ internal fun PoolDetailScreen(
     localDisplayUris: Map<Long, String> = emptyMap(),
     chooseBookmarkFolder: ((Post) -> Unit)? = null,
     openProfile: ((Long, String) -> Unit)? = null,
+    manageController: Boolean = true,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
-    LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
+    if (manageController) {
+        LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
+        LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
+    }
 
     val gridState = rememberLazyGridState()
     val waitingForOpen = state.pool != pool
@@ -487,16 +493,25 @@ internal fun resolvePoolResumeTarget(
 ): Long? {
     if (state.visiblePosts.isEmpty()) return null
     if (progress == null || progress.completed) return state.visiblePosts.first().id
-    val loadedVisibleIds = state.visiblePosts.map { it.id }
-    if (!state.endReached && progress.lastPostId in pool.postIds &&
-        state.loadedPosts.none { it.id == progress.lastPostId }
-    ) {
-        return progress.lastPostId
+    val site = state.site ?: progress.site
+    val snapshot = PoolOrderSnapshot.from(pool, site, state.orderVersion)
+    val visibleIds = state.visiblePosts.mapTo(HashSet()) { it.id }
+    val loadedById = state.loadedPosts.associateBy { it.id }
+    val evidence = HashMap<Long, PoolPageEvidence>(snapshot.orderedIds.size)
+    for (id in snapshot.orderedIds) {
+        val online = when {
+            id in visibleIds -> PoolOnlineEvidence.Available(loadedById.getValue(id))
+            id in loadedById -> PoolOnlineEvidence.Deleted
+            state.endReached -> PoolOnlineEvidence.ConfirmedAbsent
+            id in state.omittedIds -> PoolOnlineEvidence.Omitted
+            id in state.failedIds -> PoolOnlineEvidence.TransientError()
+            else -> PoolOnlineEvidence.NotLoaded
+        }
+        evidence[id] = PoolPageEvidence(online = online)
     }
-    if (localPositions.isEmpty()) return resolveResumeTarget(pool.postIds, loadedVisibleIds, progress)
-    return resolvePositionedResumeTarget(pool.postIds, loadedVisibleIds, progress) { index ->
-        localPositions[pool.postIds[index]] ?: index
-    }
+    val policy = PoolReadingPolicy(safe = false, rules = Blacklist(""))
+    val decision = evaluatePoolReading(snapshot, evidence, policy, progress, localPositions)
+    return decision.preferredTarget?.postId
 }
 
 internal fun formatPoolUpdatedAt(value: String, locale: Locale): String = try {

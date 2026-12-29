@@ -13,8 +13,6 @@ internal data class PoolMetadataLoadResult(
 internal object PoolMetadataLoader {
     const val BATCH_SIZE = 12
     private const val BATCH_ATTEMPTS = 2
-    private val permanentErrors = setOf("auth", "denied", "not_found", "page_limit", "bad_request", "decode")
-
     /**
      * Loads the Pool's Posts in Pool order, retrying transient metadata fetch failures once.
      * [PoolMetadataLoadResult.failedCount] counts Post IDs that could not be fetched at all.
@@ -26,17 +24,20 @@ internal object PoolMetadataLoader {
     ): PoolMetadataLoadResult {
         val byId = LinkedHashMap<Long, Post>()
         var loadedBatchCount = 0
-        for (batch in pool.postIds.chunked(BATCH_SIZE)) {
+        for (batch in pool.postIds.distinct().chunked(BATCH_SIZE)) {
+            val requested = batch.toHashSet()
             val query = batch.joinToString(",", prefix = "id:")
             for (attempt in 0 until BATCH_ATTEMPTS) {
                 try {
-                    for (item in loadRelated(query)) byId[item.id] = item
+                    for (item in loadRelated(query)) {
+                        if (item.id in requested) byId.putIfAbsent(item.id, item)
+                    }
                     loadedBatchCount++
                     break
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    if (error !is IOException || error.message in permanentErrors) break
+                    if (error !is IOException || error.isPermanentBridgeError()) break
                 }
             }
         }

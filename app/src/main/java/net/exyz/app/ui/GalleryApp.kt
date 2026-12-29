@@ -199,7 +199,7 @@ import net.exyz.app.ui.pools.PoolDetailScreen
 import net.exyz.app.ui.pools.PoolQuickReadEffect
 import net.exyz.app.ui.pools.downloadedPoolRecords
 import net.exyz.app.ui.pools.isReadablePoolPage
-import net.exyz.app.ui.pools.rememberBookmarkedPoolDetail
+import net.exyz.app.state.parsePoolIdBatchQuery
 import net.exyz.app.ui.pools.rememberOfflinePoolPages
 import net.exyz.app.ui.pools.resolveQuickRead
 import net.exyz.app.ui.post.ArtworkConnectionsCache
@@ -457,6 +457,12 @@ internal fun GalleryApp(
 
     suspend fun poolPosts(query: String): List<Post> {
         val requestSession = siteSession.epoch.get()
+        val ids = parsePoolIdBatchQuery(query)
+        if (ids != null) {
+            val batch = siteSession.poolCoordinator.loadPosts(ids, requestSession = requestSession)
+            batch.error?.let { throw it }
+            return ids.mapNotNull(batch.postsById::get)
+        }
         val auth = siteSession.credentials.get()
         return siteSession.galleryGateway.search(
             query,
@@ -478,7 +484,10 @@ internal fun GalleryApp(
         subscriptionsVm.clearArtistSuggestions()
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
-    val poolConnectionsCache = remember(scope, site, safe, sessionEpoch) { ArtworkConnectionsCache(scope) }
+    val revokedIds by siteSession.postCache.revokedIds.collectAsStateWithLifecycle()
+    val poolConnectionsCache = remember(scope, site, safe, rules, prefs.blockAuthors, sessionEpoch) {
+        ArtworkConnectionsCache(scope, isCurrent = { siteSession.epoch.get() == sessionEpoch })
+    }
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
         loadRelated = ::poolPosts,
@@ -1551,33 +1560,29 @@ internal fun GalleryApp(
                                     },
                                 )
                                 val poolDetailState by poolDetailVm.state.collectAsStateWithLifecycle()
+                                val orderRefreshFailed by poolDetailVm.orderRefreshFailed.collectAsStateWithLifecycle()
                                 val basePool = poolDetailState.pool
-                                val (onlineBookmarked, loadingBookmarkedDetail) = rememberBookmarkedPoolDetail(
-                                    bookmark = if (route.fromBookmark) basePool else null,
-                                    site = site,
-                                    username = account.username,
-                                    load = { id ->
-                                        try {
-                                            siteSession.loadPool(id)
-                                        } catch (_: Exception) { null }
-                                    },
-                                )
                                 if (basePool != null) {
-                                    val online = onlineBookmarked?.takeIf { it.id == basePool.id && route.fromBookmark }
-                                    val useLocal = route.fromBookmark && online == null
+                                    val useLocal = route.fromBookmark && basePool.summaryOnly && orderRefreshFailed
                                     val localRecords = remember(useLocal, basePool.id, downloadRecords, site) {
                                         if (useLocal) downloadedPoolRecords(downloadRecords.values, site, basePool.id) else null
                                     }
                                     val local = rememberOfflinePoolPages(localRecords, safe, rules, downloads::displayUri)
-                                    val detail = remember(basePool, online, localRecords) {
-                                        online ?: if (localRecords == null) basePool else basePool.copy(
+                                    val detail = remember(basePool, localRecords) {
+                                        if (localRecords == null) basePool else basePool.copy(
                                             postIds = localRecords.map { it.postId },
                                             postCount = localRecords.maxOfOrNull { it.poolPostCount ?: 0 }
                                                 ?.takeIf { it > 0 }?.toLong() ?: basePool.postCount,
+                                            summaryOnly = false,
                                         )
                                     }
+                                    LaunchedEffect(useLocal, local.posts, site, detail) {
+                                        if (useLocal && local.posts != null) {
+                                            poolDetailVm.detailController.open(detail, site, localPosts = local.posts)
+                                        }
+                                    }
                                     LaunchedEffect(detail, safe, rules, waiting, useLocal) {
-                                        if (!useLocal && !waiting) {
+                                        if (!useLocal && !waiting && detail.orderKnown) {
                                             session.libraries.poolBookmarks.refresh(detail, null, null, updateCover = false)
                                         }
                                     }
@@ -1608,13 +1613,14 @@ internal fun GalleryApp(
                                         localPagesFiltered = local.allFiltered,
                                         localPositions = local.positions,
                                         localDisplayUris = local.displayUris,
-                                        loadingPool = loadingBookmarkedDetail || local.loading || (useLocal && !downloadsReady),
+                                        loadingPool = (basePool.summaryOnly && !orderRefreshFailed) || local.loading || (useLocal && !downloadsReady),
                                         readingProgress = readingProgress[detail.id],
                                         bookmark = libraryVm::toggleBookmark,
                                         chooseBookmarkFolder = { bookmarkPickerPost = it },
                                         favorite = {
                                             if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin()
                                         },
+                                        manageController = false,
                                     )
                                 } else {
                                     RouteFallbackScreen(
@@ -1658,6 +1664,8 @@ internal fun GalleryApp(
                                         onTogglePoolBookmark = { libraryVm.togglePoolBookmark(it) },
                                         downloadRecords = downloads.records,
                                         resolveDisplayUri = downloads::displayUri,
+                                        blockAuthors = prefs.blockAuthors,
+                                        revokedIds = revokedIds,
                                     )
                                 }
                             }

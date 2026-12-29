@@ -59,13 +59,12 @@ class PoolReadingCharacterizationTest {
     }
 
     @Test
-    fun characterizesPoolMetadataLoaderPermanentErrorMessageMismatch() = runBlocking {
-        // Current defect: PoolMetadataLoader checks `error.message in setOf("auth","denied",...)`,
-        // but BridgeException.Denied().message is "Request denied by the Site" (only Auth matches "auth").
+    fun poolMetadataLoaderClassifiesTypedPermanentBridgeErrorsWithoutRetry() = runBlocking {
+        // Fixed in #156: BridgeException subclasses are classified by type rather than raw error message.
         val cases = listOf(
             BridgeException.Auth() to 1,
-            BridgeException.Denied() to 2, // retried today; #156/#157 should treat as permanent refusal
-            BridgeException.NotFound() to 2, // retried today; should fail immediately as permanent absence
+            BridgeException.Denied() to 1,
+            BridgeException.NotFound() to 1,
         )
         for ((err, expectedCalls) in cases) {
             var calls = 0
@@ -78,7 +77,7 @@ class PoolReadingCharacterizationTest {
     }
 
     @Test
-    fun characterizesBookmarkSummaryConflatedWithEmptyPoolInCurrentController() {
+    fun bookmarkSummaryRemainsUnresolvedUntilOrderIsKnown() {
         val summary = PoolSummary(
             id = 10,
             name = "Saved comic",
@@ -90,9 +89,9 @@ class PoolReadingCharacterizationTest {
         )
         val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })
         controller.open(summary, Site.E621)
-        // Current behavior: conflates unknown order with empty Pool (corrected in #157).
-        assertTrue(controller.state.value.poolEmpty)
-        assertTrue(controller.state.value.endReached)
+        assertFalse(controller.state.value.poolEmpty)
+        assertFalse(controller.state.value.endReached)
+        assertFalse(controller.state.value.filteredEmpty)
         // Oracle contract: must remain unresolved LOADING.
         val oracle = PoolReadingOracle(emptyList(), orderKnown = false, declaredCount = 100).read()
         assertEquals(PoolReadingOracle.Outcome.LOADING, oracle.outcome)
@@ -113,10 +112,9 @@ class PoolReadingCharacterizationTest {
             batchIds.map(::post)
         }
 
-        // Current behavior: scans all 9 batches (retried target batch twice = 10 requests)
-        // and skips offline fallback for 65 AND the whole failed batch 61..72, landing on 73!
-        assertEquals(10, queries.size)
-        assertEquals(AppRoute.PoolReader(7, 73L, offlineOnly = false), result)
+        // Fixed in #156: per-page local fallback selects 65 instead of skipping the whole failed batch.
+        // Direct batch-65 targeted paging (1 request instead of scanning earlier batches) remains for #157.
+        assertEquals(AppRoute.PoolReader(7, 65L, offlineOnly = false), result)
         assertFalse(queries.first().contains("65"))
 
         // Oracle contract: target batch 61..72 requested directly; timeout falls back to eligible local 65.
@@ -197,7 +195,7 @@ class PoolReadingCharacterizationTest {
     }
 
     @Test
-    fun characterizesConnectionRequestsCachingCancellationFailure() = runBlocking {
+    fun connectionRequestsDoNotCacheCancellationAndAllowRetry() = runBlocking {
         val cache = ArtworkConnectionsCache(CoroutineScope(Dispatchers.Unconfined))
         var calls = 0
         try {
@@ -208,15 +206,14 @@ class PoolReadingCharacterizationTest {
         } catch (_: CancellationException) {
             // expected
         }
-        // Current defect: cancellation failure stays stored unless caller passes retry = true.
-        val cached = cache.searches["id:1,2"]
-        assertTrue(cached != null && cached.isFailure)
+        // Fixed in #156: CancellationException clears the slot so the next caller retries cleanly.
+        assertNull(cache.searches["id:1,2"])
         val repeated = cache.searches.await("id:1,2", {
             calls++
             listOf(post(1), post(2))
         })
-        assertTrue(repeated.isFailure)
-        assertEquals(1, calls)
+        assertTrue(repeated.isSuccess)
+        assertEquals(2, calls)
     }
 
     private fun post(id: Long) = Post(
