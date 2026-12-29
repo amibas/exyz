@@ -639,7 +639,7 @@ private suspend fun recordOnlinePoolPage(
                 )
             }
         } else {
-            val err = result.exceptionOrNull()?.toPoolOnlineErrorEvidence(singlePost = requested.size == 1)
+            val err = result.exceptionOrNull()?.toPoolOnlineErrorEvidence(singlePost = false)
                 ?: PoolOnlineEvidence.TransientError()
             for (id in batchIds) {
                 evidence[id] = PoolPageEvidence(

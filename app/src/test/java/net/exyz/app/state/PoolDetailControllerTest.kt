@@ -438,6 +438,176 @@ class PoolDetailControllerTest {
     }
 
     @Test
+    fun confirmsOmittedResumeTargetAtMostOnceWithoutFanOutAndNeverSkipsUnknownCandidate() = runBlocking {
+        val confirmations = mutableListOf<Long>()
+        val queries = mutableListOf<String>()
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                val ids = query.removePrefix("id:").split(",").map(String::toLong)
+                // Omit both 65 and 66; return 67 and all others in the batch.
+                ids.filter { it != 65L && it != 66L }.map(::post)
+            },
+            batchSize = 12,
+            confirmSinglePost = { id, _ ->
+                confirmations += id
+                net.exyz.app.model.PoolOnlineEvidence.ConfirmedAbsent
+            },
+        )
+        controller.open(pool((1L..100L).toList()), Site.E621)
+        val progress = ReadingProgress(Site.E621, 1L, 65L, 64, 100, false, 1L)
+
+        val start = controller.resolveStart(progress)
+        // Must confirm 65 once, NEVER fan out to 66, and NEVER silently skip unknown 66 to 67.
+        assertNull(start)
+        assertEquals(listOf(65L), confirmations)
+        val recovery = controller.state.value.startDecision
+        assertEquals(66L, recovery?.unresolvedTarget?.postId)
+        assertEquals(67L, recovery?.alternative?.postId)
+        assertEquals(true, controller.state.value.decision?.decisionFor(65L)?.confirmedIndividual)
+        assertEquals(false, controller.state.value.decision?.decisionFor(66L)?.confirmedIndividual)
+        assertEquals(PoolPageReason.OMITTED_IN_BATCH, controller.state.value.decision?.decisionFor(66L)?.reason)
+    }
+
+    @Test
+    fun inconclusiveConfirmationKeepsTargetUnknownAndConfirmedUnreadableFallsForwardThenBackward() = runBlocking {
+        val confirmations = mutableListOf<Long>()
+        var confirmResult: net.exyz.app.model.PoolOnlineEvidence =
+            net.exyz.app.model.PoolOnlineEvidence.TransientError("network")
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                val ids = query.removePrefix("id:").split(",").map(String::toLong)
+                ids.filter { it != 65L }.map { id ->
+                    // Make forward pages 66..72 filtered so fallback checks backward to 64 when confirmed.
+                    post(id, rating = if (id in 66L..72L) "e" else "s")
+                }
+            },
+            batchSize = 12,
+            confirmSinglePost = { id, _ ->
+                confirmations += id
+                confirmResult
+            },
+        )
+        controller.setContentFilter(safe = true, rules = Blacklist(""))
+        controller.open(pool((1L..72L).toList()), Site.E621)
+        val progress = ReadingProgress(Site.E621, 1L, 65L, 64, 72, false, 1L)
+
+        // First attempt: inconclusive -> stays UNKNOWN(OMITTED_IN_BATCH), does NOT fall back to 64.
+        assertNull(controller.resolveStart(progress))
+        assertEquals(listOf(65L), confirmations)
+        val firstRecovery = controller.state.value.startDecision
+        assertEquals(65L, firstRecovery?.unresolvedTarget?.postId)
+        assertEquals(64L, firstRecovery?.alternative?.postId)
+        assertEquals(PoolPageStatus.UNKNOWN, controller.state.value.decision?.decisionFor(65L)?.status)
+        assertEquals(PoolPageReason.OMITTED_IN_BATCH, controller.state.value.decision?.decisionFor(65L)?.reason)
+        assertTrue(
+            firstRecovery?.actions?.contains(
+                net.exyz.app.model.PoolReadAction.RetryTarget(
+                    net.exyz.app.model.PoolPageRef(65L, 64),
+                    individualConfirm = true,
+                ),
+            ) == true,
+        )
+
+        // Second attempt: confirmed absent -> #48 searches forward (66..72 filtered), then backward to 64.
+        confirmResult = net.exyz.app.model.PoolOnlineEvidence.ConfirmedAbsent
+        assertEquals(64L, controller.resolveStart(progress))
+        assertEquals(listOf(65L, 65L), confirmations)
+        assertNull(controller.state.value.startDecision)
+    }
+
+    @Test
+    fun timeoutOnTargetWithKnownReadableAlternativePreservesPagesAndRetriesOnlyFailedBatch() = runBlocking {
+        val queries = mutableListOf<String>()
+        var failTarget = true
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                error("should use loadBatchResult")
+            },
+            loadBatchResult = { ids, _ ->
+                queries += "id:" + ids.joinToString(",")
+                if (65L in ids && failTarget) {
+                    PoolBatchFetchResult(
+                        postsById = mapOf(66L to post(66L)),
+                        failedIds = ids.filter { it != 66L }.toSet(),
+                        error = net.exyz.app.data.BridgeException.Network("timeout"),
+                    )
+                } else {
+                    PoolBatchFetchResult(postsById = ids.associateWith(::post))
+                }
+            },
+            batchSize = 12,
+        )
+        controller.open(pool((1L..100L).toList()), Site.E621)
+        val progress = ReadingProgress(Site.E621, 1L, 65L, 64, 100, false, 1L)
+
+        // Page 65 times out while page 66 is known readable: do NOT silently open 66.
+        assertNull(controller.resolveStart(progress))
+        val recovery = controller.state.value.startDecision
+        assertEquals(65L, recovery?.unresolvedTarget?.postId)
+        assertEquals(66L, recovery?.alternative?.postId)
+        assertTrue(
+            recovery?.actions?.contains(
+                net.exyz.app.model.PoolReadAction.RetryTarget(
+                    net.exyz.app.model.PoolPageRef(65L, 64),
+                    individualConfirm = false,
+                ),
+            ) == true,
+        )
+        assertTrue(
+            recovery?.actions?.contains(
+                net.exyz.app.model.PoolReadAction.OpenAlternative(net.exyz.app.model.PoolPageRef(66L, 65)),
+            ) == true,
+        )
+        // Already loaded pages 1..12 remain usable.
+        assertEquals((1L..12L).toList() + 66L, controller.state.value.visiblePosts.map(Post::id))
+
+        // Tightening policy updates alternative immediately (page 66 filtered -> nearest readable is 12) with zero extra fetch.
+        val queriesBeforePolicy = queries.size
+        controller.setPolicy(
+            PoolReadingPolicy(safe = true, rules = Blacklist("id:66")),
+        )
+        assertEquals(12L, controller.state.value.startDecision?.alternative?.postId)
+        assertEquals(queriesBeforePolicy, queries.size)
+
+        // Relaxing policy restores alternative, and retry retries ONLY batch 61..72 (not 1..12).
+        controller.setPolicy(PoolReadingPolicy(safe = false, rules = Blacklist("")))
+        assertEquals(66L, controller.state.value.startDecision?.alternative?.postId)
+        failTarget = false
+        assertEquals(65L, controller.resolveStart(progress, retryUnresolved = true))
+        assertNull(controller.state.value.startDecision)
+        assertNull(controller.state.value.error)
+        assertEquals(1, queries.count { it.startsWith("id:1,2,") })
+        assertEquals(2, queries.count { it.startsWith("id:61,62,") })
+    }
+
+    @Test
+    fun singleElementBatchNotFoundAndPageLimitAreNotTreatedAsConfirmedDeletion() = runBlocking {
+        var nextError: Throwable = net.exyz.app.data.BridgeException.NotFound()
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { throw nextError },
+            batchSize = 1,
+        )
+        controller.open(pool(listOf(13L)), Site.E621)
+        val notFoundDecision = controller.state.value.decision?.decisionFor(13L)
+        assertEquals(PoolPageStatus.UNKNOWN, notFoundDecision?.status)
+        assertEquals(PoolPageReason.TRANSIENT_FAILURE, notFoundDecision?.reason)
+        assertEquals(false, notFoundDecision?.confirmedIndividual)
+
+        nextError = net.exyz.app.data.BridgeException.PageLimit()
+        controller.open(pool(listOf(14L)), Site.E621)
+        val pageLimitDecision = controller.state.value.decision?.decisionFor(14L)
+        assertEquals(PoolPageStatus.UNKNOWN, pageLimitDecision?.status)
+        assertEquals(PoolPageReason.TRANSIENT_FAILURE, pageLimitDecision?.reason)
+        assertEquals(false, pageLimitDecision?.confirmedIndividual)
+    }
+
+    @Test
     fun adjacentPostsStepsInPoolReadingOrder() {
         val posts = listOf(post(3), post(1), post(2))
         assertEquals(null to posts[1], adjacentPosts(posts, 3))

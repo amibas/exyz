@@ -10,4 +10,7 @@
     <string name="pool_detail_continue_reading">继续阅读（%1$d/%2$d）</string>
     <string name="pool_detail_download_pool">下载作品集</string>
     <string name="pool_detail_downloading_pool">正在下载作品集…</string>
+    <string name="pool_detail_target_failed">暂时无法加载第 %1$d 页，阅读进度未更改。</string>
+    <string name="pool_detail_target_inconclusive">暂时无法确认第 %1$d 页，阅读进度未更改。</string>
+    <string name="pool_detail_open_alternative">打开第 %1$d 页</string>
 </resources>

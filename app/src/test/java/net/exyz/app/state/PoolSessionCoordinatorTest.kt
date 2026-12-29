@@ -207,6 +207,21 @@ class PoolSessionCoordinatorTest {
     }
 
     @Test
+    fun cachedAndOutOfOrderPostsKeepFirstOccurrencesInTheRequestedPoolOrder() = runBlocking {
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                """{"ok":[${postJson(2)},${postJson(3)},${postJson(2, "e")},${postJson(1)}]}"""
+
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.poolCoordinator.loadPosts(listOf(1L))
+        val batch = session.poolCoordinator.loadPosts(listOf(3L, 1L, 3L, 2L, 4L))
+        assertEquals(listOf(3L, 1L, 2L), batch.postsById.values.map { it.id })
+        assertEquals("s", batch.postsById.getValue(2L).rating)
+        assertEquals(setOf(4L), batch.omittedIds)
+    }
+
+    @Test
     fun singlePostConfirmationClassifiesAccessDeniedAndNotFound() = runBlocking {
         var nextError = "not_found"
         val session = createSession(transport = object : NativeBridgeTransport {

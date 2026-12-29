@@ -102,6 +102,94 @@ class PoolBookmarkReadingTest {
         assertEquals(13L, resolvePoolBookmarkStart(null, records, savedOnline, true, rules) { error("Offline") }?.startPostId)
     }
 
+    @Test
+    fun quickReadConfirmsOmittedTargetOnceAndWithholdsLocalCopyWhenInconclusive() = runBlocking {
+        val confirmations = mutableListOf<Long>()
+        val targetPool = pool.copy(postIds = listOf(10L, 11L, 12L, 13L))
+        val local = listOf(download(11L, 1))
+        var recorded: net.exyz.app.model.PoolReadingDecision? = null
+
+        val inconclusive = resolvePoolBookmarkStart(
+            pool = targetPool,
+            downloads = local,
+            progress = progress,
+            safe = true,
+            rules = rules,
+            confirmSinglePost = { id ->
+                confirmations += id
+                net.exyz.app.model.PoolOnlineEvidence.TransientError("timeout")
+            },
+            onDecision = { recorded = it },
+        ) {
+            listOf(post(10L), post(13L)) // omits 11 and 12
+        }
+        assertNull(inconclusive)
+        assertEquals(listOf(11L), confirmations)
+        assertEquals(11L, recorded?.unresolvedTarget?.postId)
+        assertEquals(13L, recorded?.alternative?.postId)
+        assertEquals(
+            net.exyz.app.model.PoolPageStatus.UNKNOWN,
+            recorded?.decisionFor(11L)?.status,
+        )
+
+        // When confirmation returns ConfirmedAbsent, #48 stops at unknown omitted 12 without fanning out.
+        confirmations.clear()
+        val afterAbsent = resolvePoolBookmarkStart(
+            pool = targetPool,
+            downloads = local,
+            progress = progress,
+            safe = true,
+            rules = rules,
+            confirmSinglePost = { id ->
+                confirmations += id
+                net.exyz.app.model.PoolOnlineEvidence.ConfirmedAbsent
+            },
+            onDecision = { recorded = it },
+        ) {
+            listOf(post(10L), post(13L)) // omits 11 and 12
+        }
+        assertNull(afterAbsent)
+        assertEquals(listOf(11L), confirmations)
+        assertEquals(12L, recorded?.unresolvedTarget?.postId)
+        assertEquals(13L, recorded?.alternative?.postId)
+    }
+
+    @Test
+    fun quickReadDoesNotSilentlyAdvancePastTimeoutWhenAnotherPageIsKnownReadable() = runBlocking {
+        val targetPool = pool.copy(postCount = 100, postIds = (1L..100L).toList())
+        val targetProgress = progress.copy(lastPostId = 65L, lastPageIndex = 64, totalPosts = 100)
+        var recorded: net.exyz.app.model.PoolReadingDecision? = null
+        val start = resolvePoolBookmarkStart(
+            pool = targetPool,
+            downloads = listOf(download(66L, 65)),
+            progress = targetProgress,
+            safe = true,
+            rules = rules,
+            onDecision = { recorded = it },
+        ) {
+            throw IOException("timeout")
+        }
+        assertNull(start)
+        assertEquals(65L, recorded?.unresolvedTarget?.postId)
+        assertEquals(66L, recorded?.alternative?.postId)
+    }
+
+    @Test
+    fun quickReadIgnoresBatch404And410WithoutFallingBackToOffline() = runBlocking {
+        val targetPool = pool.copy(postCount = 2, postIds = listOf(10L, 11L))
+        val local = listOf(download(10L, 0), download(11L, 1))
+        assertNull(
+            resolvePoolBookmarkStart(targetPool, local, progress.copy(lastPostId = 10L, lastPageIndex = 0), true, rules) {
+                throw net.exyz.app.data.BridgeException.NotFound()
+            },
+        )
+        assertNull(
+            resolvePoolBookmarkStart(targetPool, local, progress.copy(lastPostId = 10L, lastPageIndex = 0), true, rules) {
+                throw net.exyz.app.data.BridgeException.PageLimit()
+            },
+        )
+    }
+
     private fun download(id: Long, position: Int) = DownloadRecord(
         site = Site.E621.id, postId = id, filename = "$id.jpg", mime = "image/jpeg", sourceUrl = "",
         tags = listOf("comic"), rating = "s", poolId = pool.id, poolPosition = position,
