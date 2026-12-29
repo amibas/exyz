@@ -23,6 +23,9 @@ import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.NotesCache
+import net.exyz.app.data.AndroidNetworkRecoveryMonitor
+import net.exyz.app.data.NetworkRecoveryMonitor
+import net.exyz.app.data.NoOpNetworkRecoveryMonitor
 import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.ReleaseGateway
@@ -53,6 +56,7 @@ internal interface AppContainer {
     val updateInstaller: UpdateInstaller
 
     fun siteLibraries(site: Site): SiteLibraryRepositories
+    val networkRecoveryMonitor: NetworkRecoveryMonitor
     fun createSiteSession(site: Site): SiteSessionContainer
 }
 
@@ -141,6 +145,10 @@ internal class DefaultAppContainer(
         AndroidUpdateInstaller(application)
     }
 
+    override val networkRecoveryMonitor: NetworkRecoveryMonitor by lazy {
+        AndroidNetworkRecoveryMonitor(application)
+    }
+
     override fun createSiteSession(site: Site): SiteSessionContainer {
         val libraries = siteLibraries(site)
         val credentialStore = CredentialStore(application, site)
@@ -224,38 +232,58 @@ internal class SiteSessionContainer(
 internal class SiteSessionHost<S>(
     private val createSession: (Site) -> S,
     private val releaseSession: (S) -> Unit,
+    networkRecoveryMonitor: NetworkRecoveryMonitor = NoOpNetworkRecoveryMonitor,
+    private val onNetworkRecovered: (S) -> Unit = {},
 ) : ViewModel() {
     private var activeSite: Site? = null
     private var activeSession: S? = null
     private var activeOwner: SiteViewModelStoreOwner? = null
+    private val stopMonitoring: () -> Unit = networkRecoveryMonitor.start {
+        val current = synchronized(this) { activeSession }
+        if (current != null) onNetworkRecovered(current)
+    }
 
-    fun currentSite(): Site? = activeSite
+    fun currentSite(): Site? = synchronized(this) { activeSite }
 
     fun sessionFor(site: Site): S {
-        val current = activeSession
-        if (activeSite == site && current != null) return current
+        synchronized(this) {
+            val current = activeSession
+            if (activeSite == site && current != null) return current
+        }
         clear()
         val created = createSession(site)
-        activeSite = site
-        activeSession = created
-        activeOwner = SiteViewModelStoreOwner()
+        val owner = SiteViewModelStoreOwner()
+        synchronized(this) {
+            activeSite = site
+            activeSession = created
+            activeOwner = owner
+        }
         return created
     }
 
     fun viewModelStoreOwnerFor(site: Site): ViewModelStoreOwner {
         sessionFor(site)
-        return checkNotNull(activeOwner)
+        return synchronized(this) { checkNotNull(activeOwner) }
     }
 
     fun clear() {
-        activeOwner?.clear()
-        activeOwner = null
-        activeSession?.let(releaseSession)
-        activeSession = null
-        activeSite = null
+        val ownerToClear: SiteViewModelStoreOwner?
+        val sessionToRelease: S?
+        synchronized(this) {
+            ownerToClear = activeOwner
+            sessionToRelease = activeSession
+            activeOwner = null
+            activeSession = null
+            activeSite = null
+        }
+        ownerToClear?.clear()
+        sessionToRelease?.let(releaseSession)
     }
 
-    override fun onCleared() = clear()
+    override fun onCleared() {
+        stopMonitoring()
+        clear()
+    }
 }
 
 private class SiteViewModelStoreOwner : ViewModelStoreOwner {

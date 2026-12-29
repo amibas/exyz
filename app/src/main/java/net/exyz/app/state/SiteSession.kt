@@ -68,6 +68,7 @@ internal class SiteSession(
     @Volatile var accountGeneration: Long = 0
         private set
     private var verification: Job? = null
+    @Volatile private var released = false
 
     @Synchronized
     fun verifyViewer() {
@@ -224,6 +225,11 @@ internal class SiteSession(
 
     fun currentFilterPolicy(): PostFilterPolicy? = preferences.state.value.filterPolicy
 
+    fun onNetworkRecovered() {
+        if (released || !credentials.get().isSignedIn) return
+        preferences.onNetworkRecovered()
+    }
+
     @Synchronized
     fun switchAccount(auth: Credentials, onReset: () -> Unit = {}) = activate(auth, null, onReset = onReset)
 
@@ -368,8 +374,10 @@ internal class SiteSession(
 
     @Synchronized
     fun release() {
+        released = true
         epoch.incrementAndGet()
         accountGeneration++
+        preferences.cancel()
         commentVotes.values.toList().forEach { it.closeThreads() }
         verification?.cancel()
         verification = null

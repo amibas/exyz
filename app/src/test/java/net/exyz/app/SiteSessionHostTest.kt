@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import net.exyz.app.model.Site
+import net.exyz.app.data.NetworkRecoveryMonitor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotSame
@@ -101,5 +102,47 @@ class SiteSessionHostTest {
         assertEquals(listOf(session), released)
         assertEquals(true, session.released)
         assertEquals(true, vm.cleared)
+    }
+
+    @Test
+    fun networkRecoveryRoutesOnlyToActiveSessionAndStopsAfterClear() {
+        var emit: (() -> Unit)? = null
+        var stopped = 0
+        val monitor = object : NetworkRecoveryMonitor {
+            override fun start(onRecovered: () -> Unit): () -> Unit {
+                emit = onRecovered
+                return { stopped++ }
+            }
+        }
+        val recovered = mutableListOf<Site>()
+        val host = SiteSessionHost(
+            createSession = ::FakeSession,
+            releaseSession = { it.released = true },
+            networkRecoveryMonitor = monitor,
+            onNetworkRecovered = { recovered += it.site },
+        )
+
+        val trigger = checkNotNull(emit)
+        trigger()
+        assertEquals(emptyList<Site>(), recovered)
+
+        host.sessionFor(Site.E621)
+        trigger()
+        assertEquals(listOf(Site.E621), recovered)
+
+        val nextSite = Site.entries.first { it != Site.E621 }
+        host.sessionFor(nextSite)
+        trigger()
+        assertEquals(listOf(Site.E621, nextSite), recovered)
+
+        host.clear()
+        trigger()
+        assertEquals(listOf(Site.E621, nextSite), recovered)
+        assertEquals(0, stopped)
+
+        val store = androidx.lifecycle.ViewModelStore()
+        ViewModelProvider.create(store, viewModelFactory { initializer { host } })[SiteSessionHost::class]
+        store.clear()
+        assertEquals(1, stopped)
     }
 }
