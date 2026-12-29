@@ -44,7 +44,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = records,
-            startPostId = 101L,
             matchCount = records.size,
         )
         var opened = 0
@@ -106,7 +105,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = records,
-            startPostId = 101L,
             matchCount = records.size,
         )
         compose.setContent {
@@ -132,6 +130,40 @@ class DownloadsPoolTest {
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed_action))
             .assertDoesNotExist()
         compose.onNodeWithText(context.getString(R.string.download_export)).assertDoesNotExist()
+    }
+
+    @Test
+    fun activeSearchSkipsAnUnavailableMatchAndRespectsRevocation() {
+        val records = listOf(
+            record(101, DownloadState.DONE, "Shared", 0),
+            record(103, DownloadState.DONE, "Shared", 2),
+        ).associateBy { it.key }
+        var revoked by mutableStateOf(emptySet<Long>())
+        val opened = mutableListOf<Pair<Long, Long>>()
+        compose.setContent {
+            ExyzTheme {
+                DownloadsScreenContent(
+                    Site.E621, DownloadFilter(query = "Shared"), true, Blacklist(""), remember { SnackbarHostState() },
+                    onOpenDetails = {}, onOpenPool = { pool, post -> opened += pool to post },
+                    readingProgress = emptyMap(), allRecords = records, speeds = emptyMap(),
+                    revokedIds = revoked,
+                    displayUri = { item ->
+                        check(android.os.Looper.myLooper() != android.os.Looper.getMainLooper())
+                        item.localUri.takeIf { item.postId != 101L }
+                    },
+                )
+            }
+        }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5_000) { opened.isNotEmpty() }
+        compose.runOnIdle {
+            assertEquals(listOf(48L to 103L), opened)
+            revoked = setOf(103L)
+        }
+        compose.onNodeWithText("Forest Walk").performClick()
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(context.getString(R.string.download_pool_read)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(listOf(48L to 103L), opened) }
     }
 
     @Test
@@ -385,7 +417,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = listOf(paused),
-            startPostId = 101L,
             matchCount = 1,
         )
         compose.setContent {
@@ -486,7 +517,6 @@ class DownloadsPoolTest {
             poolId = 48L,
             name = "Forest Walk",
             records = records,
-            startPostId = 101L,
             matchCount = records.size,
         )
         var poolRefresh = 0

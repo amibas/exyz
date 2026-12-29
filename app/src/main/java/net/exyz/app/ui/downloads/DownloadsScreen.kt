@@ -83,7 +83,6 @@ internal data class DownloadPoolGroup(
     val poolId: Long,
     val name: String?,
     val records: List<DownloadRecord>,
-    val startPostId: Long?,
     val matchCount: Int,
 )
 
@@ -116,6 +115,9 @@ internal fun DownloadsScreen(
     onOpenPool: (Long, Long) -> Unit,
     readingProgress: Map<Long, ReadingProgress> = emptyMap(),
     noteActions: DownloadNoteActions = DownloadNoteActions(),
+    revokedIds: Set<Long> = emptySet(),
+    preferencesReady: Boolean = true,
+    blockAuthors: Boolean = false,
 ) {
     val records by downloadCoordinator.records.collectAsStateWithLifecycle()
     val speeds by downloadCoordinator.speeds.collectAsStateWithLifecycle()
@@ -133,6 +135,9 @@ internal fun DownloadsScreen(
         speeds,
         downloadCoordinator = downloadCoordinator,
         noteActions = noteActions,
+        revokedIds = revokedIds,
+        preferencesReady = preferencesReady,
+        blockAuthors = blockAuthors,
     )
 }
 
@@ -150,6 +155,10 @@ internal fun DownloadsScreenContent(
     speeds: Map<DownloadKey, Long>,
     downloadCoordinator: DownloadCoordinator? = null,
     noteActions: DownloadNoteActions = DownloadNoteActions(),
+    revokedIds: Set<Long> = emptySet(),
+    preferencesReady: Boolean = true,
+    blockAuthors: Boolean = false,
+    displayUri: ((DownloadRecord) -> String?)? = null,
 ) {
     val onRefreshNotes = noteActions.refreshPost
     val onRefreshPoolNotes = noteActions.refreshPool
@@ -157,14 +166,14 @@ internal fun DownloadsScreenContent(
     val showNotes = noteActions.showNotes
     val onToggleShowNotes = noteActions.onToggleShowNotes
     val context = LocalContext.current
-    val resolveDisplayUri: (DownloadRecord) -> String? = remember(downloadCoordinator) {
-        { record -> downloadCoordinator?.displayUri(record) ?: record.localUri }
+    val resolveDisplayUri: (DownloadRecord) -> String? = remember(downloadCoordinator, displayUri) {
+        displayUri ?: downloadCoordinator?.let { it::displayUri } ?: DownloadRecord::localUri
     }
     val resources = LocalResources.current
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val siteRecords = remember(allRecords, site) {
-        allRecords.values.filter { it.siteValue == site }
+        allRecords.values.filter { it.site == site.id }
     }
     val list = rememberLazyListState()
     LaunchedEffect(filter) { list.scrollToItem(0) }
@@ -177,19 +186,15 @@ internal fun DownloadsScreenContent(
             .groupBy { it.poolId!! }.toSortedMap()
             .mapValues { (_, items) -> items.inPoolOrder() }
     }
-    val poolGroups = remember(pools, filter, safeOnly, rules, readingProgress) {
+    val poolGroups = remember(pools, filter) {
         pools.mapNotNull { (poolId, records) ->
             val matches = if (filter.active) records.filter(filter::matches) else records
             if (matches.isEmpty()) return@mapNotNull null
-            val start = resolveDownloadedPoolPost(
-                matches, readingProgress[poolId].takeUnless { filter.active }, safeOnly, rules,
-            )
             DownloadPoolGroup(
                 site = site,
                 poolId = poolId,
                 name = records.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) },
                 records = records,
-                startPostId = start,
                 matchCount = matches.size,
             )
         }
@@ -200,6 +205,24 @@ internal fun DownloadsScreenContent(
     var pendingRetry by remember { mutableStateOf<DownloadKey?>(null) }
     var pendingPoolRetry by remember { mutableStateOf<DownloadPoolKey?>(null) }
     var detailsPoolId by rememberSaveable(site.id) { mutableStateOf<Long?>(null) }
+    var requestedPool by remember(pools, filter, safeOnly, rules, revokedIds, preferencesReady, blockAuthors) {
+        mutableStateOf<Long?>(null)
+    }
+    fun selectPoolPost(poolId: Long): Long? {
+        val records = pools[poolId].orEmpty()
+        return resolveDownloadedPoolPost(
+            if (filter.active) records.filter(filter::matches) else records,
+            readingProgress[poolId].takeUnless { filter.active }, safeOnly, rules,
+            blockAuthors = blockAuthors, revokedIds = revokedIds, siteAccessDenied = !preferencesReady,
+            fileReadable = { resolveDisplayUri(it) != null },
+        )
+    }
+    LaunchedEffect(requestedPool, resolveDisplayUri) {
+        val poolId = requestedPool ?: return@LaunchedEffect
+        val start = withContext(Dispatchers.IO) { selectPoolPost(poolId) }
+        requestedPool = null
+        if (start != null) onOpenPool(poolId, start) else detailsPoolId = poolId
+    }
     var viewingRecord by remember { mutableStateOf<DownloadRecord?>(null) }
     var pendingExport by remember { mutableStateOf<ExportTarget?>(null) }
     var showExportPermissionRationale by remember { mutableStateOf(false) }
@@ -223,12 +246,15 @@ internal fun DownloadsScreenContent(
         }
     }
 
+    fun mediaAllowed(record: DownloadRecord): Boolean = preferencesReady && record.postId !in revokedIds &&
+        record.passesContentFilter(safeOnly, rules)
+
     fun export(target: ExportTarget, onPermissionRequired: () -> Unit) {
         if (exporting) return
         if (target is ExportTarget.File) {
             val selection = target.selection
             val record = allRecords[selection.key] ?: return
-            if (!record.passesContentFilter(safeOnly, rules)) return
+            if (!mediaAllowed(record)) return
             if (selection is DownloadSelection.Single && !record.standalone ||
                 selection is DownloadSelection.Pool && record.inPool(selection.poolId) == null) return
         }
@@ -242,7 +268,7 @@ internal fun DownloadsScreenContent(
                         target.key,
                         allRecords.values.asSequence()
                             .filter { it.siteValue == target.key.site && it.inPool(target.key.poolId) != null }
-                            .filter { it.passesContentFilter(safeOnly, rules) }
+                            .filter { mediaAllowed(it) }
                             .map { it.postId }.toSet(),
                     )
                 }
@@ -323,12 +349,10 @@ internal fun DownloadsScreenContent(
         }
     }
 
-    fun mediaAllowed(record: DownloadRecord): Boolean = record.passesContentFilter(safeOnly, rules)
-
     fun openExternal(record: DownloadRecord) {
         if (!mediaAllowed(record)) return
-        if (downloadCoordinator?.open(record) != true) {
-            scope.launch { snackbar.showSnackbar(openFailed) }
+        scope.launch {
+            if (downloadCoordinator?.open(record) != true) snackbar.showSnackbar(openFailed)
         }
     }
 
@@ -364,12 +388,11 @@ internal fun DownloadsScreenContent(
         val detailsTitle = detailsRecords.firstNotNullOfOrNull { it.poolName?.takeIf(String::isNotBlank) }
             ?.replace('_', ' ')
             ?: stringResource(R.string.artwork_pool_id, detailsId)
-        val startPostId = resolveDownloadedPoolPost(
-            if (filter.active) detailsRecords.filter(filter::matches) else detailsRecords,
-            readingProgress[detailsId].takeUnless { filter.active },
-            safeOnly,
-            rules,
-        )
+        val startPostId by key(detailsRecords, filter, safeOnly, rules, revokedIds, preferencesReady, blockAuthors, readingProgress) {
+            produceState<Long?>(null, resolveDisplayUri) {
+                value = withContext(Dispatchers.IO) { selectPoolPost(detailsId) }
+            }
+        }
         NavigationBackHandler(
             state = rememberNavigationEventState(NavigationEventInfo.None),
             isBackEnabled = true,
@@ -381,7 +404,7 @@ internal fun DownloadsScreenContent(
             speeds = speeds,
             mediaAllowed = ::mediaAllowed,
             onBack = { detailsPoolId = null },
-            onReadPool = startPostId?.let { postId -> { onOpenPool(detailsId, postId) } },
+            onReadPool = startPostId?.let { { requestedPool = detailsId } },
             onRetryAllFailed = { retryPoolFailed(site, detailsId, detailsRecords) },
             onExportPool = { exportPool(site, detailsId) },
             onExport = ::exportFile,
@@ -443,10 +466,7 @@ internal fun DownloadsScreenContent(
                     DownloadPoolRow(
                         group = group,
                         speed = group.records.sumOf { speeds[it.key] ?: 0L },
-                        onOpen = {
-                            val start = group.startPostId
-                            if (start != null) onOpenPool(group.poolId, start) else detailsPoolId = group.poolId
-                        },
+                        onOpen = { requestedPool = group.poolId },
                         onRetryFailed = { retryPoolFailed(group.site, group.poolId, group.records) },
                         onViewDetails = { detailsPoolId = group.poolId },
                         onExport = { exportPool(group.site, group.poolId) },
@@ -1066,7 +1086,7 @@ private fun DownloadedImageViewer(
     val toggleShowNotes: (Boolean) -> Unit = onToggleShowNotes ?: {}
     val scope = rememberCoroutineScope()
     val dialogSnackbar = remember { SnackbarHostState() }
-    val post = remember(record) { record.toLocalPost() }
+    val post = remember(record) { record.toLocalPost().copy(original = "") }
     var localUri by remember(record) { mutableStateOf<String?>(null) }
     var notes by remember(record.site, record.postId) { mutableStateOf<List<Note>?>(null) }
     var notesError by remember(record.site, record.postId) { mutableStateOf(false) }
@@ -1139,7 +1159,12 @@ private fun DownloadThumbnail(
     resolveDisplayUri: (DownloadRecord) -> String?,
     modifier: Modifier,
 ) {
-    val localUri = if (mediaAllowed) resolveDisplayUri(record) else null
+    val localUriState = key(record, mediaAllowed) {
+        produceState<String?>(null, resolveDisplayUri) {
+            if (mediaAllowed) value = withContext(Dispatchers.IO) { resolveDisplayUri(record) }
+        }
+    }
+    val localUri = localUriState.value
     val shape = MaterialTheme.shapes.small
     if (mediaAllowed && record.state == DownloadState.DONE && localUri != null) {
         when {

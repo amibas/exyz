@@ -1,5 +1,6 @@
 package net.exyz.app.state
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -237,5 +238,50 @@ class PoolSessionCoordinatorTest {
         nextError = "denied"
         val denied = session.poolCoordinator.confirmSinglePost(43L)
         assertTrue(denied is PoolOnlineEvidence.AccessDenied)
+    }
+
+    @Test
+    fun singlePostConfirmationRevokesOnlyCurrentDeniedAndNotFoundPosts() = runBlocking {
+        var nextError = "denied"
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var blockOnGate = false
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (blockOnGate) {
+                    entered.complete(Unit)
+                    runBlocking { gate.await() }
+                }
+                return """{"err":{"code":"$nextError"}}"""
+            }
+
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        nextError = "denied"
+        assertTrue(session.poolCoordinator.confirmSinglePost(41L) is PoolOnlineEvidence.AccessDenied)
+        assertTrue(41L in session.postCache.revokedIds.value)
+
+        nextError = "not_found"
+        assertEquals(PoolOnlineEvidence.ConfirmedAbsent, session.poolCoordinator.confirmSinglePost(42L))
+        assertTrue(42L in session.postCache.revokedIds.value)
+
+        for ((id, code) in listOf(43L to "auth", 44L to "page_limit", 45L to "network", 46L to "limited")) {
+            nextError = code
+            session.poolCoordinator.confirmSinglePost(id)
+            assertFalse("error=$code must not revoke post", id in session.postCache.revokedIds.value)
+        }
+
+        // Stale denial across an account switch must not revoke the post in the new session.
+        nextError = "denied"
+        blockOnGate = true
+        val staleSession = session.epoch.get()
+        val staleCall = async { session.poolCoordinator.confirmSinglePost(47L, requestSession = staleSession) }
+        entered.await()
+        session.switchAccount(Credentials("bob", "secret", "9"))
+        gate.complete(Unit)
+        val staleResult = runCatching { staleCall.await() }
+        assertTrue(staleResult.exceptionOrNull() is CancellationException)
+        assertFalse(47L in session.postCache.revokedIds.value)
     }
 }

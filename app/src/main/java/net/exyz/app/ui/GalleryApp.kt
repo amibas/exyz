@@ -222,7 +222,7 @@ private fun destinationMetadata(destination: Destination): Map<String, Any> =
 
 private val NavJson = Json { encodeDefaults = true }
 
-private val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>> = Saver(
+internal val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>> = Saver(
     save = { stack ->
         stack.map { route -> NavJson.encodeToString(AppRoute.serializer(), route) }
     },
@@ -240,6 +240,7 @@ private val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>> 
 internal fun ReaderPreferenceGate(
     preferences: PreferenceState,
     retry: () -> Unit,
+    offlineOnly: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     when {
@@ -255,7 +256,7 @@ internal fun ReaderPreferenceGate(
                 textAlign = TextAlign.Center,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Button(retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
+            if (!offlineOnly) Button(retry, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
         }
     }
 }
@@ -751,7 +752,7 @@ internal fun GalleryApp(
                 }
             }
             if (waiting && (target == Destination.Downloads || target == Destination.Bookmarks && bookmarksPools)) {
-                preferenceStatus()
+                ReaderPreferenceGate(prefState, siteSession.preferences::refresh, offlineOnly = target == Destination.Downloads) {}
             } else if (target == Destination.Bookmarks && bookmarksPools) {
                 PoolBookmarksScreen(
                     bookmarks = poolBookmarks,
@@ -809,6 +810,9 @@ internal fun GalleryApp(
                     onOpenDetails = ::openDownloadDetails,
                     onOpenPool = { poolId, postId -> navigator.openPoolReader(poolId, postId, offlineOnly = true) },
                     readingProgress = readingProgress,
+                    revokedIds = revokedIds,
+                    preferencesReady = prefState.ready,
+                    blockAuthors = prefs.blockAuthors,
                     noteActions = DownloadNoteActions(
                         refreshPost = { record -> downloads.refreshOfflineNotesSingle(site, record.postId) },
                         refreshPool = { key -> downloads.refreshOfflineNotesPool(site, key.poolId) },
@@ -1627,7 +1631,7 @@ internal fun GalleryApp(
                                 }
                             }
                             entry<AppRoute.PoolReader> { route ->
-                                ReaderPreferenceGate(prefState, siteSession.preferences::refresh) {
+                                ReaderPreferenceGate(prefState, siteSession.preferences::refresh, route.offlineOnly) {
                                     if (route.offlineOnly && !downloadsReady) {
                                         RouteFallbackScreen(
                                             loading = true,

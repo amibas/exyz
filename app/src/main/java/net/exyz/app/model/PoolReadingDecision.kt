@@ -125,6 +125,7 @@ internal sealed interface PoolLocalEvidence {
         val uploaderName: String = "",
         val fileReadable: Boolean = true,
         val post: Post? = null,
+        val downloadMetadata: Boolean = false,
     ) : PoolLocalEvidence
 
     data object NotDone : PoolLocalEvidence
@@ -465,7 +466,7 @@ private fun evaluateLocal(
                     PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.LOCAL_INCOMPLETE_METADATA)
                 policy.blockAuthors && policy.rules.hidesAuthor(probe.uploaderId, probe.uploaderName) ->
                     PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.FILTERED_AUTHOR)
-                policy.rules.hides(probe) ->
+                (if (local.downloadMetadata) policy.rules.hidesDownload(probe) else policy.rules.hides(probe)) ->
                     PoolPageDecision(page, PoolPageStatus.CONFIRMED_UNREADABLE, PoolPageReason.FILTERED_BLACKLIST)
                 else -> PoolPageDecision(
                     page = page,
