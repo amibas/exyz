@@ -98,24 +98,21 @@ class PoolReadingCharacterizationTest {
     }
 
     @Test
-    fun characterizesBookmarkQuickReadFullSequentialScanAndNoPerPageFallback() = runBlocking {
+    fun quickReadTargetsTheSavedBatchAndKeepsEligibleLocalFallback() = runBlocking {
         val ids = (1L..100L).toList()
         val pool = PoolSummary(7, "Hundred", "", "series", true, 100, ids)
         val progress = ReadingProgress(Site.E621, 7, lastPostId = 65L, lastPageIndex = 64, totalPosts = 100, false, 1)
         val local = listOf(download(poolId = 7, postId = 65L, position = 64))
-        val queries = mutableListOf<String>()
+        val queries = mutableListOf<List<Long>>()
 
-        val result = resolvePoolBookmarkStart(pool, local, progress, safe = true, rules = Blacklist("")) { query ->
-            queries += query
-            val batchIds = query.removePrefix("id:").split(",").map(String::toLong)
+        val result = resolvePoolBookmarkStart(pool, local, progress, safe = true, rules = Blacklist("")) { batchIds ->
+            queries += batchIds
             if (65L in batchIds) throw IOException("timeout")
             batchIds.map(::post)
         }
 
-        // Fixed in #156: per-page local fallback selects 65 instead of skipping the whole failed batch.
-        // Direct batch-65 targeted paging (1 request instead of scanning earlier batches) remains for #157.
         assertEquals(AppRoute.PoolReader(7, 65L, offlineOnly = false), result)
-        assertFalse(queries.first().contains("65"))
+        assertEquals(listOf((61L..72L).toList()), queries)
 
         // Oracle contract: target batch 61..72 requested directly; timeout falls back to eligible local 65.
         val evidence = ids.associateWith { id ->

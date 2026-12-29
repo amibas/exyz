@@ -182,7 +182,7 @@ class PoolBookmarksScreenTest {
                         onOpenPool = { showDetail = true },
                         onQuickRead = {
                             scope.launch {
-                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, false, rules, loadPosts = loadPosts)?.startPostId
+                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, false, rules) { posts }?.startPostId
                             }
                         },
                     )

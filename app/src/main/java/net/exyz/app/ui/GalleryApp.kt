@@ -1565,23 +1565,17 @@ internal fun GalleryApp(
                                 )
                                 val poolDetailState by poolDetailVm.state.collectAsStateWithLifecycle()
                                 val orderRefreshFailed by poolDetailVm.orderRefreshFailed.collectAsStateWithLifecycle()
-                                val basePool = poolDetailState.pool
-                                if (basePool != null) {
-                                    val useLocal = route.fromBookmark && basePool.summaryOnly && orderRefreshFailed
-                                    val localRecords = remember(useLocal, basePool.id, downloadRecords, site) {
-                                        if (useLocal) downloadedPoolRecords(downloadRecords.values, site, basePool.id) else null
+                                val detail = poolDetailState.pool
+                                if (detail != null) {
+                                    val fallback = !detail.orderKnown && orderRefreshFailed && downloadsReady
+                                    val localRecords = remember(fallback, detail.id, downloadRecords, site) {
+                                        if (fallback) downloadedPoolRecords(downloadRecords.values, site, detail.id)
+                                            .takeIf { it.isNotEmpty() } else null
                                     }
+                                    val useLocal = localRecords != null
                                     val local = rememberOfflinePoolPages(localRecords, safe, rules, downloads::displayUri)
-                                    val detail = remember(basePool, localRecords) {
-                                        if (localRecords == null) basePool else basePool.copy(
-                                            postIds = localRecords.map { it.postId },
-                                            postCount = localRecords.maxOfOrNull { it.poolPostCount ?: 0 }
-                                                ?.takeIf { it > 0 }?.toLong() ?: basePool.postCount,
-                                            summaryOnly = false,
-                                        )
-                                    }
-                                    LaunchedEffect(useLocal, local.posts, site, detail) {
-                                        if (useLocal && local.posts != null) {
+                                    LaunchedEffect(local.posts, site, detail) {
+                                        if (!detail.orderKnown) {
                                             poolDetailVm.detailController.open(detail, site, localPosts = local.posts)
                                         }
                                     }
@@ -1612,12 +1606,14 @@ internal fun GalleryApp(
                                             navigator.openPoolReader(detail.id, startPostId, offlineOnly = useLocal)
                                         },
                                         poolBookmarked = detail.id in bookmarkedPoolIds,
-                                        onTogglePoolBookmark = { libraryVm.togglePoolBookmark(if (useLocal) basePool else detail) },
+                                        onTogglePoolBookmark = { libraryVm.togglePoolBookmark(detail) },
                                         localPosts = local.posts,
                                         localPagesFiltered = local.allFiltered,
                                         localPositions = local.positions,
                                         localDisplayUris = local.displayUris,
-                                        loadingPool = (basePool.summaryOnly && !orderRefreshFailed) || local.loading || (useLocal && !downloadsReady),
+                                        loadingPool = poolDetailState.loading || local.loading,
+                                        orderError = poolDetailState.error,
+                                        retryOrder = poolDetailVm::retry,
                                         readingProgress = readingProgress[detail.id],
                                         bookmark = libraryVm::toggleBookmark,
                                         chooseBookmarkFolder = { bookmarkPickerPost = it },
