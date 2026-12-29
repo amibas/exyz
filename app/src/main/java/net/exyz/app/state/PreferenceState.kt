@@ -80,6 +80,17 @@ internal class PreferenceController(
         applied(value)
     }
 
+    fun clear() {
+        synchronized(this) {
+            job?.cancel()
+            job = null
+            cancelCooldown()
+            generation++
+            accessDenied = false
+            current.value = PreferenceState()
+        }
+    }
+
     fun cancel() {
         synchronized(this) {
             job?.cancel()

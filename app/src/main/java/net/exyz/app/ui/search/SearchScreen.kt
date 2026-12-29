@@ -93,7 +93,7 @@ internal fun SearchScreen(
     var quickSettings by remember { mutableStateOf(false) }
     var twoPane by remember { mutableStateOf(false) }
     val textFieldState = rememberTextFieldState(query)
-    var editing by rememberSaveable(query) { mutableStateOf(false) }
+    var editing by rememberSaveable { mutableStateOf(false) }
     var lastObservedText by remember { mutableStateOf(query) }
     val focus = LocalFocusManager.current
     val inputFocus = remember { FocusRequester() }
@@ -104,11 +104,13 @@ internal fun SearchScreen(
     val draftText = textFieldState.text.toString()
     val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }
 
-    LaunchedEffect(query) {
-        val synced = normalizeSearchQuery(query)
-        if (textFieldState.text.toString() != synced) {
-            lastObservedText = synced
-            textFieldState.setTextAndPlaceCursorAtEnd(synced)
+    LaunchedEffect(query, searchState.loading, searchState.page, searchState.error) {
+        if (!editing && textFieldState.text.toString() != query) {
+            lastObservedText = query
+            textFieldState.setTextAndPlaceCursorAtEnd(query)
+        }
+        if (currentQuery == query && (searchState.loading || searchState.page > 0 || searchState.error != null)) {
+            editing = false
         }
     }
     LaunchedEffect(textFieldState) {

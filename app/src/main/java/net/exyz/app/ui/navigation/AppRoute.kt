@@ -57,7 +57,11 @@ internal enum class ProfileTab { UPLOADS, FAVORITES }
 @Serializable
 internal sealed interface AppRoute : NavKey {
     @Serializable data object Browse : AppRoute
-    @Serializable data class Search(val query: String = "") : AppRoute
+    @Serializable data class Search(
+        val query: String = "",
+        val filters: Map<String, String> = emptyMap(),
+        val entryId: String = java.util.UUID.randomUUID().toString(),
+    ) : AppRoute
     @Serializable data object Popular : AppRoute
     @Serializable data object Pools : AppRoute
     @Serializable data object Subscriptions : AppRoute

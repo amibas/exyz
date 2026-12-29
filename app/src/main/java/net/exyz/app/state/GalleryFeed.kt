@@ -36,15 +36,9 @@ internal class GalleryFeed(
         current.value = state.copy(loading = false, loadingMore = false)
     }
 
-    fun clearContent() {
-        pager.invalidate()
-        current.value = GalleryUiState()
-    }
-
-    fun submit(query: String, filters: Map<String, String> = current.value.filters) {
+    fun setQuery(query: String, filters: Map<String, String> = current.value.filters) {
         pager.invalidate()
         current.update { GalleryUiState(query = query, filters = filters, sort = it.sort, rankingPeriod = it.rankingPeriod) }
-        refresh()
     }
 
     fun refresh() = load(reset = true)
@@ -123,7 +117,7 @@ internal class GalleryFeed(
             },
             fetch = {
                 if (requestSession != session() || !ready()) throw CancellationException()
-                Page(gateway.search(tags, page, limit, auth))
+                Page(gateway.search(tags, page, limit, auth) { requestSession == session() })
             },
             onSuccess = { loaded, endReached, wasReset ->
                 val visible = if (safe) loaded.items.filter { it.rating == "s" } else loaded.items

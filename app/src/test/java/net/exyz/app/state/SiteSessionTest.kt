@@ -207,6 +207,27 @@ class SiteSessionTest {
     }
 
     @Test
+    fun restoringTheSameAccountRefreshesPreferencesWithoutDiscardingCurrentContent() = runBlocking {
+        var blocked = "before"
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                """{"ok":{"id":42,"name":"alice","blacklisted_tags":"$blocked"}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.switchAccount(Credentials("alice", "key"))
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        session.postCache.put(testPost(12))
+        session.setFavoriteOverride(12, true)
+        val epoch = session.sessionEpoch.value
+        blocked = "after"
+        session.refreshAfterBackup(Credentials("alice", "key"))
+        withTimeout(2_000) { session.preferences.state.first { it.value.blocked == "after" } }
+        assertEquals(epoch, session.sessionEpoch.value)
+        assertEquals(testPost(12), session.postCache.get(12))
+        assertEquals(true, session.favoriteOverrides.value[12])
+    }
+
+    @Test
     fun refreshAfterBackupSwitchesCredentialsAndResetsSavedSearches() {
         val session = createSession(
             object : NativeBridgeTransport {

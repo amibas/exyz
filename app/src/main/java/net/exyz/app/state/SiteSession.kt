@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -36,6 +37,8 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 internal data class ViewerIdentity(val id: Long? = null, val problem: VoteProblem? = null)
+
+internal data class SiteQueryPolicy(val epoch: Long, val safe: Boolean?)
 
 /**
  * Slim per-[Site] session core owning cross-destination state:
@@ -150,6 +153,11 @@ internal class SiteSession(
                 }
         }
     }
+
+    // Read readiness and safety together so one confirmation cannot submit two different Site queries.
+    val queryPolicy = combine(sessionEpoch, safeOnly, preferences.state) { version, local, prefs ->
+        SiteQueryPolicy(version, if (prefs.filterReady) local || prefs.value.safe else null)
+    }.filter { it.epoch == epoch.get() }.distinctUntilChanged()
 
     private val _favoriteOverrides = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     val favoriteOverrides: StateFlow<Map<Long, Boolean>> = _favoriteOverrides.asStateFlow()
@@ -311,6 +319,7 @@ internal class SiteSession(
         }
     }
 
+    @Synchronized
     fun refreshAfterBackup(
         restoredCredentials: Credentials?,
         restoredSavedSearches: List<String>? = null,
@@ -318,7 +327,9 @@ internal class SiteSession(
     ) {
         val nextAuth = restoredCredentials ?: Credentials.ANONYMOUS
         val currentAuth = credentials.get()
-        if (nextAuth != currentAuth) {
+        // Credentials deliberately has reference equality. Backup decoding creates a fresh instance.
+        if (nextAuth.accountId != currentAuth.accountId || nextAuth.username != currentAuth.username ||
+            nextAuth.key != currentAuth.key) {
             switchAccount(nextAuth) {
                 onResetSearches(restoredSavedSearches.orEmpty())
             }
@@ -375,16 +386,17 @@ internal class SiteSession(
     @Synchronized
     fun release() {
         released = true
-        epoch.incrementAndGet()
+        val nextEpoch = epoch.incrementAndGet()
         accountGeneration++
-        preferences.cancel()
         commentVotes.values.toList().forEach { it.closeThreads() }
         verification?.cancel()
         verification = null
         _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
+        preferences.clear()
         clearCaches()
+        _sessionEpoch.value = nextEpoch
     }
 
     private fun clearCaches(preserveCommunityWait: Boolean = false) {
