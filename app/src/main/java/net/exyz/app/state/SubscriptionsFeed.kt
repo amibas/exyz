@@ -22,6 +22,7 @@ internal data class SubscriptionsFeedUiState(
     val loadingMore: Boolean = false,
     val endReached: Boolean = false,
     @StringRes val error: Int? = null,
+    val refreshFailed: Boolean = false,
     val hasLoaded: Boolean = false,
     val page: Int = 0,
 )
@@ -34,6 +35,7 @@ internal class SubscriptionsFeed(
     private val safeOnly: () -> Boolean = { false },
     private val ready: () -> Boolean = { true },
     private val autoLoad: Boolean = true,
+    initialActive: Boolean = true,
     private val onLoaded: (List<Post>) -> Unit = {},
 ) {
     private class Batch(
@@ -61,6 +63,8 @@ internal class SubscriptionsFeed(
     private var job: Job? = null
     private var failedRequestWasLoadMore = false
     private var activated = autoLoad
+    private var active = initialActive
+    private var dirty = false
 
     fun onSubscriptionsChanged(subscribed: List<String>) {
         val normalized = subscribed.mapNotNull { raw ->
@@ -74,19 +78,62 @@ internal class SubscriptionsFeed(
         if (normalized.isEmpty()) {
             cancel()
             resetBatches()
+            dirty = false
             _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
             return
         }
         _state.value = _state.value.copy(selectedArtist = selected)
         if (!activated) return
+        if (!active) {
+            markDirty(keepContent = false)
+            return
+        }
         refresh(keepContent = false)
+    }
+
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active && activated && dirty && ready()) {
+            dirty = false
+            refresh(keepContent = _state.value.posts.isNotEmpty())
+        }
+    }
+
+    fun markDirty(keepContent: Boolean = true) {
+        if (!activated || artists.isEmpty()) return
+        cancel()
+        resetBatches()
+        seenIds.clear()
+        failedRequestWasLoadMore = false
+        dirty = true
+        val safe = safeOnly()
+        _state.update { current ->
+            val kept = when {
+                !keepContent -> emptyList()
+                safe -> current.posts.filter { it.rating == "s" }
+                else -> current.posts
+            }
+            current.copy(
+                posts = kept,
+                loading = false,
+                loadingMore = false,
+                error = null,
+                refreshFailed = false,
+            )
+        }
     }
 
     fun activate() {
         if (activated) return
         activated = true
         if (artists.isEmpty()) return
-        refresh(keepContent = false)
+        if (active && ready()) {
+            dirty = false
+            refresh(keepContent = false)
+        } else {
+            dirty = true
+        }
     }
 
     fun refresh(keepContent: Boolean = _state.value.posts.isNotEmpty()) {
@@ -96,17 +143,25 @@ internal class SubscriptionsFeed(
         seenIds.clear()
         failedRequestWasLoadMore = false
         if (artists.isEmpty()) {
+            dirty = false
             _state.value = SubscriptionsFeedUiState(selectedArtist = null, hasLoaded = true)
             return
         }
         if (!activated || !ready()) {
+            dirty = activated
             _state.value = _state.value.copy(loading = false, loadingMore = false)
             return
         }
+        dirty = false
         val current = _state.value
-        val keep = keepContent && current.posts.isNotEmpty()
+        val kept = if (keepContent && current.posts.isNotEmpty()) {
+            if (safeOnly()) current.posts.filter { it.rating == "s" } else current.posts
+        } else {
+            emptyList()
+        }
+        val keep = keepContent && kept.isNotEmpty()
         _state.value = if (keep) {
-            current.copy(loading = true, loadingMore = false, error = null)
+            current.copy(posts = kept, loading = true, loadingMore = false, error = null, refreshFailed = false)
         } else {
             current.copy(
                 posts = emptyList(),
@@ -115,6 +170,7 @@ internal class SubscriptionsFeed(
                 loading = true,
                 loadingMore = false,
                 error = null,
+                refreshFailed = false,
                 hasLoaded = false,
             )
         }
@@ -157,6 +213,7 @@ internal class SubscriptionsFeed(
         cancel()
         resetBatches()
         seenIds.clear()
+        dirty = activated
         _state.value = SubscriptionsFeedUiState()
     }
 
@@ -200,6 +257,7 @@ internal class SubscriptionsFeed(
                 loadingMore = false,
                 endReached = end,
                 error = null,
+                refreshFailed = false,
                 hasLoaded = true,
             )
             onLoaded(collected)
@@ -228,6 +286,7 @@ internal class SubscriptionsFeed(
                     loading = false,
                     loadingMore = false,
                     error = userMessage(error),
+                    refreshFailed = !more && retained.isNotEmpty(),
                     hasLoaded = true,
                 )
             }

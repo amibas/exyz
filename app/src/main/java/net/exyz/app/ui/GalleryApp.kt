@@ -353,6 +353,8 @@ internal fun GalleryApp(
     val navigator = remember(backStack) { AppNavigator(backStack) }
     val currentRoute = navigator.current
     val activeDestination = navigator.activeDestination()
+    val readingDestination = navigator.activeReadingDestination()
+    val activeSearchEntryId = navigator.activeSearchEntryId()
     val siteViewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current) {
         "GalleryApp requires a per-Site ViewModelStoreOwner"
     }
@@ -372,20 +374,42 @@ internal fun GalleryApp(
     }
     val browseVm: FeedViewModel = viewModel(
         key = "browse:${site.id}",
-        factory = viewModelFactory { initializer { FeedViewModel(siteSession, settingsStore, page = GalleryPage.BROWSE) } },
+        factory = viewModelFactory {
+            initializer {
+                FeedViewModel(
+                    siteSession,
+                    settingsStore,
+                    page = GalleryPage.BROWSE,
+                    initialActive = readingDestination == Destination.Browse,
+                )
+            }
+        },
     )
     val popularVm: PopularViewModel = viewModel(
         key = "popular:${site.id}",
-        factory = viewModelFactory { initializer { PopularViewModel(siteSession) } },
+        factory = viewModelFactory {
+            initializer { PopularViewModel(siteSession, initialActive = readingDestination == Destination.Popular) }
+        },
     )
     val favoritesVm: FavoritesViewModel = viewModel(
         key = "favorites:${site.id}",
-        factory = viewModelFactory { initializer { FavoritesViewModel(siteSession, settingsStore) } },
+        factory = viewModelFactory {
+            initializer {
+                FavoritesViewModel(siteSession, settingsStore, initialActive = readingDestination == Destination.Favorites)
+            }
+        },
     )
     val subscriptionsVm: SubscriptionsViewModel = viewModel(
         key = "subscriptions:${site.id}",
         factory = viewModelFactory {
-            initializer { SubscriptionsViewModel(siteSession, settingsStore, session.libraries.artistSubscriptions) }
+            initializer {
+                SubscriptionsViewModel(
+                    siteSession,
+                    settingsStore,
+                    session.libraries.artistSubscriptions,
+                    initialActive = readingDestination == Destination.Subscriptions,
+                )
+            }
         },
     )
     val libraryVm: LibraryViewModel = viewModel(
@@ -536,6 +560,13 @@ internal fun GalleryApp(
         profileUploads.keys.retainAll { it.first in activeProfiles }
     }
 
+    LaunchedEffect(readingDestination) {
+        browseVm.setActive(readingDestination == Destination.Browse)
+        popularVm.setActive(readingDestination == Destination.Popular)
+        favoritesVm.setActive(readingDestination == Destination.Favorites)
+        subscriptionsVm.setActive(readingDestination == Destination.Subscriptions)
+    }
+
     var previousDestination by remember(site.id) { mutableStateOf(activeDestination) }
     LaunchedEffect(activeDestination) {
         if (previousDestination == Destination.Subscriptions && activeDestination != Destination.Subscriptions) {
@@ -547,7 +578,7 @@ internal fun GalleryApp(
         previousDestination = activeDestination
     }
 
-    val popular = activeDestination == Destination.Popular
+    val popular = readingDestination == Destination.Popular
     val remote = activeDestination == Destination.Favorites
     LaunchedEffect(popular, board.needsLoad, prefState.filterReady) {
         if (popular && board.needsLoad && prefState.filterReady) popularVm.load(board.period)
@@ -1039,7 +1070,7 @@ internal fun GalleryApp(
                         onSelectArtist = subscriptionsVm::selectArtist,
                         onRefresh = { subscriptionsVm.refresh(keepContent = true) },
                         onLoadMore = subscriptionsVm::loadMore,
-                        onRetry = { subscriptionsVm.refresh(keepContent = false) },
+                        onRetry = subscriptionsVm::retry,
                         onOpen = {
                             subscriptionsVm.markPostOpened(it)
                             siteSession.postCache.put(it)
@@ -1086,6 +1117,12 @@ internal fun GalleryApp(
                             hasGallery -> galleryState.error
                             remotePage -> favoritesState.error
                             else -> null
+                        },
+                        refreshError = when {
+                            popularPage -> board.error != null
+                            hasGallery -> galleryState.refreshFailed
+                            remotePage -> favoritesState.refreshFailed
+                            else -> false
                         },
                         empty = when {
                             popularPage -> R.string.popular_empty
@@ -1363,13 +1400,22 @@ internal fun GalleryApp(
                                 val entrySearchVm: FeedViewModel = viewModel(
                                     factory = viewModelFactory {
                                         initializer {
-                                            FeedViewModel(siteSession, settingsStore, page = GalleryPage.SEARCH).also { vm ->
+                                            FeedViewModel(
+                                                siteSession,
+                                                settingsStore,
+                                                page = GalleryPage.SEARCH,
+                                                initialActive = navigator.isSearchEntryActive(route.entryId),
+                                            ).also { vm ->
                                                 val initialQuery = normalizeSearchQuery(route.query)
                                                 if (initialQuery.isNotEmpty() || route.filters.isNotEmpty()) vm.submit(initialQuery, route.filters)
                                             }
                                         }
                                     },
                                 )
+                                val searchActive = activeSearchEntryId == route.entryId
+                                LaunchedEffect(entrySearchVm, searchActive) {
+                                    entrySearchVm.setActive(searchActive)
+                                }
                                 LaunchedEffect(entrySearchVm, navigator) {
                                     entrySearchVm.state.collect { state ->
                                         navigator.updateSearch(route.entryId, state.query, state.filters)

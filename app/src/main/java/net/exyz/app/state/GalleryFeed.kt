@@ -41,6 +41,20 @@ internal class GalleryFeed(
         current.update { GalleryUiState(query = query, filters = filters, sort = it.sort, rankingPeriod = it.rankingPeriod) }
     }
 
+    fun cancelInFlight() {
+        pager.invalidate()
+        current.update {
+            if (it.loading || it.loadingMore) it.copy(loading = false, loadingMore = false) else it
+        }
+    }
+
+    fun retainSafe() {
+        current.update { state ->
+            val filtered = state.posts.filter { it.rating == "s" }
+            if (filtered.size == state.posts.size) state else state.copy(posts = filtered)
+        }
+    }
+
     fun refresh() = load(reset = true)
 
     fun loadMore() {
@@ -109,10 +123,14 @@ internal class GalleryFeed(
             onStart = {
                 current.update {
                     if (reset) {
-                        if (keepContent) it.copy(loading = true, loadingMore = false, error = null)
-                        else it.copy(posts = emptyList(), page = 0, endReached = false, loading = true,
-                            loadingMore = false, error = null)
-                    } else it.copy(loadingMore = true, error = null)
+                        if (keepContent) {
+                            val kept = if (safe) it.posts.filter { post -> post.rating == "s" } else it.posts
+                            it.copy(posts = kept, loading = true, loadingMore = false, error = null, refreshFailed = false)
+                        } else {
+                            it.copy(posts = emptyList(), page = 0, endReached = false, loading = true,
+                                loadingMore = false, error = null, refreshFailed = false)
+                        }
+                    } else it.copy(loadingMore = true, error = null, refreshFailed = false)
                 }
             },
             fetch = {
@@ -123,7 +141,7 @@ internal class GalleryFeed(
                 val visible = if (safe) loaded.items.filter { it.rating == "s" } else loaded.items
                 current.update {
                     if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {
-                        it.copy(endReached = true, loadingMore = false)
+                        it.copy(endReached = true, loadingMore = false, refreshFailed = false)
                     } else {
                         it.copy(
                             posts = if (wasReset || replacePage) visible else pager.merge(it.posts, visible),
@@ -131,13 +149,21 @@ internal class GalleryFeed(
                             endReached = endReached,
                             loading = false,
                             loadingMore = false,
+                            refreshFailed = false,
                         )
                     }
                 }
                 onLoaded(requestSession, version, visible)
             },
             onFailure = { error ->
-                current.update { it.copy(loading = false, loadingMore = false, error = userMessage(error)) }
+                current.update {
+                    it.copy(
+                        loading = false,
+                        loadingMore = false,
+                        error = userMessage(error),
+                        refreshFailed = reset && it.posts.isNotEmpty(),
+                    )
+                }
             },
         )
     }

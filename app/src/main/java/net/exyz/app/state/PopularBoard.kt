@@ -29,19 +29,40 @@ internal class PopularBoard(
     val state = current.asStateFlow()
     private var request: Job? = null
     private var generation = 0L
+    private var lastSession: Long? = null
+    private var loaded = false
+
+    fun hasLoaded(): Boolean = loaded
 
     fun invalidate() {
         generation++
         request?.cancel()
         request = null
+        lastSession = null
+        loaded = false
         current.value = PopularState(current.value.period)
+    }
+
+    fun markDirty(safeOnly: Boolean) {
+        if (!loaded && request == null && current.value.error == null) return
+        generation++
+        request?.cancel()
+        request = null
+        val kept = if (safeOnly) current.value.posts.filter { it.rating == "s" } else current.value.posts
+        current.value = PopularState(current.value.period, kept, needsLoad = true)
     }
 
     fun load(period: PopularPeriod, safeOnly: Boolean, credentials: Credentials) {
         val requestSession = session()
         val requestGeneration = ++generation
+        val samePeriod = lastSession == requestSession && period == current.value.period
+        val kept = if (samePeriod) {
+            if (safeOnly) current.value.posts.filter { it.rating == "s" } else current.value.posts
+        } else emptyList()
+        lastSession = requestSession
+        loaded = true
         request?.cancel()
-        current.value = PopularState(period, needsLoad = false, loading = true)
+        current.value = PopularState(period, kept, needsLoad = false, loading = true)
         request = scope.launch {
             try {
                 if (requestSession != session() || requestGeneration != generation) throw CancellationException()
@@ -56,7 +77,7 @@ internal class PopularBoard(
                 throw e
             } catch (e: Exception) {
                 if (requestSession == session() && requestGeneration == generation) {
-                    current.value = PopularState(period, needsLoad = false, error = userMessage(e))
+                    current.value = PopularState(period, kept, needsLoad = false, error = userMessage(e))
                 }
             }
         }

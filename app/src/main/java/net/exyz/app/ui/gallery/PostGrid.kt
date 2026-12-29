@@ -133,6 +133,7 @@ internal fun PostGrid(
     rankingPeriod: RankingPeriod? = null,
     hasMore: Boolean,
     @StringRes error: Int?,
+    refreshError: Boolean = false,
     @StringRes empty: Int,
     more: () -> Unit,
     previousPage: (() -> Unit)?,
@@ -242,7 +243,7 @@ internal fun PostGrid(
                     when {
                         (loading || pageChanging) && !refreshRequested -> LoadingGallery(display)
                         error != null && (previousPage == null || page == 0) ->
-                            GridMessage(error, if (page > 0 && infiniteMore) more else retry)
+                            GridMessage(error, if (page > 0 && infiniteMore && !refreshError) more else retry)
                         filtered && infiniteMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(stringResource(R.string.filtered_page))
                             TextButton(more) { Text(stringResource(R.string.filtered_more)) }
@@ -251,6 +252,23 @@ internal fun PostGrid(
                     }
                 }
             } else {
+                if (error != null && previousPage == null && (refreshError || !infiniteMore)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            stringResource(error),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (retry != null) {
+                            TextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
+                        }
+                    }
+                }
                 AnimatedContent(
                     targetState = display.layoutMode,
                     modifier = Modifier.fillMaxWidth().weight(1f),
@@ -273,7 +291,7 @@ internal fun PostGrid(
                     ) {
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, null) }
                         if (infiniteMore) item(span = StaggeredGridItemSpan.FullLine) {
-                            LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress)
+                            LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -299,7 +317,7 @@ internal fun PostGrid(
                     ) { previewSize ->
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
                         if (infiniteMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                            LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress)
+                            LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -343,7 +361,7 @@ internal fun PostGrid(
                                 onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
                             )
                         }
-                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress) }
+                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error.takeUnless { refreshError }, more, filtered, scrolling.isScrollInProgress) }
                         if (previousPage != null && page > 0) {
                             item(key = "page_controls_bottom") {
                                 PageControlsSection(

@@ -15,16 +15,23 @@ import net.exyz.app.NativeClient
 import net.exyz.app.data.ArtistSubscriptionRepository
 import net.exyz.app.data.ArtistSubscriptionEntity
 import net.exyz.app.data.ArtistSubscriptionStore
+import net.exyz.app.data.BrowsingHistoryRepository
+import net.exyz.app.data.BrowsingHistoryStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.ReadingProgressEntity
+import net.exyz.app.data.ReadingProgressRepository
+import net.exyz.app.data.ReadingProgressStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.accountScope
 import net.exyz.app.model.ArtistSubscription
+import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.PopularPeriod
+import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.SitePreferences
 import org.junit.After
@@ -200,6 +207,32 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun popularKeepsTheSelectedPeriodAndEligibleRowsOnRefreshFailure() = runBlocking {
+        val requests = CopyOnWriteArrayList<String>()
+        val (session, _) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                requests += opJson
+                return if (requests.size == 2) """{"err":{"code":"network"}}"""
+                else """{"ok":[${postJson(requests.size.toLong())}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val vm = PopularViewModel(session, coroutineScope = scope)
+        val period = PopularPeriod(date = java.time.LocalDate.of(2025, 1, 2))
+        assertTrue(requests.isEmpty())
+        vm.load(period)
+        withTimeout(2000) { vm.state.first { it.posts.isNotEmpty() } }
+        vm.refresh()
+        val failed = withTimeout(2000) { vm.state.first { it.error != null } }
+        assertEquals(listOf(1L), failed.posts.map { it.id })
+        assertEquals(period, failed.period)
+        vm.refresh()
+        withTimeout(2000) { vm.state.first { it.posts.singleOrNull()?.id == 3L } }
+        assertEquals(3, requests.size)
+        assertTrue(requests.all { "2025-01-02" in it })
+    }
+
+    @Test
     fun popularViewModelLoadsOverlaysFavoritesAndInvalidatesOnEpochAndSafeChanges() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -236,9 +269,10 @@ class DestinationViewModelsTest {
             val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
             assertTrue(overlaid.posts.first().favorited)
 
+            vm.setActive(false)
             session.safeOnly.value = true
             val invalidatedBySafe = withTimeout(2_000) { vm.state.first { it.needsLoad } }
-            assertTrue(invalidatedBySafe.posts.isEmpty())
+            assertEquals(listOf(20L), invalidatedBySafe.posts.map { it.id })
 
             vm.load(PopularPeriod())
             withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
@@ -248,6 +282,352 @@ class DestinationViewModelsTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun inactiveDestinationsCoalescePolicyAndDisplayChangesIntoOneRefreshOnReturn() = runBlocking {
+        val searchTags = CopyOnWriteArrayList<String>()
+        val favoriteCalls = CopyOnWriteArrayList<String>()
+        val popularCalls = CopyOnWriteArrayList<String>()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
+                "\"op\":\"search\"" in opJson -> {
+                    searchTags += opJson
+                    """{"ok":[${postJson(11L, rating = "s")},${postJson(12L, rating = "e")}]}"""
+                }
+                "\"op\":\"favorites\"" in opJson -> {
+                    favoriteCalls += opJson
+                    """{"ok":{"posts":[${postJson(21L, rating = "s", favorited = true)},${postJson(22L, rating = "e", favorited = true)}],"raw_count":2}}"""
+                }
+                "\"op\":\"popular\"" in opJson -> {
+                    popularCalls += opJson
+                    """{"ok":[${postJson(31L, rating = "s")},${postJson(32L, rating = "e")}]}"""
+                }
+                else -> """{"ok":{}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.switchAccount(Credentials("alice", "key"))
+        session.preferences.restoreGuest(SitePreferences(1, "alice", safe = false, blocked = ""))
+        val subStore = FakeSubscriptionStore(
+            listOf(ArtistSubscription(Site.E621, "artist_a", 1L, 5L)),
+        )
+        val subRepo = ArtistSubscriptionRepository(subStore, Site.E621).also { it.load() }
+
+        val browse = FeedViewModel(session, settings, page = GalleryPage.BROWSE, initialActive = false, coroutineScope = scope)
+        val search = FeedViewModel(session, settings, page = GalleryPage.SEARCH, initialActive = false, coroutineScope = scope)
+        val favorites = FavoritesViewModel(session, settings, initialActive = false, coroutineScope = scope)
+        val popular = PopularViewModel(session, initialActive = false, coroutineScope = scope)
+        val subscriptions = SubscriptionsViewModel(session, settings, subRepo, autoLoad = false, initialActive = false, coroutineScope = scope)
+
+        // Initial inactive state sends zero requests (Popular and Subscriptions remain lazy).
+        assertTrue(searchTags.isEmpty() && favoriteCalls.isEmpty() && popularCalls.isEmpty())
+
+        // Activate each once, then move inactive.
+        browse.setActive(true)
+        withTimeout(2_000) { browse.state.first { it.posts.size == 2 } }
+        browse.setActive(false)
+        search.setActive(true)
+        search.submit("fox")
+        withTimeout(2_000) { search.state.first { it.posts.size == 2 } }
+        search.setActive(false)
+        favorites.setActive(true)
+        withTimeout(2_000) { favorites.state.first { it.posts.size == 2 } }
+        favorites.setActive(false)
+        val period = PopularPeriod(date = java.time.LocalDate.of(2025, 2, 3))
+        popular.setActive(true)
+        popular.load(period)
+        withTimeout(2_000) { popular.state.first { it.posts.size == 2 } }
+        popular.setActive(false)
+        subscriptions.setActive(true)
+        subscriptions.ensureLoaded()
+        withTimeout(2_000) { subscriptions.state.first { it.posts.size == 2 } }
+        subscriptions.setActive(false)
+
+        val baseSearch = searchTags.size
+        val baseFavorites = favoriteCalls.size
+        val basePopular = popularCalls.size
+
+        // Multiple intermediate policy and paging changes while inactive trigger ZERO requests.
+        session.safeOnly.value = true
+        assertEquals(listOf(11L), browse.state.value.posts.map { it.id })
+        assertEquals(listOf(11L), search.state.value.posts.map { it.id })
+        assertEquals(listOf(21L), favorites.state.value.posts.map { it.id })
+        assertEquals(listOf(31L), popular.state.value.posts.map { it.id })
+        assertEquals(listOf(11L), subscriptions.state.value.posts.map { it.id })
+        session.safeOnly.value = false
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 55)) }
+        withTimeout(2_000) { settings.settings.first { it.galleryDisplay.pageSize == 55 } }
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 70, paginated = true)) }
+        withTimeout(2_000) { settings.settings.first { it.galleryDisplay.pageSize == 70 } }
+        assertEquals(baseSearch, searchTags.size)
+        assertEquals(baseFavorites, favoriteCalls.size)
+        assertEquals(basePopular, popularCalls.size)
+
+        // Returning to each destination sends exactly ONE request with the latest state.
+        browse.setActive(true)
+        withTimeout(2_000) { while (searchTags.size != baseSearch + 1) kotlinx.coroutines.delay(5) }
+        assertTrue("\"limit\":70" in searchTags.last() && "rating:s" !in searchTags.last())
+
+        search.setActive(true)
+        withTimeout(2_000) { while (searchTags.size != baseSearch + 2) kotlinx.coroutines.delay(5) }
+        assertTrue("\"limit\":70" in searchTags.last() && "fox" in searchTags.last() && "rating:s" !in searchTags.last())
+
+        favorites.setActive(true)
+        withTimeout(2_000) { while (favoriteCalls.size != baseFavorites + 1) kotlinx.coroutines.delay(5) }
+        assertTrue("\"limit\":70" in favoriteCalls.last() && "\"safe_only\":false" in favoriteCalls.last())
+
+        popular.setActive(true)
+        withTimeout(2_000) { while (popularCalls.size != basePopular + 1) kotlinx.coroutines.delay(5) }
+        assertTrue("2025-02-03" in popularCalls.last() && "\"safe_only\":false" in popularCalls.last())
+
+        subscriptions.setActive(true)
+        withTimeout(2_000) { while (searchTags.size != baseSearch + 3) kotlinx.coroutines.delay(5) }
+        assertTrue("\"limit\":70" in searchTags.last() && "artist_a" in searchTags.last() && "rating:s" !in searchTags.last())
+    }
+
+    @Test
+    fun readinessOnlyAndBlacklistOnlyChangesDoNotReloadDestinations() = runBlocking {
+        val searchCalls = AtomicInteger()
+        val favoriteCalls = AtomicInteger()
+        val popularCalls = AtomicInteger()
+        var failSettings = true
+        var remoteBlocked = ""
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
+                "\"op\":\"settings\"" in opJson -> {
+                    if (failSettings) """{"err":{"code":"network"}}"""
+                    else """{"ok":{"id":7,"name":"alice","enable_safe_mode":true,"blacklisted_tags":"$remoteBlocked"}}"""
+                }
+                "\"op\":\"search\"" in opJson -> {
+                    searchCalls.incrementAndGet()
+                    """{"ok":[${postJson(11L, rating = "s")}]}"""
+                }
+                "\"op\":\"favorites\"" in opJson -> {
+                    favoriteCalls.incrementAndGet()
+                    """{"ok":{"posts":[${postJson(21L, rating = "s", favorited = true)}],"raw_count":1}}"""
+                }
+                "\"op\":\"popular\"" in opJson -> {
+                    popularCalls.incrementAndGet()
+                    """{"ok":[${postJson(31L, rating = "s")}]}"""
+                }
+                else -> """{"ok":{}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        settings.setConfirmedFilters(Site.E621, "id:7", """{"id":7,"safe":true,"blocked":"","blockAuthors":false}""")
+        session.switchAccount(Credentials("alice", "key", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.isCachedFilter } }
+        val subRepo = ArtistSubscriptionRepository(
+            FakeSubscriptionStore(listOf(ArtistSubscription(Site.E621, "artist_a", 1L, 5L))),
+            Site.E621,
+        ).also { it.load() }
+
+        val browse = FeedViewModel(session, settings, page = GalleryPage.BROWSE, coroutineScope = scope)
+        val search = FeedViewModel(session, settings, page = GalleryPage.SEARCH, coroutineScope = scope)
+        search.submit("fox")
+        val favorites = FavoritesViewModel(session, settings, coroutineScope = scope)
+        val popular = PopularViewModel(session, coroutineScope = scope)
+        popular.load(PopularPeriod())
+        val subscriptions = SubscriptionsViewModel(session, settings, subRepo, autoLoad = true, coroutineScope = scope)
+        withTimeout(2_000) {
+            browse.state.first { it.posts.isNotEmpty() }
+            search.state.first { it.posts.isNotEmpty() }
+            favorites.state.first { it.posts.isNotEmpty() }
+            popular.state.first { it.posts.isNotEmpty() }
+            subscriptions.state.first { it.posts.isNotEmpty() }
+        }
+        val beforeSearch = searchCalls.get()
+        val beforeFavorites = favoriteCalls.get()
+        val beforePopular = popularCalls.get()
+
+        // Confirm full preferences with the SAME effective safe mode (readiness false -> true).
+        failSettings = false
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        // Change local blacklist only.
+        remoteBlocked = "tag_11"
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { it.value.blocked == "tag_11" } }
+        kotlinx.coroutines.delay(50)
+
+        assertEquals(beforeSearch, searchCalls.get())
+        assertEquals(beforeFavorites, favoriteCalls.get())
+        assertEquals(beforePopular, popularCalls.get())
+    }
+
+    @Test
+    fun relaxingSafeModeRetainsEligiblePostsAndExposesRetryOnFailure() = runBlocking {
+        val failRefresh = java.util.concurrent.atomic.AtomicBoolean(false)
+        val searchCalls = AtomicInteger()
+        val favCalls = AtomicInteger()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
+                "\"op\":\"search\"" in opJson -> {
+                    searchCalls.incrementAndGet()
+                    if (failRefresh.get()) """{"err":{"code":"network"}}"""
+                    else """{"ok":[${postJson(11L, rating = "s")}]}"""
+                }
+                "\"op\":\"favorites\"" in opJson -> {
+                    favCalls.incrementAndGet()
+                    if (failRefresh.get()) """{"err":{"code":"network"}}"""
+                    else """{"ok":{"posts":[${postJson(21L, rating = "s", favorited = true)}],"raw_count":1}}"""
+                }
+                else -> """{"ok":{}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.safeOnly.value = true
+        session.switchAccount(Credentials("alice", "key"))
+        session.preferences.restoreGuest(SitePreferences(1, "alice", safe = false, blocked = ""))
+        val subRepo = ArtistSubscriptionRepository(
+            FakeSubscriptionStore(listOf(ArtistSubscription(Site.E621, "artist_a", 1L, 5L))),
+            Site.E621,
+        ).also { it.load() }
+
+        val browse = FeedViewModel(session, settings, page = GalleryPage.BROWSE, coroutineScope = scope)
+        val favorites = FavoritesViewModel(session, settings, coroutineScope = scope)
+        val subscriptions = SubscriptionsViewModel(session, settings, subRepo, autoLoad = true, coroutineScope = scope)
+        withTimeout(2_000) {
+            browse.state.first { it.posts.isNotEmpty() }
+            favorites.state.first { it.posts.isNotEmpty() }
+            subscriptions.state.first { it.posts.isNotEmpty() }
+        }
+        val baseSearch = searchCalls.get()
+        val baseFav = favCalls.get()
+
+        failRefresh.set(true)
+        session.safeOnly.value = false
+        val failedBrowse = withTimeout(2_000) { browse.state.first { it.error != null } }
+        val failedFav = withTimeout(2_000) { favorites.state.first { it.error != null } }
+        val failedSub = withTimeout(2_000) { subscriptions.state.first { it.error != null } }
+
+        assertEquals(listOf(11L), failedBrowse.posts.map { it.id })
+        assertTrue(failedBrowse.refreshFailed)
+        assertEquals(listOf(21L), failedFav.posts.map { it.id })
+        assertTrue(failedFav.refreshFailed)
+        assertEquals(listOf(11L), failedSub.posts.map { it.id })
+        assertTrue(failedSub.refreshFailed)
+        assertEquals(baseSearch + 2, searchCalls.get())
+        assertEquals(baseFav + 1, favCalls.get())
+
+        failRefresh.set(false)
+        browse.refresh()
+        favorites.refresh()
+        subscriptions.retry()
+        withTimeout(2_000) {
+            browse.state.first { !it.loading && it.error == null }
+            favorites.state.first { !it.loading && it.error == null }
+            subscriptions.state.first { !it.loading && it.error == null }
+        }
+        assertFalse(browse.state.value.refreshFailed)
+        assertFalse(favorites.state.value.refreshFailed)
+        assertFalse(subscriptions.state.value.refreshFailed)
+    }
+
+    @Test
+    fun destinationBoundariesKeepEmptySearchSignedOutFavoritesAndLazyPopularIdle() = runBlocking {
+        val requests = AtomicInteger()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                requests.incrementAndGet()
+                return """{"ok":[]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val search = FeedViewModel(session, settings, page = GalleryPage.SEARCH, coroutineScope = scope)
+        val favorites = FavoritesViewModel(session, settings, coroutineScope = scope)
+        val popular = PopularViewModel(session, coroutineScope = scope)
+
+        session.safeOnly.value = true
+        session.safeOnly.value = false
+        search.refresh()
+        favorites.refresh()
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(pageSize = 64)) }
+        withTimeout(2_000) { settings.settings.first { it.galleryDisplay.pageSize == 64 } }
+        kotlinx.coroutines.delay(50)
+
+        assertEquals(0, requests.get())
+        assertTrue(search.state.value.posts.isEmpty())
+        assertTrue(favorites.state.value.posts.isEmpty())
+        assertTrue(popular.state.value.needsLoad)
+    }
+
+    @Test
+    fun refreshFilteringHideRevealAndReturnKeepHistoryProgressAndExistingWatermarks() = runBlocking {
+        var now = 1_000L
+        val historyStore = object : BrowsingHistoryStore {
+            val entries = mutableListOf<BrowsingHistoryEntry>()
+            override suspend fun loadAll(site: String) = entries.toList()
+            override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {
+                entries.removeAll { it.postId == entry.postId }
+                entries.add(0, entry)
+            }
+            override suspend fun delete(site: String, postId: Long) { entries.removeAll { it.postId == postId } }
+            override suspend fun clear(site: String) { entries.clear() }
+            override suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntry>) { entries.clear(); entries.addAll(items) }
+        }
+        val progressStore = object : ReadingProgressStore {
+            val items = mutableListOf<ReadingProgressEntity>()
+            override suspend fun loadAll(site: String) = items.toList()
+            override suspend fun insert(item: ReadingProgressEntity) {
+                items.removeAll { it.poolId == item.poolId }
+                items.add(item)
+            }
+            override suspend fun replaceAll(site: String, items: List<ReadingProgressEntity>) { this.items.clear(); this.items.addAll(items) }
+        }
+        val historyRepo = BrowsingHistoryRepository(historyStore, Site.E621) { now }
+        val progressRepo = ReadingProgressRepository(progressStore, Site.E621) { now }
+        historyRepo.record(testPost(10L))
+        progressRepo.save(poolId = 42L, lastPostId = 10L, lastPageIndex = 1, totalPosts = 10, completed = { false })
+
+        val subStore = FakeSubscriptionStore(
+            listOf(
+                ArtistSubscription(Site.E621, "artist_a", createdAt = 1L, lastSeenPostId = 10L),
+                ArtistSubscription(Site.E621, "artist_uninit", createdAt = 2L, lastSeenPostId = null),
+            ),
+        )
+        val subRepo = ArtistSubscriptionRepository(subStore, Site.E621) { now }.also { it.load() }
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
+                "\"op\":\"search\"" in opJson ->
+                    """{"ok":[${postJson(40L, rating = "s")},${postJson(41L, rating = "e")}]}"""
+                else -> """{"ok":{}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+
+        // Advance fake clock before any background refresh, filter change, hide/reveal, or return.
+        now = 9_999L
+        val vm = SubscriptionsViewModel(session, settings, subRepo, autoLoad = false, initialActive = false, coroutineScope = scope)
+        vm.setActive(true)
+        vm.ensureLoaded()
+        withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
+
+        // First activation seeds ONLY the uninitialized baseline; existing watermark stays untouched.
+        withTimeout(2_000) { while (subStore.updatedWatermarks["artist_uninit"] != 41L) kotlinx.coroutines.delay(5) }
+        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_uninit" }.lastSeenPostId)
+
+        // Safe tighten/relax, inactive return, and refresh never touch history, progress, or existing watermark.
+        session.safeOnly.value = true
+        withTimeout(2_000) { vm.state.first { it.posts.map { p -> p.id } == listOf(40L) } }
+        vm.setActive(false)
+        session.safeOnly.value = false
+        vm.setActive(true)
+        withTimeout(2_000) { vm.state.first { it.posts.map { p -> p.id } == listOf(41L, 40L) } }
+
+        assertEquals(1_000L, historyRepo.load().single().viewedAt)
+        assertEquals(1_000L, progressRepo.load(42L)!!.updatedAt)
+        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+
+        // Intentional leaving of a selected artist list preserves the mark-read behavior.
+        vm.selectArtist("artist_a")
+        withTimeout(2_000) { vm.state.first { it.selectedArtist == "artist_a" && it.hasLoaded && !it.loading } }
+        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        vm.onLeave()
+        withTimeout(2_000) { while (subStore.updatedWatermarks["artist_a"] != 41L) kotlinx.coroutines.delay(5) }
+        assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
     }
 
     @Test

@@ -163,6 +163,40 @@ class AppNavigatorTest {
     }
 
     @Test
+    fun readingOverlaysKeepUnderlyingDestinationAndSearchEntryActive() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+
+        navigator.openPost(10)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+        navigator.openPoolDetail(20)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+        navigator.openPoolReader(20, 10)
+        assertEquals(Destination.Browse, navigator.activeReadingDestination())
+
+        navigator.openSearch("first")
+        val first = navigator.current as AppRoute.Search
+        assertEquals(Destination.Search, navigator.activeReadingDestination())
+        assertTrue(navigator.isSearchEntryActive(first.entryId))
+
+        navigator.openPost(11)
+        assertTrue(navigator.isSearchEntryActive(first.entryId))
+
+        navigator.openSearch("second")
+        val second = navigator.current as AppRoute.Search
+        assertFalse(navigator.isSearchEntryActive(first.entryId))
+        assertTrue(navigator.isSearchEntryActive(second.entryId))
+
+        navigator.openAbout()
+        assertNull(navigator.activeReadingDestination())
+        assertFalse(navigator.isSearchEntryActive(second.entryId))
+        navigator.pop()
+        assertTrue(navigator.isSearchEntryActive(second.entryId))
+    }
+
+
+    @Test
     fun profileRoutesUseIdsAndClearOnAccountChanges() {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)

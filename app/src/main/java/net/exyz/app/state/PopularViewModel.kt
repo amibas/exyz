@@ -6,8 +6,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import net.exyz.app.data.GalleryGateway
@@ -17,14 +15,16 @@ import net.exyz.app.model.Post
 /**
  * Pure Navigation 3 entry-scoped [ViewModel] wrapping [PopularBoard].
  * Reactively overlays [SiteSession.favoriteOverrides] and invalidates autonomously
- * on [SiteSession.sessionEpoch] and [SiteSession.effectiveSafe] changes.
+ * on [SiteSession.queryPolicy] changes.
  */
 internal class PopularViewModel(
     val siteSession: SiteSession,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
+    initialActive: Boolean = true,
     coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
+    private var active = initialActive
 
     private val board = PopularBoard(
         scope = vmScope,
@@ -41,19 +41,31 @@ internal class PopularViewModel(
     }.stateIn(vmScope, SharingStarted.Eagerly, board.state.value)
 
     init {
+        var epoch = siteSession.epoch.get()
+        var initial = true
         vmScope.launch {
-            siteSession.sessionEpoch
-                .drop(1)
-                .collect {
+            siteSession.queryPolicy.collect { policy ->
+                if (epoch != policy.epoch) {
+                    epoch = policy.epoch
+                    board.invalidate()
+                } else if (policy.safe != null) {
+                    if (!initial && board.hasLoaded()) {
+                        if (active) load(board.state.value.period)
+                        else board.markDirty(policy.safe)
+                    }
+                } else if (board.hasLoaded()) {
                     board.invalidate()
                 }
+                initial = false
+            }
         }
-        vmScope.launch {
-            siteSession.effectiveSafe
-                .drop(1)
-                .collect {
-                    board.invalidate()
-                }
+    }
+
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active && board.hasLoaded() && board.state.value.needsLoad && siteSession.isFilterPolicyReady()) {
+            load(board.state.value.period)
         }
     }
 

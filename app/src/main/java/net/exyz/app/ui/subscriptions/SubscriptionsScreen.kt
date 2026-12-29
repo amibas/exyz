@@ -84,6 +84,7 @@ internal fun SubscriptionsScreen(
             ranked = false,
             hasMore = !state.endReached,
             error = state.error,
+            refreshError = state.refreshFailed,
             empty = R.string.subscriptions_empty,
             more = { if (state.error != null) onRetry() else onLoadMore() },
             previousPage = null,

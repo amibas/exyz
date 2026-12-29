@@ -684,6 +684,65 @@ class SubscriptionsFeedTest {
         assertFalse(feed.state.value.loading)
     }
 
+    @Test
+    fun inactiveChangesCoalesceIntoOneRefreshOnReturnAndKeepEligiblePostsOnFailure() {
+        var safe = false
+        var failNext = false
+        val queries = mutableListOf<String>()
+        val feed = SubscriptionsFeed(
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            site = Site.E621,
+            safeOnly = { safe },
+            autoLoad = false,
+            initialActive = false,
+            searchPosts = { tags, _, _ ->
+                queries += tags
+                if (failNext) throw java.io.IOException("network")
+                listOf(post(2, rating = "e"), post(1, rating = "s"))
+            },
+        )
+
+        feed.onSubscriptionsChanged(listOf("artist_one"))
+        assertTrue(queries.isEmpty())
+
+        feed.activate()
+        assertTrue(queries.isEmpty())
+
+        feed.setActive(true)
+        assertEquals(1, queries.size)
+        assertEquals(listOf(2L, 1L), feed.state.value.posts.map { it.id })
+
+        feed.setActive(false)
+        safe = true
+        feed.markDirty(keepContent = true)
+        assertEquals(listOf(1L), feed.state.value.posts.map { it.id })
+        safe = false
+        feed.markDirty(keepContent = true)
+        feed.onSubscriptionsChanged(listOf("artist_one", "artist_two"))
+        assertEquals(1, queries.size)
+
+        failNext = true
+        feed.setActive(true)
+        assertEquals(2, queries.size)
+        assertTrue(queries.last().contains("artist_two"))
+        assertTrue(feed.state.value.posts.isEmpty())
+
+        failNext = false
+        feed.retry()
+        assertEquals(3, queries.size)
+        assertEquals(listOf(2L, 1L), feed.state.value.posts.map { it.id })
+
+        safe = true
+        failNext = true
+        feed.refresh(keepContent = true)
+        assertEquals(listOf(1L), feed.state.value.posts.map { it.id })
+        assertTrue(feed.state.value.refreshFailed)
+        failNext = false
+        feed.retry()
+        assertEquals(listOf(1L), feed.state.value.posts.map { it.id })
+        assertFalse(feed.state.value.refreshFailed)
+    }
+
     private fun manyArtists(count: Int): List<String> = (1..count).map { "artist_%02d".format(it) }
 
     private fun post(

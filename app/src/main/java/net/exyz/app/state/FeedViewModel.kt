@@ -34,8 +34,9 @@ internal class FeedViewModel(
     private val settingsRepository: SettingsRepository,
     private val gateway: GalleryGateway = siteSession.galleryGateway,
     val page: GalleryPage,
-    queryRequired: Boolean = page == GalleryPage.SEARCH,
+    private val queryRequired: Boolean = page == GalleryPage.SEARCH,
     private val suggestDebounceMs: Long = SUGGEST_DEBOUNCE_MS,
+    initialActive: Boolean = true,
     coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
@@ -45,6 +46,8 @@ internal class FeedViewModel(
     private val savedLoadEpoch = AtomicLong(0)
     private var suggestionsJob: Job? = null
     private var draft = ""
+    private var active = initialActive
+    private var dirty = false
 
     private fun currentDisplay() = GalleryDisplayState(
         settingsRepository.settings.value.galleryDisplay,
@@ -98,11 +101,29 @@ internal class FeedViewModel(
                     dismissSuggestions()
                     resetSearchesForAccount()
                     feed.setQuery(draft)
-                }
-                if (policy.safe != null && (!initial || (!queryRequired && feed.state.value.page == 0 && !feed.state.value.loading))) {
-                    feed.refresh()
+                    dirty = true
+                } else if (policy.safe != null) {
+                    if (!initial) {
+                        if (policy.safe) feed.retainSafe()
+                        dirty = true
+                    } else if (!queryRequired && feed.state.value.page == 0 && !feed.state.value.loading) {
+                        dirty = true
+                    }
+                } else {
+                    feed.cancelInFlight()
+                    dirty = true
                 }
                 initial = false
+                if (policy.safe != null) {
+                    if (queryRequired && !feed.state.value.hasSearch) {
+                        dirty = false
+                    } else if (dirty && active) {
+                        dirty = false
+                        feed.refresh()
+                    } else if (dirty && !active) {
+                        feed.cancelInFlight()
+                    }
+                }
             }
         }
         vmScope.launch {
@@ -112,8 +133,28 @@ internal class FeedViewModel(
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
-                    if (siteSession.isFilterPolicyReady()) feed.refresh()
+                    if (queryRequired && !feed.state.value.hasSearch) return@collect
+                    dirty = true
+                    if (active && siteSession.isFilterPolicyReady()) {
+                        dirty = false
+                        feed.refresh()
+                    } else if (!active) {
+                        feed.cancelInFlight()
+                    }
                 }
+        }
+    }
+
+    fun setActive(active: Boolean) {
+        if (this.active == active) return
+        this.active = active
+        if (active && dirty && siteSession.isFilterPolicyReady()) {
+            if (queryRequired && !feed.state.value.hasSearch) {
+                dirty = false
+                return
+            }
+            dirty = false
+            feed.refresh()
         }
     }
 
@@ -123,10 +164,22 @@ internal class FeedViewModel(
         dismissSuggestions()
         draft = normalized
         feed.setQuery(normalized, filters)
-        feed.refresh()
+        if (siteSession.isFilterPolicyReady()) {
+            dirty = false
+            feed.refresh()
+        } else {
+            dirty = feed.state.value.hasSearch
+        }
     }
 
-    fun refresh() = feed.refresh()
+    fun refresh() {
+        if (siteSession.isFilterPolicyReady()) {
+            dirty = false
+            feed.refresh()
+        } else if (!queryRequired || feed.state.value.hasSearch) {
+            dirty = true
+        }
+    }
 
     fun loadMore() = feed.loadMore()
 
@@ -134,9 +187,15 @@ internal class FeedViewModel(
 
     fun goToPage(target: Int) = feed.goToPage(target)
 
-    fun setSort(sort: SortMode) = feed.setSort(sort)
+    fun setSort(sort: SortMode) {
+        dirty = false
+        feed.setSort(sort)
+    }
 
-    fun setRankingPeriod(period: RankingPeriod) = feed.setRankingPeriod(period)
+    fun setRankingPeriod(period: RankingPeriod) {
+        dirty = false
+        feed.setRankingPeriod(period)
+    }
 
     fun toggleFavorite(post: Post) = siteSession.toggleFavorite(post)
 
