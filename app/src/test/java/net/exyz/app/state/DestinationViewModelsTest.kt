@@ -320,7 +320,10 @@ class DestinationViewModelsTest {
         val popular = PopularViewModel(session, initialActive = false, coroutineScope = scope)
         val subscriptions = SubscriptionsViewModel(session, settings, subRepo, autoLoad = false, initialActive = false, coroutineScope = scope)
 
-        // Initial inactive state sends zero requests (Popular and Subscriptions remain lazy).
+        // A restored Search can receive its route input before becoming active.
+        search.submit("fox")
+        assertFalse(search.state.value.loading)
+        assertTrue(search.state.value.posts.isEmpty())
         assertTrue(searchTags.isEmpty() && favoriteCalls.isEmpty() && popularCalls.isEmpty())
 
         // Activate each once, then move inactive.
@@ -328,7 +331,6 @@ class DestinationViewModelsTest {
         withTimeout(2_000) { browse.state.first { it.posts.size == 2 } }
         browse.setActive(false)
         search.setActive(true)
-        search.submit("fox")
         withTimeout(2_000) { search.state.first { it.posts.size == 2 } }
         search.setActive(false)
         favorites.setActive(true)

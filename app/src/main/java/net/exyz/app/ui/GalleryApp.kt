@@ -66,6 +66,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -90,6 +91,8 @@ import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -101,6 +104,7 @@ import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -225,6 +229,15 @@ private const val DestinationMetadataKey = "exyz.destination"
 
 private fun destinationMetadata(destination: Destination): Map<String, Any> =
     mapOf(DestinationMetadataKey to destination)
+
+// A covered Search can leave composition while its NavEntry and feed remain alive.
+private class ActiveSearch : ViewModel() {
+    val entryId = MutableStateFlow<String?>(null)
+
+    fun track(id: String, feed: FeedViewModel) {
+        feed.viewModelScope.launch { entryId.collect { feed.setActive(it == id) } }
+    }
+}
 
 private val NavJson = Json { encodeDefaults = true }
 
@@ -355,6 +368,8 @@ internal fun GalleryApp(
     val activeDestination = navigator.activeDestination()
     val readingDestination = navigator.activeReadingDestination()
     val activeSearchEntryId = navigator.activeSearchEntryId()
+    val activeSearch = viewModel { ActiveSearch() }
+    SideEffect { activeSearch.entryId.value = activeSearchEntryId }
     val siteViewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current) {
         "GalleryApp requires a per-Site ViewModelStoreOwner"
     }
@@ -1408,14 +1423,11 @@ internal fun GalleryApp(
                                             ).also { vm ->
                                                 val initialQuery = normalizeSearchQuery(route.query)
                                                 if (initialQuery.isNotEmpty() || route.filters.isNotEmpty()) vm.submit(initialQuery, route.filters)
+                                                activeSearch.track(route.entryId, vm)
                                             }
                                         }
                                     },
                                 )
-                                val searchActive = activeSearchEntryId == route.entryId
-                                LaunchedEffect(entrySearchVm, searchActive) {
-                                    entrySearchVm.setActive(searchActive)
-                                }
                                 LaunchedEffect(entrySearchVm, navigator) {
                                     entrySearchVm.state.collect { state ->
                                         navigator.updateSearch(route.entryId, state.query, state.filters)

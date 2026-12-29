@@ -104,9 +104,10 @@ class CommunityNavigationTest {
                 "public_favorites" -> """{"err":{"code":"denied","http_status":403}}"""
                 "search" -> {
                     val tags = op.getValue("tags").jsonPrimitive.content
-                    if (username == "Second" && "score:>=5" in tags) secondSearches += tags
+                    if (username == "Second" && !tags.startsWith("id:") && "-id:" !in tags) secondSearches += tags
                     when {
                         "user_id:17" in tags -> """{"ok":[{"id":101,"rating":"s"},{"id":102,"rating":"s"}]}"""
+                        "bear" in tags -> """{"ok":[{"id":204,"rating":"s"}]}"""
                         "fox" in tags -> """{"ok":[{"id":203,"rating":"s"}]}"""
                         else -> """{"ok":[]}"""
                     }
@@ -200,6 +201,25 @@ class CommunityNavigationTest {
         text("#203").assertIsDisplayed()
         compose.onNodeWithText("#102").assertDoesNotExist()
         assertEquals("blue fox score:>=5", secondSearches.single().substringBefore(" rating:"))
+    }
+
+    @Test fun policyConfirmationRunsOnlyTheTopSearchAndDefersTheLatestDraftBelowIt() {
+        val stack = show(AppRoute.Search("user_id:17"))
+        val nav = AppNavigator(stack)
+        text("#102").assertIsDisplayed()
+        compose.runOnIdle { container.session.switchAccount(Credentials("Second", "other")) }
+        compose.onNode(hasSetTextAction()).performTextReplacement("dog")
+        compose.onNode(hasSetTextAction()).performTextReplacement("blue fox")
+        compose.runOnIdle { nav.openSearch("bear") }
+        text("bear").assertIsDisplayed()
+        assertEquals(emptyList<String>(), secondSearches.toList())
+        allowSecondAccount.complete(Unit)
+        text("#204").assertIsDisplayed()
+        assertEquals("bear", secondSearches.single().substringBefore(" rating:"))
+        compose.runOnIdle { nav.pop() }
+        text("blue fox").assertIsDisplayed()
+        text("#203").assertIsDisplayed()
+        assertEquals(listOf("bear", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
     }
 
     private fun text(value: String) = compose.onNodeWithText(value).also {

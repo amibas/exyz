@@ -148,14 +148,7 @@ internal class FeedViewModel(
     fun setActive(active: Boolean) {
         if (this.active == active) return
         this.active = active
-        if (active && dirty && siteSession.isFilterPolicyReady()) {
-            if (queryRequired && !feed.state.value.hasSearch) {
-                dirty = false
-                return
-            }
-            dirty = false
-            feed.refresh()
-        }
+        if (active && dirty) refresh()
     }
 
     fun submit(query: String, filters: Map<String, String> = feed.state.value.filters) {
@@ -164,20 +157,15 @@ internal class FeedViewModel(
         dismissSuggestions()
         draft = normalized
         feed.setQuery(normalized, filters)
-        if (siteSession.isFilterPolicyReady()) {
-            dirty = false
-            feed.refresh()
-        } else {
-            dirty = feed.state.value.hasSearch
-        }
+        refresh()
     }
 
     fun refresh() {
-        if (siteSession.isFilterPolicyReady()) {
+        if (active && siteSession.isFilterPolicyReady()) {
             dirty = false
             feed.refresh()
-        } else if (!queryRequired || feed.state.value.hasSearch) {
-            dirty = true
+        } else {
+            dirty = !queryRequired || feed.state.value.hasSearch
         }
     }
 

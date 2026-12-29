@@ -85,6 +85,7 @@ class DestinationRefreshTest {
         val settings = SettingsRepository(TestPreferencesDataStore(), scope)
         val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
         val requests = CopyOnWriteArrayList<String>()
+        val searchTags = CopyOnWriteArrayList<String>()
         val failNextPopular = AtomicBoolean(false)
         val failNextSearch = AtomicBoolean(false)
         private fun post(id: Long, rating: String = "s") =
@@ -95,6 +96,8 @@ class DestinationRefreshTest {
                 val op = Json.parseToJsonElement(opJson).jsonObject
                 return when (op.getValue("op").jsonPrimitive.content) {
                     "search" -> {
+                        val tags = op.getValue("tags").jsonPrimitive.content
+                        if (!tags.startsWith("id:") && "-id:" !in tags) searchTags += tags
                         if (failNextSearch.get()) """{"err":{"code":"network"}}"""
                         else """{"ok":[${post(11, "s")},${post(12, "e")}]}"""
                     }
@@ -135,7 +138,6 @@ class DestinationRefreshTest {
             container.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = ""))
         }
 
-        fun searchCount() = requests.count { "\"op\":\"search\"" in it && "\"tags\":\"id:" !in it && "-id:" !in it }
         fun popularCount() = requests.count { "\"op\":\"popular\"" in it }
 
         override fun close() {
@@ -159,9 +161,9 @@ class DestinationRefreshTest {
                 ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#11")
-            val initialSearches = h.searchCount()
+            val initialSearches = h.searchTags.size
             compose.runOnIdle {
-                h.requests.clear()
+                h.searchTags.clear()
                 AppNavigator(stack).openPost(11, PostDetailSource.BROWSE)
             }
             compose.waitUntil(8_000) {
@@ -169,7 +171,7 @@ class DestinationRefreshTest {
             }
             compose.onNodeWithContentDescription(targetContext.getString(R.string.back)).performClick()
             waitForText("#11")
-            compose.runOnIdle { assertEquals(h.requests.toString(), 0, h.searchCount()) }
+            compose.runOnIdle { assertEquals(emptyList<String>(), h.searchTags) }
 
             compose.runOnIdle {
                 AppNavigator(stack).openPoolDetail(42)
@@ -177,7 +179,7 @@ class DestinationRefreshTest {
             waitForText("Chapter")
             compose.onNodeWithContentDescription(targetContext.getString(R.string.back)).performClick()
             waitForText("#11")
-            compose.runOnIdle { assertEquals(h.requests.toString(), 0, h.searchCount()) }
+            compose.runOnIdle { assertEquals(emptyList<String>(), h.searchTags) }
 
             // Relax safe mode while refresh fails: keep #11 and show Retry banner.
             h.failNextSearch.set(true)
@@ -186,13 +188,67 @@ class DestinationRefreshTest {
             waitForText(retryLabel)
             compose.onNodeWithText("#11").assertIsDisplayed()
             compose.runOnIdle {
-                assertEquals(1, h.searchCount())
+                assertEquals(1, h.searchTags.size)
                 h.failNextSearch.set(false)
             }
             compose.onNodeWithText(retryLabel).performClick()
             waitForText("#12")
             assertTrue(initialSearches >= 1)
-            assertEquals(2, h.searchCount())
+            assertEquals(2, h.searchTags.size)
+        }
+    }
+
+    @Test
+    fun nestedSearchDefersCoveredSearchUntilReturningToItsPostOrPool() {
+        Harness().use { h ->
+            val stack = NavBackStack<AppRoute>(AppRoute.Browse, AppRoute.Search("blue fox"))
+            val nav = AppNavigator(stack)
+            fun safe(enabled: Boolean) = compose.runOnIdle {
+                h.container.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = enabled, blocked = ""))
+            }
+            val searches = h.searchTags
+            safe(false)
+            compose.setContent {
+                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+            }
+            waitForText("#12")
+            assertEquals(listOf("blue fox"), searches)
+
+            fun nestedSearch() {
+                compose.runOnIdle {
+                    searches.clear()
+                    nav.openSearch("bear")
+                }
+                waitForText("#12")
+                safe(true)
+                compose.waitUntil(8_000) { "bear rating:s" in searches }
+                compose.onNodeWithText("#12").assertDoesNotExist()
+                safe(false)
+                waitForText("#12")
+                safe(true)
+                compose.waitUntil(8_000) { searches.count { it == "bear rating:s" } == 2 }
+                compose.runOnIdle {
+                    assertEquals(listOf("bear", "bear rating:s", "bear", "bear rating:s"), searches)
+                    searches.clear()
+                    nav.pop()
+                }
+                // The reading overlay is active again while Search is still off screen.
+                compose.waitUntil(8_000) { "blue fox rating:s" in searches }
+                compose.runOnIdle { nav.pop() }
+                waitForText("#11")
+                compose.onNodeWithText("#12").assertDoesNotExist()
+                assertEquals(listOf("blue fox rating:s"), searches)
+                safe(false)
+                waitForText("#12")
+                assertEquals(listOf("blue fox rating:s", "blue fox"), searches)
+            }
+
+            compose.onNodeWithText("#11").performSemanticsAction(SemanticsActions.OnClick)
+            compose.waitForIdle()
+            nestedSearch()
+            compose.runOnIdle { nav.openPoolDetail(42) }
+            waitForText("Chapter")
+            nestedSearch()
         }
     }
 
