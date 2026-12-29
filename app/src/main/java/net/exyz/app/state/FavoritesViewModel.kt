@@ -20,6 +20,7 @@ import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Post
+import net.exyz.app.model.filterBySafety
 
 internal data class FavoritesUiState(
     val posts: List<Post> = emptyList(),
@@ -35,7 +36,7 @@ internal data class FavoritesUiState(
 /**
  * Pure Navigation 3 entry-scoped [ViewModel] owning Favorites pagination and [FavoriteFilter].
  * Reactively overlays [SiteSession.favoriteOverrides] and refreshes autonomously on
- * [SiteSession.queryPolicy] and per-page display settings.
+ * [SiteSession.observeQueryPolicy] and per-page display settings.
  */
 internal class FavoritesViewModel(
     val siteSession: SiteSession,
@@ -67,39 +68,22 @@ internal class FavoritesViewModel(
     }.stateIn(vmScope, SharingStarted.Eagerly, current.value)
 
     init {
-        var epoch = siteSession.epoch.get()
-        var initial = true
-        vmScope.launch {
-            siteSession.queryPolicy.collect { policy ->
-                if (epoch != policy.epoch) {
-                    epoch = policy.epoch
+        siteSession.observeQueryPolicy(vmScope) { change, safe ->
+            when {
+                change == QueryChange.SESSION -> {
                     paginator.invalidate()
                     current.value = FavoritesUiState()
-                    dirty = true
-                } else if (policy.safe != null) {
-                    if (!initial) {
-                        if (policy.safe) retainSafePosts()
-                        dirty = true
-                    } else if (current.value.page == 0 && !current.value.loading) {
-                        dirty = true
-                    }
-                } else {
+                }
+                safe == null -> {
                     paginator.invalidate()
                     current.update { FavoritesUiState(filter = it.filter) }
-                    dirty = true
                 }
-                initial = false
-                if (policy.safe != null) {
-                    if (dirty && active && siteSession.credentials.get().isSignedIn) {
-                        dirty = false
-                        load(reset = true)
-                    } else if (dirty && !active) {
-                        cancelInFlight()
-                    }
-                } else if (!siteSession.credentials.get().isSignedIn) {
-                    dirty = false
+                change == QueryChange.INITIAL -> {
+                    if (current.value.page != 0 || current.value.loading) return@observeQueryPolicy
                 }
+                safe && !active -> retainSafePosts()
             }
+            refresh()
         }
         vmScope.launch {
             settingsRepository.settings
@@ -107,15 +91,7 @@ internal class FavoritesViewModel(
                 .map { it.pageSize to it.paginated }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
-                    dirty = true
-                    if (active && siteSession.credentials.get().isSignedIn && siteSession.isFilterPolicyReady()) {
-                        dirty = false
-                        load(reset = true)
-                    } else if (!active) {
-                        cancelInFlight()
-                    }
-                }
+                .collect { refresh() }
         }
     }
 
@@ -128,7 +104,7 @@ internal class FavoritesViewModel(
 
     private fun retainSafePosts() {
         current.update { state ->
-            val filtered = state.posts.filter { it.rating == "s" }
+            val filtered = state.posts.filterBySafety(safeOnly = true)
             if (filtered.size == state.posts.size) state else state.copy(posts = filtered)
         }
     }
@@ -136,10 +112,7 @@ internal class FavoritesViewModel(
     fun setActive(active: Boolean) {
         if (this.active == active) return
         this.active = active
-        if (active && dirty && siteSession.credentials.get().isSignedIn && siteSession.isFilterPolicyReady()) {
-            dirty = false
-            load(reset = true)
-        }
+        if (active && dirty) refresh()
     }
 
     private fun currentDisplay() = GalleryDisplayState(
@@ -148,11 +121,12 @@ internal class FavoritesViewModel(
     ).forPage(GalleryPage.FAVORITES)
 
     fun refresh() {
-        if (siteSession.credentials.get().isSignedIn && siteSession.isFilterPolicyReady()) {
+        dirty = siteSession.credentials.get().isSignedIn
+        if (!active) {
+            cancelInFlight()
+        } else if (dirty && siteSession.isFilterPolicyReady()) {
             dirty = false
             load(reset = true)
-        } else {
-            dirty = true
         }
     }
 
@@ -178,12 +152,7 @@ internal class FavoritesViewModel(
         if (filter == current.value.filter) return
         paginator.invalidate()
         current.update { FavoritesUiState(filter = filter) }
-        if (siteSession.credentials.get().isSignedIn && siteSession.isFilterPolicyReady()) {
-            dirty = false
-            load(reset = true)
-        } else {
-            dirty = true
-        }
+        refresh()
     }
 
     fun clearFilter() = setFilter(FavoriteFilter())
@@ -192,9 +161,7 @@ internal class FavoritesViewModel(
         siteSession.toggleFavorite(
             post = post,
             onSettled = { nowFavorited ->
-                if (nowFavorited && current.value.filter.active) {
-                    load(reset = true)
-                }
+                if (nowFavorited && current.value.filter.active) refresh()
             },
         )
     }
@@ -222,7 +189,7 @@ internal class FavoritesViewModel(
             onStart = {
                 current.update {
                     if (reset) {
-                        val kept = if (safeOnly) it.posts.filter { post -> post.rating == "s" } else it.posts
+                        val kept = it.posts.filterBySafety(safeOnly)
                         it.copy(
                             posts = kept,
                             page = if (kept.isNotEmpty()) it.page else 0,
@@ -248,7 +215,7 @@ internal class FavoritesViewModel(
                 }
             },
             onSuccess = { loaded, endReached, wasReset ->
-                val visible = if (safeOnly) loaded.items.filter { it.rating == "s" } else loaded.items
+                val visible = loaded.items.filterBySafety(safeOnly)
                 siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(visible, cacheVersion) }
                 current.update {
                     if (display.paginated && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {

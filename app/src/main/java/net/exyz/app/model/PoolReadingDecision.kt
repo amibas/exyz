@@ -149,7 +149,12 @@ internal data class PoolReadingPolicy(
     val siteAccessDenied: Boolean = false,
     val revokedIds: Set<Long> = emptySet(),
     val deniedIds: Set<Long> = emptySet(),
-)
+) {
+    fun permits(post: Post): Boolean = !siteAccessDenied && post.id !in revokedIds && post.id !in deniedIds &&
+        post.passesContentFilter(safe, rules, blockAuthors)
+
+    fun coverFilterKey(): String = poolCoverFilterKey(safe, rules, blockAuthors)
+}
 
 internal data class PoolReadingDecision(
     val orderVersion: Long,
@@ -337,6 +342,13 @@ internal fun Post.passesContentFilter(safe: Boolean, rules: Blacklist, blockAuth
         if (uploaderId <= 0 && uploadOwner != null) copy(uploaderId = uploadOwner) else this
     } == null
 
+internal fun String?.isSafeRating(): Boolean = this?.trim().equals("s", ignoreCase = true)
+
+internal fun List<Post>.filterBySafety(safeOnly: Boolean): List<Post> {
+    if (!safeOnly || isEmpty()) return this
+    return filter { it.rating.isSafeRating() }
+}
+
 /** Check original local evidence before projecting a download's missing fields onto a Post. */
 internal inline fun postFilterReason(
     safe: Boolean,
@@ -347,7 +359,7 @@ internal inline fun postFilterReason(
     downloadMetadata: Boolean = false,
     post: () -> Post,
 ): PoolPageReason? {
-    if (safe && !rating?.trim().equals("s", ignoreCase = true)) return PoolPageReason.FILTERED_SAFE_MODE
+    if (safe && !rating.isSafeRating()) return PoolPageReason.FILTERED_SAFE_MODE
     if (rules.isEmpty) return null
     if (localTags != null && (rating.isNullOrBlank() || localTags.none { it.isNotBlank() })) {
         return PoolPageReason.LOCAL_INCOMPLETE_METADATA

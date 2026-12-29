@@ -123,7 +123,7 @@ class PreferenceReadinessUiTest {
         compose.waitUntil(5000) { compose.onAllNodes(hasText(value)).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    @Test fun cachedFilterShowsNoticeWithoutLeakingDetailsAndHidesEditing(): Unit = runBlocking {
+    @Test fun cachedFilterShowsNoticeWithoutLeakingDetailsAndHidesEditing() = runBlocking {
         settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":false,"blocked":"secret_blocked_tag","blockAuthors":true}""")
         settingsMode = "network"
         val container = newContainer().also { activeContainer = it }
@@ -148,7 +148,7 @@ class PreferenceReadinessUiTest {
         compose.onNodeWithText(context.getString(R.string.pref_posts)).assertDoesNotExist()
     }
 
-    @Test fun cachedFilterPostDetailShowsNoticeAndHidesCommentsAndStats(): Unit = runBlocking {
+    @Test fun cachedFilterPostDetailShowsNoticeAndHidesCommentsAndStats() = runBlocking {
         settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":false,"blocked":"secret_blocked_tag","blockAuthors":true}""")
         settingsMode = "network"
         val container = newContainer().also { activeContainer = it }
@@ -197,7 +197,7 @@ class PreferenceReadinessUiTest {
         }
     }
 
-    @Test fun bookmarksFollowFilterAvailabilityWhileFullPreferencesStayUnavailable(): Unit = runBlocking {
+    @Test fun bookmarksFollowFilterAvailabilityWhileFullPreferencesStayUnavailable() = runBlocking {
         settingsMode = "network"
         val container = newContainer().also { activeContainer = it }
         val bookmarks = container.libraries.bookmarks
@@ -226,7 +226,7 @@ class PreferenceReadinessUiTest {
         assertEquals(77L, bookmarks.load().single().id)
     }
 
-    @Test fun authRefusalShowsActionableSignInAndHidesSettings(): Unit = runBlocking {
+    @Test fun authRefusalShowsActionableSignInAndHidesSettings() = runBlocking {
         settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":false,"blocked":"secret_blocked_tag","blockAuthors":true}""")
         settingsMode = "auth"
         val container = newContainer().also { activeContainer = it }
@@ -259,7 +259,7 @@ class PreferenceReadinessUiTest {
         assertEquals(1, signInClicks)
     }
 
-    @Test fun denialRevokesOnlyTheRefusedAccountsFilterAcrossDiskReopen(): Unit = runBlocking {
+    @Test fun denialRevokesOnlyTheRefusedAccountsFilterAcrossDiskReopen() = runBlocking {
         val file = cacheDirectory.root.resolve("settings.preferences_pb")
         suspend fun reopen(account: String, mode: String): PreferenceState {
             settingsMode = mode
@@ -285,7 +285,7 @@ class PreferenceReadinessUiTest {
         assertTrue(reopen("Reader", "network").isCachedFilter)
     }
 
-    @Test fun savingWithExpiredCredentialsClosesAccessAndShowsSignIn(): Unit = runBlocking {
+    @Test fun savingWithExpiredCredentialsClosesAccessAndShowsSignIn() = runBlocking {
         val container = newContainer().also { activeContainer = it }
         val session = container.session
         val auth = Credentials("Reader", "key", "7")
@@ -346,7 +346,7 @@ class PreferenceReadinessUiTest {
         assertEquals(1, signedIn)
     }
 
-    @Test fun refreshFailureKeepsFullPreferenceSectionsVisibleWithoutCachedNotice(): Unit = runBlocking {
+    @Test fun refreshFailureKeepsFullPreferenceSectionsVisibleWithoutCachedNotice() = runBlocking<Unit> {
         settingsMode = "ok"
         val container = newContainer().also { activeContainer = it }
         withContext(Dispatchers.Main) {
@@ -373,7 +373,7 @@ class PreferenceReadinessUiTest {
         text(R.string.retry).assertIsDisplayed()
     }
 
-    @Test fun failedInitialLoadOffersRetryAndRecoversWithoutSwitchingAccounts(): Unit = runBlocking {
+    @Test fun failedInitialLoadOffersRetryAndRecoversWithoutSwitchingAccounts() = runBlocking<Unit> {
         settingsMode = "network"
         val container = newContainer().also { activeContainer = it }
         withContext(Dispatchers.Main) {
@@ -397,7 +397,7 @@ class PreferenceReadinessUiTest {
         text(R.string.pref_posts).assertIsDisplayed()
     }
 
-    @Test fun deniedRefusalOffersSignInAndRetryOnGateAndPreferenceSections(): Unit = runBlocking {
+    @Test fun deniedRefusalOffersSignInAndRetryOnGateAndPreferenceSections() = runBlocking {
         settingsMode = "denied"
         val container = newContainer().also { activeContainer = it }
         withContext(Dispatchers.Main) {
@@ -423,7 +423,7 @@ class PreferenceReadinessUiTest {
         assertEquals(1, signIns)
     }
 
-    @Test fun rateLimitedCachedFilterDisablesRetryDuringCooldownThenRecovers(): Unit = runBlocking {
+    @Test fun rateLimitedCachedFilterDisablesRetryDuringCooldownThenRecovers() = runBlocking<Unit> {
         settings.setConfirmedFilters(site, "id:7", """{"id":7,"safe":false,"blocked":"cat","blockAuthors":false}""")
         settingsMode = "network"
         val container = newContainer().also { activeContainer = it }

@@ -227,8 +227,10 @@ class Ticket97ViewModelsTest {
         for (site in Site.entries) {
             val offline = java.util.concurrent.atomic.AtomicBoolean(false)
             val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
+            val safeRequest = CompletableDeferred<Unit>()
             val (session, settings) = newSession(fakeTransport { op ->
                 requests.add(op)
+                if ("rating:s" in op) safeRequest.complete(Unit)
                 if (offline.get()) throw IOException("offline")
                 val unsafe = samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"")
                 """{"ok":[$unsafe,${samplePostJson(2)}]}"""
@@ -236,8 +238,10 @@ class Ticket97ViewModelsTest {
             val vm = ProfileUploadsViewModel(session, 17, settings, scope)
             assertEquals(listOf(1L, 2L), withTimeout(5000) { vm.state.first { it.page == 1 } }.posts.map { it.id })
             session.safeOnly.value = true
-            val safe = withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 } }
+            withTimeout(5000) { safeRequest.await() }
+            val safe = withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 && !it.loading } }
             assertEquals(listOf(2L), safe.posts.map { it.id })
+            assertEquals(2, requests.size)
             assertTrue(requests.last().contains("rating:s"))
             offline.set(true)
             vm.refresh()
@@ -344,6 +348,43 @@ class Ticket97ViewModelsTest {
         assertTrue(state.posts.isEmpty())
         assertFalse(state.filtered)
         assertTrue(state.endReached)
+    }
+
+    @Test
+    fun profileGridsKeepEligibleRowsDuringPolicyRefreshAndRetry() = runBlocking {
+        for (favorites in listOf(false, true)) {
+            val attempts = AtomicInteger()
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val (session, settings) = newSession(fakeTransport { op ->
+                val rows = when (attempts.incrementAndGet()) {
+                    1 -> samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"") + "," + samplePostJson(2)
+                    2 -> {
+                        started.complete(Unit)
+                        runBlocking { withTimeout(5000) { release.await() } }
+                        return@fakeTransport """{"err":{"code":"network"}}"""
+                    }
+                    else -> samplePostJson(3)
+                }
+                if ("owner_id" in op) """{"ok":{"posts":[$rows],"raw_count":2}}"""
+                else """{"ok":[$rows]}"""
+            })
+            val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = favorites)
+            withTimeout(5000) { vm.state.first { it.posts.size == 2 } }
+            try {
+                session.safeOnly.value = true
+                withTimeout(5000) { started.await() }
+                val pending = withTimeout(5000) { vm.state.first { it.loading } }
+                assertEquals(listOf(2L), pending.posts.map { it.id })
+            } finally {
+                release.complete(Unit)
+            }
+            val failed = withTimeout(5000) { vm.state.first { it.error != null } }
+            assertEquals(listOf(2L), failed.posts.map { it.id })
+            vm.retry()
+            withTimeout(5000) { vm.state.first { it.posts.singleOrNull()?.id == 3L } }
+            assertEquals(3, attempts.get())
+        }
     }
 
     @Test
@@ -1019,7 +1060,7 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
-    fun poolCoversFollowLocalRulesWithoutRefetchingTheListOrProbingMoreCandidates(): Unit = runBlocking {
+    fun poolCoversFollowLocalRulesWithoutRefetchingTheListOrProbingMoreCandidates() = runBlocking {
         val calls = AtomicInteger()
         val (session, _) = newSession(fakeTransport { op ->
             calls.incrementAndGet()

@@ -61,13 +61,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolCategoryFilter
 import net.exyz.app.model.PoolKind
 import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
-import net.exyz.app.model.poolCoverFilterKey
 import net.exyz.app.state.PoolBrowserController
 import net.exyz.app.ui.gallery.BookmarkIcon
 import net.exyz.app.ui.gallery.IconActionToggle
@@ -78,15 +78,13 @@ import net.exyz.app.ui.theme.appFullShape
 @Composable
 internal fun PoolBrowserScreen(
     controller: PoolBrowserController,
-    safe: Boolean = false,
-    rules: Blacklist = remember { Blacklist("") },
-    blockAuthors: Boolean = false,
+    policy: PoolReadingPolicy = remember { PoolReadingPolicy(false, Blacklist("")) },
     bookmarkedIds: Set<Long> = emptySet(),
     onToggleBookmark: ((PoolSummary, String?, String) -> Unit)? = null,
     onOpenPool: (PoolSummary) -> Unit,
 ) {
     val state by controller.state.collectAsStateWithLifecycle()
-    val filterKey = remember(safe, rules, blockAuthors) { poolCoverFilterKey(safe, rules, blockAuthors) }
+    val filterKey = remember(policy) { policy.coverFilterKey() }
     val covers = if (state.coverFilterKey == filterKey) state.covers else emptyMap()
     val listState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
@@ -96,7 +94,7 @@ internal fun PoolBrowserScreen(
             state.pools.isNotEmpty() && last >= state.pools.lastIndex - 2
         }
     }
-    LaunchedEffect(safe, rules, blockAuthors) { controller.setCoverFilter(safe, rules, blockAuthors) }
+    LaunchedEffect(controller, policy) { controller.setCoverFilter(policy) }
     LaunchedEffect(Unit) { controller.load() }
     LaunchedEffect(nearEnd, state.loadingMore, state.endReached, state.error) {
         if (nearEnd && !state.loadingMore && !state.endReached && state.error == null) controller.loadMore()

@@ -46,7 +46,7 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.downloadKey
 import net.exyz.app.data.downloadSource
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.Post
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
@@ -61,9 +61,7 @@ internal fun DownloadButton(
     defaultLocation: DownloadLocation,
     loadPool: suspend (Long) -> ArtworkPool,
     loadRelated: suspend (String) -> List<Post>,
-    safe: Boolean,
-    rules: Blacklist,
-    blockAuthors: Boolean,
+    policy: PoolReadingPolicy,
     canReadOffline: (DownloadRecord) -> Boolean,
     onDownloadStarted: (List<Post>) -> Unit = {},
 ) {
@@ -78,9 +76,7 @@ internal fun DownloadButton(
     val poolDownload = rememberPoolDownloadAction(
         loadPool = { id -> loadPool(id) },
         loadRelated = loadRelated,
-        safe = safe,
-        rules = rules,
-        blockAuthors = blockAuthors,
+        policy = policy,
         downloads = downloads,
         onPoolStarted = onDownloadStarted,
     )

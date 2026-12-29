@@ -27,6 +27,7 @@ import net.exyz.app.data.PoolDownloadFeedback
 import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.data.PoolStartResult
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
@@ -118,7 +119,7 @@ class PoolDetailScreenTest {
                     site = Site.E621,
                     controller = controller,
                     downloadAction = downloadAction(safe = true),
-                    safe = true,
+                    policy = PoolReadingPolicy(true, Blacklist("")),
                     back = {},
                     openPost = {},
                     onStartReading = { started = it },
@@ -330,7 +331,7 @@ class PoolDetailScreenTest {
                     site = Site.E621,
                     controller = controller,
                     downloadAction = downloadAction(safe = true),
-                    safe = true,
+                    policy = PoolReadingPolicy(true, Blacklist("")),
                     back = {},
                     openPost = {},
                 )
@@ -451,7 +452,7 @@ class PoolDetailScreenTest {
                     site = Site.E621,
                     controller = controller,
                     downloadAction = downloadAction(safe = true),
-                    safe = true,
+                    policy = PoolReadingPolicy(true, Blacklist("")),
                     back = {},
                     openPost = {},
                     onStartReading = { started = it },
@@ -488,7 +489,7 @@ class PoolDetailScreenTest {
                     site = Site.E621,
                     controller = controller,
                     downloadAction = downloadAction(safe = true),
-                    safe = true,
+                    policy = PoolReadingPolicy(true, Blacklist("")),
                     back = {},
                     openPost = {},
                     onStartReading = { started = it },
@@ -630,8 +631,7 @@ class PoolDetailScreenTest {
                 gate.await()
                 listOf(post(2), post(1, rating = "e"), post(3, tags = listOf("fox")))
             },
-            safe = { true },
-            rules = { Blacklist("fox") },
+            policy = { PoolReadingPolicy(true, Blacklist("fox")) },
             needsStoragePermission = { false },
             startPool = { ready ->
                 startCalls++
@@ -650,8 +650,7 @@ class PoolDetailScreenTest {
                     site = Site.E621,
                     controller = controller,
                     downloadAction = download,
-                    safe = true,
-                    rules = Blacklist("fox"),
+                    policy = PoolReadingPolicy(true, Blacklist("fox")),
                     back = {},
                     openPost = {},
                 )
@@ -796,8 +795,7 @@ class PoolDetailScreenTest {
         scope = CoroutineScope(Dispatchers.Unconfined),
         loadPool = loadPool,
         loadRelated = loadRelated,
-        safe = { safe },
-        rules = { rules },
+        policy = { PoolReadingPolicy(safe, rules) },
         needsStoragePermission = needsStoragePermission,
         startPool = startPool,
         requestStoragePermission = requestStoragePermission,

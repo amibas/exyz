@@ -31,6 +31,10 @@ private enum class Section(val title: Int, val hint: Int) {
     Posts(R.string.pref_posts, R.string.pref_posts_hint),
 }
 
+@Composable
+internal fun retryWaitText(milliseconds: Long): String =
+    stringResource(R.string.vote_wait, 1 + (milliseconds - 1) / 1000)
+
 internal fun Int?.isActionableAccountError(): Boolean =
     this == R.string.auth_error || this == R.string.denied
 
@@ -59,7 +63,7 @@ internal fun CachedFilterNotice(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
                 val statusText = when {
-                    retryAfterMs > 0L -> stringResource(R.string.vote_wait, 1 + (retryAfterMs - 1) / 1000)
+                    retryAfterMs > 0L -> retryWaitText(retryAfterMs)
                     error == R.string.limited -> stringResource(R.string.limited)
                     else -> null
                 }
@@ -128,7 +132,7 @@ internal fun PreferenceSections(
     }
     if (section == null && !state.isCachedFilter) state.error?.let { error ->
         val statusText = if (state.retryAfterMs > 0L) {
-            stringResource(R.string.vote_wait, 1 + (state.retryAfterMs - 1) / 1000)
+            retryWaitText(state.retryAfterMs)
         } else {
             stringResource(error)
         }
@@ -213,7 +217,7 @@ internal fun PreferenceSections(
                     }
                     if (!valid) Text(stringResource(R.string.pref_invalid), color = MaterialTheme.colorScheme.error)
                     val dialogError = when {
-                        state.retryAfterMs > 0L -> stringResource(R.string.vote_wait, 1 + (state.retryAfterMs - 1) / 1000)
+                        state.retryAfterMs > 0L -> retryWaitText(state.retryAfterMs)
                         else -> state.error?.let { stringResource(it) }
                     }
                     dialogError?.let {

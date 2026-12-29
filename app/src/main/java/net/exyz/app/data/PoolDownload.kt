@@ -2,9 +2,8 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.CancellationException
 import net.exyz.app.R
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
-import net.exyz.app.model.passesContentFilter
 
 internal data class PoolDownloadFeedback(
     val messageRes: Int,
@@ -25,9 +24,6 @@ internal sealed interface PoolDownloadPreparation {
 }
 
 internal object PoolDownloads {
-    private fun contentFilter(safe: Boolean, rules: Blacklist, blockAuthors: Boolean): (Post) -> Boolean =
-        { post -> post.passesContentFilter(safe, rules, blockAuthors) }
-
     /**
      * Prepares a whole-Pool download from [knownPool] when it already carries Post IDs, otherwise
      * resolves the Pool through [loadPool]. Posts are loaded via [PoolMetadataLoader] and filtered
@@ -38,9 +34,7 @@ internal object PoolDownloads {
         knownPool: ArtworkPool?,
         loadPool: suspend (Long) -> ArtworkPool?,
         loadRelated: suspend (String) -> List<Post>,
-        safe: Boolean,
-        rules: Blacklist,
-        blockAuthors: Boolean = false,
+        policy: PoolReadingPolicy,
     ): PoolDownloadPreparation {
         val pool = if (knownPool != null && knownPool.postIds.isNotEmpty()) {
             knownPool
@@ -56,7 +50,7 @@ internal object PoolDownloads {
             )
         }
         val loaded = try {
-            PoolMetadataLoader.load(pool, loadRelated, contentFilter(safe, rules, blockAuthors))
+            PoolMetadataLoader.load(pool, loadRelated, policy::permits)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

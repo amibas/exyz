@@ -104,26 +104,16 @@ internal class SubscriptionsViewModel(
                 feed.onSubscriptionsChanged(items.map { it.artistTag })
             }
         }
-        var epoch = siteSession.epoch.get()
-        var initial = true
-        vmScope.launch {
-            siteSession.queryPolicy.collect { policy ->
-                if (epoch != policy.epoch) {
-                    epoch = policy.epoch
-                    suggestionController.clear()
-                    _observedPosts.value = emptyMap()
-                    _sessionSeenPosts.value = emptySet()
-                    feed.reset()
-                    if (active && policy.safe != null) feed.refresh(keepContent = false)
-                } else if (policy.safe != null) {
-                    if (!initial) {
-                        if (active) feed.refresh(keepContent = true)
-                        else feed.markDirty(keepContent = true)
-                    }
-                } else if (!initial) {
-                    feed.markDirty(keepContent = true)
-                }
-                initial = false
+        siteSession.observeQueryPolicy(vmScope) { change, safe ->
+            if (change == QueryChange.SESSION) {
+                suggestionController.clear()
+                _observedPosts.value = emptyMap()
+                _sessionSeenPosts.value = emptySet()
+                feed.reset()
+                if (active && safe != null) feed.refresh(keepContent = false)
+            } else if (change == QueryChange.POLICY) {
+                if (active && safe != null) feed.refresh(keepContent = true)
+                else feed.markDirty(keepContent = true)
             }
         }
         vmScope.launch {

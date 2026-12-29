@@ -26,23 +26,11 @@ internal class AppNavigator(
         return Destination.Browse
     }
 
-    fun activeReadingDestination(): Destination? {
-        for (i in backStack.lastIndex downTo 0) {
-            val route = backStack[i]
-            if (route.isReadingOverlay) continue
-            return route.topLevelDestination
-        }
-        return null
-    }
+    private fun readingRoute(): AppRoute? = backStack.lastOrNull { !it.isReadingOverlay }
 
-    fun activeSearchEntryId(): String? {
-        for (i in backStack.lastIndex downTo 0) {
-            val route = backStack[i]
-            if (route.isReadingOverlay) continue
-            return (route as? AppRoute.Search)?.entryId
-        }
-        return null
-    }
+    fun activeReadingDestination(): Destination? = readingRoute()?.topLevelDestination
+
+    fun activeSearchEntryId(): String? = (readingRoute() as? AppRoute.Search)?.entryId
 
     fun isSearchEntryActive(entryId: String): Boolean = activeSearchEntryId() == entryId
 

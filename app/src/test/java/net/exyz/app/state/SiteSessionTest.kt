@@ -526,7 +526,10 @@ class SiteSessionTest {
         val gateway = PreferencesGateway(
             site = Site.E621, readLocal = { net.exyz.app.model.SitePreferences() }, writeLocal = { _, _ -> },
             fetchRemote = { _, _ -> throw java.io.IOException("offline") },
-            saveRemote = { _, _, _, updated -> saves++; updated },
+            saveRemote = { _, _, _, updated ->
+                saves++
+                updated
+            },
             readConfirmed = { _, _ -> net.exyz.app.model.SitePreferences(id = 7, safe = false, blocked = "fox", blockAuthors = true) },
         )
         val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), gateway)

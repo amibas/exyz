@@ -114,8 +114,10 @@ class DownloadEngineTest {
     fun cancellationWhileCopyingDoesNotPublishPrivateMedia() = runBlocking {
         val path = "singles/e621_119_artist.jpg"
         val source = file(DownloadLocation.PRIVATE, path, "private single")
-        val record = record(119, source.name, path, DownloadState.DONE, source.toURI().toString(),
-            listOf("Artist"), location = DownloadLocation.PRIVATE)
+        val record = record(
+            119, source.name, path, DownloadState.DONE, source.toURI().toString(),
+            listOf("Artist"), location = DownloadLocation.PRIVATE,
+        )
         val copying = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
         val delayedStorage = object : LocalDownloadStorage(roots) {
@@ -143,8 +145,10 @@ class DownloadEngineTest {
         val pages = (1L..2L).map { id ->
             val path = "singles/page$id.jpg"
             val source = file(DownloadLocation.PRIVATE, path, "page $id")
-            record(id, source.name, path, DownloadState.DONE, source.toURI().toString(), emptyList(),
-                location = DownloadLocation.PRIVATE, poolId = 10, poolName = "Chapter", poolPosition = id.toInt() - 1)
+            record(
+                id, source.name, path, DownloadState.DONE, source.toURI().toString(), emptyList(),
+                location = DownloadLocation.PRIVATE, poolId = 10, poolName = "Chapter", poolPosition = id.toInt() - 1,
+            )
         }
         val interrupted = object : LocalDownloadStorage(roots) {
             override fun openInputStream(uri: String) = object : java.io.FilterInputStream(super.openInputStream(uri)) {

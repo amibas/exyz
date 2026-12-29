@@ -261,7 +261,7 @@ class SubscriptionsFeedTest {
             searchPosts = { tags, page, _ ->
                 queries += tags
                 when (page) {
-                    1 -> listOf(post(5, rating = "e"), post(4, tags = listOf("blocked_tag")))
+                    1 -> listOf(post(5, rating = "e"), post(4, rating = " S ", tags = listOf("blocked_tag")))
                     2 -> listOf(post(3), post(1))
                     else -> emptyList()
                 }

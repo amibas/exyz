@@ -173,6 +173,10 @@ internal class PoolGalleryFixture : AutoCloseable {
         setFilter(safe = false)
     }
 
+    fun setLocalSafety(safe: Boolean) {
+        session.session.safeOnly.value = safe
+    }
+
     fun setFilter(blocked: String = "", blockAuthors: Boolean = false, safe: Boolean = true) {
         session.session.preferences.restoreGuest(SitePreferences(1, "guest", blocked = blocked, blockAuthors = blockAuthors, safe = safe))
     }
@@ -200,8 +204,10 @@ internal class PoolGalleryFixture : AutoCloseable {
         )
     }
 
-    fun progress() = runBlocking {
-        ReadingProgressRepository(RoomReadingProgressStore(db.readingProgressDao()), site).load(42)!!
+    fun progress() = checkNotNull(progress(42))
+
+    fun progress(poolId: Long) = runBlocking {
+        ReadingProgressRepository(RoomReadingProgressStore(db.readingProgressDao()), site).load(poolId)
     }
 
     @Composable fun Show(route: AppRoute) {

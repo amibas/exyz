@@ -113,8 +113,6 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.downloadKey
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.toArtworkPool
-import net.exyz.app.model.Blacklist
-import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolBookmark
@@ -125,7 +123,6 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.SubscriptionUnreadState
 import net.exyz.app.model.computeSubscriptionUnread
 import net.exyz.app.model.filterByBookmarkFolder
-import net.exyz.app.model.poolCoverFilterKey
 import net.exyz.app.model.toPoolSummary
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.DownloadFilter
@@ -162,6 +159,7 @@ import net.exyz.app.ui.about.isStartupSheetDismissedForSkip
 import net.exyz.app.ui.account.AccountScreen
 import net.exyz.app.ui.account.CachedFilterNotice
 import net.exyz.app.ui.account.isActionableAccountError
+import net.exyz.app.ui.account.retryWaitText
 import net.exyz.app.ui.account.SettingsSection
 import net.exyz.app.ui.components.GalleryDisplaySettingsForm
 import net.exyz.app.ui.components.GalleryToggleSetting
@@ -273,7 +271,7 @@ internal fun ReaderPreferenceGate(
         ) {
             Text(
                 if (preferences.retryAfterMs > 0L) {
-                    stringResource(R.string.vote_wait, 1 + (preferences.retryAfterMs - 1) / 1000)
+                    retryWaitText(preferences.retryAfterMs)
                 } else {
                     stringResource(preferences.error ?: R.string.network_error)
                 },
@@ -340,7 +338,7 @@ internal fun ProfileGrid(
 private fun ProfileGridError(error: Int?, waitMs: Long, retry: () -> Unit, login: () -> Unit) {
     if (error == null) return
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (waitMs > 0) stringResource(R.string.vote_wait, 1 + (waitMs - 1) / 1000) else stringResource(error),
+        Text(if (waitMs > 0) retryWaitText(waitMs) else stringResource(error),
             Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
         TextButton(onClick = if (error == R.string.auth_error) login else retry, enabled = waitMs == 0L,
             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
@@ -443,7 +441,7 @@ internal fun GalleryApp(
     val updatePermissionDenied by updates.permissionDenied.collectAsStateWithLifecycle()
     val appSettings by settingsStore.settings.collectAsStateWithLifecycle()
     val feed by browseVm.state.collectAsStateWithLifecycle()
-    val safeOnly = appSettings.contentFor(site).safeOnly
+    val safeOnly by siteSession.safeOnly.collectAsStateWithLifecycle()
     val tagDisplay = appSettings.contentFor(site).tagDisplay
     val mediaPreferences = appSettings.mediaPreferences
     val cornerRadiusScale = appSettings.cornerRadiusScale
@@ -479,9 +477,9 @@ internal fun GalleryApp(
     val prefs = prefState.value
     val fullPrefs = prefState.fullPreferences
     val showStats = fullPrefs?.showStats == true
-    val rules = remember(prefs.blocked) { Blacklist(prefs.blocked) }
+    val rules = prefs.rules
     val waiting = !prefState.filterReady
-    val safe = safeOnly || prefs.safe || waiting
+    val safe = prefState.effectiveSafe(safeOnly)
     val knownFavorites = remember(favoritesState.posts) { favoritesState.posts.mapTo(HashSet()) { it.id } }
     val revokedIds by siteSession.postCache.revokedIds.collectAsStateWithLifecycle()
     val historyPosts = remember(browsingHistory, safe, rules, prefs.blockAuthors, waiting, revokedIds, knownFavorites, historyFavoriteChanges) {
@@ -489,9 +487,11 @@ internal fun GalleryApp(
             if (historyFavoriteChanges[post.id] ?: (post.id in knownFavorites)) post.copy(favorited = true) else post
         }
     }
-    val coverFilterKey = remember(safe, rules, prefs.blockAuthors, waiting) {
-        if (waiting) null else poolCoverFilterKey(safe, rules, prefs.blockAuthors)
+    val deniedIds by siteSession.poolCoordinator.deniedIds.collectAsStateWithLifecycle()
+    val poolPolicy = remember(safe, rules, prefs.blockAuthors, waiting, revokedIds, deniedIds) {
+        prefState.poolReadingPolicy(safeOnly, revokedIds, deniedIds)
     }
+    val coverFilterKey = remember(poolPolicy) { if (waiting) null else poolPolicy.coverFilterKey() }
     fun visible(post: Post) = post.site == site && post.id !in revokedIds && post.passesContentFilter(safe, rules, prefs.blockAuthors)
     val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
         if (!prefState.filterReady) {
@@ -552,13 +552,10 @@ internal fun GalleryApp(
         subscriptionsVm.clearArtistSuggestions()
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
-    val deniedIds by siteSession.poolCoordinator.deniedIds.collectAsStateWithLifecycle()
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
         loadRelated = ::poolPosts,
-        safe = safe,
-        blockAuthors = prefs.blockAuthors,
-        rules = rules,
+        policy = poolPolicy,
         downloads = downloads,
     )
 
@@ -593,11 +590,7 @@ internal fun GalleryApp(
         previousDestination = activeDestination
     }
 
-    val popular = readingDestination == Destination.Popular
     val remote = activeDestination == Destination.Favorites
-    LaunchedEffect(popular, board.needsLoad, prefState.filterReady) {
-        if (popular && board.needsLoad && prefState.filterReady) popularVm.load(board.period)
-    }
     LaunchedEffect(board.period) { popularGrid.reset() }
 
     var lastAccountEpoch by remember(siteSession) { mutableStateOf(sessionEpoch) }
@@ -658,7 +651,10 @@ internal fun GalleryApp(
 
     fun openDownloadDetails(record: DownloadRecord) {
         if (record.site != site.id || waiting || record.postId in revokedIds || record.postId in deniedIds ||
-            !record.passesContentFilter(safe, rules, prefs.blockAuthors)) return
+            !record.passesContentFilter(safe, rules, prefs.blockAuthors)
+        ) {
+            return
+        }
         if (siteSession.postCache.get(record.postId) == null) {
             siteSession.postCache.put(record.toLocalPost())
         }
@@ -668,8 +664,7 @@ internal fun GalleryApp(
     PoolQuickReadEffect(
         request = quickReadBookmark,
         enabled = downloadsReady && !waiting && currentRoute == AppRoute.Bookmarks && bookmarksPools,
-        safe = safe,
-        rules = rules,
+        policy = poolPolicy,
         resolve = { bookmark ->
             val retry = quickRecovery?.takeIf { it.first == bookmark.poolId }?.second?.unresolvedTarget?.postId
             quickRecovery = null
@@ -763,6 +758,17 @@ internal fun GalleryApp(
     }
     val showBottomBar = barVisible && !bottomBarHidden
 
+    val cachedNotice: (@Composable (Modifier) -> Unit)? = if (prefState.isCachedFilter) {
+        { modifier ->
+            CachedFilterNotice(
+                modifier = modifier,
+                refreshing = prefState.loading,
+                error = prefState.error,
+                retryAfterMs = prefState.retryAfterMs,
+                onRefresh = siteSession.preferences::refresh,
+            )
+        }
+    } else null
     val preferenceStatus: @Composable () -> Unit = {
         ReaderPreferenceGate(prefState, siteSession.preferences::refresh, login = navigator::openLogin) {}
     }
@@ -822,14 +828,7 @@ internal fun GalleryApp(
             target != Destination.Account && target != Destination.Downloads && !loginPage
         val pageSnacks = if (target == Destination.Downloads && waiting) remember { SnackbarHostState() } else snacks
         val pageContent: @Composable () -> Unit = {
-            if (!accountPage && prefState.isCachedFilter) {
-                CachedFilterNotice(
-                    refreshing = prefState.loading,
-                    error = prefState.error,
-                    retryAfterMs = prefState.retryAfterMs,
-                    onRefresh = siteSession.preferences::refresh,
-                )
-            }
+            if (!accountPage) cachedNotice?.invoke(Modifier)
             if (target == Destination.Bookmarks) {
                 BookmarksSwitcher(pools = bookmarksPools) { selected ->
                     quickReadBookmark = null
@@ -889,9 +888,7 @@ internal fun GalleryApp(
             } else if (target == Destination.Pools) {
                 PoolBrowserScreen(
                     poolsVm.controller,
-                    safe = safe,
-                    rules = rules,
-                    blockAuthors = prefs.blockAuthors,
+                    policy = poolPolicy,
                     bookmarkedIds = bookmarkedPoolIds,
                     onToggleBookmark = libraryVm::togglePoolBookmark,
                     onOpenPool = { openDetail(it, fromBookmark = false) },
@@ -901,21 +898,13 @@ internal fun GalleryApp(
             } else if (target == Destination.Downloads) {
                 if (!waiting) DownloadSearch(downloadFilter) { downloadFilter = it }
                 val epoch = sessionEpoch
-                val policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors, offlineOnly = true,
-                    revokedIds = revokedIds, deniedIds = deniedIds, siteAccessDenied = waiting)
+                val policy = poolPolicy.copy(offlineOnly = true)
                 DownloadsScreen(
                     site = site,
                     downloadCoordinator = downloads,
                     filter = downloadFilter,
                     policy = policy,
-                    accessCurrent = {
-                        // Permission results and I/O may resume before the next composition.
-                        val live = siteSession.preferences.state.value
-                        siteSession.epoch.get() == epoch && live.filterReady && siteSession.isEffectiveSafe() == policy.safe &&
-                            live.value.blocked == prefs.blocked && live.value.blockAuthors == policy.blockAuthors &&
-                            siteSession.postCache.revokedIds.value == policy.revokedIds &&
-                            siteSession.poolCoordinator.deniedIds.value == policy.deniedIds
-                    },
+                    accessCurrent = { siteSession.isPolicyCurrent(epoch, policy) },
                     snackbar = pageSnacks,
                     preferenceStatus = preferenceStatus,
                     onOpenDetails = ::openDownloadDetails,
@@ -1622,18 +1611,12 @@ internal fun GalleryApp(
                                         tagDisplay = tagDisplay,
                                         mediaPreferences = mediaPreferences,
                                         preferences = fullPrefs,
-                                        blockAuthors = prefs.blockAuthors,
-                                        cachedFilter = prefState.isCachedFilter,
-                                        cachedFilterRefreshing = prefState.loading,
-                                        cachedFilterError = prefState.error,
-                                        cachedFilterRetryAfterMs = prefState.retryAfterMs,
-                                        onRefreshPreferences = siteSession.preferences::refresh,
-                                        rules = rules,
+                                        policy = poolPolicy,
+                                        cachedNotice = cachedNotice,
                                         updateTags = { display ->
                                             settingsStore.edit { s -> s.updateContent(site) { it.copy(tagDisplay = display) } }
                                         },
                                         loadCounts = siteSession::tagCounts,
-                                        safe = safe,
                                         accountName = account.username,
                                         loadRelated = { q -> poolPosts(if (safe) "$q rating:s" else q) },
                                         loadPool = ::artworkPool,
@@ -1676,7 +1659,7 @@ internal fun GalleryApp(
                                         loading = if (waiting) prefState.error == null && prefState.loading else detailState.loading ||
                                             (detailState.post == null && detailState.error == null),
                                         errorText = when {
-                                            retryAfter > 0 -> stringResource(R.string.vote_wait, 1 + (retryAfter - 1) / 1000)
+                                            retryAfter > 0 -> retryWaitText(retryAfter)
                                             waiting -> stringResource(prefState.error ?: R.string.network_error)
                                             else -> stringResource(detailState.error ?: R.string.download_details_failed)
                                         },
@@ -1721,7 +1704,7 @@ internal fun GalleryApp(
                                             .takeIf { it.isNotEmpty() } else null
                                     }
                                     val useLocal = localRecords != null
-                                    val local = rememberOfflinePoolPages(localRecords, safe, rules, prefs.blockAuthors, downloads::displayUri)
+                                    val local = rememberOfflinePoolPages(localRecords, poolPolicy, downloads::displayUri)
                                     LaunchedEffect(local.posts, site, detail) {
                                         if (useLocal && !local.loading && poolDetailVm.detailController.state.value.pool == detail) {
                                             poolDetailVm.detailController.open(detail, site, localPosts = local.posts)
@@ -1741,9 +1724,7 @@ internal fun GalleryApp(
                                         saved = savedIds,
                                         display = displays.global,
                                         showStats = showStats,
-                                        safe = safe,
-                                        rules = rules,
-                                        blockAuthors = prefs.blockAuthors,
+                                        policy = poolPolicy,
                                         pendingFavorites = account.pendingFavoriteIds,
                                         back = { navigator.pop() },
                                         openPost = { tapped ->
@@ -1790,8 +1771,7 @@ internal fun GalleryApp(
                                         )
                                         return@ReaderPreferenceGate
                                     }
-                                    val displayedRevocations = revokedIds
-                                    val displayedDenials = deniedIds
+                                    val policy = poolPolicy.copy(offlineOnly = route.offlineOnly)
                                     val epoch = remember(route) { sessionEpoch }
                                     val readerScope = rememberCoroutineScope()
                                     val coordinator = siteSession.poolCoordinator
@@ -1809,13 +1789,8 @@ internal fun GalleryApp(
                                         poolId = route.poolId,
                                         currentPost = route.startPostId,
                                         entered = entered,
-                                        policy = PoolReadingPolicy(safe, rules, prefs.blockAuthors,
-                                            offlineOnly = route.offlineOnly, revokedIds = revokedIds, deniedIds = deniedIds),
-                                        cachedFilter = prefState.isCachedFilter,
-                                        cachedFilterRefreshing = prefState.loading,
-                                        cachedFilterError = prefState.error,
-                                        cachedFilterRetryAfterMs = prefState.retryAfterMs,
-                                        onRefreshPreferences = siteSession.preferences::refresh,
+                                        policy = policy,
+                                        cachedNotice = cachedNotice,
                                         media = mediaPreferences,
                                         cache = cache,
                                         noteCache = siteSession.notesCache,
@@ -1832,13 +1807,8 @@ internal fun GalleryApp(
                                         sessionEpoch = epoch,
                                         orderVersion = version ?: 0L,
                                         policyCurrent = {
-                                            val live = siteSession.preferences.state.value
-                                            navigator.current === route && siteSession.epoch.get() == epoch && live.filterReady &&
-                                                (version == null || siteSession.poolCoordinator.currentOrderVersion(route.poolId) == version) &&
-                                                (settingsStore.settings.value.contentFor(site).safeOnly || live.value.safe) == safe &&
-                                                live.value.blocked == prefs.blocked && live.value.blockAuthors == prefs.blockAuthors &&
-                                                siteSession.postCache.revokedIds.value == displayedRevocations &&
-                                                siteSession.poolCoordinator.deniedIds.value == displayedDenials
+                                            navigator.current === route && siteSession.isPolicyCurrent(epoch, policy) &&
+                                                (version == null || coordinator.currentOrderVersion(route.poolId) == version)
                                         },
                                         loadBatch = { ids -> coordinator.loadPosts(ids, route.poolId, version, epoch) },
                                         confirmSinglePost = { id -> siteSession.poolCoordinator.confirmSinglePost(id, epoch, route.poolId, version) },

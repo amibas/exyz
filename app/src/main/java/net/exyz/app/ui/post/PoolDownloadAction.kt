@@ -29,7 +29,7 @@ import net.exyz.app.data.PoolDownloadPreparation
 import net.exyz.app.data.PoolDownloadReady
 import net.exyz.app.data.PoolStartResult
 import net.exyz.app.data.PoolDownloads
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.Post
 
 internal fun PoolDownloadFeedback.text(resources: Resources): String = when {
@@ -43,15 +43,13 @@ internal class PoolDownloadAction(
     private val scope: CoroutineScope,
     private val loadPool: suspend (Long) -> ArtworkPool?,
     private val loadRelated: suspend (String) -> List<Post>,
-    private val safe: () -> Boolean,
-    private val rules: () -> Blacklist,
+    private val policy: () -> PoolReadingPolicy,
     private val needsStoragePermission: suspend (List<Post>) -> Boolean,
     private val startPool: suspend (PoolDownloadReady) -> PoolStartResult,
     private val requestStoragePermission: ((Boolean) -> Unit) -> Unit,
     private val report: (PoolDownloadFeedback) -> Unit,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val onPoolStarted: (List<Post>) -> Unit = {},
-    private val blockAuthors: () -> Boolean = { false },
 ) {
     var loading by mutableStateOf(false)
         private set
@@ -67,9 +65,7 @@ internal class PoolDownloadAction(
                         knownPool = knownPool,
                         loadPool = loadPool,
                         loadRelated = loadRelated,
-                        safe = safe(),
-                        rules = rules(),
-                        blockAuthors = blockAuthors(),
+                        policy = policy(),
                     )
                 }
                 when (preparation) {
@@ -119,12 +115,10 @@ internal class PoolDownloadAction(
 internal fun rememberPoolDownloadAction(
     loadPool: suspend (Long) -> ArtworkPool?,
     loadRelated: suspend (String) -> List<Post>,
-    safe: Boolean,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
     downloads: DownloadCoordinator? = null,
     report: ((PoolDownloadFeedback) -> Unit)? = null,
     onPoolStarted: (List<Post>) -> Unit = {},
-    blockAuthors: Boolean = false,
 ): PoolDownloadAction {
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -137,9 +131,7 @@ internal fun rememberPoolDownloadAction(
     }
     val currentLoadPool by rememberUpdatedState(loadPool)
     val currentLoadRelated by rememberUpdatedState(loadRelated)
-    val currentSafe by rememberUpdatedState(safe)
-    val currentRules by rememberUpdatedState(rules)
-    val currentBlockAuthors by rememberUpdatedState(blockAuthors)
+    val currentPolicy by rememberUpdatedState(policy)
     val currentReport by rememberUpdatedState(report)
     val currentOnPoolStarted by rememberUpdatedState(onPoolStarted)
     return remember(scope, context, resources, downloads) {
@@ -147,9 +139,7 @@ internal fun rememberPoolDownloadAction(
             scope = scope,
             loadPool = { currentLoadPool(it) },
             loadRelated = { currentLoadRelated(it) },
-            safe = { currentSafe },
-            rules = { currentRules },
-            blockAuthors = { currentBlockAuthors },
+            policy = { currentPolicy },
             needsStoragePermission = { posts -> downloads?.poolNeedsStoragePermission(posts) ?: false },
             startPool = { ready ->
                 downloads?.startPool(ready.poolId, ready.pool.name, ready.posts, ready.pool.postIds) ?: PoolStartResult(0, 0)

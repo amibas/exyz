@@ -207,6 +207,30 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun popularWaitsForPolicyAndOnlyLoadsTheLatestSelectedPeriod() = runBlocking {
+        val requests = CopyOnWriteArrayList<String>()
+        val (session, _) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                requests += opJson
+                return """{"ok":[${postJson(20L, rating = " S ")},${postJson(21L, rating = "e")}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.preferences.clear()
+        val vm = PopularViewModel(session, initialActive = false, coroutineScope = scope)
+        vm.setActive(true)
+        val chosen = PopularPeriod(date = java.time.LocalDate.of(2025, 2, 3))
+        vm.load(chosen)
+        assertEquals(chosen, vm.state.value.period)
+        assertTrue(vm.state.value.needsLoad)
+        assertTrue(requests.isEmpty())
+        session.preferences.restoreGuest(SitePreferences(safe = true))
+        val loaded = withTimeout(2000) { vm.state.first { !it.loading && !it.needsLoad } }
+        assertEquals(listOf(20L), loaded.posts.map { it.id })
+        assertTrue("2025-02-03" in requests.single() && "\"safe_only\":true" in requests.single())
+    }
+
+    @Test
     fun popularKeepsTheSelectedPeriodAndEligibleRowsOnRefreshFailure() = runBlocking {
         val requests = CopyOnWriteArrayList<String>()
         val (session, _) = newSession(object : NativeBridgeTransport {
@@ -293,15 +317,15 @@ class DestinationViewModelsTest {
             override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String = when {
                 "\"op\":\"search\"" in opJson -> {
                     searchTags += opJson
-                    """{"ok":[${postJson(11L, rating = "s")},${postJson(12L, rating = "e")}]}"""
+                    """{"ok":[${postJson(11L, rating = " S ")},${postJson(12L, rating = "e")}]}"""
                 }
                 "\"op\":\"favorites\"" in opJson -> {
                     favoriteCalls += opJson
-                    """{"ok":{"posts":[${postJson(21L, rating = "s", favorited = true)},${postJson(22L, rating = "e", favorited = true)}],"raw_count":2}}"""
+                    """{"ok":{"posts":[${postJson(21L, rating = " S ", favorited = true)},${postJson(22L, rating = "e", favorited = true)}],"raw_count":2}}"""
                 }
                 "\"op\":\"popular\"" in opJson -> {
                     popularCalls += opJson
-                    """{"ok":[${postJson(31L, rating = "s")},${postJson(32L, rating = "e")}]}"""
+                    """{"ok":[${postJson(31L, rating = " S ")},${postJson(32L, rating = "e")}]}"""
                 }
                 else -> """{"ok":{}}"""
             }
@@ -338,8 +362,11 @@ class DestinationViewModelsTest {
         favorites.setActive(false)
         val period = PopularPeriod(date = java.time.LocalDate.of(2025, 2, 3))
         popular.setActive(true)
-        popular.load(period)
         withTimeout(2_000) { popular.state.first { it.posts.size == 2 } }
+        assertEquals(1, popularCalls.size)
+        popular.load(period)
+        withTimeout(2_000) { popular.state.first { it.period == period && !it.loading && it.posts.size == 2 } }
+        assertEquals(2, popularCalls.size)
         popular.setActive(false)
         subscriptions.setActive(true)
         subscriptions.ensureLoaded()
@@ -567,7 +594,10 @@ class DestinationViewModelsTest {
             }
             override suspend fun delete(site: String, postId: Long) { entries.removeAll { it.postId == postId } }
             override suspend fun clear(site: String) { entries.clear() }
-            override suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntry>) { entries.clear(); entries.addAll(items) }
+            override suspend fun replaceAll(site: String, items: List<BrowsingHistoryEntry>) {
+                entries.clear()
+                entries.addAll(items)
+            }
         }
         val progressStore = object : ReadingProgressStore {
             val items = mutableListOf<ReadingProgressEntity>()
@@ -576,7 +606,10 @@ class DestinationViewModelsTest {
                 items.removeAll { it.poolId == item.poolId }
                 items.add(item)
             }
-            override suspend fun replaceAll(site: String, items: List<ReadingProgressEntity>) { this.items.clear(); this.items.addAll(items) }
+            override suspend fun replaceAll(site: String, items: List<ReadingProgressEntity>) {
+                this.items.clear()
+                this.items.addAll(items)
+            }
         }
         val historyRepo = BrowsingHistoryRepository(historyStore, Site.E621) { now }
         val progressRepo = ReadingProgressRepository(progressStore, Site.E621) { now }

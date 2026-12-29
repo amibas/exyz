@@ -5,10 +5,8 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import net.exyz.app.data.GalleryGateway
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolBrowserUiState
 import net.exyz.app.model.PoolCategoryFilter
@@ -53,16 +51,14 @@ internal class PoolsViewModel(
         var epoch = siteSession.epoch.get()
         var reload = false
         vmScope.launch {
-            combine(siteSession.sessionEpoch, siteSession.safeOnly, siteSession.preferences.state) { version, local, prefs ->
-                version to prefs.filterPolicy?.let { it.copy(safe = local || it.safe) }
-            }.distinctUntilChanged().collect { (version, policy) ->
+            combine(siteSession.sessionEpoch, siteSession.poolPolicies, ::Pair).collect { (version, policy) ->
                 if (version != epoch) {
                     epoch = version
                     reload = state.value.loading || state.value.pools.isNotEmpty() || state.value.error != null
                     controller.resetForSite()
                 }
-                if (policy != null) {
-                    controller.setCoverFilter(policy.safe, Blacklist(policy.blocked), policy.blockAuthors)
+                controller.setCoverFilter(policy)
+                if (!policy.siteAccessDenied) {
                     if (reload) controller.load()
                     reload = false
                 }
@@ -121,11 +117,6 @@ internal class PoolsViewModel(
     }
 
     private fun resolveCovers() {
-        val prefs = siteSession.preferences.state.value
-        controller.setCoverFilter(
-            safe = siteSession.isEffectiveSafe(),
-            rules = Blacklist(prefs.value.blocked),
-            blockAuthors = prefs.value.blockAuthors,
-        )
+        controller.setCoverFilter(siteSession.poolReadingPolicy())
     }
 }

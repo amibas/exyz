@@ -42,8 +42,10 @@ class RedactedDownloadsTest {
             val image = gallery.localImage(record.filename)
             gallery.seedRecords(
                 record.copy(postId = 789124, state = DownloadState.QUEUED),
-                record.copy(localUri = image.toURI().toString(), standalone = false,
-                    memberships = listOf(PoolMembership(456123, "private-chapter", 0, 1))),
+                record.copy(
+                    localUri = image.toURI().toString(), standalone = false,
+                    memberships = listOf(PoolMembership(456123, "private-chapter", 0, 1)),
+                ),
                 record.copy(site = Site.BLEP.id, state = DownloadState.FAILED),
             )
             compose.setContent { gallery.Show(AppRoute.Downloads) }
@@ -74,8 +76,10 @@ class RedactedDownloadsTest {
             val oldImage = gallery.localImage("private-old.png")
             gallery.seedRecords(
                 record.copy(localUri = image.toURI().toString(), updatedAt = 2),
-                record.copy(postId = 789124, filename = oldImage.name, localUri = oldImage.toURI().toString(),
-                    rating = null, tags = emptyList()),
+                record.copy(
+                    postId = 789124, filename = oldImage.name, localUri = oldImage.toURI().toString(),
+                    rating = null, tags = emptyList(),
+                ),
             )
             compose.setContent { gallery.Show(AppRoute.Downloads) }
             waitFor(R.string.download_hidden)
@@ -85,8 +89,10 @@ class RedactedDownloadsTest {
             val more = context.getString(R.string.more_actions)
             compose.onNodeWithText(oldImage.name).assertIsDisplayed()
             compose.onAllNodesWithContentDescription(more)[1].performClick()
-            val actions = listOf(R.string.download_view, R.string.download_open_external,
-                R.string.download_share_file, R.string.download_export)
+            val actions = listOf(
+                R.string.download_view, R.string.download_open_external,
+                R.string.download_share_file, R.string.download_export,
+            )
             for (action in actions) compose.onNodeWithText(context.getString(action)).assertDoesNotExist()
             compose.onNodeWithText(context.getString(R.string.download_delete)).performClick()
             compose.onNodeWithText(context.getString(R.string.cancel)).performClick()
@@ -116,8 +122,15 @@ class RedactedDownloadsTest {
         PoolGalleryFixture().use { gallery ->
             gallery.openOfflineAccount(withCache = false)
             val image = gallery.localImage(record.filename)
-            gallery.seedRecords(record.copy(localUri = image.toURI().toString(), standalone = false,
-                memberships = listOf(PoolMembership(456123, "private-first", 0, 1), PoolMembership(456124, "private-second", 0, 1))))
+            gallery.seedRecords(
+                record.copy(
+                    localUri = image.toURI().toString(), standalone = false,
+                    memberships = listOf(
+                        PoolMembership(456123, "private-first", 0, 1),
+                        PoolMembership(456124, "private-second", 0, 1),
+                    ),
+                ),
+            )
             compose.setContent { gallery.Show(AppRoute.Downloads) }
             val delete = context.getString(R.string.download_delete)
             compose.waitUntil(5_000) { compose.onAllNodesWithText(delete).fetchSemanticsNodes().size == 2 }
@@ -132,6 +145,14 @@ class RedactedDownloadsTest {
             compose.onNodeWithText(remaining.poolName!!).assertIsDisplayed().performClick()
             val number = context.getString(R.string.artwork_page_number, 1, 1)
             compose.waitUntil(8_000) { compose.onAllNodesWithText(number).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(number).assertIsDisplayed()
+            compose.waitUntil(8_000) { gallery.progress(remaining.poolId) != null }
+            val progress = requireNotNull(gallery.progress(remaining.poolId))
+            assertEquals(remaining.poolId, progress.poolId)
+            assertEquals(789123L, progress.lastPostId)
+            assertEquals(0, progress.lastPageIndex)
+            assertEquals(1, progress.totalPosts)
+            assertTrue(progress.completed)
             assertEquals(1L, gallery.progress().updatedAt)
         }
     }
@@ -164,8 +185,12 @@ class RedactedDownloadsTest {
             val permission = object : ActivityResultRegistry(), ActivityResultRegistryOwner {
                 override val activityResultRegistry: ActivityResultRegistry get() = this
                 var pending: Int? = null
-                override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I,
-                    options: ActivityOptionsCompat?) {
+                override fun <I, O> onLaunch(
+                    requestCode: Int,
+                    contract: ActivityResultContract<I, O>,
+                    input: I,
+                    options: ActivityOptionsCompat?,
+                ) {
                     check(contract is ActivityResultContracts.RequestPermission)
                     check(input == android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
                     pending = requestCode
@@ -230,9 +255,12 @@ class RedactedDownloadsTest {
         compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).assertDoesNotExist()
         compose.onNodeWithText(context.getString(R.string.search_downloads)).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).assertDoesNotExist()
-        for (action in listOf(R.string.download_open_external, R.string.download_share_file, R.string.download_view,
+        val hiddenActions = listOf(
+            R.string.download_open_external, R.string.download_share_file, R.string.download_view,
             R.string.download_export, R.string.download_pool_read, R.string.download_view_details,
-            R.string.download_refresh_notes, R.string.download_retry)) {
+            R.string.download_refresh_notes, R.string.download_retry,
+        )
+        for (action in hiddenActions) {
             compose.onNodeWithText(context.getString(action)).assertDoesNotExist()
         }
     }

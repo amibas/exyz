@@ -67,7 +67,6 @@ import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.normalizeNotes
 import net.exyz.app.model.supportsNotes
-import net.exyz.app.ui.account.CachedFilterNotice
 import net.exyz.app.ui.theme.appFullShape
 import net.exyz.app.ui.downloads.message
 import net.exyz.app.ui.media.ArtworkImage
@@ -110,11 +109,7 @@ internal fun ArtworkPoolReader(
     poolId: Long,
     currentPost: Long,
     policy: PoolReadingPolicy,
-    cachedFilter: Boolean = false,
-    cachedFilterRefreshing: Boolean = false,
-    cachedFilterError: Int? = null,
-    cachedFilterRetryAfterMs: Long = 0L,
-    onRefreshPreferences: (() -> Unit)? = null,
+    cachedNotice: (@Composable (Modifier) -> Unit)? = null,
     media: MediaPreferences,
     cache: ArtworkConnectionsCache,
     noteCache: NotesCache,
@@ -141,8 +136,6 @@ internal fun ArtworkPoolReader(
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
-    val safe = policy.safe
-    val rules = policy.rules
     val offlineOnly = policy.offlineOnly
     var zoomTarget by remember(site, poolId, policy) { mutableStateOf<PoolZoomTarget?>(null) }
     var selectedNote by remember(site, poolId, policy) { mutableStateOf<Pair<Long, Note>?>(null) }
@@ -222,19 +215,11 @@ internal fun ArtworkPoolReader(
         localPages = localPages - id
     }
     fun readableRecord(id: Long): DownloadRecord? = if (offlineOnly) localPages[id] else downloads[downloadKey(id, site)]
-        ?.takeIf { id !in missingFiles && !policy.siteAccessDenied && id !in policy.deniedIds && id !in policy.revokedIds && it.isReadablePoolPage(safe, rules, policy.blockAuthors) }
+        ?.takeIf { id !in missingFiles && it.isReadablePoolPage(policy) }
     ImmersiveUi {
         Box(Modifier.fillMaxSize()) {
             Scaffold(bottomBar = {
-                if (cachedFilter) {
-                    CachedFilterNotice(
-                        modifier = Modifier.navigationBarsPadding(),
-                        refreshing = cachedFilterRefreshing,
-                        error = cachedFilterError,
-                        retryAfterMs = cachedFilterRetryAfterMs,
-                        onRefresh = onRefreshPreferences,
-                    )
-                }
+                cachedNotice?.invoke(Modifier.navigationBarsPadding())
             }, topBar = {
                 TopAppBar(
                     title = {
@@ -450,7 +435,7 @@ internal fun ArtworkPoolReader(
                                                 loadNotes = loadNotes,
                                                 loadOfflineNotes = { target ->
                                                     val record = downloads[downloadKey(target)]
-                                                    if (record == null || record.isReadablePoolPage(safe, rules, policy.blockAuthors)) {
+                                                    if (record == null || record.isReadablePoolPage(policy)) {
                                                         loadOfflineNotes(target)
                                                     } else null
                                                 },

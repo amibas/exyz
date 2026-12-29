@@ -6,7 +6,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.BridgeException
-import net.exyz.app.model.Blacklist
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.model.Post
 import net.exyz.app.model.passesContentFilter
@@ -60,7 +59,7 @@ internal class PostVoteTarget(private val session: SiteSession, private val id: 
     fun permits(post: Post): Boolean {
         val prefs = session.preferences.state.value
         return prefs.filterReady && post.site == session.site && post.id == id &&
-            post.passesContentFilter(session.isEffectiveSafe(), Blacklist(prefs.value.blocked), prefs.value.blockAuthors, uploadOwner)
+            post.passesContentFilter(prefs.effectiveSafe(session.safeOnly.value), prefs.value.rules, prefs.value.blockAuthors, uploadOwner)
     }
 
     fun finishRead(token: Long, post: Post, direction: VoteDirection, problem: VoteProblem? = null) {

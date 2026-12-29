@@ -15,7 +15,6 @@ import net.exyz.app.data.BridgeException
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.Post
-
 import net.exyz.app.model.passesContentFilter
 
 internal data class ProfileUploadsState(
@@ -51,9 +50,12 @@ internal class ProfileUploadsViewModel(
     val state = combine(current, session.safeOnly, session.preferences.state, session.postCache.revokedIds) { raw, localSafe, prefs, revoked ->
         if (raw.posts.isEmpty()) return@combine raw
         if (!prefs.filterReady || accountGeneration != session.accountGeneration) return@combine raw.copy(posts = emptyList())
-        val rules = Blacklist(prefs.value.blocked)
+        val rules = prefs.value.rules
+        val safe = prefs.effectiveSafe(localSafe)
         val visible = raw.posts.filter {
-            it.id !in revoked && it.passesContentFilter(localSafe || prefs.value.safe, rules, prefs.value.blockAuthors, userId.takeUnless { publicFavorites })
+            it.id !in revoked && it.passesContentFilter(
+                safe, rules, prefs.value.blockAuthors, userId.takeUnless { publicFavorites },
+            )
         }
         raw.copy(posts = visible, filtered = visible.size < raw.posts.size)
     }.stateIn(scope, SharingStarted.Eagerly, current.value)
@@ -61,19 +63,22 @@ internal class ProfileUploadsViewModel(
     init {
         scope.launch {
             combine(session.sessionEpoch, session.safeOnly, session.preferences.state, settings.settings) { version, safe, prefs, app ->
-                GridRequest(version, safe || prefs.value.safe, prefs.filterReady, prefs.error.takeUnless { prefs.filterReady },
-                    app.galleryDisplay.pageSize, app.galleryDisplay.paginated)
+                GridRequest(
+                    version, prefs.effectiveSafe(safe), prefs.filterReady, prefs.error.takeUnless { prefs.filterReady },
+                    app.galleryDisplay.pageSize, app.galleryDisplay.paginated,
+                )
             }.distinctUntilChanged().collect { request ->
                 if (request.epoch != session.epoch.get()) return@collect
-                generation++
                 pager.invalidate()
                 if (accountGeneration != session.accountGeneration) {
                     current.value = ProfileUploadsState()
                     return@collect
                 }
-                if (epoch != request.epoch && request.paginated) renewalPage = current.value.page.takeIf { it > 1 }
-                epoch = request.epoch
-                current.value = ProfileUploadsState(error = request.error)
+                if (epoch != request.epoch || !request.ready) {
+                    if (epoch != request.epoch && request.paginated) renewalPage = current.value.page.takeIf { it > 1 }
+                    epoch = request.epoch
+                    current.value = ProfileUploadsState(error = request.error)
+                }
                 if (request.ready) {
                     load(reset = true, target = renewalPage.takeIf { request.paginated })
                     renewalPage = null
@@ -88,7 +93,7 @@ internal class ProfileUploadsViewModel(
     fun applyDetail(id: Long, post: Post?) {
         if (epoch != session.epoch.get()) return
         val prefs = session.preferences.state.value.value
-        val allowed = post?.takeIf { permits(it, session.isEffectiveSafe(), Blacklist(prefs.blocked), prefs.blockAuthors) }
+        val allowed = post?.takeIf { permits(it, session.isEffectiveSafe(), prefs.rules, prefs.blockAuthors) }
         current.update { state ->
             if (state.posts.none { it.id == id }) return@update state
             val posts = state.posts.mapNotNull { if (it.id == id) allowed else it }
@@ -121,7 +126,10 @@ internal class ProfileUploadsViewModel(
 
     private fun load(reset: Boolean, target: Int? = null) {
         if (epoch != session.epoch.get() || !session.isFilterPolicyReady() || userId <= 0 || current.value.retryBlocked ||
-            (publicFavorites && !session.site.capabilities.publicFavorites)) return
+            (publicFavorites && !session.site.capabilities.publicFavorites)
+        ) {
+            return
+        }
         val requestGeneration = ++generation
         val requestEpoch = epoch
         val revocationVersion = session.postCache.revocationVersion()
@@ -132,7 +140,7 @@ internal class ProfileUploadsViewModel(
         val auth = session.credentials.get()
         val query = "user_id:$userId order:id_desc" + if (safe) " rating:s" else ""
         pager.load(reset, display.pageSize, { requestEpoch == session.epoch.get() },
-            onStart = { current.update { if (reset) it.copy(loading = true, error = null) else it.copy(loadingMore = true, error = null) } },
+            onStart = { current.update { it.copy(loading = reset, loadingMore = !reset, error = null) } },
             fetch = {
                 if (publicFavorites) session.galleryGateway.publicFavorites(userId, page, display.pageSize, auth) { requestEpoch == session.epoch.get() }
                 else Page(session.galleryGateway.search(query, page, display.pageSize, auth) { requestEpoch == session.epoch.get() })
@@ -140,7 +148,7 @@ internal class ProfileUploadsViewModel(
             onSuccess = { loaded, end, wasReset ->
                 session.cacheIfCurrent(requestEpoch) {
                     val prefs = session.preferences.state.value.value
-                    val rules = Blacklist(prefs.blocked)
+                    val rules = prefs.rules
                     val rows = loaded.items.mapNotNull { listed ->
                         if (session.postCache.revokedSince(listed.id, revocationVersion)) null
                         else {

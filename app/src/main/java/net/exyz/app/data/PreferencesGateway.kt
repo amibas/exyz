@@ -105,7 +105,9 @@ internal class PreferencesGateway(
                     !allowOfflineFallback ||
                     (error is BridgeException && error !is BridgeException.Network) ||
                     error.isPermanentBridgeError()
-                ) throw error
+                ) {
+                    throw error
+                }
                 val cached = readConfirmed(site, auth)
                     ?.takeIf { it.id > 0 && (auth.accountId == null || auth.accountId == it.id.toString()) }
                     ?: throw error

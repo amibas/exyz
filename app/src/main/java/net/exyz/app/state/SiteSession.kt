@@ -26,7 +26,7 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.identityFor
 import net.exyz.app.data.passesContentFilter
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
@@ -39,7 +39,9 @@ import java.util.concurrent.atomic.AtomicReference
 
 internal data class ViewerIdentity(val id: Long? = null, val problem: VoteProblem? = null)
 
-internal data class SiteQueryPolicy(val epoch: Long, val safe: Boolean?)
+private data class SiteQueryPolicy(val epoch: Long, val safe: Boolean?)
+
+internal enum class QueryChange { INITIAL, SESSION, POLICY }
 
 /**
  * Slim per-[Site] session core owning cross-destination state:
@@ -133,11 +135,11 @@ internal class SiteSession(
     }
 
     val effectiveSafe: StateFlow<Boolean> = combine(safeOnly, preferences.state) { localSafe, prefs ->
-        localSafe || prefs.value.safe || !prefs.filterReady
+        prefs.effectiveSafe(localSafe)
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
-        initialValue = initialSafeOnly || preferences.state.value.value.safe || !preferences.state.value.filterReady,
+        initialValue = preferences.state.value.effectiveSafe(initialSafeOnly),
     )
 
     init {
@@ -146,18 +148,36 @@ internal class SiteSession(
                 .distinctUntilChanged().collect {
                     synchronized(this@SiteSession) {
                         if (postCache.revokedIds.value.isEmpty()) return@collect
-                        val filter = currentFilterPolicy() ?: return@collect
-                        val rules = Blacklist(filter.blocked)
-                        postCache.restoreFiltered { it.passesContentFilter(safeOnly.value || filter.safe, rules, filter.blockAuthors) }
+                        val prefs = preferences.state.value
+                        if (!prefs.filterReady) return@collect
+                        val safe = prefs.effectiveSafe(safeOnly.value)
+                        postCache.restoreFiltered { it.passesContentFilter(safe, prefs.value.rules, prefs.value.blockAuthors) }
                     }
                 }
         }
     }
 
     // Read readiness and safety together so one confirmation cannot submit two different Site queries.
-    val queryPolicy = combine(sessionEpoch, safeOnly, preferences.state) { version, local, prefs ->
-        SiteQueryPolicy(version, if (prefs.filterReady) local || prefs.value.safe else null)
+    private val queryPolicy = combine(sessionEpoch, safeOnly, preferences.state) { version, local, prefs ->
+        SiteQueryPolicy(version, if (prefs.filterReady) prefs.effectiveSafe(local) else null)
     }.filter { it.epoch == epoch.get() }.distinctUntilChanged()
+
+    fun observeQueryPolicy(owner: CoroutineScope, onChange: (QueryChange, Boolean?) -> Unit) {
+        var previousEpoch = epoch.get()
+        owner.launch {
+            var initial = true
+            queryPolicy.collect { policy ->
+                val change = when {
+                    policy.epoch != previousEpoch -> QueryChange.SESSION
+                    initial -> QueryChange.INITIAL
+                    else -> QueryChange.POLICY
+                }
+                previousEpoch = policy.epoch
+                initial = false
+                onChange(change, policy.safe)
+            }
+        }
+    }
 
     private val _favoriteOverrides = MutableStateFlow<Map<Long, Boolean>>(emptyMap())
     val favoriteOverrides: StateFlow<Map<Long, Boolean>> = _favoriteOverrides.asStateFlow()
@@ -201,10 +221,7 @@ internal class SiteSession(
     private val tagCountCache = SessionLruCache<String, Long>(MAX_TAG_COUNTS)
     val poolCoordinator = PoolSessionCoordinator(this, scope)
 
-    fun isEffectiveSafe(): Boolean {
-        val prefs = preferences.state.value
-        return safeOnly.value || prefs.value.safe || !prefs.filterReady
-    }
+    fun isEffectiveSafe(): Boolean = preferences.state.value.effectiveSafe(safeOnly.value)
 
     fun canReadOffline(record: DownloadRecord): Boolean {
         val prefs = preferences.state.value
@@ -214,15 +231,24 @@ internal class SiteSession(
             record.postId !in poolCoordinator.deniedIds.value &&
             record.state == DownloadState.DONE &&
             !record.localUri.isNullOrBlank() &&
-            record.passesContentFilter(safeOnly.value || prefs.value.safe, Blacklist(prefs.value.blocked), prefs.value.blockAuthors)
+            record.passesContentFilter(prefs.effectiveSafe(safeOnly.value), prefs.value.rules, prefs.value.blockAuthors)
     }
 
-    fun poolReadingPolicy(): net.exyz.app.model.PoolReadingPolicy {
+    val poolPolicies = combine(
+        safeOnly, preferences.state, postCache.revokedIds, poolCoordinator.deniedIds,
+    ) { localSafe, prefs, revoked, denied -> prefs.poolReadingPolicy(localSafe, revoked, denied) }.distinctUntilChanged()
+
+    fun poolReadingPolicy(): PoolReadingPolicy = preferences.state.value.poolReadingPolicy(
+        safeOnly.value, postCache.revokedIds.value, poolCoordinator.deniedIds.value,
+    )
+
+    // Permission results and I/O may resume before the next composition.
+    fun isPolicyCurrent(expectedEpoch: Long, displayed: PoolReadingPolicy): Boolean {
         val prefs = preferences.state.value
-        return net.exyz.app.model.PoolReadingPolicy(
-            safe = isEffectiveSafe(), rules = Blacklist(prefs.value.blocked), blockAuthors = prefs.value.blockAuthors,
-            siteAccessDenied = !prefs.filterReady, revokedIds = postCache.revokedIds.value, deniedIds = poolCoordinator.deniedIds.value,
-        )
+        return epoch.get() == expectedEpoch && prefs.filterReady && !displayed.siteAccessDenied &&
+            prefs.effectiveSafe(safeOnly.value) == displayed.safe && prefs.value.rules == displayed.rules &&
+            prefs.value.blockAuthors == displayed.blockAuthors && postCache.revokedIds.value == displayed.revokedIds &&
+            poolCoordinator.deniedIds.value == displayed.deniedIds
     }
 
     fun isFilterPolicyReady(): Boolean = preferences.state.value.filterReady

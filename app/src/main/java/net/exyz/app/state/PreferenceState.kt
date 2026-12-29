@@ -14,6 +14,7 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.FetchedPreferences
 import net.exyz.app.data.isAccessRefusal
 import net.exyz.app.model.FilterPolicyOrigin
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.SitePreferences
 import net.exyz.app.model.toFilterPolicy
@@ -29,6 +30,17 @@ internal data class PreferenceState(
     val filterReady: Boolean = ready,
     val origin: FilterPolicyOrigin = if (ready) FilterPolicyOrigin.REMOTE_CONFIRMED else FilterPolicyOrigin.UNKNOWN,
 ) {
+    fun effectiveSafe(localSafe: Boolean): Boolean = localSafe || value.safe || !filterReady
+
+    fun poolReadingPolicy(localSafe: Boolean, revoked: Set<Long>, denied: Set<Long>) = PoolReadingPolicy(
+        safe = effectiveSafe(localSafe),
+        rules = value.rules,
+        blockAuthors = value.blockAuthors,
+        siteAccessDenied = !filterReady,
+        revokedIds = revoked,
+        deniedIds = denied,
+    )
+
     val filterPolicy: PostFilterPolicy? get() = value.toFilterPolicy().takeIf { filterReady }
     val fullPreferences: SitePreferences? get() = value.takeIf { ready }
     val isCachedFilter: Boolean get() = filterReady && origin == FilterPolicyOrigin.CONFIRMED_CACHE

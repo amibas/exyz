@@ -51,7 +51,7 @@ import net.exyz.app.model.VideoSource
 import net.exyz.app.model.displayVideoSources
 import net.exyz.app.model.resolveVideoSource
 import net.exyz.app.model.SitePreferences
-import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.PoolPageSettlement
@@ -73,7 +73,6 @@ import net.exyz.app.ui.media.rememberLocalVideoThumbnail
 import net.exyz.app.ui.media.rememberVideoPlayer
 import net.exyz.app.ui.media.PlaybackActions
 import net.exyz.app.ui.media.FullscreenVideo
-import net.exyz.app.ui.account.CachedFilterNotice
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -102,16 +101,10 @@ internal fun PostDetailScreen(
     tagDisplay: TagDisplay,
     mediaPreferences: MediaPreferences,
     preferences: SitePreferences?,
-    blockAuthors: Boolean = false,
-    cachedFilter: Boolean = false,
-    cachedFilterRefreshing: Boolean = false,
-    cachedFilterError: Int? = null,
-    cachedFilterRetryAfterMs: Long = 0L,
-    onRefreshPreferences: (() -> Unit)? = null,
-    rules: Blacklist,
+    policy: PoolReadingPolicy,
+    cachedNotice: (@Composable (Modifier) -> Unit)? = null,
     updateTags: (TagDisplay) -> Unit,
     loadCounts: suspend (List<String>) -> Map<String, Long>,
-    safe: Boolean,
     accountName: String,
     loadRelated: suspend (String) -> List<Post>,
     loadPool: suspend (Long) -> net.exyz.app.data.ArtworkPool,
@@ -138,6 +131,9 @@ internal fun PostDetailScreen(
     val context = LocalContext.current
     val uri = LocalUriHandler.current
     val link = post.site.postUrl(post.id)
+    val safe = policy.safe
+    val rules = policy.rules
+    val blockAuthors = policy.blockAuthors
     val showStats = preferences?.showStats == true
     val hideComments = preferences == null || preferences.hideComments
     val commentThreshold = preferences?.threshold
@@ -200,12 +196,8 @@ internal fun PostDetailScreen(
             site = post.site,
             poolId = poolId,
             currentPost = post.id,
-            policy = net.exyz.app.model.PoolReadingPolicy(safe, rules, blockAuthors),
-            cachedFilter = cachedFilter,
-            cachedFilterRefreshing = cachedFilterRefreshing,
-            cachedFilterError = cachedFilterError,
-            cachedFilterRetryAfterMs = cachedFilterRetryAfterMs,
-            onRefreshPreferences = onRefreshPreferences,
+            policy = policy,
+            cachedNotice = cachedNotice,
             media = mediaPreferences,
             cache = artworkConnectionsCache,
             noteCache = noteCache,
@@ -394,9 +386,7 @@ internal fun PostDetailScreen(
                     defaultLocation = defaultDownloadLocation,
                     loadPool = loadPool,
                     loadRelated = loadRelated,
-                    safe = safe,
-                    rules = rules,
-                    blockAuthors = blockAuthors,
+                    policy = policy,
                     canReadOffline = canReadOffline,
                     onDownloadStarted = onDownloadStarted,
                 )
@@ -526,14 +516,7 @@ internal fun PostDetailScreen(
                     state = list,
                     contentPadding = PaddingValues(top = 12.dp, bottom = 88.dp),
                 ) {
-                    if (cachedFilter) item(key = "cached-filter") {
-                        CachedFilterNotice(
-                            refreshing = cachedFilterRefreshing,
-                            error = cachedFilterError,
-                            retryAfterMs = cachedFilterRetryAfterMs,
-                            onRefresh = onRefreshPreferences,
-                        )
-                    }
+                    if (cachedNotice != null) item(key = "cached-filter") { cachedNotice(Modifier) }
                     item(key = "info") { infoCard() }
                     if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
                     item(key = "related") {
@@ -556,14 +539,7 @@ internal fun PostDetailScreen(
                     media(Modifier.widthIn(max = 800.dp).fillMaxWidth().aspectRatio(mediaRatio))
                 }
                 if (player != null) item { videoActions() }
-                if (cachedFilter) item {
-                    CachedFilterNotice(
-                        refreshing = cachedFilterRefreshing,
-                        error = cachedFilterError,
-                        retryAfterMs = cachedFilterRetryAfterMs,
-                        onRefresh = onRefreshPreferences,
-                    )
-                }
+                if (cachedNotice != null) item { cachedNotice(Modifier) }
                 item { infoCard() }
                 if (post.description.isNotBlank()) item(key = "description") { descriptionCard() }
                 item(key = "related") {

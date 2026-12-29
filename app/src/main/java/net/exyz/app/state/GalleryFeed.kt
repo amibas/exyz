@@ -9,6 +9,7 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.Page
 import net.exyz.app.model.Post
+import net.exyz.app.model.filterBySafety
 import net.exyz.app.model.Site
 
 internal class GalleryFeed(
@@ -50,7 +51,7 @@ internal class GalleryFeed(
 
     fun retainSafe() {
         current.update { state ->
-            val filtered = state.posts.filter { it.rating == "s" }
+            val filtered = state.posts.filterBySafety(safeOnly = true)
             if (filtered.size == state.posts.size) state else state.copy(posts = filtered)
         }
     }
@@ -124,11 +125,13 @@ internal class GalleryFeed(
                 current.update {
                     if (reset) {
                         if (keepContent) {
-                            val kept = if (safe) it.posts.filter { post -> post.rating == "s" } else it.posts
+                            val kept = it.posts.filterBySafety(safe)
                             it.copy(posts = kept, loading = true, loadingMore = false, error = null, refreshFailed = false)
                         } else {
-                            it.copy(posts = emptyList(), page = 0, endReached = false, loading = true,
-                                loadingMore = false, error = null, refreshFailed = false)
+                            it.copy(
+                                posts = emptyList(), page = 0, endReached = false, loading = true,
+                                loadingMore = false, error = null, refreshFailed = false,
+                            )
                         }
                     } else it.copy(loadingMore = true, error = null, refreshFailed = false)
                 }
@@ -138,7 +141,7 @@ internal class GalleryFeed(
                 Page(gateway.search(tags, page, limit, auth) { requestSession == session() })
             },
             onSuccess = { loaded, endReached, wasReset ->
-                val visible = if (safe) loaded.items.filter { it.rating == "s" } else loaded.items
+                val visible = loaded.items.filterBySafety(safe)
                 current.update {
                     if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {
                         it.copy(endReached = true, loadingMore = false, refreshFailed = false)

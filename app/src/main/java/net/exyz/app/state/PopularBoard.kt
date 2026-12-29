@@ -11,6 +11,7 @@ import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
+import net.exyz.app.model.filterBySafety
 
 internal data class PopularState(
     val period: PopularPeriod = PopularPeriod(),
@@ -30,25 +31,25 @@ internal class PopularBoard(
     private var request: Job? = null
     private var generation = 0L
     private var lastSession: Long? = null
-    private var loaded = false
+    private var lastSafe = false
 
-    fun hasLoaded(): Boolean = loaded
+    fun needsLoad(safeOnly: Boolean): Boolean =
+        current.value.needsLoad || lastSession != session() || lastSafe != safeOnly
 
-    fun invalidate() {
+    fun invalidate(period: PopularPeriod = current.value.period) {
         generation++
         request?.cancel()
         request = null
         lastSession = null
-        loaded = false
-        current.value = PopularState(current.value.period)
+        current.value = PopularState(period)
     }
 
     fun markDirty(safeOnly: Boolean) {
-        if (!loaded && request == null && current.value.error == null) return
+        if (lastSession == null) return
         generation++
         request?.cancel()
         request = null
-        val kept = if (safeOnly) current.value.posts.filter { it.rating == "s" } else current.value.posts
+        val kept = current.value.posts.filterBySafety(safeOnly)
         current.value = PopularState(current.value.period, kept, needsLoad = true)
     }
 
@@ -57,10 +58,10 @@ internal class PopularBoard(
         val requestGeneration = ++generation
         val samePeriod = lastSession == requestSession && period == current.value.period
         val kept = if (samePeriod) {
-            if (safeOnly) current.value.posts.filter { it.rating == "s" } else current.value.posts
+            current.value.posts.filterBySafety(safeOnly)
         } else emptyList()
         lastSession = requestSession
-        loaded = true
+        lastSafe = safeOnly
         request?.cancel()
         current.value = PopularState(period, kept, needsLoad = false, loading = true)
         request = scope.launch {
@@ -70,7 +71,7 @@ internal class PopularBoard(
                 if (requestSession != session() || requestGeneration != generation) return@launch
                 current.value = PopularState(
                     period,
-                    if (safeOnly) posts.filter { it.rating == "s" } else posts,
+                    posts.filterBySafety(safeOnly),
                     needsLoad = false,
                 )
             } catch (e: CancellationException) {

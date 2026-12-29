@@ -19,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import net.exyz.app.R
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PoolBrowserQuery
 import net.exyz.app.model.PoolCategoryFilter
 import net.exyz.app.model.PoolSearchTarget
@@ -179,7 +180,7 @@ class PoolBrowserScreenTest {
             CoroutineScope(Dispatchers.Unconfined),
             loadPools = { _, _, _ -> emptyList() },
         )
-        composeRule.setContent { PoolBrowserScreen(controller, safe = true, rules = Blacklist("")) {} }
+        composeRule.setContent { PoolBrowserScreen(controller, PoolReadingPolicy(true, Blacklist(""))) {} }
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("pool_category_COLLECTION").performClick()
@@ -235,7 +236,7 @@ class PoolBrowserScreenTest {
             },
         )
         composeRule.setContent {
-            PoolBrowserScreen(controller, safe = true, rules = Blacklist("blocked")) {}
+            PoolBrowserScreen(controller, PoolReadingPolicy(true, Blacklist("blocked"))) {}
         }
         composeRule.waitForIdle()
         val coverOne = context.getString(R.string.pools_cover_description, "chapter one")
@@ -256,7 +257,7 @@ class PoolBrowserScreenTest {
         )
         var safe by mutableStateOf(false)
         composeRule.setContent {
-            PoolBrowserScreen(controller, safe = safe, rules = Blacklist("")) {}
+            PoolBrowserScreen(controller, PoolReadingPolicy(safe, Blacklist(""))) {}
         }
         composeRule.waitForIdle()
         val coverOne = context.getString(R.string.pools_cover_description, "chapter one")

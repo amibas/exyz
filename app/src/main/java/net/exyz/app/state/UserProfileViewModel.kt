@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.data.BridgeException
-import net.exyz.app.model.Blacklist
 import net.exyz.app.model.UserProfile
 import net.exyz.app.model.passesContentFilter
 
@@ -60,11 +59,16 @@ internal class UserProfileViewModel(
         val post = user?.avatarId?.let(session.postCache::get)
         if (user == null || post == null || post.site != session.site || !prefs.filterReady ||
             !post.preview.startsWith("https://")
-        ) return current
-        val rules = Blacklist(prefs.value.blocked)
-        return if (!post.passesContentFilter(session.safeOnly.value || prefs.value.safe, rules, prefs.value.blockAuthors) ||
-            (prefs.value.blockAuthors && rules.hidesAuthor(user.id, user.name))) current
-        else current.copy(avatarUrl = post.preview)
+        ) {
+            return current
+        }
+        val rules = prefs.value.rules
+        if (!post.passesContentFilter(prefs.effectiveSafe(session.safeOnly.value), rules, prefs.value.blockAuthors) ||
+            (prefs.value.blockAuthors && rules.hidesAuthor(user.id, user.name))
+        ) {
+            return current
+        }
+        return current.copy(avatarUrl = post.preview)
     }
 
     init {

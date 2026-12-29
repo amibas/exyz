@@ -61,6 +61,7 @@ import net.exyz.app.R
 import net.exyz.app.ui.post.ProfileLink
 import net.exyz.app.data.ArtworkPool
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.PoolSummary
@@ -82,7 +83,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 
-private val EmptyBlacklist = Blacklist("")
+private val DefaultPolicy = PoolReadingPolicy(false, Blacklist(""))
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -94,9 +95,7 @@ internal fun PoolDetailScreen(
     saved: Set<Long> = emptySet(),
     display: GalleryDisplaySettings = GalleryDisplaySettings(),
     showStats: Boolean = true,
-    safe: Boolean = false,
-    rules: Blacklist = EmptyBlacklist,
-    blockAuthors: Boolean = false,
+    policy: PoolReadingPolicy = DefaultPolicy,
     pendingFavorites: Set<Long> = emptySet(),
     readingProgress: ReadingProgress? = null,
     back: () -> Unit,
@@ -121,14 +120,12 @@ internal fun PoolDetailScreen(
     val state by controller.state.collectAsStateWithLifecycle()
     if (manageController) {
         LaunchedEffect(controller, pool, site, localPosts) { controller.open(pool, site, localPosts) }
-        LaunchedEffect(controller, safe, rules, blockAuthors) { controller.setContentFilter(safe, rules, blockAuthors) }
+        LaunchedEffect(controller, policy) { controller.setPolicy(policy) }
     }
 
     val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
-    val waitingForOpen = state.pool != pool || state.policy?.let {
-        it.safe != safe || it.rules != rules || it.blockAuthors != blockAuthors
-    } == true
+    val waitingForOpen = state.pool != pool || state.policy != policy
     val visiblePosts = if (waitingForOpen) emptyList() else state.visiblePosts
     val partlyFiltered = visiblePosts.isNotEmpty() && visiblePosts.size < state.loadedPosts.size
     val nearEnd by remember(gridState, visiblePosts.size, partlyFiltered) {

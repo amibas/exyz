@@ -87,43 +87,27 @@ internal class FeedViewModel(
     val savedSearches: StateFlow<List<String>> = _savedSearches.asStateFlow()
 
     init {
-        var epoch = siteSession.epoch.get()
         val savedVersion = siteSession.savedSearchesEpoch.value
         loadScopedSearches()
         vmScope.launch {
             siteSession.savedSearchesEpoch.collect { if (it != savedVersion) loadScopedSearches() }
         }
-        vmScope.launch {
-            var initial = true
-            siteSession.queryPolicy.collect { policy ->
-                if (epoch != policy.epoch) {
-                    epoch = policy.epoch
+        siteSession.observeQueryPolicy(vmScope) { change, safe ->
+            when {
+                change == QueryChange.SESSION -> {
                     dismissSuggestions()
                     resetSearchesForAccount()
                     feed.setQuery(draft)
-                    dirty = true
-                } else if (policy.safe != null) {
-                    if (!initial) {
-                        if (policy.safe) feed.retainSafe()
-                        dirty = true
-                    } else if (!queryRequired && feed.state.value.page == 0 && !feed.state.value.loading) {
-                        dirty = true
-                    }
-                } else {
-                    feed.cancelInFlight()
-                    dirty = true
                 }
-                initial = false
-                if (policy.safe != null) {
-                    if (queryRequired && !feed.state.value.hasSearch) {
-                        dirty = false
-                    } else if (dirty && active) {
-                        dirty = false
-                        feed.refresh()
-                    } else if (dirty && !active) {
-                        feed.cancelInFlight()
-                    }
+                safe == null -> feed.cancelInFlight()
+                change == QueryChange.INITIAL -> {
+                    if (!dirty && (queryRequired || feed.state.value.page != 0 || feed.state.value.loading)) return@observeQueryPolicy
                 }
+                safe && !active -> feed.retainSafe()
+            }
+            dirty = !queryRequired || feed.state.value.hasSearch
+            if (dirty && safe != null) {
+                if (active) refresh() else feed.cancelInFlight()
             }
         }
         vmScope.launch {
@@ -134,13 +118,8 @@ internal class FeedViewModel(
                 .drop(1)
                 .collect {
                     if (queryRequired && !feed.state.value.hasSearch) return@collect
-                    dirty = true
-                    if (active && siteSession.isFilterPolicyReady()) {
-                        dirty = false
-                        feed.refresh()
-                    } else if (!active) {
-                        feed.cancelInFlight()
-                    }
+                    refresh()
+                    if (!active) feed.cancelInFlight()
                 }
         }
     }

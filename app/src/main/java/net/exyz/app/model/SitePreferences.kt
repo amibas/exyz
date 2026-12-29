@@ -26,7 +26,9 @@ internal data class SitePreferences(
     val hideComments: Boolean = false,
     val collapseDescription: Boolean = false,
     val showStats: Boolean = true,
-)
+) {
+    val rules by lazy { Blacklist(blocked) }
+}
 
 internal fun SitePreferences.toFilterPolicy() = PostFilterPolicy(
     safe = safe,

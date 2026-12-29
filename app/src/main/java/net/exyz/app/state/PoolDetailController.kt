@@ -356,10 +356,6 @@ internal class PoolDetailController(
         job = scope.launch { fetch(token, batch) }
     }
 
-    fun setContentFilter(safe: Boolean, rules: Blacklist, blockAuthors: Boolean = false) {
-        setPolicy(policy.copy(safe = safe, rules = rules, blockAuthors = blockAuthors))
-    }
-
     fun setPolicy(nextPolicy: PoolReadingPolicy) {
         policy = nextPolicy
         if (_state.value.pool != null) publish(keepFlags = true)

@@ -117,6 +117,24 @@ class PolicyVisibilityTest {
         }
     }
 
+    @Test fun localSessionSafetyClosesTheViewerBeforeSettingsPersistence() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.disableSafeMode()
+            gallery.seedSingle(rating = "e")
+            compose.setContent { gallery.Show(AppRoute.Downloads) }
+            waitForText("65.png")
+            menu()
+            compose.onNode(view).performClick()
+            compose.waitUntil(8000) { compose.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
+            compose.runOnIdle { gallery.setLocalSafety(true) }
+            compose.onNodeWithContentDescription(close).assertDoesNotExist()
+            menu()
+            compose.onNode(view).assertDoesNotExist()
+            compose.runOnIdle { gallery.setLocalSafety(false) }
+            compose.onNode(view).assertIsDisplayed()
+        }
+    }
+
     @Test fun missingTagsKeepTheDownloadManageableWithoutExposingItsMedia() {
         PoolGalleryFixture().use { gallery ->
             gallery.seedSingle(tags = emptyList())

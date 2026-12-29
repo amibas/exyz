@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.Blacklist
+import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.state.PoolBatchFetchResult
 import net.exyz.app.state.PoolDetailController
 import org.junit.Assert.assertEquals
@@ -108,7 +109,7 @@ class PoolDetailResumeTest {
             val posts = (batch - omitted).associateWith { id -> post(id).copy(rating = if (id in ids) "s" else "e") }
             PoolBatchFetchResult(posts, omitted)
         }, batchSize = if (endReached) 4 else ids.max().toInt())
-        controller.setContentFilter(true, Blacklist(""))
+        controller.setPolicy(PoolReadingPolicy(true, Blacklist("")))
         controller.open(pool, Site.E621)
         return controller
     }

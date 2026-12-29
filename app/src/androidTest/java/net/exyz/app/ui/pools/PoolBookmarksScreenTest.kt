@@ -181,7 +181,7 @@ class PoolBookmarksScreenTest {
         compose.setContent {
             val rules = Blacklist(if (ready) "id:8" else "")
             PoolQuickReadEffect(
-                request = request, enabled = ready, safe = false, rules = rules,
+                request = request, enabled = ready, policy = PoolReadingPolicy(false, rules),
                 resolve = {
                     attempts.incrementAndGet()
                     if (cancel) throw kotlinx.coroutines.CancellationException("Session changed")
@@ -234,7 +234,7 @@ class PoolBookmarksScreenTest {
                 when {
                     showDetail -> PoolDetailScreen(
                         pool = bookmark.toPoolSummary(), site = Site.E621, controller = controller,
-                        downloadAction = rememberPoolDownloadAction({ pool.toArtworkPool() }, loadPosts, false, rules),
+                        downloadAction = rememberPoolDownloadAction({ pool.toArtworkPool() }, loadPosts, PoolReadingPolicy(false, rules)),
                         localPosts = emptyList(), back = { showDetail = false }, openPost = {},
                     )
                     page != null -> ArtworkPoolReader(
