@@ -20,6 +20,8 @@ import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.bootstrapSiteSession
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.DownloadRecord
+import net.exyz.app.data.DownloadState
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
@@ -331,6 +333,39 @@ class SiteSessionTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun deniedPreferenceRefreshClosesOfflineAccessUntilPolicyIsConfirmedAgain() = runBlocking {
+        val accepted = """{"ok":{"id":7,"name":"alice","enable_safe_mode":false,"blacklisted_tags":""}}"""
+        var response = accepted
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+            override fun cancel(requestId: Long) = Unit
+        })
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+        )
+        session.switchAccount(Credentials("alice", "test", "7"))
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertTrue(session.canReadOffline(record))
+        assertFalse(session.canReadOffline(record.copy(site = Site.BLEP.id)))
+        session.postCache.revoke(12L)
+        assertFalse(session.canReadOffline(record))
+        response = """{"err":{"code":"denied"}}"""
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { it.error != null } }
+        assertFalse(session.canReadOffline(record.copy(postId = 13)))
+        response = """{"err":{"code":"network"}}"""
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { !it.loading } }
+        assertFalse(session.canReadOffline(record.copy(postId = 13)))
+        response = accepted
+        session.preferences.refresh()
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        assertTrue(session.canReadOffline(record.copy(postId = 13)))
+        assertFalse(session.canReadOffline(record))
     }
 
     @Test

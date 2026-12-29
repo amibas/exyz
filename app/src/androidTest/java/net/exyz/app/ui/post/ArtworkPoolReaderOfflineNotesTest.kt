@@ -159,6 +159,34 @@ class ArtworkPoolReaderOfflineNotesTest {
     }
 
     @Test
+    fun unavailableFallbackCannotSettleOrOfferOnlineNotesRefresh() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val record = DownloadRecord(
+            site = Site.E621.id, postId = 7, filename = "7.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///missing.png", rating = "s", ext = "png",
+            poolId = 42, poolPosition = 0, poolPostCount = 1,
+        )
+        val settlements = mutableListOf<PoolPageSettlement>()
+        compose.setContent {
+            val scope = rememberCoroutineScope()
+            ArtworkPoolReader(
+                site = Site.E621, poolId = 42, currentPost = 7,
+                safe = true, rules = Blacklist(""), media = MediaPreferences(),
+                cache = remember { ArtworkConnectionsCache(scope) }, noteCache = remember { NotesCache() },
+                loadPool = { ArtworkPool("comic", listOf(7L)) }, loadRelated = { throw java.io.IOException("offline") },
+                loadNotes = { error("offline") }, showNotes = false, onToggleShowNotes = {}, close = {},
+                downloadRecords = remember { MutableStateFlow(mapOf(record.key to record)) },
+                resolveDisplayUri = { null }, onPageSettled = { settlements += it },
+            )
+        }
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.artwork_connections_error)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(settlements.isEmpty()) }
+    }
+
+    @Test
     fun disappearingFileBetweenSelectionAndOpeningCannotSettle() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val file = File.createTempFile("disappearing", ".png", context.cacheDir)

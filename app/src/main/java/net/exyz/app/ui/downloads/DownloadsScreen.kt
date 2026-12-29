@@ -173,7 +173,7 @@ internal fun DownloadsScreenContent(
     val activity = LocalActivity.current
     val scope = rememberCoroutineScope()
     val siteRecords = remember(allRecords, site) {
-        allRecords.values.filter { it.siteValue == site }
+        allRecords.values.filter { it.site == site.id }
     }
     val list = rememberLazyListState()
     LaunchedEffect(filter) { list.scrollToItem(0) }

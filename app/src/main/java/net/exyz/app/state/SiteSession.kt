@@ -182,7 +182,7 @@ internal class SiteSession(
     fun canReadOffline(record: DownloadRecord): Boolean {
         val prefs = preferences.state.value
         return prefs.ready &&
-            record.siteValue == site &&
+            record.site == site.id &&
             record.postId !in postCache.revokedIds.value &&
             record.state == DownloadState.DONE &&
             !record.localUri.isNullOrBlank() &&

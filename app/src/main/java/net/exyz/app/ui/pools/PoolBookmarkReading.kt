@@ -28,6 +28,7 @@ import net.exyz.app.model.PoolLocalEvidence
 import net.exyz.app.model.PoolOnlineEvidence
 import net.exyz.app.model.PoolOrderSnapshot
 import net.exyz.app.model.PoolPageEvidence
+import net.exyz.app.model.PoolReadingDecision
 import net.exyz.app.model.PoolReadingPolicy
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
@@ -48,7 +49,7 @@ internal fun DownloadRecord.hasDownloadedPoolPage(): Boolean =
 internal fun DownloadRecord.isReadablePoolPage(safe: Boolean, rules: Blacklist): Boolean =
     hasDownloadedPoolPage() && passesContentFilter(safe, rules)
 
-internal fun DownloadRecord.toPoolLocalEvidence(fileReadable: Boolean = hasDownloadedPoolPage()): PoolLocalEvidence =
+internal fun DownloadRecord.toPoolLocalEvidence(fileReadable: Boolean): PoolLocalEvidence =
     if (state != DownloadState.DONE) PoolLocalEvidence.NotDone
     else PoolLocalEvidence.Complete(
         rating = rating,
@@ -87,7 +88,7 @@ internal fun evaluateDownloadedPool(
     progress: ReadingProgress?,
     policy: PoolReadingPolicy,
     fileReadable: (DownloadRecord) -> Boolean,
-): net.exyz.app.model.PoolReadingDecision? {
+): PoolReadingDecision? {
     val ordered = records.inPoolOrder().distinctBy { it.postId }
     if (ordered.isEmpty()) return null
     val first = ordered.first()
@@ -111,10 +112,13 @@ internal fun evaluateDownloadedPool(
     }
     val decision = evaluatePoolReading(snapshot, evidence, policy.copy(offlineOnly = true), progress, positions)
     if (!decision.canCompleteSelected) return decision
-    val full = snapshot.declaredCount == decision.readable.size.toLong() &&
-        ordered.withIndex().all { (index, record) -> record.poolPosition == index }
-    return if (full) decision else decision.copy(canCompleteSelected = false)
+    return if (ordered.hasFullDownload(snapshot.declaredCount?.toInt(), decision.readable.size)) decision
+    else decision.copy(canCompleteSelected = false)
 }
+
+internal fun List<DownloadRecord>.hasFullDownload(total: Int?, readable: Int): Boolean =
+    total != null && total > 0 && total == readable && size == total &&
+        withIndex().all { (index, record) -> record.poolPosition == index }
 
 internal suspend fun resolvePoolBookmarkStart(
     pool: PoolSummary?,
@@ -127,11 +131,17 @@ internal suspend fun resolvePoolBookmarkStart(
     snapshot: PoolOrderSnapshot? = pool?.let {
         PoolOrderSnapshot.from(it, progress?.site ?: downloads.firstOrNull()?.siteValue ?: Site.E621, 0L)
     },
+    displayUri: (DownloadRecord) -> String? = DownloadRecord::localUri,
     loadPosts: suspend (List<Long>) -> List<Post>,
 ): AppRoute.PoolReader? {
-    if (snapshot == null || !snapshot.orderKnown) {
-        return resolveOfflineBookmarkStart(downloads, progress, safe, rules, blockAuthors, revokedIds)
+    suspend fun offlineStart() = withContext(Dispatchers.IO) {
+        val poolId = downloads.firstOrNull()?.poolId ?: return@withContext null
+        val start = resolveDownloadedPoolPost(downloads, progress, safe, rules, blockAuthors, revokedIds) {
+            displayUri(it) != null
+        } ?: return@withContext null
+        AppRoute.PoolReader(poolId, start, offlineOnly = true)
     }
+    if (snapshot == null || !snapshot.orderKnown) return offlineStart()
     val policy = PoolReadingPolicy(safe, rules, blockAuthors, revokedIds = revokedIds)
     val evidence = HashMap<Long, PoolPageEvidence>()
     var offline = false
@@ -150,28 +160,17 @@ internal suspend fun resolvePoolBookmarkStart(
             if (error.isPermanentBridgeError()) return null
             val failure = error.toPoolOnlineErrorEvidence()
             offline = evidence.isEmpty() && batch.size == snapshot.orderedIds.size
-            for (id in batch) {
-                val local = downloads.firstOrNull { it.postId == id && it.siteValue == snapshot.site }
-                evidence[id] = PoolPageEvidence(failure, local?.toPoolLocalEvidence() ?: PoolLocalEvidence.None)
+            withContext(Dispatchers.IO) {
+                for (id in batch) {
+                    val local = downloads.firstOrNull { it.postId == id && it.site == snapshot.site.id }
+                    evidence[id] = PoolPageEvidence(failure, local?.toPoolLocalEvidence(displayUri(local) != null) ?: PoolLocalEvidence.None)
+                }
             }
         }
     }
     val selected = decision.selected
     if (selected != null) return AppRoute.PoolReader(snapshot.poolId, selected.postId)
-    return if (offline) resolveOfflineBookmarkStart(downloads, progress, safe, rules, blockAuthors, revokedIds) else null
-}
-
-private fun resolveOfflineBookmarkStart(
-    downloads: List<DownloadRecord>,
-    progress: ReadingProgress?,
-    safe: Boolean,
-    rules: Blacklist,
-    blockAuthors: Boolean,
-    revokedIds: Set<Long>,
-): AppRoute.PoolReader? {
-    val poolId = downloads.firstOrNull()?.poolId ?: return null
-    val start = resolveDownloadedPoolPost(downloads, progress, safe, rules, blockAuthors, revokedIds) ?: return null
-    return AppRoute.PoolReader(poolId, start, offlineOnly = true)
+    return if (offline) offlineStart() else null
 }
 
 @Composable
@@ -263,6 +262,7 @@ internal suspend fun resolveQuickRead(
         blockAuthors = blockAuthors,
         revokedIds = revokedIds,
         snapshot = snapshot,
+        displayUri = downloads::displayUri,
     ) { ids ->
         val batch = siteSession.poolCoordinator.loadPosts(
             ids = ids,

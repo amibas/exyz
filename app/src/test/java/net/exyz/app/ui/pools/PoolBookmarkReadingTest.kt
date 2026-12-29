@@ -59,6 +59,15 @@ class PoolBookmarkReadingTest {
     }
 
     @Test
+    fun offlineBookmarkSkipsMissingFileAtSavedPosition() = runBlocking {
+        val start = resolvePoolBookmarkStart(
+            null, listOf(download(11, 1), download(13, 3)), progress, true, rules,
+            displayUri = { record -> record.localUri.takeIf { record.postId == 13L } },
+        ) { error("Offline") }
+        assertEquals(AppRoute.PoolReader(42, 13, offlineOnly = true), start)
+    }
+
+    @Test
     fun offlineBookmarksUseTheSelectedPoolsPositionAndSkipHiddenSharedPages() = runBlocking {
         val shared = download(12, 1).copy(tags = listOf("shared")).withSelections(
             standalone = true,
