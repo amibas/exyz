@@ -8,26 +8,30 @@ Installs a separate debug package (net.exyz.app.poolrestore) without modifying a
 param(
     [Parameter(Mandatory)][string]$Serial,
     [ValidateSet('Guest', 'Changed', 'Eligible', 'Denied')][string]$Policy = 'Guest',
-    [switch]$Offline
+    [switch]$Offline,
+    [string]$ResultsDirectory
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-if ($Serial -notmatch '^emulator-\d+$') {
-    throw "Refusing non-emulator serial '$Serial'. Only isolated emulator-NNNN targets are allowed."
-}
-
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$envScript = Join-Path $repo '.tools\env.ps1'
-if ((-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) -and (Test-Path -LiteralPath $envScript)) {
-    . $envScript
-}
+. (Join-Path $repo 'tools/verification.ps1')
+$runDir = New-VerificationDirectory -Root $ResultsDirectory -Name "restore-$Policy"
+$workspaceLock = $deviceLock = $null
+$clock = [Diagnostics.Stopwatch]::StartNew()
+$stage = 'locks'
+$stageStart = 0
+$stageMs = [ordered]@{}
+$sha = $pidA = $pidB = $pidAtFailure = $null
+$lastUi = $lastScreenshot = $lastRoom = $logStart = $null
+$uiStage = $screenshotStage = $topActivity = $null
+$failedStage = $failure = $null
+$status = 'failed'
 
 $pkg = 'net.exyz.app.poolrestore'
 $activity = "$pkg/net.exyz.app.PoolRestoreActivity"
 $tag = "PoolRestore$([guid]::NewGuid().ToString('N').Substring(0, 8))"
-$adb = (Get-Command adb -ErrorAction Stop).Source
 $gradlew = Join-Path $repo 'gradlew.bat'
 $initScript = Join-Path $PSScriptRoot 'fixture.gradle'
 $buildParent = $null
@@ -37,6 +41,13 @@ $installed = $false
 $taskId = $null
 $leftApp = $false
 $cachedNotice = 'Using cached filters from this device. Settings may be out of date.'
+
+function Start-Stage([string]$Name) {
+    $now = $clock.ElapsedMilliseconds
+    $stageMs[$stage] = $now - $stageStart
+    $script:stageStart = $now
+    $script:stage = $Name
+}
 
 function Invoke-Adb {
     param(
@@ -81,10 +92,16 @@ function Get-Ui {
     $end = $raw.LastIndexOf('</hierarchy>')
     if ($start -lt 0 -or $end -lt $start) { return $null }
     try {
-        [xml]$raw.Substring($start, ($end + '</hierarchy>'.Length) - $start)
+        $doc = [xml]$raw.Substring($start, ($end + '</hierarchy>'.Length) - $start)
     } catch {
-        $null
+        return $null
     }
+    # Never retain the launcher hierarchy or another app's Recents cards.
+    if ($doc.SelectSingleNode('/hierarchy/node') -and !$doc.SelectSingleNode("//node[not(@package='$pkg')]")) {
+        $script:lastUi = $doc
+        $script:uiStage = $failedStage ?? $stage
+    }
+    $doc
 }
 
 function Get-NodeLabel($Node) {
@@ -115,7 +132,11 @@ function Get-ProbeLogs {
     $entries = @()
     foreach ($line in $lines) {
         if ($line -match $pattern) {
-            $entries += [pscustomobject]@{ Pid = $Matches[1]; Message = $Matches[2] }
+            $entry = [pscustomobject]@{ Pid = $Matches[1]; Message = $Matches[2]; Line = $line }
+            $entries += $entry
+            if ($entry.Pid -in $pidA, $pidB, $pidAtFailure -and $entry.Message -cmatch ' (?:priorRoom|Room)=(.+)$') {
+                $script:lastRoom = $Matches[1]
+            }
         }
     }
     $entries
@@ -196,7 +217,108 @@ function Get-Snapshot([string]$ProcessId, [int]$Index, [string]$Expected) {
     $entry.Message.Substring($expectedPrefix.Length)
 }
 
+function Invoke-Diagnostic([string]$Name, [scriptblock]$Action) {
+    try { & $Action } catch {
+        Write-Warning "Could not collect $Name ($($_.Exception.GetType().Name))." -WarningAction Continue
+    }
+}
+
+function Save-ReaderScreen {
+    # Check focus on both sides of the capture. Base64 keeps PNG bytes intact on PowerShell 7.0.
+    $focus = "dumpsys window | grep -F 'mCurrentFocus=Window{' | grep -Fq ' u0 $activity}'"
+    $png = (Invoke-Shell "$focus && screencap -p | base64 -w 0 && $focus").Text
+    if (!$png.StartsWith('iVBORw0KGgo')) { throw 'No PNG returned.' }
+    $script:lastScreenshot = [Convert]::FromBase64String($png)
+    $script:screenshotStage = $failedStage ?? $stage
+}
+
+function Save-FailureEvidence {
+    Invoke-Diagnostic 'current PID' {
+        $current = Get-AppPid -OkExit @(0, 1)
+        if ($current -match '^\d+$') { $script:pidAtFailure = $current }
+    }
+    Invoke-Diagnostic 'current Activity' {
+        $top = Get-TopActivity
+        if ($top -match '\bu\d+\s+([\w.$]+/[\w.$]+)\s+t\d+') { $script:topActivity = $Matches[1] }
+    }
+    if ($topActivity -eq $activity) {
+        Invoke-Diagnostic 'screenshot' { Save-ReaderScreen }
+        Invoke-Diagnostic 'UI hierarchy' { [void](Get-Ui) }
+    }
+    if ($lastUi) { Invoke-Diagnostic 'ui.xml' { $lastUi.Save((Join-Path $runDir 'ui.xml')) } }
+    if ($lastScreenshot) {
+        Invoke-Diagnostic 'screen.png' { [IO.File]::WriteAllBytes((Join-Path $runDir 'screen.png'), $lastScreenshot) }
+    }
+    foreach ($kind in 'activities', 'recents') {
+        Invoke-Diagnostic $kind {
+            $lines = (Invoke-Shell "dumpsys activity $kind").Text -split "`n"
+            $records = $lines -match '(Task\{|ActivityRecord\{|realActivity=)' -match ([regex]::Escape($pkg) + '(?![\w.])')
+            Set-Content -LiteralPath (Join-Path $runDir "$kind.txt") -Value ($records -join "`n")
+        }
+    }
+    Invoke-Diagnostic 'probe logs' {
+        Get-ProbeLogs | Where-Object { $_.Pid -in $pidA, $pidB, $pidAtFailure } |
+            ForEach-Object { $_.Line } | Set-Content -LiteralPath (Join-Path $runDir 'probe.log')
+    }
+    if ($logStart) {
+        Invoke-Diagnostic 'fixture logcat' {
+            # A PID or UID can be reused. Limit logcat to this fresh install and this launch window.
+            $packages = (Invoke-Shell "pm list packages -U --user 0 $pkg").Text
+            if ($packages -notmatch ('(?m)^package:' + [regex]::Escape($pkg) + ' uid:(\d+)$')) { throw 'No fixture UID.' }
+            $logs = Invoke-Adb -AdbArgs @('logcat', '-d', '-v', 'threadtime', "--uid=$($Matches[1])", '-T', $logStart)
+            Set-Content -LiteralPath (Join-Path $runDir 'logcat.txt') -Value $logs.Text
+        }
+    }
+}
+
+function Remove-RestoreFixture {
+    if ($initialRotation) {
+        try {
+            Restore-Rotation $initialRotation
+        } catch {
+            Write-Warning "Failed to restore rotation '$initialRotation': $_" -WarningAction Continue
+        }
+    }
+    if ($leftApp) {
+        try { [void](Invoke-Shell 'input keyevent KEYCODE_HOME' -OkExit @(0, 1)) } catch {}
+    }
+    if ($installed) {
+        try {
+            [void](Invoke-Shell "am force-stop $pkg" -OkExit @(0, 1))
+            [void](Invoke-Shell "run-as $pkg rm -f files/post.png databases/pool-restore.db databases/pool-restore.db-shm databases/pool-restore.db-wal databases/pool-restore.db-journal databases/pool-restore.db.lck" -OkExit @(0, 1))
+        } catch {
+            Write-Warning "Failed to clear fixture files: $_" -WarningAction Continue
+        }
+        try {
+            [void](Invoke-Adb -AdbArgs @('uninstall', $pkg))
+            $remPkg = @((Invoke-Shell "pm list packages -u --user 0 $pkg" -OkExit @(0, 1)).Text -split "`r?`n" | Where-Object { $_ -eq "package:$pkg" })
+            $remRecents = (Invoke-Shell 'dumpsys activity recents' -OkExit @(0, 1)).Text
+            if ($remPkg.Count -gt 0 -or $remRecents -match [regex]::Escape($pkg)) {
+                Write-Warning "Cleanup check found remnants for $pkg." -WarningAction Continue
+            }
+        } catch {
+            Write-Warning "Failed to clean up ${pkg}: $_" -WarningAction Continue
+        }
+    }
+    if ($buildDir -and (Test-Path -LiteralPath $buildDir)) {
+        Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($buildParent -and (Test-Path -LiteralPath $buildParent) -and -not (Get-ChildItem -LiteralPath $buildParent -Force)) {
+        Remove-Item -LiteralPath $buildParent -Force -ErrorAction SilentlyContinue
+    }
+}
+
 try {
+    $workspaceLock = Enter-VerificationLock -Name (Get-WorkspaceLockName $repo) -Task "restore-$Policy"
+    if ($Serial -notmatch '^emulator-\d+$') {
+        throw "Refusing non-emulator serial '$Serial'. Only isolated emulator-NNNN targets are allowed."
+    }
+    $deviceLock = Enter-VerificationLock -Name "device-$Serial" -Task "restore-$Policy"
+    Start-Stage 'preflight'
+    Initialize-VerificationEnvironment $repo
+    $sha = (git -C $repo rev-parse HEAD).Trim()
+    $adb = (Get-Command adb -ErrorAction Stop).Source
+
     # Validate target is an isolated, unlocked, signed-out API 35 x86_64 English emulator.
     if ((Invoke-Adb -AdbArgs @('get-state')).Text -ne 'device') {
         throw "Device '$Serial' is not in 'device' state."
@@ -221,7 +343,7 @@ try {
         throw "Device '$Serial' has not finished booting."
     }
 
-    $accounts = (Invoke-Shell 'dumpsys account').Text
+    $accounts = (Invoke-Shell "dumpsys account | grep -E '^[[:space:]]*Accounts: [0-9]+'" -OkExit @(0, 1)).Text
     if ($accounts -notmatch '(?m)^\s*Accounts:\s*0\s*$') {
         throw "Refusing '$Serial': expected 0 signed-in accounts."
     }
@@ -244,7 +366,7 @@ try {
         throw "Unrecognized initial wm user-rotation value '$initialRotation'."
     }
 
-    $sha = (git -C $repo rev-parse HEAD).Trim()
+    Start-Stage 'build'
     # Keep buildDir on the repo drive (ignored by **/build/) so KSP can relativize paths on Windows.
     $buildParent = Join-Path $PSScriptRoot 'build'
     $buildDir = Join-Path $buildParent ([guid]::NewGuid().ToString('N'))
@@ -252,14 +374,22 @@ try {
     Write-Host "Building $pkg into $buildDir (SHA $sha)..."
     $gradleArgs = @('--console=plain', '-I', $initScript, "-PpoolRestoreBuild=$buildDir", '-PrustAbis=x86_64', '-PrustProfile=debug', ':app:assembleDebug')
     if ($Offline) { $gradleArgs = @('--offline') + $gradleArgs }
-    & $gradlew @gradleArgs
-    if ($LASTEXITCODE -ne 0) { throw "Gradle assembleDebug failed (exit $LASTEXITCODE)." }
+    Invoke-VerificationBuild -Task "restore-$Policy" -Action {
+        & $gradlew @gradleArgs
+        if ($LASTEXITCODE) { throw "Gradle assembleDebug failed (exit $LASTEXITCODE)." }
+    }
 
     $apk = Join-Path $buildDir 'outputs\apk\debug\app-debug.apk'
     if (-not (Test-Path -LiteralPath $apk)) { throw "Built APK not found at $apk." }
 
+    Start-Stage 'install'
     [void](Invoke-Adb -AdbArgs @('install', '--no-incremental', $apk))
     $installed = $true
+    Invoke-Diagnostic 'device log start' {
+        $stamp = (Invoke-Shell 'date +%s.%N').Text
+        if ($stamp -match '^\d+\.\d+$') { $script:logStart = $stamp }
+    }
+    Start-Stage 'coldStart'
 
     [void](Invoke-Shell "am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n $activity --es probe $tag --es policy $($Policy.ToLowerInvariant())")
     $leftApp = $true
@@ -286,6 +416,7 @@ try {
     }
 
     # 2. Advance to Post #12 and verify durable Room row.
+    Start-Stage 'advance'
     $nextBtn = Find-Node $u11 { param($n) $n.GetAttribute('text') -eq 'Next' -or $n.GetAttribute('content-desc') -eq 'Next' }
     if (-not $nextBtn) { throw 'Could not find Next button on Post #11.' }
     Tap-Bounds $nextBtn.GetAttribute('bounds')
@@ -303,6 +434,7 @@ try {
     $dims = @(($u12.SelectNodes('/hierarchy/node') | Select-Object -First 1).GetAttribute('bounds'))
     foreach ($orient in @('1', '0')) {
         $expectedRot = if ($orient -eq '1') { 'ROTATION_90' } else { 'ROTATION_0' }
+        Start-Stage $expectedRot
         [void](Invoke-Shell "wm user-rotation lock $orient")
         [void](Wait-Until -Seconds 10 -What $expectedRot -Condition { (Get-Rotation) -eq $expectedRot })
         $u12 = Wait-ReaderPage -Page 12 -ExpectedRotation $orient
@@ -314,6 +446,7 @@ try {
     Restore-Rotation $initialRotation
 
     # 4. Jump to pending Post #13 and verify held batch plus unchanged Room row for Post #12.
+    Start-Stage 'pending'
     $nextBtn = Find-Node $u12 { param($n) $n.GetAttribute('text') -eq 'Next' -or $n.GetAttribute('content-desc') -eq 'Next' }
     if (-not $nextBtn) { throw 'Could not find Next button on Post #12.' }
     Tap-Bounds $nextBtn.GetAttribute('bounds')
@@ -334,6 +467,9 @@ try {
     }
 
     # 5. Move Home, wait for saved state while PID A is alive, then kill process.
+    # Keep the last fixture frame in memory for failures on Home or Recents.
+    Invoke-Diagnostic 'pre-kill screenshot' { Save-ReaderScreen }
+    Start-Stage 'background'
     $priorSaves = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message -like "saved task=$taskId Room=*" }).Count
     [void](Invoke-Shell 'input keyevent KEYCODE_HOME')
     [void](Wait-Until -Seconds 10 -What 'task leaving foreground' -Condition { -not (Test-TaskResumed $taskId) })
@@ -348,6 +484,7 @@ try {
         throw 'Pending page 13 hold expired before kill.'
     }
 
+    Start-Stage 'kill'
     [void](Invoke-Shell "am kill $pkg")
     [void](Wait-Until -Seconds 10 -What 'process death' -Condition {
         $killed = Invoke-Shell "pidof $pkg" -OkExit @(0, 1)
@@ -355,6 +492,7 @@ try {
     })
 
     # 6. Verify task retention in Recents and tap the task card.
+    Start-Stage 'recents'
     [void](Invoke-Shell 'input keyevent KEYCODE_APP_SWITCH')
     $recentsDump = (Invoke-Shell 'dumpsys activity recents').Text
     if ($recentsDump -notmatch "#$taskId\b" -or $recentsDump -notmatch [regex]::Escape($activity)) {
@@ -371,6 +509,7 @@ try {
     $stillDead = Invoke-Adb -AdbArgs @('shell', "pidof $pkg") -OkExit @(1)
     if ($stillDead.Text) { throw "Process restarted before tapping Recents card (PID '$($stillDead.Text)')." }
 
+    Start-Stage 'restore'
     Tap-Bounds $card.GetAttribute('bounds')
     [void](Wait-Until -Seconds 15 -What "task #$taskId resumed" -Condition { Test-TaskResumed $taskId })
     $pidB = Wait-Until -Seconds 10 -What 'new PID after resume' -Condition { Get-AppPid -OkExit @(0, 1) }
@@ -398,6 +537,7 @@ try {
     $finalRoom = $postRoom
     if ($Policy -ne 'Guest') {
         # 7. Recovery must start the second request on its own. Then overlap another event and Retry.
+        Start-Stage 'revalidate'
         [void](Invoke-Shell 'input keyevent KEYCODE_F2')
         [void](Wait-Until -Seconds 10 -What 'automatic settings revalidation' -Condition {
             Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message -eq "holding settings task=$taskId" }
@@ -434,6 +574,7 @@ try {
     # 8. An explicit backward turn must still settle and replace the saved position.
     $afterTurn = $null
     if ($Policy -ne 'Denied') {
+        Start-Stage 'previous'
         $previous = Find-Node $reader { param($n) (Get-NodeLabel $n) -eq 'Previous' }
         if (!$previous) { throw 'Missing Previous on the restored page.' }
         Tap-Bounds $previous.GetAttribute('bounds')
@@ -463,35 +604,50 @@ try {
         FinalPage = $finalPage
         AfterPrevious = $afterTurn
     } | Format-List
-} finally {
-    if ($initialRotation) {
-        try {
-            Restore-Rotation $initialRotation
-        } catch {
-            Write-Warning "Failed to restore rotation '$initialRotation': $_"
-        }
-    }
-    if ($leftApp) {
-        try { [void](Invoke-Shell 'input keyevent KEYCODE_HOME' -OkExit @(0, 1)) } catch {}
-    }
+    $status = 'passed'
+} catch {
+    $failedStage = $stage
+    # Native failures can include arbitrary command output. Keep it out of the report.
+    $failure = $_.Exception.Message -replace '(?s)(\(exit \d+\)): .*', '$1'
     if ($installed) {
+        Start-Stage 'diagnostics'
+        Invoke-Diagnostic 'failure evidence' { Save-FailureEvidence }
+    }
+    throw
+} finally {
+    try {
+        Start-Stage 'cleanup'
         try {
-            [void](Invoke-Shell "am force-stop $pkg" -OkExit @(0, 1))
-            [void](Invoke-Shell "run-as $pkg rm -f files/post.png databases/pool-restore.db databases/pool-restore.db-shm databases/pool-restore.db-wal databases/pool-restore.db-journal databases/pool-restore.db.lck" -OkExit @(0, 1))
-            [void](Invoke-Adb -AdbArgs @('uninstall', $pkg))
-            $remPkg = @((Invoke-Shell "pm list packages -u --user 0 $pkg" -OkExit @(0, 1)).Text -split "`r?`n" | Where-Object { $_ -eq "package:$pkg" })
-            $remRecents = (Invoke-Shell 'dumpsys activity recents' -OkExit @(0, 1)).Text
-            if ($remPkg.Count -gt 0 -or $remRecents -match [regex]::Escape($pkg)) {
-                Write-Warning "Cleanup check found remnants for $pkg."
-            }
+            [ordered]@{
+                commit = $sha
+                mode = "restore-$Policy"
+                status = $status
+                durationMs = $clock.ElapsedMilliseconds
+                device = $Serial
+                policy = $Policy
+                stageMs = $stageMs
+                failedStage = $failedStage
+                error = $failure
+                topActivity = $topActivity
+                taskId = $taskId
+                pidBefore = $pidA
+                pidAfter = $pidB
+                pidAtFailure = $pidAtFailure
+                lastRoom = $lastRoom
+                uiStage = $uiStage
+                screenshotStage = $screenshotStage
+            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDir 'summary.json')
         } catch {
-            Write-Warning "Failed to clean up ${pkg}: $_"
+            if ($status -eq 'passed') { throw }
+            Write-Warning "Failed to write summary.json: $_" -WarningAction Continue
         }
-    }
-    if ($buildDir -and (Test-Path -LiteralPath $buildDir)) {
-        Remove-Item -LiteralPath $buildDir -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    if ($buildParent -and (Test-Path -LiteralPath $buildParent) -and -not (Get-ChildItem -LiteralPath $buildParent -Force)) {
-        Remove-Item -LiteralPath $buildParent -Force -ErrorAction SilentlyContinue
+    } finally {
+        try {
+            Remove-RestoreFixture
+        } catch {
+            Write-Warning "Failed to clean up fixture build: $_" -WarningAction Continue
+        } finally {
+            try { Exit-VerificationLock $deviceLock } finally { Exit-VerificationLock $workspaceLock }
+        }
     }
 }

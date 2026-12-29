@@ -61,10 +61,10 @@ $link = Get-ChildItem -LiteralPath $target -Force -Recurse -Attributes ReparsePo
 if ($link) { throw "Refusing a reparse point: $($link.FullName)" }
 
 # Git removes ignored files too. Inspect individual files, never an opaque directory or nested repo.
-$outputs = '^!! (?:app/build/(?:intermediates|generated|kotlin|outputs|tmp|test-results|reports)/|build/reports/|' +
+$outputs = '^!! (?:app/build/(?:intermediates|generated|kotlin|kspCaches/debug|outputs|tmp|test-results|reports)/|build/reports/|' +
     '\.gradle/(?:\d[\d.]*|buildOutputCleanup|vcs-1)/|\.kotlin/sessions/|' +
     'target/(?:debug/|release/|tmp/|[\w-]+-android\w*/|CACHEDIR\.TAG$|\.rustc_info\.json$))'
-$protected = '/(?:\.env(?:\..*)?|local\.properties|key\.properties|[^/]*\.(?:jks|keystore|p12|iml)|\.cursor|\.idea|\.tools|\.git)(?:/|$)'
+$protected = '/(?:\.env(?:\..*)?|local\.properties|key\.properties|[^/]*\.(?:jks|keystore|p12|iml)|\.agents|\.cursor|\.idea|\.tools|\.git)(?:/|$)'
 foreach ($entry in (Invoke-TreeGit -C $target status --porcelain=v1 --untracked-files=all `
         --ignored=traditional --ignore-submodules=none 2>&1)) {
     if ($entry -cnotmatch $outputs -or $entry.EndsWith('/') -or $entry -match $protected) {

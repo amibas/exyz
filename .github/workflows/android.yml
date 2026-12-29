@@ -41,6 +41,12 @@ jobs:
             fi
           fi
           echo "code=true" >> "$GITHUB_OUTPUT"
+      - name: Check worktree cleanup and verification scheduling
+        if: steps.changes.outputs.code == 'true'
+        shell: pwsh
+        run: |
+          ./tools/remove-worktree.test.ps1
+          ./tools/verification.test.ps1
       - uses: actions/setup-java@v5
         if: steps.changes.outputs.code == 'true'
         with:
@@ -135,7 +141,7 @@ jobs:
           pattern: Exyz-*
           merge-multiple: true
           path: apks
-      - name: Boot API 35 emulator and test Pool reading
+      - name: Test Pool reading and Site sessions on one API 35 emulator
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -180,12 +186,16 @@ jobs:
           fi
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          pwsh -NoProfile -File tools/verify.ps1 -PoolSmoke -Serial "$ANDROID_SERIAL" -ApkDirectory apks
+          status=0
+          for suite in PoolSmoke SessionSmoke; do
+            pwsh -NoProfile -File tools/verify.ps1 "-$suite" -Serial "$ANDROID_SERIAL" -ApkDirectory apks || status=1
+          done
+          exit "$status"
       - uses: actions/upload-artifact@v6
-        if: failure()
+        if: always()
         with:
           name: instrumentation-report
-          path: app/build/reports/instrumentation.txt
+          path: build/reports/verification/
           retention-days: 3
 
   release:
