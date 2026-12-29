@@ -137,16 +137,47 @@ jobs:
           path: apks
       - name: Boot API 35 emulator and test Pool reading
         run: |
+          set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           image='system-images;android-35;google_apis;x86_64'
-          sdkmanager 'platform-tools' 'emulator' "$image"
-          echo no | avdmanager create avd -n smoke -k "$image" -d pixel_6
+          sdkmanager 'platform-tools' 'emulator' "$image" >/dev/null
+          echo no | avdmanager --verbose create avd --force -n smoke -k "$image" -d pixel_6 -p "$ANDROID_AVD_HOME/smoke.avd"
+          test -f "$ANDROID_AVD_HOME/smoke.ini"
+          emulator -list-avds
           sudo chown "$USER" /dev/kvm
           port=5554
           export ANDROID_SERIAL="emulator-$port"
-          emulator -avd smoke -port "$port" -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim &
-          trap 'adb emu kill || true' EXIT
-          timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 1; done'
+          emu_log="$RUNNER_TEMP/emulator.log"
+          emulator -avd smoke -port "$port" -no-window -no-audio -no-snapshot -gpu swiftshader_indirect -no-boot-anim </dev/null >"$emu_log" 2>&1 &
+          emu_pid=$!
+          cleanup() {
+            local rc=$?
+            adb emu kill >/dev/null 2>&1 || true
+            if (( rc != 0 )) && [ -f "$emu_log" ]; then
+              echo "::group::emulator.log"
+              tail -n 80 "$emu_log"
+              echo "::endgroup::"
+            fi
+          }
+          trap cleanup EXIT
+          deadline=$((SECONDS + 300))
+          while (( SECONDS < deadline )); do
+            if ! kill -0 "$emu_pid" 2>/dev/null; then
+              echo "::error::Android emulator exited early"
+              exit 1
+            fi
+            if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              echo "Emulator booted in ${SECONDS}s."
+              break
+            fi
+            sleep 2
+          done
+          if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ]; then
+            echo "::error::Android emulator did not finish booting within 300s"
+            exit 1
+          fi
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           pwsh -NoProfile -File tools/verify.ps1 -PoolSmoke -Serial "$ANDROID_SERIAL" -ApkDirectory apks

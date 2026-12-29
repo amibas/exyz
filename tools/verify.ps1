@@ -93,18 +93,31 @@ try {
     $log = 'app/build/reports/instrumentation.txt'
     New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
     $runner = 'net.exyz.app.test/androidx.test.runner.AndroidJUnitRunner'
-    $lines = Invoke-Adb shell am instrument -w -r -e class ($classes -join ',') $runner | Tee-Object -FilePath $log
-    $current = $null
-    $passed = foreach ($line in $lines) {
-        if ($line -match '^INSTRUMENTATION_STATUS: class=(.+)$') { $current = $Matches[1] }
-        if ($line -match '^INSTRUMENTATION_STATUS_CODE: (-?\d+)$') {
-            if ($Matches[1] -eq '0') { $current }
-            $current = $null
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $passed = [System.Collections.Generic.List[string]]::new()
+    $currentClass = $null
+    $currentTest = $null
+    Invoke-Adb shell am instrument -w -r -e class ($classes -join ',') $runner | ForEach-Object {
+        $line = "$_"
+        $lines.Add($line)
+        if ($line -match '^INSTRUMENTATION_STATUS: class=(.+)$') { $currentClass = $Matches[1] }
+        elseif ($line -match '^INSTRUMENTATION_STATUS: test=(.+)$') { $currentTest = $Matches[1] }
+        elseif ($line -match '^INSTRUMENTATION_STATUS_CODE: (-?\d+)$') {
+            $code = $Matches[1]
+            if ($code -eq '0' -and $currentClass) {
+                $passed.Add($currentClass)
+                Write-Host "PASS $currentClass#$currentTest"
+            } elseif ($code -in '-1','-2') {
+                Write-Host "FAIL $currentClass#$currentTest (code $code)"
+            }
+            if ($code -ne '1') { $currentClass = $null; $currentTest = $null }
         }
-    }
-    if ($lines[-1] -ne 'INSTRUMENTATION_CODE: -1' -or
+        $line
+    } | Set-Content -LiteralPath $log
+    if ($lines.Count -eq 0 -or
+        $lines[-1] -ne 'INSTRUMENTATION_CODE: -1' -or
         ($lines -match '^INSTRUMENTATION_STATUS_CODE: -(1|2)$|^FAILURES!!!|^INSTRUMENTATION_FAILED') -or
-        !($lines -match "^OK \($(@($passed).Count) tests?\)$")) {
+        !($lines -match "^OK \($($passed.Count) tests?\)$")) {
         $lines | Select-Object -Last 40 | Write-Host
         throw "Android test run failed or incomplete. See $log"
     }
