@@ -28,6 +28,19 @@ At the first merge joining changes to Pool access, order, navigation or progress
 - For detail, bookmark and Downloads handoffs, use `PoolGalleryFixture` to exercise the real `GalleryApp` route and Room progress. Check what the reader displays and persists after navigation.
 - For process recovery on Windows, run `./tools/pool-restore/verify.ps1 -Serial $serial` with the assigned AVD serial. It uses a separate application ID and requires an English API 35 x86_64 image. Record the task ID, PID change and pre-composition Room comparison separately from rotation and Activity recreation. This exercises `GalleryApp` in a test Activity. Check launcher and consent routing separately if affected.
 
+### Signed-in recovery
+
+Run each scenario separately on the same isolated emulator. The default guest check remains available without `-Policy`.
+
+```powershell
+./tools/pool-restore/verify.ps1 -Serial $serial -Policy Changed
+./tools/pool-restore/verify.ps1 -Serial $serial -Policy Denied
+```
+
+Each run installs a fresh fixture. After the reader settles on Post 12 and requests Post 13, the script backgrounds the task, kills the process and resumes the retained task from Recents. The new process reads Room and the confirmed filter before session bootstrap. Compare the saved row including `updatedAt` with `PreCompositionCreate`. Compare `RestoredRoom` after the reader settles with `FinalRoom` after revalidation.
+
+The fixture uses a synthetic account, a local image and controlled Site responses. It fails the first settings request in the new process, checks the cached notice and withholds full preferences. A controlled network recovery event reaches the active Site session through `SiteSessionHost`. A second event and Retry overlap that request. `Changed` requires the new blacklist to hide Post 12. `Denied` requires the cached filter to be removed and the reader to stay closed on an offline retry. Neither scenario changes device connectivity. `-Offline` affects only Gradle.
+
 ## Linked Git worktrees
 
 On Windows choose a short sibling path such as `E:/wt/149-157` to leave space for generated Kotlin filenames. From the integration checkout, remove only a merged ticket’s clean linked worktree with its exact branch names.

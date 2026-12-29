@@ -6,31 +6,39 @@ import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.bootstrapSiteSession
 import net.exyz.app.data.BackupAccount
+import net.exyz.app.data.BackupPayload
+import net.exyz.app.data.BackupSnapshot
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.SettingsRepository
+import net.exyz.app.data.encodeBackup
 import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.PostFilterPolicy
 import net.exyz.app.model.Site
+import net.exyz.app.model.SitePreferences
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -266,6 +274,53 @@ class SiteSessionTest {
         assertEquals(epoch, session.sessionEpoch.value)
         assertEquals(post, session.postCache.get(post.id))
         assertEquals(true, session.favoriteOverrides.value[post.id])
+    }
+
+    @Test
+    fun restoredCredentialsApplyFullRulesWhetherTheOldCacheReadFinishesFirstOrLast() = runBlocking {
+        val site = Site.BLEP
+        val local = DownloadRecord(
+            site = site.id, postId = 12, filename = "12.png", mime = "image/png", sourceUrl = "",
+            state = DownloadState.DONE, localUri = "file:///12.png", rating = "s", tags = listOf("comic"),
+        )
+        val full = SitePreferences(id = 7, name = "alice", blocked = "comic", threshold = 12)
+        for (cacheFirst in listOf(true, false)) {
+            val reading = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val finished = CompletableDeferred<Unit>()
+            val gateway = PreferencesGateway(
+                site, readLocal = { error("signed in") }, writeLocal = { _, _ -> error("unexpected save") },
+                fetchRemote = { _, auth -> if (auth.key == "old") throw java.io.IOException("offline") else full },
+                saveRemote = { _, _, _, _ -> error("unexpected save") },
+                readConfirmed = { _, _ ->
+                    currentCoroutineContext().job.invokeOnCompletion { finished.complete(Unit) }
+                    reading.complete(Unit)
+                    withContext(NonCancellable) { withTimeout(5000) { release.await() } }
+                    SitePreferences(id = 7, blocked = "fox")
+                },
+            )
+            val session = SiteSession(site, scope, GalleryGateway(site, NativeClient()), gateway)
+            try {
+                session.switchAccount(Credentials("alice", "old", "7"))
+                withTimeout(2000) { reading.await() }
+                assertFalse(session.canReadOffline(local))
+                if (cacheFirst) {
+                    release.complete(Unit)
+                    val cached = withTimeout(2000) { session.preferences.state.first { it.isCachedFilter } }
+                    assertNull(cached.fullPreferences)
+                    assertTrue(session.canReadOffline(local))
+                }
+                session.refreshAfterBackup(Credentials("alice", "new", "7"))
+                withTimeout(2000) { session.preferences.state.first { it.ready } }
+                release.complete(Unit)
+                withTimeout(2000) { finished.await() }
+                assertEquals(full, session.preferences.state.value.fullPreferences)
+                assertEquals(FilterPolicyOrigin.REMOTE_CONFIRMED, session.filterPolicyOrigin())
+                assertFalse(session.canReadOffline(local))
+            } finally {
+                release.complete(Unit)
+            }
+        }
     }
 
     @Test
@@ -1080,6 +1135,8 @@ class SiteSessionTest {
             assertNull(cached.fullPreferences)
             assertEquals(7L, cached.value.id)
             assertTrue(settings.readBackupSettings().guestPreferences.isEmpty())
+            val portable = encodeBackup(BackupPayload(123, BackupSnapshot(settings = settings.readBackupSettings())))
+            assertFalse(portable.contains("gore"))
 
             settings.edit { it.updateContent(Site.E621) { c -> c.copy(safeOnly = false) } }
             withTimeout(2_000) { session.safeOnly.first { !it } }
