@@ -241,6 +241,7 @@ internal class ReadingProgressRepository(
     private suspend fun save(
         item: ReadingProgress,
         localSettlement: Boolean,
+        completed: () -> Boolean = { item.completed },
         canCommit: () -> Boolean = { true },
     ): ReadingProgress? = withContext(Dispatchers.IO) {
         require(item.site == site)
@@ -248,8 +249,8 @@ internal class ReadingProgressRepository(
             ensureLoadedLocked()
             val current = _progress.value.firstOrNull { it.poolId == item.poolId }
             if (!localSettlement && current != null && item.updatedAt < current.updatedAt) return@withLock current
-            val next = item.copy(updatedAt = maxOf(item.updatedAt, current?.updatedAt ?: item.updatedAt))
             if (!canCommit()) return@withLock null
+            val next = item.copy(completed = completed(), updatedAt = maxOf(item.updatedAt, current?.updatedAt ?: item.updatedAt))
             ensureActive()
             store.insert(next.toEntity())
             publish((_progress.value.filterNot { it.poolId == item.poolId } + next).sortedWith(order))
@@ -262,11 +263,12 @@ internal class ReadingProgressRepository(
         lastPostId: Long?,
         lastPageIndex: Int,
         totalPosts: Int,
-        completed: Boolean,
+        completed: () -> Boolean,
         canCommit: () -> Boolean = { true },
     ): ReadingProgress? = save(
-        ReadingProgress(site, poolId, lastPostId, lastPageIndex, totalPosts, completed, now()),
+        ReadingProgress(site, poolId, lastPostId, lastPageIndex, totalPosts, false, now()),
         localSettlement = true,
+        completed = completed,
         canCommit = canCommit,
     )
 

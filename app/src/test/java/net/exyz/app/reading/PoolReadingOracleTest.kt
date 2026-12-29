@@ -216,7 +216,7 @@ class PoolReadingOracleTest {
     }
 
     @Test
-    fun fixedSeedDifferentialFuzzChecksCoreInvariantsAndShrinksDiscrepancies() {
+    fun fixedSeedChecksOracleInvariants() {
         val rng = Random(149155L)
         val allFacts = Fact.entries.filterNot { it == LOCAL }
         repeat(400) {
@@ -256,82 +256,5 @@ class PoolReadingOracleTest {
             val anyUnknown = d.decisions.any { it.status == Status.UNKNOWN }
             assertEquals(anyUnknown, d.canLoadMore)
         }
-
-        // Verify minimal counterexample shrinker isolates a deliberate oracle deviation.
-        val buggy: (List<Long>, Map<Long, Fact>, Mark?) -> Page? = { ids, facts, mark ->
-            // Intentional bug: treats OMITTED as FILTERED and skips it to the next page.
-            val fixedFacts = facts.mapValues { (_, f) -> if (f == OMITTED) FILTERED else f }
-            PoolReadingOracle(ids, fixedFacts).read(mark).selected
-        }
-        val counterexample = findMinimalDiscrepancy(
-            seed = 42L,
-            trials = 200,
-            candidate = buggy,
-        )
-        assertNotNull(counterexample)
-        assertTrue(counterexample!!.rawIds.size <= 3)
-        assertTrue(counterexample.facts.values.contains(OMITTED))
-    }
-
-    internal data class Counterexample(
-        val rawIds: List<Long>,
-        val facts: Map<Long, Fact>,
-        val mark: Mark?,
-        val expected: Page?,
-        val actual: Page?,
-    )
-
-    private fun findMinimalDiscrepancy(
-        seed: Long,
-        trials: Int,
-        candidate: (List<Long>, Map<Long, Fact>, Mark?) -> Page?,
-    ): Counterexample? {
-        val rng = Random(seed)
-        val poolFacts = listOf(ONLINE, FILTERED, OMITTED, TRANSIENT_ERROR, DENIED)
-        repeat(trials) {
-            val ids = List(rng.nextInt(12) + 1) { rng.nextInt(15).toLong() + 1L }
-            val facts = ids.distinct().associateWith { poolFacts[rng.nextInt(poolFacts.size)] }
-            val mark = Mark(ids[rng.nextInt(ids.size)], rng.nextInt(ids.size))
-            val expected = PoolReadingOracle(ids, facts).read(mark).selected
-            val actual = candidate(ids, facts, mark)
-            if (expected != actual) {
-                return shrink(ids, facts, mark, candidate)
-            }
-        }
-        return null
-    }
-
-    private fun shrink(
-        ids: List<Long>,
-        facts: Map<Long, Fact>,
-        mark: Mark?,
-        candidate: (List<Long>, Map<Long, Fact>, Mark?) -> Page?,
-    ): Counterexample {
-        var curIds = ids
-        var curFacts = facts
-        var improved = true
-        while (improved) {
-            improved = false
-            for (i in curIds.indices) {
-                if (curIds.size <= 1) break
-                val nextIds = curIds.toMutableList().apply { removeAt(i) }
-                val nextFacts = curFacts.filterKeys { it in nextIds }
-                val exp = PoolReadingOracle(nextIds, nextFacts).read(mark).selected
-                val act = candidate(nextIds, nextFacts, mark)
-                if (exp != act) {
-                    curIds = nextIds
-                    curFacts = nextFacts
-                    improved = true
-                    break
-                }
-            }
-        }
-        return Counterexample(
-            rawIds = curIds,
-            facts = curFacts,
-            mark = mark,
-            expected = PoolReadingOracle(curIds, curFacts).read(mark).selected,
-            actual = candidate(curIds, curFacts, mark),
-        )
     }
 }

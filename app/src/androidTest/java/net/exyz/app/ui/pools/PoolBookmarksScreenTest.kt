@@ -1,5 +1,7 @@
 package net.exyz.app.ui.pools
 
+import net.exyz.app.state.PoolBatchFetchResult
+import net.exyz.app.model.PoolReadingPolicy
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -13,6 +15,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -54,12 +58,46 @@ class PoolBookmarksScreenTest {
     private val pool = PoolSummary(42, "chapter_one", "Online description", "series", true, 3, posts.map { it.id })
 
     @Test
+    fun quickReadConfirmsOncePerAttemptAndCarriesTheConfirmedPageIntoTheReader() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.seedDownloads()
+            gallery.omitSaved = true
+            gallery.confirmationTimeout = true
+            gallery.orderReady.complete(Unit)
+            compose.setContent { gallery.Show(AppRoute.Bookmarks) }
+            fun tap(text: String) {
+                val nodes = compose.onAllNodes(hasText(text) and isEnabled())
+                compose.waitUntil(8000) { nodes.fetchSemanticsNodes().indices.any { nodes[it].isDisplayed() } }
+                nodes[nodes.fetchSemanticsNodes().indices.first { nodes[it].isDisplayed() }].performClick()
+            }
+            fun confirmations() = gallery.requests.count { "\"op\":\"post\"" in it }
+            tap(label(R.string.pools))
+            tap(label(R.string.pool_bookmarks_continue))
+            val message = context.getString(R.string.pool_detail_target_inconclusive, 65)
+            compose.waitUntil(8000) { compose.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+            org.junit.Assert.assertEquals(1, confirmations())
+            org.junit.Assert.assertEquals(1L, gallery.progress().updatedAt)
+            gallery.timeout = true
+            tap(label(R.string.retry))
+            val failed = context.getString(R.string.pool_detail_target_failed, 65)
+            compose.waitUntil(8000) { compose.onAllNodesWithText(failed).fetchSemanticsNodes().isNotEmpty() }
+            org.junit.Assert.assertEquals(1L, gallery.progress().updatedAt)
+            gallery.timeout = false
+            gallery.confirmationTimeout = false
+            tap(label(R.string.retry))
+            compose.waitUntil(8000) { gallery.progress().updatedAt > 1L }
+            compose.onNodeWithText(context.getString(R.string.artwork_page_number, 65, 100)).assertIsDisplayed()
+            org.junit.Assert.assertEquals(2, confirmations())
+        }
+    }
+
+    @Test
     fun bookmarkCardAndQuickReadReachTheSameDistantPageInGallery() {
         PoolGalleryFixture().use { gallery ->
             gallery.orderReady.complete(Unit)
             compose.setContent { gallery.Show(AppRoute.Bookmarks) }
             fun tap(text: String) {
-                val nodes = compose.onAllNodesWithText(text)
+                val nodes = compose.onAllNodes(hasText(text) and isEnabled())
                 fun displayed() = nodes.fetchSemanticsNodes().indices.firstOrNull { nodes[it].isDisplayed() }
                 compose.waitUntil(8_000) { displayed() != null }
                 nodes[checkNotNull(displayed())].performClick()
@@ -147,7 +185,7 @@ class PoolBookmarksScreenTest {
                 resolve = {
                     attempts.incrementAndGet()
                     if (cancel) throw kotlinx.coroutines.CancellationException("Session changed")
-                    resolvePoolBookmarkStart(pool, emptyList(), progress, false, rules) { posts }
+                    resolvePoolBookmarkStart(pool, emptyList(), progress, PoolReadingPolicy(false, rules)) { PoolBatchFetchResult.from(it, posts, Site.E621) }
                 },
                 onResolved = { _, route -> opened = route?.startPostId },
                 onFinished = { if (request === it) request = null },
@@ -189,7 +227,7 @@ class PoolBookmarksScreenTest {
                 val reading = progress.copy(completed = finished)
                 val rules = Blacklist("")
                 val loadPosts: suspend (String) -> List<net.exyz.app.model.Post> = { posts }
-                val controller = androidx.compose.runtime.remember(scope) { PoolDetailController(scope, loadPosts) }
+                val controller = androidx.compose.runtime.remember(scope) { PoolDetailController(scope, postBatch(loadPosts)) }
                 val cache = androidx.compose.runtime.remember(scope) { ArtworkConnectionsCache(scope) }
                 val noteCache = androidx.compose.runtime.remember { NotesCache() }
                 val page = readerPage
@@ -200,9 +238,9 @@ class PoolBookmarksScreenTest {
                         localPosts = emptyList(), back = { showDetail = false }, openPost = {},
                     )
                     page != null -> ArtworkPoolReader(
-                        site = Site.E621, poolId = pool.id, currentPost = page, safe = false, rules = rules,
+                        site = Site.E621, poolId = pool.id, currentPost = page, policy = PoolReadingPolicy(false, rules),
                         media = MediaPreferences(), cache = cache, noteCache = noteCache,
-                        loadPool = { pool.toArtworkPool() }, loadRelated = loadPosts, loadNotes = { emptyList() },
+                        loadPool = { pool.toArtworkPool() }, loadBatch = { PoolBatchFetchResult.from(it, posts, Site.E621) }, loadNotes = { emptyList() },
                         showNotes = false, onToggleShowNotes = {}, close = { readerPage = null },
                     )
                     else -> PoolBookmarksScreen(
@@ -211,7 +249,7 @@ class PoolBookmarksScreenTest {
                         onOpenPool = { showDetail = true },
                         onQuickRead = {
                             scope.launch {
-                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, false, rules) { posts }?.startPostId
+                                readerPage = resolvePoolBookmarkStart(pool, emptyList(), reading, PoolReadingPolicy(false, rules)) { PoolBatchFetchResult.from(it, posts, Site.E621) }?.startPostId
                             }
                         },
                     )
@@ -239,7 +277,7 @@ class PoolBookmarksScreenTest {
 }
 
 internal fun savedPoolPost(id: Long) = net.exyz.app.model.Post(
-    id = id, preview = "", sample = "", original = "", video = "", ext = "jpg", width = 1, height = 1,
+    id = id, preview = "", sample = "", original = "https://example.test/$id.png", video = "", ext = "jpg", width = 1, height = 1,
     score = 0, favorites = 0, rating = "s", artists = emptyList(), tags = emptyList(), description = "",
     favorited = false, site = Site.E621,
 )

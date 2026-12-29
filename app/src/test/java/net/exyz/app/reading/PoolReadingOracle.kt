@@ -237,7 +237,7 @@ internal class PoolReadingOracle(
                 }
                 Status.UNKNOWN -> {
                     unresolvedTarget = firstNonBlocked.page
-                    targetBatch = batchRangeFor(firstNonBlocked.page.slot, orderedIds.size, batchSize)
+                    targetBatch = batchRangeFor(orderedIds.indexOf(firstNonBlocked.page.postId), orderedIds.size, batchSize)
                     actions += Action.RetryTarget(
                         firstNonBlocked.page,
                         individualConfirm = firstNonBlocked.reason == Reason.OMITTED_IN_BATCH,
@@ -283,7 +283,7 @@ internal class PoolReadingOracle(
                             }
                             FallbackKind.UNKNOWN -> {
                                 unresolvedTarget = fallback.page
-                                targetBatch = batchRangeFor(fallback.page!!.slot, orderedIds.size, batchSize)
+                                targetBatch = batchRangeFor(orderedIds.indexOf(fallback.page!!.postId), orderedIds.size, batchSize)
                                 actions += Action.RetryTarget(
                                     fallback.page,
                                     individualConfirm = fallback.individualConfirm,
@@ -315,7 +315,7 @@ internal class PoolReadingOracle(
                     }
                     FallbackKind.UNKNOWN -> {
                         unresolvedTarget = fallback.page
-                        targetBatch = batchRangeFor(fallback.page!!.slot, orderedIds.size, batchSize)
+                        targetBatch = batchRangeFor(orderedIds.indexOf(fallback.page!!.postId), orderedIds.size, batchSize)
                         actions += Action.RetryTarget(
                             fallback.page,
                             individualConfirm = fallback.individualConfirm,
@@ -377,7 +377,7 @@ internal class PoolReadingOracle(
             if (decisions[i].status != Status.CONFIRMED_UNREADABLE) return false
             val next = decisions[i]
             if (next.reason == Reason.LOCAL_MISSING_FILE || next.reason == Reason.LOCAL_NOT_DONE ||
-                next.reason == Reason.LOCAL_INCOMPLETE_METADATA) return false
+                next.reason == Reason.LOCAL_INCOMPLETE_METADATA || next.reason == Reason.MEDIA_MISSING) return false
             val evidence = evidenceById[next.page.postId]
             if (next.reason == Reason.ACCESS_DENIED && evidence != null && !evidence.confirmedIndividual) return false
         }

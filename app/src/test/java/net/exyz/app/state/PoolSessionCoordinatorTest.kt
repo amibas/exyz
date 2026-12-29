@@ -283,6 +283,109 @@ class PoolSessionCoordinatorTest {
     }
 
     @Test
+    fun lateBatchCannotLiftANewerRefusalOrReturnRevokedMedia() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if ("id:65,66" !in opJson) return """{"err":{"code":"denied"}}"""
+                started.complete(Unit)
+                runBlocking { withTimeout(5000) { release.await() } }
+                return """{"ok":[${postJson(65)},${postJson(66)}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val coordinator = session.poolCoordinator
+        val late = async { coordinator.loadPosts(listOf(65, 66)) }
+        withTimeout(2000) { started.await() }
+        coordinator.loadPosts(listOf(65))
+        release.complete(Unit)
+        assertEquals(setOf(66L), late.await().postsById.keys)
+        assertNull(session.postCache.get(65))
+        assertEquals(setOf(65L), coordinator.deniedIds.value)
+    }
+
+    @Test
+    fun reusedIdsDoNotJoinWorkFromAnObsoleteOrder() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = AtomicInteger()
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if (calls.incrementAndGet() > 1) return """{"ok":[${postJson(65, "e")}]}"""
+                started.complete(Unit)
+                runBlocking { withTimeout(5000) { release.await() } }
+                return """{"ok":[${postJson(65)}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val coordinator = session.poolCoordinator
+        val pool = PoolSummary(7, "P", "", "series", true, 2, listOf(65, 66))
+        val old = coordinator.freezeOrderSnapshot(pool)
+        val pending = async { coordinator.loadPosts(pool.postIds, 7, old.orderVersion) }
+        withTimeout(2000) { started.await() }
+        val fresh = coordinator.freezeOrderSnapshot(pool.copy(postIds = pool.postIds.reversed()), forceRefresh = true)
+        val current = async(start = CoroutineStart.UNDISPATCHED) { coordinator.loadPosts(fresh.orderedIds, 7, fresh.orderVersion) }
+        release.complete(Unit)
+        assertEquals("e", current.await().postsById[65]?.rating)
+        assertTrue(runCatching { pending.await() }.exceptionOrNull() is CancellationException)
+    }
+
+    @Test
+    fun downloadedMetadataCannotSatisfyAnOnlinePoolLookup() = runBlocking {
+        val calls = AtomicInteger()
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                calls.incrementAndGet()
+                return """{"ok":[${postJson(65, "e")}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.postCache.put(testPost(65).copy(rating = "s"))
+        assertEquals("e", session.poolCoordinator.loadPosts(listOf(65)).postsById[65]?.rating)
+        assertEquals(1, calls.get())
+    }
+
+    @Test
+    fun malformedPoolIsADecodeFailureAndCanBeRetried() = runBlocking {
+        var response = """{"ok":{"id":[]}}"""
+        val session = createSession(transport = object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) = response
+            override fun cancel(requestId: Long) = Unit
+        })
+        val result = runCatching { session.loadPool(7) }
+        assertTrue(result.exceptionOrNull() is net.exyz.app.data.BridgeException.Decode)
+        response = """{"ok":${poolJson(7, listOf(65))}}"""
+        assertEquals(listOf(65L), session.loadPool(7).postIds)
+    }
+
+    @Test
+    fun oldBatchCannotReplaceNewerRatingOrBlockAFreshSuccess() = runBlocking {
+        for (response in listOf("""{"err":{"code":"denied"}}""", """{"ok":[${postJson(65)}]}""")) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val session = createSession(transport = object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                    if ("id:65,66" !in opJson) return """{"ok":[${postJson(65, "e")}]}"""
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    return response
+                }
+                override fun cancel(requestId: Long) = Unit
+            })
+            val coordinator = session.poolCoordinator
+            val late = async { coordinator.loadPosts(listOf(65, 66)) }
+            withTimeout(2000) { started.await() }
+            coordinator.loadPosts(listOf(65))
+            release.complete(Unit)
+            val result = late.await()
+            assertFalse("late response supplied stale safe media", result.postsById[65]?.rating == "s")
+            assertFalse(65L in coordinator.deniedIds.value)
+            assertEquals("e", coordinator.loadPosts(listOf(65)).postsById[65]?.rating)
+        }
+    }
+
+    @Test
     fun explicitBatchDenialSurvivesAnOutageUntilTheSiteReturnsThePost() = runBlocking {
         var response = """{"err":{"code":"denied"}}"""
         val session = createSession(transport = object : NativeBridgeTransport {

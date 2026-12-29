@@ -93,8 +93,8 @@ class PoolPersistenceRepositoryTest {
     fun coldResumeAwaitsLastDurableSettlementIncludingBackwardReading() = runBlocking {
         val store = FakeReadingProgressStore()
         val reader = ReadingProgressRepository(store, Site.E621)
-        reader.save(42, 65, 64, 100, false)
-        reader.save(42, 12, 11, 100, false)
+        reader.save(42, 65, 64, 100, { false })
+        reader.save(42, 12, 11, 100, { false })
         val cold = ReadingProgressRepository(store, Site.E621)
         assertEquals(12L, cold.observe(42).first()?.lastPostId)
         assertEquals(11, cold.load(42)?.lastPageIndex)
@@ -102,7 +102,7 @@ class PoolPersistenceRepositoryTest {
     @Test
     fun supersededJumpWaitingForStorageCannotOverwriteTheLastCommit() = runBlocking {
         val store = FakeReadingProgressStore()
-        ReadingProgressRepository(store, Site.E621).save(42, 12, 11, 100, false)
+        ReadingProgressRepository(store, Site.E621).save(42, 12, 11, 100, { false })
         val loading = CompletableDeferred<Unit>()
         val released = CompletableDeferred<Unit>()
         val delayed = object : ReadingProgressStore by store {
@@ -114,13 +114,36 @@ class PoolPersistenceRepositoryTest {
         }
         val repository = ReadingProgressRepository(delayed, Site.E621)
         var active = true
-        val pending = async { repository.save(42, 65, 64, 100, false) { active } }
+        val pending = async { repository.save(42, 65, 64, 100, { false }) { active } }
         loading.await()
         active = false
         released.complete(Unit)
         assertNull(pending.await())
         assertEquals(12L, ReadingProgressRepository(store, Site.E621).load(42)?.lastPostId)
     }
+    @Test
+    fun laterPageBecomingReadableWhileWaitingForStorageKeepsProgressUnfinished() = runBlocking {
+        val store = FakeReadingProgressStore()
+        val loading = CompletableDeferred<Unit>()
+        val released = CompletableDeferred<Unit>()
+        val repository = ReadingProgressRepository(object : ReadingProgressStore by store {
+            override suspend fun loadAll(site: String): List<ReadingProgressEntity> {
+                loading.complete(Unit)
+                released.await()
+                return store.loadAll(site)
+            }
+        }, Site.E621)
+        var laterHidden = true
+        val pending = async { repository.save(42, 65, 64, 100, { laterHidden }) }
+        loading.await()
+        laterHidden = false
+        released.complete(Unit)
+        pending.await()
+        val saved = ReadingProgressRepository(store, Site.E621).load(42)
+        assertEquals(65L, saved?.lastPostId)
+        assertEquals(false, saved?.completed)
+    }
+
     @Test
     fun progressWithSamePoolIdIsIsolatedBySite() = runBlocking {
         val store = FakeReadingProgressStore()

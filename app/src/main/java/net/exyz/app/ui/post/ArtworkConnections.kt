@@ -17,7 +17,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
@@ -121,7 +120,7 @@ internal class ConnectionRequests<K, T>(
                 }
                 deferred.completeExceptionally(cancelled)
                 throw cancelled
-            } catch (error: IOException) {
+            } catch (error: Exception) {
                 if (generations[request] == token && isCurrent()) {
                     val fail = Result.failure<T>(error)
                     results[request] = fail
@@ -135,6 +134,8 @@ internal class ConnectionRequests<K, T>(
                     deferred.completeExceptionally(CancellationException("Stale connection failure"))
                 }
             }
+        }.invokeOnCompletion { cause ->
+            if (cause != null) deferred.completeExceptionally(cause)
         }
         return deferred
     }

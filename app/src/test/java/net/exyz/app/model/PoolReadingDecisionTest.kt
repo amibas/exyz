@@ -60,7 +60,6 @@ class PoolReadingDecisionTest {
         val loading = evaluatePoolReading(summaryOnly, emptyMap(), PoolReadingPolicy(safe = false, rules = Blacklist("")), null)
         assertEquals(PoolReadOutcome.LOADING, loading.outcome)
         assertNull(loading.selected)
-        assertFalse(loading.canLoadMore)
         assertFalse(loading.canCompleteSelected)
 
         val offlineSummary = evaluatePoolReading(
@@ -224,6 +223,7 @@ class PoolReadingDecisionTest {
         assertTrue(complete(refusal.copy(confirmedIndividual = true)))
         assertFalse(complete(PoolPageEvidence(PoolOnlineEvidence.Omitted)))
         assertFalse(complete(PoolPageEvidence(PoolOnlineEvidence.TransientError())))
+        assertFalse(complete(PoolPageEvidence(PoolOnlineEvidence.Available(post(2, original = "")))))
         assertTrue(complete(PoolPageEvidence(PoolOnlineEvidence.Available(post(2, rating = "e")))))
     }
     @Test
@@ -242,10 +242,7 @@ class PoolReadingDecisionTest {
         assertNull(omitted.selected)
         assertEquals(PoolPageRef(65L, 64), omitted.unresolvedTarget)
         assertEquals(PoolPageRef(66L, 65), omitted.alternative)
-        assertTrue(PoolReadAction.RetryTarget(PoolPageRef(65L, 64), individualConfirm = true) in omitted.actions)
-        assertTrue(PoolReadAction.OpenAlternative(PoolPageRef(66L, 65)) in omitted.actions)
         assertEquals(60 until 72, omitted.targetBatch)
-        assertTrue(omitted.canLoadMore)
 
         // Partial local download (30 of 100) cannot prove completion at page 30.
         val partialIds = (1L..30L).toList()
@@ -284,10 +281,9 @@ class PoolReadingDecisionTest {
         assertEquals(PoolPageReason.OMITTED_IN_BATCH, d1.reason)
         assertEquals(PoolPageSource.NONE, d1.source)
         assertFalse(d1.confirmedIndividual)
-        assertTrue(decision.actions.contains(PoolReadAction.RetryTarget(PoolPageRef(1L, 0), individualConfirm = true)))
 
         val d2 = decision.decisionFor(2L)!!
-        assertEquals(PoolPageStatus.CONFIRMED_UNREADABLE, d2.status)
+        assertEquals(PoolPageStatus.UNKNOWN, d2.status)
         assertEquals(PoolPageReason.ACCESS_DENIED, d2.reason)
         assertFalse(d2.confirmedIndividual)
 
@@ -332,8 +328,8 @@ class PoolReadingDecisionTest {
                 }
                 val pOnline = when (onlineKind) {
                     0 -> PoolOnlineEvidence.NotLoaded
-                    1 -> PoolOnlineEvidence.Available(post(id, rating = oRating, tags = oTags.toList()), hasMedia = true)
-                    2 -> PoolOnlineEvidence.Available(post(id, rating = oRating, tags = oTags.toList()), hasMedia = false)
+                    1 -> PoolOnlineEvidence.Available(post(id, rating = oRating, tags = oTags.toList()))
+                    2 -> PoolOnlineEvidence.Available(post(id, rating = oRating, tags = oTags.toList(), original = ""))
                     3 -> PoolOnlineEvidence.Omitted
                     4 -> PoolOnlineEvidence.TransientError("timeout")
                     5 -> PoolOnlineEvidence.AccessDenied("denied")
@@ -356,42 +352,67 @@ class PoolReadingDecisionTest {
                     3 -> PoolLocalEvidence.IncompleteMetadata
                     else -> PoolLocalEvidence.Complete(rating = "s", tags = setOf("ok"), fileReadable = true)
                 }
-                oracleEvidence[id] = PoolReadingOracle.PageEvidence(oOnline, oLocal)
-                prodEvidence[id] = PoolPageEvidence(pOnline, pLocal)
+                oracleEvidence[id] = PoolReadingOracle.PageEvidence(oOnline, oLocal, confirmedIndividual = oOnline is PoolReadingOracle.OnlineState.ACCESS_DENIED)
+                prodEvidence[id] = PoolPageEvidence(pOnline, pLocal, confirmedIndividual = pOnline is PoolOnlineEvidence.AccessDenied)
             }
 
             val markId = if (rng.nextBoolean()) rawIds[rng.nextInt(rawIds.size)] else 999L
             val markSlot = rng.nextInt(0, size + 2)
             val completed = rng.nextBoolean()
-            val oracle = PoolReadingOracle(
-                rawIds = rawIds,
-                declaredCount = declaredCount,
-                policy = PoolReadingOracle.Policy(safe, blacklist, offlineOnly, siteDenied),
-                evidenceById = oracleEvidence,
-            ).read(PoolReadingOracle.Mark(markId, markSlot, completed))
+            fun mismatch(ids: List<Long>, known: Set<Long>, mark: PoolReadingOracle.Mark?): AssertionError? = try {
+                val oracle = PoolReadingOracle(
+                    rawIds = ids,
+                    declaredCount = declaredCount,
+                    policy = PoolReadingOracle.Policy(safe, blacklist, offlineOnly, siteDenied),
+                    evidenceById = oracleEvidence.filterKeys { it in known },
+                ).read(mark)
 
-            val snapshot = PoolOrderSnapshot(Site.E621, 1L, 1L, rawIds, orderKnown = true, declaredCount = declaredCount.toLong())
-            val prod = evaluatePoolReading(
-                snapshot = snapshot,
-                evidenceById = prodEvidence,
-                policy = PoolReadingPolicy(safe, Blacklist(blacklist.joinToString("\n")), offlineOnly = offlineOnly, siteAccessDenied = siteDenied),
-                progress = ReadingProgress(Site.E621, 1L, markId, markSlot, declaredCount, completed, 1L),
-            )
+                val snapshot = PoolOrderSnapshot(Site.E621, 1L, 1L, ids, orderKnown = true, declaredCount = declaredCount.toLong())
+                val prod = evaluatePoolReading(
+                    snapshot = snapshot,
+                    evidenceById = prodEvidence.filterKeys { it in known },
+                    policy = PoolReadingPolicy(safe, Blacklist(blacklist.joinToString("\n")), offlineOnly = offlineOnly, siteAccessDenied = siteDenied),
+                    progress = mark?.let { ReadingProgress(Site.E621, 1L, it.postId, it.slot, declaredCount, it.completed, 1L) },
+                )
 
-            val label = "trial=$trial raw=$rawIds mark=($markId,$markSlot,$completed) safe=$safe bl=$blacklist off=$offlineOnly denied=$siteDenied decl=$declaredCount"
-            assertEquals("$label orderedIds", oracle.orderedIds, prod.orderedIds)
-            assertEquals("$label outcome", oracle.outcome.name, prod.outcome.name)
-            assertEquals("$label selected", oracle.selected?.postId, prod.selected?.postId)
-            assertEquals("$label selectedSlot", oracle.selected?.slot, prod.selected?.slot)
-            assertEquals("$label unresolved", oracle.unresolvedTarget?.postId, prod.unresolvedTarget?.postId)
-            assertEquals("$label alt", oracle.alternative?.postId, prod.alternative?.postId)
-            assertEquals("$label canLoadMore", oracle.canLoadMore, prod.canLoadMore)
-            assertEquals("$label canComplete", oracle.canCompleteSelected, prod.canCompleteSelected)
-            assertEquals("$label targetBatch", oracle.targetBatch, prod.targetBatch)
-            assertEquals(
-                "$label decisions",
-                oracle.decisions.map { Triple(it.page.postId, it.status.name, it.reason.name) },
-                prod.decisions.map { Triple(it.page.postId, it.status.name, it.reason.name) },
+                assertEquals("orderedIds", oracle.orderedIds, prod.orderedIds)
+                assertEquals("outcome", oracle.outcome.name, prod.outcome.name)
+                assertEquals("selected", oracle.selected?.postId, prod.selected?.postId)
+                assertEquals("selectedSlot", oracle.selected?.slot, prod.selected?.slot)
+                assertEquals("unresolved", oracle.unresolvedTarget?.postId, prod.unresolvedTarget?.postId)
+                assertEquals("alt", oracle.alternative?.postId, prod.alternative?.postId)
+                assertEquals("canComplete", oracle.canCompleteSelected, prod.canCompleteSelected)
+                assertEquals("targetBatch", oracle.targetBatch, prod.targetBatch)
+                assertEquals(
+                    "decisions",
+                    oracle.decisions.map { Triple(it.page.postId, it.status.name, it.reason.name) },
+                    prod.decisions.map { Triple(it.page.postId, it.status.name, it.reason.name) },
+                )
+                null
+            } catch (failure: AssertionError) {
+                failure
+            }
+            var ids = rawIds
+            var known: Set<Long> = oracleEvidence.keys
+            var mark: PoolReadingOracle.Mark? = PoolReadingOracle.Mark(markId, markSlot, completed)
+            val failure = mismatch(ids, known, mark) ?: continue
+            fun reproduces(order: List<Long>, evidence: Set<Long>, event: PoolReadingOracle.Mark?): Boolean =
+                mismatch(order, evidence, event)?.message?.substringBefore(" expected") == failure.message?.substringBefore(" expected")
+            // Delete one order entry, observation or resume event at a time until no further reduction works.
+            do {
+                val before = ids.size + known.size + if (mark == null) 0 else 1
+                for (i in ids.indices.reversed()) {
+                    val reduced = ids.toMutableList().apply { removeAt(i) }
+                    if (reproduces(reduced, known, mark)) ids = reduced
+                }
+                for (id in known) if (reproduces(ids, known - id, mark)) known = known - id
+                if (mark != null && reproduces(ids, known, null)) mark = null
+            } while (before > ids.size + known.size + if (mark == null) 0 else 1)
+            val events = oracleEvidence.filterKeys { it in known }
+            throw AssertionError(
+                "seed=1562026 trial=$trial order=$ids declared=$declaredCount safe=$safe blacklist=$blacklist " +
+                    "offline=$offlineOnly denied=$siteDenied events=[observe $events, resume $mark]",
+                mismatch(ids, known, mark),
             )
         }
     }

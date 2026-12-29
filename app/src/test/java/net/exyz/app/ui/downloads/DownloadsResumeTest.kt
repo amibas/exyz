@@ -29,7 +29,7 @@ class DownloadsResumeTest {
         )
         val progress = ReadingProgress(Site.E621, 9, 11, 0, 3, false, 20)
 
-        assertEquals(11L, resolveDownloadedPoolPost(records, progress, false, Blacklist("")))
+        assertEquals(11L, resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(false, Blacklist(""))))
     }
 
     @Test
@@ -40,14 +40,13 @@ class DownloadsResumeTest {
             record(12, 2, DownloadState.DONE),
         )
 
-        assertEquals(11L, resolveDownloadedPoolPost(records, null, false, Blacklist("")))
+        assertEquals(11L, resolveDownloadedPoolPost(records, null, PoolReadingPolicy(false, Blacklist(""))))
         assertEquals(
             11L,
             resolveDownloadedPoolPost(
                 records,
                 ReadingProgress(Site.E621, 9, 12, 2, 2, true, 20),
-                false,
-                Blacklist(""),
+                PoolReadingPolicy(false, Blacklist("")),
             ),
         )
     }
@@ -61,8 +60,8 @@ class DownloadsResumeTest {
         )
         val progress = ReadingProgress(Site.E621, 9, 10, 0, 2, false, 20)
 
-        assertEquals(11L, resolveDownloadedPoolPost(records, progress, true, Blacklist("")))
-        assertNull(resolveDownloadedPoolPost(records, progress, true, Blacklist("wolf")))
+        assertEquals(11L, resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist(""))))
+        assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("wolf"))))
     }
 
     @Test
@@ -76,10 +75,10 @@ class DownloadsResumeTest {
         val readableCheck: (DownloadRecord) -> Boolean = { it.postId != 10L }
         assertEquals(
             11L,
-            resolveDownloadedPoolPost(records, progress, true, Blacklist(""), fileReadable = readableCheck),
+            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("")), fileReadable = readableCheck),
         )
         assertNull(
-            resolveDownloadedPoolPost(records, progress, true, Blacklist(""), fileReadable = { false }),
+            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("")), fileReadable = { false }),
         )
     }
 
@@ -92,30 +91,31 @@ class DownloadsResumeTest {
         val progress = ReadingProgress(Site.E621, 9, 10, 0, 2, false, 20)
 
         assertNull(
-            resolveDownloadedPoolPost(records, progress, true, Blacklist(""), siteAccessDenied = true),
+            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist(""), siteAccessDenied = true)),
         )
         assertEquals(
             11L,
-            resolveDownloadedPoolPost(records, progress, true, Blacklist(""), revokedIds = setOf(10L)),
+            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist(""), revokedIds = setOf(10L))),
         )
-        assertEquals(
-            11L,
-            resolveDownloadedPoolPost(records, progress, true, Blacklist(""), deniedIds = setOf(10L)),
-        )
+        val withheld = PoolReadingPolicy(true, Blacklist(""), deniedIds = setOf(10L))
+        val decision = evaluateDownloadedPool(records, progress, withheld) { true }
+        assertEquals(PoolPageStatus.UNKNOWN, decision?.decisionFor(10)?.status)
+        assertNull(decision?.selected)
+        assertEquals(11L, decision?.alternative?.postId)
         // Missing score/favorites/uploader fields must fail closed instead of comparing against 0/empty.
-        assertNull(resolveDownloadedPoolPost(records, progress, true, Blacklist("score:>10")))
-        assertNull(resolveDownloadedPoolPost(records, progress, true, Blacklist("favcount:>5")))
-        assertNull(resolveDownloadedPoolPost(records, progress, true, Blacklist("uploader:blocked_user")))
-        assertNull(resolveDownloadedPoolPost(records, progress, true, Blacklist("userid:42")))
-        assertEquals(10L, resolveDownloadedPoolPost(records, progress, true, Blacklist("wolf score:>10")))
-        assertNull(resolveDownloadedPoolPost(records.map { it.copy(ext = "") }, progress, true, Blacklist("type:gif")))
+        assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("score:>10"))))
+        assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("favcount:>5"))))
+        assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("uploader:blocked_user"))))
+        assertNull(resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("userid:42"))))
+        assertEquals(10L, resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("wolf score:>10"))))
+        assertNull(resolveDownloadedPoolPost(records.map { it.copy(ext = "") }, progress, PoolReadingPolicy(true, Blacklist("type:gif"))))
         assertNull(
-            resolveDownloadedPoolPost(records, progress, true, Blacklist("userid:42"), blockAuthors = true),
+            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("userid:42"), blockAuthors = true)),
         )
         // Missing dimensions fail closed for post 10 while post 11 with width=800 passes width:<500.
         assertEquals(
             11L,
-            resolveDownloadedPoolPost(records, progress, true, Blacklist("width:<500")),
+            resolveDownloadedPoolPost(records, progress, PoolReadingPolicy(true, Blacklist("width:<500"))),
         )
     }
 
@@ -154,9 +154,9 @@ class DownloadsResumeTest {
         val inA = downloadedPoolRecords(listOf(first, shared), Site.E621, 42)
         val inB = downloadedPoolRecords(listOf(first, shared), Site.E621, 43)
         val savedB = ReadingProgress(Site.E621, 43, 99, 0, 2, false, 20)
-        assertEquals(10L, resolveDownloadedPoolPost(inA, savedB, true, Blacklist("")))
-        assertEquals(99L, resolveDownloadedPoolPost(inB, savedB, true, Blacklist("")))
-        assertEquals(99L, resolveDownloadedPoolPost(inA, savedB.copy(poolId = 42, lastPageIndex = 1), true, Blacklist("")))
+        assertEquals(10L, resolveDownloadedPoolPost(inA, savedB, PoolReadingPolicy(true, Blacklist(""))))
+        assertEquals(99L, resolveDownloadedPoolPost(inB, savedB, PoolReadingPolicy(true, Blacklist(""))))
+        assertEquals(99L, resolveDownloadedPoolPost(inA, savedB.copy(poolId = 42, lastPageIndex = 1), PoolReadingPolicy(true, Blacklist(""))))
     }
 
     private fun record(

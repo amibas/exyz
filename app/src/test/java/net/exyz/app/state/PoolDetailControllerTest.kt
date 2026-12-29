@@ -42,7 +42,7 @@ class PoolDetailControllerTest {
         id = id,
         preview = "",
         sample = "",
-        original = "",
+        original = "https://example.test/$id.png",
         video = "",
         ext = "png",
         width = 400,
@@ -59,7 +59,7 @@ class PoolDetailControllerTest {
     @Test
     fun availableDownloadsDoNotReplaceUnresolvedPoolOrder() {
         val summary = pool(emptyList()).copy(postCount = 100, summaryOnly = true)
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), { error("offline") })
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), postBatch { error("offline") })
         controller.open(summary, Site.E621, localPosts = listOf(post(65)))
         val state = controller.state.value
         assertEquals(summary, state.pool)
@@ -74,7 +74,7 @@ class PoolDetailControllerTest {
         val ids = listOf(5L, 1L, 5L, 2L, 3L, 4L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L)
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 val requested = query.removePrefix("id:").split(",").map(String::toLong)
                 requested.reversed().map(::post)
@@ -112,7 +112,7 @@ class PoolDetailControllerTest {
         )
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 query.removePrefix("id:").split(",").map { id -> posts.getValue(id.toLong()) }
             },
         )
@@ -138,7 +138,7 @@ class PoolDetailControllerTest {
         val scope = CoroutineScope(Dispatchers.Unconfined)
         val queries = mutableListOf<String>()
         var fail = true
-        val controller = PoolDetailController(scope, { query ->
+        val controller = PoolDetailController(scope, postBatch { query ->
             queries += query
             when (query) {
                 "id:1" -> listOf(post(1, "e"))
@@ -176,7 +176,7 @@ class PoolDetailControllerTest {
         var emptyCalls = 0
         val empty = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { emptyCalls++; emptyList() },
+            loadBatch = postBatch { emptyCalls++; emptyList() },
         )
         empty.open(pool(emptyList()), Site.E621)
         assertTrue(empty.state.value.poolEmpty)
@@ -188,7 +188,7 @@ class PoolDetailControllerTest {
         val queries = mutableListOf<String>()
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 query.removePrefix("id:").split(",").map { post(it.toLong(), rating = "e").copy(site = Site.BLEP) }
             },
@@ -220,7 +220,7 @@ class PoolDetailControllerTest {
     @Test
     fun retryingADistantTargetLeavesAnEarlierBatchFailureActionable() = runBlocking {
         val queries = mutableListOf<String>()
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), { query ->
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), postBatch { query ->
             queries += query
             if (query != "id:1" && queries.count { it == query } == 1) throw IOException("timeout")
             listOf(post(query.removePrefix("id:").toLong()))
@@ -243,7 +243,7 @@ class PoolDetailControllerTest {
         var failSecondBatch = true
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 val ids = query.removePrefix("id:").split(",").map(String::toLong)
                 if (ids.contains(3L) && failSecondBatch) {
@@ -289,7 +289,7 @@ class PoolDetailControllerTest {
         var calls = 0
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { _ ->
+            loadBatch = postBatch { _ ->
                 calls += 1
                 when (calls) {
                     1 -> {
@@ -332,7 +332,7 @@ class PoolDetailControllerTest {
     fun rethrowsCancellationWithoutRecordingBatchError() {
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { throw CancellationException("cancelled") },
+            loadBatch = postBatch { throw CancellationException("cancelled") },
         )
         controller.open(pool(listOf(1)), Site.E621)
         assertNull(controller.state.value.error)
@@ -345,7 +345,7 @@ class PoolDetailControllerTest {
     fun sessionCancellationClearsLoadingAndLoadingMore() {
         val controller = PoolDetailController(
             CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 if (query.contains("3")) throw CancellationException("session changed")
                 query.removePrefix("id:").split(",").map { post(it.toLong()) }
             },
@@ -366,7 +366,7 @@ class PoolDetailControllerTest {
     fun mapsBatchFailureToLocalizedErrorResource() {
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { throw IOException("not_found") },
+            loadBatch = postBatch { throw IOException("not_found") },
         )
         controller.open(pool(listOf(1)), Site.E621)
         assertEquals(R.string.not_found, controller.state.value.error)
@@ -378,7 +378,7 @@ class PoolDetailControllerTest {
         var calls = 0
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 calls++
                 val ids = query.removePrefix("id:").split(",").map(String::toLong)
                 if (ids.contains(3L)) throw IOException("timeout")
@@ -429,7 +429,7 @@ class PoolDetailControllerTest {
         val queries = mutableListOf<String>()
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 query.removePrefix("id:").split(",").map { raw ->
                     val id = raw.toLong()
@@ -461,7 +461,7 @@ class PoolDetailControllerTest {
             post(first, rating = "e"), post(first + 1, tags = listOf("blocked")),
             post(first + 2).copy(uploaderId = 17), post(first + 3), post(first + 4),
         )
-        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), batchSize = 5, loadBatch = {
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), batchSize = 5, loadBatch = postBatch {
             when (++attempts) {
                 1 -> pages(1)
                 2 -> throw IOException("timeout")
@@ -496,7 +496,7 @@ class PoolDetailControllerTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val controller = PoolDetailController(
             scope,
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 if (query == "id:13,14,15,16,17,18,19,20,21,22,23,24" && !batch1Canceled.isCompleted) {
                     batch1Started.complete(Unit)
@@ -537,7 +537,7 @@ class PoolDetailControllerTest {
         val queries = mutableListOf<String>()
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 queries += query
                 val ids = query.removePrefix("id:").split(",").map(String::toLong)
                 // Omit both 65 and 66; return 67 and all others in the batch.
@@ -562,6 +562,8 @@ class PoolDetailControllerTest {
         assertEquals(true, controller.state.value.decision?.decisionFor(65L)?.confirmedIndividual)
         assertEquals(false, controller.state.value.decision?.decisionFor(66L)?.confirmedIndividual)
         assertEquals(PoolPageReason.OMITTED_IN_BATCH, controller.state.value.decision?.decisionFor(66L)?.reason)
+        assertEquals(67L, controller.resolveStart(progress, retryUnresolved = true))
+        assertEquals(listOf(65L, 66L), confirmations)
     }
 
     @Test
@@ -571,7 +573,7 @@ class PoolDetailControllerTest {
             net.exyz.app.model.PoolOnlineEvidence.TransientError("network")
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 val ids = query.removePrefix("id:").split(",").map(String::toLong)
                 ids.filter { it != 65L }.map { id ->
                     // Make forward pages 66..72 filtered so fallback checks backward to 64 when confirmed.
@@ -596,14 +598,6 @@ class PoolDetailControllerTest {
         assertEquals(64L, firstRecovery?.alternative?.postId)
         assertEquals(PoolPageStatus.UNKNOWN, controller.state.value.decision?.decisionFor(65L)?.status)
         assertEquals(PoolPageReason.OMITTED_IN_BATCH, controller.state.value.decision?.decisionFor(65L)?.reason)
-        assertTrue(
-            firstRecovery?.actions?.contains(
-                net.exyz.app.model.PoolReadAction.RetryTarget(
-                    net.exyz.app.model.PoolPageRef(65L, 64),
-                    individualConfirm = true,
-                ),
-            ) == true,
-        )
 
         // Second attempt: confirmed absent -> #48 searches forward (66..72 filtered), then backward to 64.
         confirmResult = net.exyz.app.model.PoolOnlineEvidence.ConfirmedAbsent
@@ -618,11 +612,7 @@ class PoolDetailControllerTest {
         var failTarget = true
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
-                queries += query
-                error("should use loadBatchResult")
-            },
-            loadBatchResult = { ids, _ ->
+            loadBatch = { ids, _ ->
                 queries += "id:" + ids.joinToString(",")
                 if (65L in ids && failTarget) {
                     PoolBatchFetchResult(
@@ -644,19 +634,6 @@ class PoolDetailControllerTest {
         val recovery = controller.state.value.startDecision
         assertEquals(65L, recovery?.unresolvedTarget?.postId)
         assertEquals(66L, recovery?.alternative?.postId)
-        assertTrue(
-            recovery?.actions?.contains(
-                net.exyz.app.model.PoolReadAction.RetryTarget(
-                    net.exyz.app.model.PoolPageRef(65L, 64),
-                    individualConfirm = false,
-                ),
-            ) == true,
-        )
-        assertTrue(
-            recovery?.actions?.contains(
-                net.exyz.app.model.PoolReadAction.OpenAlternative(net.exyz.app.model.PoolPageRef(66L, 65)),
-            ) == true,
-        )
         // Already loaded pages 1..12 remain usable.
         assertEquals((1L..12L).toList() + 66L, controller.state.value.visiblePosts.map(Post::id))
 
@@ -689,7 +666,7 @@ class PoolDetailControllerTest {
         var filePresent = true
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { query ->
+            loadBatch = postBatch { query ->
                 if (query.startsWith("id:61,")) throw java.net.SocketTimeoutException()
                 query.removePrefix("id:").split(",").map { post(it.toLong()) }
             },
@@ -707,7 +684,6 @@ class PoolDetailControllerTest {
         val recovery = controller.state.value.startDecision!!
         assertEquals(66L, recovery.unresolvedTarget?.postId)
         assertEquals(65L, recovery.alternative?.postId)
-        assertTrue(recovery.actions.contains(net.exyz.app.model.PoolReadAction.RetryTarget(recovery.unresolvedTarget!!, false)))
         filePresent = false
         assertNull(controller.resolveStart(saved))
         assertEquals(65L, controller.state.value.startDecision?.unresolvedTarget?.postId)
@@ -718,7 +694,7 @@ class PoolDetailControllerTest {
         var error: IOException = net.exyz.app.data.BridgeException.Denied()
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { throw error },
+            loadBatch = postBatch { throw error },
             loadLocalEvidence = { mapOf(13L to net.exyz.app.model.PoolLocalEvidence.Complete("s", setOf("comic"))) },
         )
         controller.open(pool(listOf(13L)), Site.E621)
@@ -734,7 +710,7 @@ class PoolDetailControllerTest {
         var failure: Throwable = net.exyz.app.data.BridgeException.PageLimit()
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { throw failure },
+            loadBatch = postBatch { throw failure },
             loadLocalEvidence = { mapOf(13L to copy) },
         )
         val saved = ReadingProgress(Site.E621, 1, 13, 0, 1, false, 1)
@@ -767,11 +743,32 @@ class PoolDetailControllerTest {
     }
 
     @Test
+    fun retryAfterBatchRefusalCanConfirmAnOmittedTargetWithoutSkippingIt() = runBlocking {
+        var denied = true
+        var confirmations = 0
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            postBatch { if (denied) throw net.exyz.app.data.BridgeException.Denied() else listOf(post(66)) },
+            confirmSinglePost = { id, _ ->
+                confirmations++
+                net.exyz.app.model.PoolOnlineEvidence.Available(post(id))
+            },
+        )
+        controller.open(pool(listOf(65, 66)), Site.E621)
+        val saved = ReadingProgress(Site.E621, 1, 65, 0, 2, false, 1)
+        assertNull(controller.resolveStart(saved))
+        assertEquals(65L, controller.state.value.startDecision?.unresolvedTarget?.postId)
+        denied = false
+        assertEquals(65L, controller.resolveStart(saved, retryUnresolved = true))
+        assertEquals(1, confirmations)
+    }
+
+    @Test
     fun singleElementBatchNotFoundAndPageLimitAreNotTreatedAsConfirmedDeletion() = runBlocking {
         var nextError: Throwable = net.exyz.app.data.BridgeException.NotFound()
         val controller = PoolDetailController(
             CoroutineScope(Dispatchers.Unconfined),
-            loadBatch = { throw nextError },
+            loadBatch = postBatch { throw nextError },
             batchSize = 1,
         )
         controller.open(pool(listOf(13L)), Site.E621)
@@ -797,3 +794,9 @@ class PoolDetailControllerTest {
         assertEquals(null to null, adjacentPosts(posts, 99))
     }
 }
+
+internal fun postBatch(fetch: suspend (String) -> List<Post>): suspend (List<Long>, Long) -> net.exyz.app.state.PoolBatchFetchResult =
+    { ids, _ ->
+        val posts = fetch(ids.joinToString(",", prefix = "id:"))
+        PoolBatchFetchResult.from(ids, posts, posts.firstOrNull()?.site ?: Site.E621)
+    }

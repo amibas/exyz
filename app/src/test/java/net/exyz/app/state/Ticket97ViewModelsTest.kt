@@ -1,5 +1,6 @@
 package net.exyz.app.state
 
+import net.exyz.app.model.PoolReadingPolicy
 import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -393,6 +394,7 @@ class Ticket97ViewModelsTest {
             val rows = "${samplePostJson(42)},${samplePostJson(41)}"
             val (session, settings) = newSession(fakeTransport { op ->
                 when {
+                    "tag_counts" in op -> """{"ok":{}}"""
                     "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader","safe":true}}"""
                     "\"op\":\"post\"" in op -> response
                     "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
@@ -515,6 +517,7 @@ class Ticket97ViewModelsTest {
             when {
                 "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
                 "owner_id" in op -> """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+                "tag_counts" in op -> """{"ok":{}}"""
                 else -> """{"ok":[${samplePostJson(42)}]}"""
             }
         })
@@ -544,7 +547,8 @@ class Ticket97ViewModelsTest {
     @Test
     fun removingBlacklistRestoresRowsWhileDetailRemainsOpen(): Unit = runBlocking {
         val (session, settings) = newSession(fakeTransport { op ->
-            if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
+            if ("tag_counts" in op) """{"ok":{}}"""
+            else if ("owner_id" in op) """{"ok":{"posts":[${samplePostJson(42)}],"raw_count":1}}"""
             else """{"ok":[${samplePostJson(42)}]}"""
         })
         val tabs = listOf(ProfileUploadsViewModel(session, 17, settings, scope),
@@ -564,6 +568,7 @@ class Ticket97ViewModelsTest {
         val pages = AtomicInteger()
         val (session, settings) = newSession(fakeTransport { op ->
             when {
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "\"op\":\"post\"" in op -> """{"err":{"code":"denied","http_status":403}}"""
                 else -> {
@@ -603,6 +608,7 @@ class Ticket97ViewModelsTest {
         val fresh = "https://example.com/current.jpg"
         val (session, settings) = newSession(fakeTransport { op ->
             when {
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "user_profile" in op -> """{"ok":{"id":17,"name":"owner","avatar_id":42}}"""
                 "\"op\":\"post\"" in op -> if (details.incrementAndGet() == 1)
@@ -654,6 +660,7 @@ class Ticket97ViewModelsTest {
         val details = AtomicInteger()
         val (session, settings) = newSession(fakeTransport { op ->
             when {
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "\"op\":\"post\"" in op -> if (details.incrementAndGet() == 1)
                     """{"err":{"code":"denied","http_status":403}}"""
@@ -713,6 +720,7 @@ class Ticket97ViewModelsTest {
         val (session, settings) = newSession(fakeTransport { op ->
             when {
                 "settings" in op && reads.incrementAndGet() == 2 -> """{"err":{"code":"network"}}"""
+                "tag_counts" in op -> """{"ok":{}}"""
                 "settings" in op || "verify" in op -> """{"ok":{"id":7,"name":"reader"}}"""
                 "user_profile" in op -> """{"ok":{"id":17,"name":"Owner"}}"""
                 else -> """{"ok":[${samplePostJson(reads.get().toLong())}]}"""
@@ -875,7 +883,7 @@ class Ticket97ViewModelsTest {
         val order = PoolOrderSnapshot(session.site, 7, 0, (1L..100L).toList())
         val active = AtomicInteger(65)
         suspend fun settle(id: Int, readable: () -> Boolean) {
-            val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(id.toLong(), id - 1), readable)
+            val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(id.toLong(), id - 1), { false }, readable)
             library.recordPoolReadingProgress(request, PoolPageSettlement(id.toLong(), id - 1, 100, false))
         }
         settle(65) { true }
@@ -888,7 +896,7 @@ class Ticket97ViewModelsTest {
                 poolId = 7, poolPosition = 65, poolPostCount = 100,
             )
             fun offlineTarget() = net.exyz.app.ui.pools.resolveDownloadedPoolPost(
-                listOf(record), null, true, net.exyz.app.model.Blacklist(""),
+                listOf(record), null, PoolReadingPolicy(true, net.exyz.app.model.Blacklist("")),
             ) { storage.isReadable(it.localUri) }
             assertEquals(66L, offlineTarget())
             assertTrue(file.delete())
@@ -922,12 +930,12 @@ class Ticket97ViewModelsTest {
         val (session, settings) = newSession(fakeTransport { error("No Site request") })
         val vm = library(session, settings)
         val order = PoolOrderSnapshot(Site.E621, 7, 0, (1L..100L).toList())
-        fun request(id: Long) = PoolPageRequest(order, session.epoch.get(), PoolPageRef(id, id.toInt() - 1)) { true }
+        fun request(id: Long) = PoolPageRequest(order, session.epoch.get(), PoolPageRef(id, id.toInt() - 1), { false }) { true }
         vm.recordPoolReadingProgress(request(12), PoolPageSettlement(12, 11, 100, false))
         withTimeout(2_000) { vm.readingProgress.first { items -> items.any { it.lastPostId == 12L } } }
         session.postCache.revoke(65L)
         vm.recordPoolReadingProgress(request(65), PoolPageSettlement(65, 64, 100, false))
-        val other = PoolPageRequest(PoolOrderSnapshot(Site.E621, 8, 0, listOf(66)), session.epoch.get(), PoolPageRef(66, 0)) { true }
+        val other = PoolPageRequest(PoolOrderSnapshot(Site.E621, 8, 0, listOf(66)), session.epoch.get(), PoolPageRef(66, 0), { true }) { true }
         vm.recordPoolReadingProgress(other, PoolPageSettlement(66, 0, 1, true))
         val progress = withTimeout(2_000) { vm.readingProgress.first { items -> items.any { it.poolId == 8L } } }
         assertEquals(12L, progress.single { it.poolId == 7L }.lastPostId)
@@ -950,7 +958,7 @@ class Ticket97ViewModelsTest {
         withTimeout(2_000) { vm.poolBookmarks.first { it.any { p -> p.poolId == 7L } } }
 
         val order = session.poolCoordinator.freezeOrderSnapshot(pool)
-        val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(2, 1)) { true }
+        val request = PoolPageRequest(order, session.epoch.get(), PoolPageRef(2, 1), { true }) { true }
         vm.recordPoolReadingProgress(request, PoolPageSettlement(postId = 2L, pageIndex = 1, totalPosts = 2, completed = true))
         withTimeout(2_000) { vm.readingProgress.first { it.any { p -> p.poolId == 7L && p.completed } } }
     }
@@ -1165,12 +1173,11 @@ class Ticket97ViewModelsTest {
             pool = poolSummary,
             downloads = emptyList(),
             progress = progress,
-            safe = true,
-            rules = net.exyz.app.model.Blacklist(""),
+            PoolReadingPolicy(true, net.exyz.app.model.Blacklist("")),
         ) { batch ->
-            batch.map { id ->
+            PoolBatchFetchResult(batch.associateWith { id ->
                 samplePost(id).copy(rating = if (id == 65L) "e" else "s")
-            }
+            })
         }?.startPostId
 
         // Saved page 65 is filtered under safe mode -> all routes land on page 66.
