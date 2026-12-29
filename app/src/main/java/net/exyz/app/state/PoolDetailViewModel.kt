@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import net.exyz.app.data.GalleryGateway
+import net.exyz.app.data.BridgeException
+import net.exyz.app.data.isPermanentBridgeError
 import net.exyz.app.data.PoolBookmarkRepository
 import net.exyz.app.model.Blacklist
 import net.exyz.app.model.PoolReadingPolicy
@@ -30,7 +31,6 @@ internal class PoolDetailViewModel(
     val siteSession: SiteSession,
     private val poolId: Long,
     private val poolBookmarkRepository: PoolBookmarkRepository? = null,
-    private val gateway: GalleryGateway = siteSession.galleryGateway,
     coroutineScope: CoroutineScope? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
@@ -93,112 +93,44 @@ internal class PoolDetailViewModel(
         }
     }
 
-    private suspend fun loadBatchInternal(ids: List<Long>, expectedOrderVersion: Long?): PoolBatchFetchResult {
-        if (gateway === siteSession.galleryGateway) {
-            return siteSession.poolCoordinator.loadPosts(
-                ids = ids,
-                poolId = poolId,
-                expectedOrderVersion = expectedOrderVersion,
-            )
-        }
-        val requestSession = siteSession.epoch.get()
-        val cacheVersion = siteSession.postCache.revocationVersion()
-        val auth = siteSession.credentials.get()
-        val query = ids.joinToString(",", prefix = "id:")
-        val loaded = gateway.search(query, page = 1, limit = maxOf(40, ids.size), credentials = auth) {
-            requestSession == siteSession.epoch.get()
-        }
-        val requested = ids.toHashSet()
-        val matched = LinkedHashMap<Long, net.exyz.app.model.Post>()
-        for (post in loaded) {
-            if (post.site == siteSession.site && post.id in requested) matched.putIfAbsent(post.id, post)
-        }
-        siteSession.cacheIfCurrent(requestSession) { siteSession.postCache.putAll(matched.values, cacheVersion) }
-        return PoolBatchFetchResult(postsById = matched, omittedIds = requested - matched.keys)
-    }
+    private suspend fun loadBatchInternal(ids: List<Long>, expectedOrderVersion: Long?) =
+        siteSession.poolCoordinator.loadPosts(ids, poolId, expectedOrderVersion)
 
-    fun hydrate(forceRemote: Boolean = false) {
-        if (!forceRemote) {
-            val cached = siteSession.poolCache.get(poolId)
-            if (cached != null) {
-                poolError.value = null
-                loadingPool.value = false
-                orderRefreshFailed.value = false
-                val snapshot = siteSession.poolCoordinator.freezeOrderSnapshot(cached, forceRefresh = !cached.orderKnown)
-                controller.open(cached, siteSession.site, keepFrozenOrder = cached.orderKnown, orderVersionOverride = snapshot.orderVersion)
-                if (cached.orderKnown) return
-                refreshOrderInBackground(requestSession = siteSession.epoch.get())
-                return
-            }
-        }
+    private fun hydrate(forceRemote: Boolean = false) {
+        val requestSession = siteSession.epoch.get()
+        val coordinator = siteSession.poolCoordinator
+        val cached = siteSession.poolCache.get(poolId)
         loadingPool.value = true
         poolError.value = null
         orderRefreshFailed.value = false
-        val requestSession = siteSession.epoch.get()
-        val auth = siteSession.credentials.get()
         vmScope.launch {
             try {
-                val bookmark = if (forceRemote) null else poolBookmarkRepository?.findBookmark(poolId)
-                if (requestSession != siteSession.epoch.get()) return@launch
-                if (bookmark != null) {
-                    val summary = bookmark.toPoolSummary()
-                    val summarySnapshot = siteSession.poolCoordinator.freezeOrderSnapshot(summary, forceRefresh = true)
-                    loadingPool.value = false
-                    poolError.value = null
-                    controller.open(summary, siteSession.site, orderVersionOverride = summarySnapshot.orderVersion)
-                    refreshOrderInBackground(requestSession)
-                    return@launch
-                }
-                val loaded = if (gateway === siteSession.galleryGateway) {
-                    siteSession.poolCoordinator.loadPoolSummary(poolId, requestSession, forceRefresh = forceRemote)
-                } else {
-                    gateway.poolSummary(poolId, auth) { requestSession == siteSession.epoch.get() }.also {
-                        siteSession.cacheIfCurrent(requestSession) { if (it.orderKnown) siteSession.poolCache.put(it) }
+                if (!forceRemote) {
+                    val saved = cached ?: poolBookmarkRepository?.findBookmark(poolId)?.toPoolSummary()
+                    if (requestSession != siteSession.epoch.get()) return@launch
+                    if (saved != null) {
+                        val snapshot = coordinator.freezeOrderSnapshot(saved, forceRefresh = true)
+                        controller.open(saved, siteSession.site, orderVersionOverride = snapshot.orderVersion)
+                        if (saved.orderKnown) return@launch
                     }
                 }
+                val loaded = coordinator.loadPoolSummary(poolId, requestSession, forceRefresh = true)
                 if (requestSession != siteSession.epoch.get()) return@launch
-                val snapshot = siteSession.poolCoordinator.freezeOrderSnapshot(loaded, forceRefresh = true)
-                loadingPool.value = false
-                poolError.value = null
-                orderRefreshFailed.value = false
+                if (!loaded.orderKnown) {
+                    if (controller.state.value.pool == null) controller.open(loaded, siteSession.site)
+                    throw BridgeException.Decode("Missing Pool order")
+                }
+                val snapshot = coordinator.freezeOrderSnapshot(loaded, forceRefresh = true)
                 controller.open(loaded, siteSession.site, orderVersionOverride = snapshot.orderVersion)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (error: Exception) {
                 if (requestSession == siteSession.epoch.get()) {
-                    loadingPool.value = false
                     poolError.value = userMessage(error)
+                    orderRefreshFailed.value = error is java.io.IOException && !error.isPermanentBridgeError()
                 }
-            }
-        }
-    }
-
-    private fun refreshOrderInBackground(requestSession: Long) {
-        loadingPool.value = true
-        vmScope.launch {
-            try {
-                val auth = siteSession.credentials.get()
-                val loaded = if (gateway === siteSession.galleryGateway) {
-                    siteSession.poolCoordinator.loadPoolSummary(poolId, requestSession, forceRefresh = true)
-                } else {
-                    gateway.poolSummary(poolId, auth) { requestSession == siteSession.epoch.get() }.also {
-                        siteSession.cacheIfCurrent(requestSession) { if (it.orderKnown) siteSession.poolCache.put(it) }
-                    }
-                }
-                if (requestSession != siteSession.epoch.get()) return@launch
-                loadingPool.value = false
-                orderRefreshFailed.value = false
-                if (loaded.orderKnown) {
-                    val snapshot = siteSession.poolCoordinator.freezeOrderSnapshot(loaded, forceRefresh = true)
-                    controller.open(loaded, siteSession.site, orderVersionOverride = snapshot.orderVersion)
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Exception) {
-                if (requestSession == siteSession.epoch.get()) {
-                    loadingPool.value = false
-                    orderRefreshFailed.value = true
-                }
+            } finally {
+                if (requestSession == siteSession.epoch.get()) loadingPool.value = false
             }
         }
     }

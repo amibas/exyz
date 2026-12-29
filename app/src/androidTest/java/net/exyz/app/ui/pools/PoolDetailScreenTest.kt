@@ -44,6 +44,107 @@ class PoolDetailScreenTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun unresolvedBookmarkSummaryShowsSavedDetailsInsteadOfEmptyPool() {
+        val summary = PoolSummary(19, "Saved hundred", "", "series", true, 100, emptyList(), summaryOnly = true)
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = summary,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    loadingPool = true,
+                    back = {},
+                    openPost = {},
+                )
+            }
+        }
+        composeRule.onNodeWithText("Saved hundred").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_loading)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_empty)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading)).assertIsNotEnabled()
+    }
+
+    @Test
+    fun filteredFirstBatchKeepsLoadMoreAndStartReadingSearchesForward() {
+        val queries = mutableListOf<String>()
+        val pool = PoolSummary(20, "filtered_search", "", "series", true, 4, listOf(1, 2, 3, 4))
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                queries += query
+                query.removePrefix("id:").split(",").map { raw ->
+                    val id = raw.toLong()
+                    post(id, rating = if (id >= 3L) "s" else "e")
+                }
+            },
+            batchSize = 2,
+        )
+        var started: Long? = null
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(safe = true),
+                    safe = true,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_load_more)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_start_reading))
+            .assertIsEnabled()
+            .performClick()
+        composeRule.runOnIdle {
+            assertEquals(3L, started)
+            assertEquals(listOf("id:1,2", "id:3,4"), queries)
+        }
+    }
+
+    @Test
+    fun continueReadingOnDistantPageKeepsGridScrollPosition() {
+        val ids = (1L..100L).toList()
+        val pool = PoolSummary(26, "long_pool", "", "series", true, 100, ids)
+        val controller = PoolDetailController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadBatch = { query ->
+                query.removePrefix("id:").split(",").map { post(it.toLong()) }
+            },
+            batchSize = 12,
+        )
+        var started: Long? = null
+        val progress = net.exyz.app.model.ReadingProgress(Site.E621, 26, 65, 64, 100, false, 10)
+        composeRule.setContent {
+            MaterialTheme {
+                PoolDetailScreen(
+                    pool = pool,
+                    site = Site.E621,
+                    controller = controller,
+                    downloadAction = downloadAction(),
+                    readingProgress = progress,
+                    back = {},
+                    openPost = {},
+                    onStartReading = { started = it },
+                )
+            }
+        }
+        composeRule.onNodeWithText("Artist 1").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.pool_detail_continue_reading, 65, 100))
+            .assertIsEnabled()
+            .performClick()
+        composeRule.runOnIdle {
+            assertEquals(65L, started)
+            assertEquals((1L..12L) + (61L..72L), controller.state.value.visiblePosts.map(Post::id))
+        }
+        composeRule.onNodeWithText("Artist 1").assertIsDisplayed()
+    }
+
+    @Test
     fun creatorOpensTheNumericAccountEvenWithAnOldName() {
         val pool = PoolSummary(9, "Pool", "", "series", true, 0, emptyList(), creatorName = "Old", creatorId = 77)
         val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), loadBatch = { emptyList() })

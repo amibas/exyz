@@ -22,6 +22,19 @@ class PoolBookmarkReadingTest {
     private val rules = Blacklist("blocked")
 
     @Test
+    fun quickReadRequestsOnlyTheSavedBatchAndStopsAtTheFirstPermittedPost() = runBlocking {
+        val hundred = pool.copy(postCount = 100, postIds = (1L..100L).toList())
+        val saved = progress.copy(lastPostId = 65, lastPageIndex = 64, totalPosts = 100)
+        val requests = mutableListOf<List<Long>>()
+        val start = resolvePoolBookmarkStart(hundred, emptyList(), saved, true, rules) { ids ->
+            requests += ids
+            ids.reversed().map(::post)
+        }
+        assertEquals(AppRoute.PoolReader(42, 65), start)
+        assertEquals(listOf((61L..72L).toList()), requests)
+    }
+
+    @Test
     fun quickReadMovesPastTheSavedPageWhenItIsHidden() = runBlocking {
         val posts = listOf(post(10), post(11, rating = "e"), post(12, tags = listOf("blocked")), post(13))
         val start = resolvePoolBookmarkStart(pool, emptyList(), progress, true, rules) { posts }

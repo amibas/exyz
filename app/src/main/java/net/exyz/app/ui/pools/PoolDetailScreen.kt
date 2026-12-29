@@ -43,6 +43,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
 import net.exyz.app.R
 import net.exyz.app.ui.post.ProfileLink
 import net.exyz.app.data.ArtworkPool
@@ -108,6 +110,8 @@ internal fun PoolDetailScreen(
     onTogglePoolBookmark: (() -> Unit)? = null,
     localPosts: List<Post>? = null,
     loadingPool: Boolean = false,
+    orderError: Int? = null,
+    retryOrder: () -> Unit = controller::retry,
     localPagesFiltered: Boolean = false,
     localPositions: Map<Long, Int> = emptyMap(),
     localDisplayUris: Map<Long, String> = emptyMap(),
@@ -121,6 +125,7 @@ internal fun PoolDetailScreen(
         LaunchedEffect(controller, safe, rules) { controller.setContentFilter(safe, rules) }
     }
 
+    val scope = rememberCoroutineScope()
     val gridState = rememberLazyGridState()
     val waitingForOpen = state.pool != pool
     val visiblePosts = if (waitingForOpen) emptyList() else state.visiblePosts
@@ -180,10 +185,16 @@ internal fun PoolDetailScreen(
                 PoolHeaderCard(
                     pool = pool,
                     downloadEnabled = localPosts == null && pool.postIds.isNotEmpty(),
-                    visiblePosts = visiblePosts,
                     downloadAction = downloadAction,
-                    onStartReading = onStartReading,
-                    startPostId = resumePostId,
+                    onStartReading = {
+                        scope.launch {
+                            controller.resolveStart(readingProgress, localPositions)?.let(onStartReading)
+                        }
+                    },
+                    readingEnabled = !waitingForOpen && !state.resolvingStart && (
+                        resumePostId != null || (!state.loading && state.error == null && state.hasMore)
+                    ),
+                    resolvingStart = state.resolvingStart,
                     continuePage = readingProgress?.takeUnless { it.completed }?.let { progress ->
                         val index = if (localPosts != null) localPositions[resumePostId]
                         else resumePostId?.let(pool.postIds::indexOf)?.takeIf { it >= 0 }
@@ -200,7 +211,10 @@ internal fun PoolDetailScreen(
                 }
             }
             when {
-                (poolEmpty || localPagesUnavailable) && loadingPool -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
+                !pool.orderKnown && orderError != null && localPosts == null -> item(key = "order_error", span = { GridItemSpan(maxLineSpan) }) {
+                    PoolDetailError(orderError, retryOrder)
+                }
+                (!pool.orderKnown && localPosts == null) || ((poolEmpty || localPagesUnavailable) && loadingPool) -> item(key = "pool_loading", span = { GridItemSpan(maxLineSpan) }) {
                     PoolDetailLoading(stringResource(R.string.pool_detail_loading))
                 }
                 poolEmpty || localPagesUnavailable -> item(key = "pool_empty", span = { GridItemSpan(maxLineSpan) }) {
@@ -287,10 +301,10 @@ internal fun PoolDetailScreen(
 private fun PoolHeaderCard(
     pool: PoolSummary,
     downloadEnabled: Boolean,
-    visiblePosts: List<Post>,
     downloadAction: PoolDownloadAction,
-    onStartReading: (Long) -> Unit,
-    startPostId: Long? = null,
+    onStartReading: () -> Unit,
+    readingEnabled: Boolean,
+    resolvingStart: Boolean,
     continuePage: Long? = null,
     poolBookmarked: Boolean,
     onTogglePoolBookmark: (() -> Unit)?,
@@ -356,13 +370,14 @@ private fun PoolHeaderCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Button(
-                    onClick = {
-                        startPostId?.let(onStartReading)
-                            ?: visiblePosts.firstOrNull()?.let { onStartReading(it.id) }
-                    },
-                    enabled = startPostId != null || visiblePosts.isNotEmpty(),
+                    onClick = onStartReading,
+                    enabled = readingEnabled,
                     shape = appFullShape(),
                 ) {
+                    if (resolvingStart) {
+                        ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = LocalContentColor.current)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(
                         if (continuePage != null) {
                             stringResource(
@@ -494,7 +509,11 @@ internal fun resolvePoolResumeTarget(
     if (state.visiblePosts.isEmpty()) return null
     if (progress == null || progress.completed) return state.visiblePosts.first().id
     val site = state.site ?: progress.site
-    val snapshot = PoolOrderSnapshot.from(pool, site, state.orderVersion)
+    val snapshot = if (!pool.orderKnown && localPositions.isNotEmpty()) {
+        PoolOrderSnapshot(site, pool.id, state.orderVersion, state.loadedPosts.map(Post::id), declaredCount = pool.postCount)
+    } else {
+        PoolOrderSnapshot.from(pool, site, state.orderVersion)
+    }
     val visibleIds = state.visiblePosts.mapTo(HashSet()) { it.id }
     val loadedById = state.loadedPosts.associateBy { it.id }
     val evidence = HashMap<Long, PoolPageEvidence>(snapshot.orderedIds.size)
