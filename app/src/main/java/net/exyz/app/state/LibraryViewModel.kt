@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
@@ -69,7 +70,10 @@ internal class LibraryViewModel(
         posts.withFavoriteOverrides(overrides)
     }.stateIn(vmScope, SharingStarted.Eagerly, bookmarkRepository.bookmarks.value)
 
-    val bookmarkFolders: StateFlow<List<BookmarkFolder>> = bookmarkRepository.folders
+    // The initial empty repository has not yet confirmed whether a restored folder still exists.
+    val bookmarkFolders: StateFlow<List<BookmarkFolder>?> = bookmarkRepository.folders
+        .onStart { bookmarkRepository.load() }
+        .stateIn(vmScope, SharingStarted.Eagerly, null)
     val bookmarkFolderByPostId: StateFlow<Map<Long, String?>> = bookmarkRepository.folderByPostId
 
     val browsingHistory: StateFlow<List<BrowsingHistoryEntry>> = browsingHistoryRepository.history
@@ -85,7 +89,6 @@ internal class LibraryViewModel(
         .stateIn(vmScope, SharingStarted.Eagerly, settingsRepository.settings.value.recordBrowsingHistory)
 
     init {
-        vmScope.launch { bookmarkRepository.load() }
         vmScope.launch { browsingHistoryRepository.load() }
         vmScope.launch { poolBookmarkRepository.load() }
     }
