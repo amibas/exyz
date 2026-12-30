@@ -701,7 +701,7 @@ class DownloadEngineTest {
     }
 
     @Test
-    fun reloadSettingsReportsPreviousAndCurrentAndPropagatesReadError() = runBlocking {
+    fun reloadSettingsReportsPreviousAndCurrentAndPropagatesReadError() = runBlocking<Unit> {
         val initial = DownloadPreferences(location = DownloadLocation.PRIVATE, wifiOnly = false)
         val updated = DownloadPreferences(location = DownloadLocation.PICTURES, wifiOnly = true)
         val store = MemoryStore(emptyList(), initial)
