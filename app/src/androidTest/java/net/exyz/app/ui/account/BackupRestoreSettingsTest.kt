@@ -19,6 +19,8 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -192,6 +194,7 @@ class BackupRestoreSettingsTest {
         node(R.string.backup_apply_settings).assertIsOff()
         node(R.string.backup_replace).performClick().assertIsSelected()
         node(R.string.backup_apply_settings).assertIsOn()
+        waitForEnabled(R.string.backup_restore_action)
         node(R.string.backup_restore_action).performClick()
         waitForText(R.string.backup_restore_complete)
         waitForLibrary("721|folder-721|folder-721|pool-721|721|721|artist_721|search-721")
@@ -239,6 +242,7 @@ class BackupRestoreSettingsTest {
         compose.onNodeWithText(context.getString(R.string.backup_sites_omitted, omitted)).assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.backup_sites_skipped, "future-site")).assertIsDisplayed()
         node(R.string.backup_replace).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
         node(R.string.backup_restore_action).performClick()
         waitForText(R.string.backup_restore_complete)
 
@@ -277,6 +281,7 @@ class BackupRestoreSettingsTest {
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)
         node(R.string.backup_replace).performClick()
+        waitForEnabled(R.string.backup_restore_action)
         node(R.string.backup_restore_action).performClick()
         waitForText(R.string.backup_result_partial)
         waitForLibrary("731|folder-731|folder-731|pool-731|731|731|artist_731|")
@@ -406,11 +411,90 @@ class BackupRestoreSettingsTest {
         node(R.string.settings_general).performScrollTo().performClick()
     }
 
+    @Test
+    fun previewShowsActualChangesClearOmittedAndUnknownWithoutWriting() = withLiveStore { store ->
+        val local = library(740L)
+        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), local) }
+        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
+            sites = mapOf(
+                Site.E621 to BackupSiteSnapshot(
+                    site = Site.E621,
+                    poolBookmarks = local.poolBookmarks,
+                    browsingHistory = emptyList(),
+                ),
+                Site.BLEP to BackupSiteSnapshot(site = Site.BLEP, browsingHistory = null),
+            ),
+        )))
+        openGeneral(TestDocuments(backup), store)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_merge).assertIsSelected()
+        val poolsLabel = context.getString(R.string.backup_preview_category_pool_bookmarks)
+        val historyLabel = context.getString(R.string.backup_preview_category_browsing_history)
+        compose.onAllNodesWithText(context.getString(R.string.backup_preview_impact_unchanged, poolsLabel, 1))
+            .fetchSemanticsNodes().isNotEmpty().let(::assertTrue)
+        compose.onNodeWithText(context.getString(R.string.backup_preview_impact_omitted, historyLabel)).performScrollTo().assertIsDisplayed()
+
+        node(R.string.backup_replace).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+        compose.onNodeWithText(context.getString(R.string.backup_preview_impact_clear, historyLabel, 1))
+            .performScrollTo().assertIsDisplayed()
+        assertEquals(local.bookmarks, runBlocking { store.readLibrary(Site.E621, includeHistory = false).bookmarks })
+        assertEquals(local.browsingHistory, runBlocking { store.readLibrary(Site.E621, includeHistory = true).browsingHistory })
+    }
+
+    @Test
+    fun previewReportsUnknownCountsWhenLocalLibraryCannotBeRead() = withLiveStore { store ->
+        val unreadableStore = object : BackupRestoreStore by store {
+            override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot {
+                throw IOException("library unreadable")
+            }
+        }
+        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(sites = mapOf(Site.E621 to library(745L)))))
+        openGeneral(TestDocuments(backup), unreadableStore)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        compose.onNodeWithTag("backup_preview_unknown_notice").assertIsDisplayed()
+        val postsLabel = context.getString(R.string.backup_preview_category_post_bookmarks)
+        compose.onNodeWithText(context.getString(R.string.backup_preview_impact_unknown, postsLabel, 1))
+            .performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun previewRefreshesObsoleteBasisBeforeCommittingRestore() = withLiveStore { store ->
+        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(750L)) }
+        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
+            sites = mapOf(Site.E621 to library(751L)),
+        )))
+        openGeneral(TestDocuments(backup), store)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_replace).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+
+        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(752L)) }
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_preview_changed_notice)
+        assertEquals(listOf(752L), runBlocking { store.readLibrary(Site.E621, includeHistory = false).bookmarks.bookmarks.map { it.post.id } })
+
+        waitForEnabled(R.string.backup_restore_action)
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_restore_complete)
+        assertEquals(listOf(751L), runBlocking { store.readLibrary(Site.E621, includeHistory = false).bookmarks.bookmarks.map { it.post.id } })
+    }
+
     private fun node(id: Int) = compose.onNodeWithText(context.getString(id))
 
     private fun waitForText(id: Int) {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText(context.getString(id)).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    private fun waitForEnabled(id: Int) {
+        val text = context.getString(id)
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasText(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty()
         }
     }
 

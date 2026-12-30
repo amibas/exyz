@@ -1,0 +1,188 @@
+package net.exyz.app.ui.account
+
+import android.app.Activity
+import android.app.Application
+import android.net.Uri
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.test.platform.app.InstrumentationRegistry
+import net.exyz.app.R
+import net.exyz.app.data.BackupAccount
+import net.exyz.app.data.BackupPayload
+import net.exyz.app.data.BackupRestoreCoordinator
+import net.exyz.app.data.BackupRestoreStore
+import net.exyz.app.data.BackupSavedSearches
+import net.exyz.app.data.BackupSettings
+import net.exyz.app.data.BackupSiteSnapshot
+import net.exyz.app.data.BackupSnapshot
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.encodeBackup
+import net.exyz.app.model.AppSettings
+import net.exyz.app.model.Site
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.util.concurrent.atomic.AtomicInteger
+
+class BackupRestoreRecreationTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
+    private var callbacks: Application.ActivityLifecycleCallbacks? = null
+
+    @After
+    fun unregisterCallbacks() {
+        callbacks?.let { (context.applicationContext as Application).unregisterActivityLifecycleCallbacks(it) }
+        callbacks = null
+    }
+
+    @Test
+    fun activityRecreationRetainsUnlockedPreviewModeAndApplySettingsWithoutWriting() {
+        val store = RecreationBackupStore()
+        val uri = Uri.parse("content://net.exyz.app.test/recreate.json")
+        val passphrase = "recreate-password".toCharArray()
+        val encrypted = try {
+            encodeBackup(
+                BackupPayload(
+                    exportedAt = 1_800_000_000_000L,
+                    snapshot = BackupSnapshot(
+                        sites = mapOf(Site.E621 to BackupSiteSnapshot(Site.E621, savedSearches = listOf("tag"))),
+                        accounts = mapOf(Site.E621 to BackupAccount(Site.E621, "reader", "secret-key", "9")),
+                        settings = BackupSettings.fromAppSettings(AppSettings(showNotes = false)),
+                    ),
+                ),
+                passphrase,
+            )
+        } finally {
+            passphrase.fill('\u0000')
+        }
+        val documents = object : BackupDocuments {
+            override suspend fun read(uri: Uri): String = encrypted
+            override suspend fun write(uri: Uri, backup: String) = Unit
+        }
+        val factoryCalls = AtomicInteger()
+        val factory = viewModelFactory {
+            initializer {
+                factoryCalls.incrementAndGet()
+                BackupRestoreViewModel(BackupRestoreCoordinator(store), documents) {}
+            }
+        }
+        val activityClass = compose.activity.javaClass
+        fun attach(activity: ComponentActivity) {
+            val flow = ViewModelProvider(activity, factory)[BackupRestoreViewModel::class.java]
+            activity.setContent {
+                MaterialTheme {
+                    val screen by flow.screen.collectAsState()
+                    if (screen == BackupScreen.Idle) {
+                        androidx.compose.material3.TextButton(onClick = flow::showImportPicker) {
+                            androidx.compose.material3.Text(context.getString(R.string.backup_import))
+                        }
+                    }
+                    BackupRestoreDialogs(
+                        flow = flow,
+                        chooseDocument = { flow.exportDocument(uri) },
+                        openDocument = { flow.importDocument(uri) },
+                    )
+                    BackupRestoreFeedback(flow)
+                }
+            }
+        }
+        callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity.javaClass == activityClass && activity is ComponentActivity) attach(activity)
+            }
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }.also { (context.applicationContext as Application).registerActivityLifecycleCallbacks(it) }
+        compose.activityRule.scenario.onActivity { attach(it) }
+
+        compose.onNodeWithText(context.getString(R.string.backup_import)).performClick()
+        waitForText(R.string.backup_unlock)
+        compose.onNodeWithTag("backup_unlock_password").performTextInput("recreate-password")
+        compose.onNodeWithText(context.getString(R.string.backup_unlock_action)).performClick()
+        waitForText(R.string.backup_restore_preview)
+
+        compose.onNodeWithText(context.getString(R.string.backup_merge)).assertIsSelected()
+        compose.onNodeWithText(context.getString(R.string.backup_apply_settings)).assertIsOff()
+        compose.onNodeWithText(context.getString(R.string.backup_replace)).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+        compose.onNodeWithText(context.getString(R.string.backup_apply_settings)).assertIsOn().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+        compose.onNodeWithText(context.getString(R.string.backup_apply_settings)).assertIsOff()
+        assertTrue(store.writes.isEmpty())
+
+        compose.activityRule.scenario.recreate()
+        waitForText(R.string.backup_restore_preview)
+        assertEquals(1, factoryCalls.get())
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.backup_unlock)).fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithText(context.getString(R.string.backup_replace)).assertIsSelected()
+        compose.onNodeWithText(context.getString(R.string.backup_apply_settings)).assertIsOff()
+        compose.onNodeWithText(context.getString(R.string.backup_preview_settings_preserved)).performScrollTo().assertIsDisplayed()
+        assertTrue(store.writes.isEmpty())
+    }
+
+    private fun waitForText(id: Int) {
+        val text = context.getString(id)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun waitForEnabled(id: Int) {
+        val text = context.getString(id)
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(text) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
+    }
+}
+
+private class RecreationBackupStore : BackupRestoreStore {
+    val writes = mutableListOf<String>()
+
+    override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot =
+        BackupSiteSnapshot(site, browsingHistory = if (includeHistory) emptyList() else null)
+
+    override suspend fun readAllSavedSearches(site: Site): List<String> = emptyList()
+    override suspend fun readSavedSearches(site: Site, scope: String?): List<String> = emptyList()
+    override suspend fun readSettings(): BackupSettings = BackupSettings.fromAppSettings(AppSettings())
+    override suspend fun readCredentials(site: Site): Credentials? = null
+
+    override suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot) {
+        writes += "library:${after.site.id}"
+    }
+
+    override suspend fun restorePreferences(
+        settings: BackupSettings?,
+        savedSearches: Map<Site, BackupSavedSearches>,
+        includedSites: Set<Site>,
+    ) {
+        writes += "preferences"
+    }
+
+    override suspend fun saveCredentials(site: Site, credentials: Credentials) {
+        writes += "account:${site.id}"
+    }
+}

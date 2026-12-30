@@ -55,7 +55,7 @@ internal interface BackupRestoreStore {
 }
 
 internal class BackupRestoreCoordinator(
-    private val store: BackupRestoreStore,
+    internal val store: BackupRestoreStore,
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val restoreLock = Mutex()
