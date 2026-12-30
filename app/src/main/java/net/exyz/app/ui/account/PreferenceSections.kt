@@ -155,7 +155,7 @@ internal fun PreferenceSections(
             }
         }
     }
-    if (signedIn && !state.ready) return
+    if (!state.ready) return
     for (entry in Section.entries) {
         if ((entry == Section.Profile) != profileOnly) continue
         ListItem(

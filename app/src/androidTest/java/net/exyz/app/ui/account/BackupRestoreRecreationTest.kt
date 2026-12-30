@@ -198,7 +198,8 @@ private class RecreationBackupStore : BackupRestoreStore {
     override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
         DownloadSettingsReload(DownloadPreferences(), DownloadPreferences())
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials) {
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
+        onCommitted()
     }
 }

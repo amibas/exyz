@@ -647,8 +647,10 @@ internal class SettingsRepository internal constructor(
         }
     }
 
-    suspend fun savedSearches(site: Site, account: String? = null): List<String> =
-        parseStringList(dataStore.data.first()[scopedKey(SAVED_SEARCHES_SCOPE, site, account)])
+    suspend fun savedSearches(site: Site, account: String? = null): List<String> {
+        val raw = dataStore.data.first()[scopedKey(SAVED_SEARCHES_SCOPE, site, account)]
+        return if (raw.isNullOrEmpty()) emptyList() else kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw)
+    }
 
     suspend fun setSavedSearches(site: Site, account: String? = null, queries: List<String>) {
         dataStore.edit { preferences ->

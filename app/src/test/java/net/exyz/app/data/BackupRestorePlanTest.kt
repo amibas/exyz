@@ -433,7 +433,8 @@ private class FakePlanStore : BackupRestoreStore {
     override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
         DownloadSettingsReload(this.settings.download, this.settings.download)
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials) {
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
+        onCommitted()
     }
 }

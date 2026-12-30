@@ -24,7 +24,7 @@ internal class LiveBackupStore(
     override suspend fun readAllSavedSearches(site: Site): List<String> = settingsRepository.allBackupSavedSearches(site)
     override suspend fun readSavedSearches(site: Site, scope: String?): List<String> = settingsRepository.savedSearches(site, scope)
     override suspend fun readSettings(): BackupSettings = settingsRepository.readBackupSettings()
-    override suspend fun readCredentials(site: Site): Credentials? = CredentialStore(context, site).load()
+    override suspend fun readCredentials(site: Site): Credentials? = CredentialStore(context, site).loadForBackup()
 
     override suspend fun replaceLibrary(
         category: RestoreCategory,
@@ -57,6 +57,8 @@ internal class LiveBackupStore(
     override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
         downloadCoordinator.reloadSettings()
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials) =
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
         CredentialStore(context, site).save(credentials)
+        onCommitted()
+    }
 }

@@ -56,8 +56,6 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
 
     private fun pending(omitted: Boolean) = RestoreOutcome(if (omitted) RestoreStatus.OMITTED else RestoreStatus.NOT_ATTEMPTED)
 
-    fun statusOf(target: RestoreTarget): RestoreStatus? = outcomes[target]?.status
-
     fun record(target: RestoreTarget, outcome: RestoreOutcome) {
         outcomes[target] = outcome
     }

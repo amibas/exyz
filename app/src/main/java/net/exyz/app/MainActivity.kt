@@ -105,9 +105,8 @@ class MainActivity : AppCompatActivity() {
                     host.currentSite()?.let { activeSite ->
                         val restored = result.sites[activeSite]
                         if (restored != null) {
-                            host.sessionFor(activeSite).session.refreshAfterBackup(
-                                restoredCredentials = restored.credentials,
-                                restoredSavedSearches = restored.savedSearches,
+                            host.sessionFor(activeSite).session.reconcileAfterBackup(
+                                restored, appContainer.backupCoordinator::recheckSession,
                             )
                         }
                     }

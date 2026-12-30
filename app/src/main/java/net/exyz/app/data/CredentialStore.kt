@@ -1,10 +1,10 @@
 package net.exyz.app.data
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import androidx.core.content.edit
 import net.exyz.app.model.IdentityMode
 import net.exyz.app.model.Site
 import org.json.JSONObject
@@ -39,43 +39,43 @@ internal fun Credentials.identityFor(site: Site): String = when {
 
 internal fun Credentials.accountScope(): String? = if (isSignedIn) scopeId().takeIf { it.isNotBlank() } else null
 
+internal class UnconfirmedCredentialCommit : java.io.IOException("storage")
+
 class CredentialStore(context: Context, private val site: Site) {
     private val prefsName = "${site.id}_credentials"
     private val keyAlias = "${site.id}_credentials"
     private val prefs = context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
 
-    fun load(): Credentials? {
-        val encrypted = prefs.getString(KEY_DATA, null) ?: return null
-        val iv = prefs.getString(KEY_IV, null) ?: return null
-        return try {
-            val secretKey = existingKey()
-            if (secretKey == null) {
-                clear()
-                return null
-            }
-            val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(
-                Cipher.DECRYPT_MODE,
-                secretKey,
-                GCMParameterSpec(GCM_TAG_BITS, Base64.decode(iv, Base64.NO_WRAP)),
-            )
-            val plain = cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP))
-            val json = JSONObject(String(plain, Charsets.UTF_8))
-            val credentials = Credentials(
-                username = json.optString("username", ""),
-                key = json.optString("key", ""),
-                accountId = json.optString("accountId", "").takeIf { it.isNotBlank() },
-            )
-            if (credentials.isSignedIn) credentials else null
-        } catch (_: Exception) {
-            clear()
-            null
-        }
+    fun load(): Credentials? = loadForBackup()
+
+    // Only a genuinely absent record is a guest. A read never repairs or deletes storage.
+    internal fun loadForBackup(): Credentials? = synchronized(prefs) {
+        if (unconfirmed[site.ordinal]) throw java.io.IOException("storage")
+        val encrypted = prefs.getString(KEY_DATA, null)
+        val iv = prefs.getString(KEY_IV, null)
+        if (encrypted == null && iv == null) return null
+        if (encrypted == null || iv == null) throw java.io.IOException("storage")
+        val secretKey = existingKey() ?: throw java.io.IOException("storage")
+        val cipher = Cipher.getInstance(TRANSFORMATION)
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            secretKey,
+            GCMParameterSpec(GCM_TAG_BITS, Base64.decode(iv, Base64.NO_WRAP)),
+        )
+        val plain = cipher.doFinal(Base64.decode(encrypted, Base64.NO_WRAP))
+        val json = JSONObject(String(plain, Charsets.UTF_8))
+        Credentials(
+            username = json.getString("username"),
+            key = json.getString("key"),
+            accountId = json.optString("accountId", "").takeIf { it.isNotBlank() },
+        ).also { if (!it.isSignedIn) throw java.io.IOException("storage") }
     }
 
-    fun save(credentials: Credentials) {
+    fun save(credentials: Credentials) = synchronized(prefs) { saveLocked(credentials) }
+
+    private fun saveLocked(credentials: Credentials) {
         if (!credentials.isSignedIn) {
-            clear()
+            clearLocked()
             return
         }
         try {
@@ -87,20 +87,30 @@ class CredentialStore(context: Context, private val site: Site) {
                 .apply { credentials.accountId?.takeIf { it.isNotBlank() }?.let { put("accountId", it) } }
                 .toString()
             val ciphertext = cipher.doFinal(payload.toByteArray(Charsets.UTF_8))
-            val saved = prefs.edit()
+            commitLocked(prefs.edit()
                 .putString(KEY_IV, Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-                .putString(KEY_DATA, Base64.encodeToString(ciphertext, Base64.NO_WRAP))
-                .commit()
-            if (!saved) throw java.io.IOException("storage")
+                .putString(KEY_DATA, Base64.encodeToString(ciphertext, Base64.NO_WRAP)))
         } catch (e: java.security.GeneralSecurityException) {
-            clear()
             throw java.io.IOException("storage", e)
         }
     }
 
-    fun clear() {
-        // Flush logout before returning so process death cannot restore the previous session.
-        prefs.edit(commit = true) { clear() }
+    fun clear() = synchronized(prefs) { clearLocked() }
+
+    private fun clearLocked() {
+        commitLocked(prefs.edit().clear())
+    }
+
+    private fun commitLocked(editor: SharedPreferences.Editor) {
+        // Even a failed commit can publish its in-memory map to every instance in this process.
+        unconfirmed[site.ordinal] = true
+        val saved = try {
+            editor.commit()
+        } catch (_: Exception) {
+            throw UnconfirmedCredentialCommit()
+        }
+        if (!saved) throw UnconfirmedCredentialCommit()
+        unconfirmed[site.ordinal] = false
     }
 
     private fun existingKey(): SecretKey? {
@@ -126,6 +136,7 @@ class CredentialStore(context: Context, private val site: Site) {
     }
 
     private companion object {
+        val unconfirmed = BooleanArray(Site.entries.size)
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
         const val KEY_DATA = "data"
         const val KEY_IV = "iv"

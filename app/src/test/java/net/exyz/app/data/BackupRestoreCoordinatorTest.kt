@@ -324,6 +324,115 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
+    fun credentialFailureStopsBeforeLaterAccountsAndSearchesAndRequiresAnAttributableCommit() = runBlocking {
+        val prepared = prepare(BackupRestoreCoordinator(FakeBackupStore()), Site.entries.toSet())
+        for (failed in Site.entries) for (fault in LibraryFault.entries) {
+            val store = FakeBackupStore()
+            val failing = object : BackupRestoreStore by store {
+                var unreadable = false
+                override suspend fun readCredentials(site: Site): Credentials? {
+                    if (site == failed && unreadable) throw IOException("private")
+                    return store.readCredentials(site)
+                }
+                override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
+                    if (site != failed) return store.saveCredentials(site, credentials, onCommitted)
+                    if (fault == LibraryFault.BEFORE) throw IOException("private")
+                    store.accounts[site] = if (fault == LibraryFault.OTHER_VALUE) Credentials("other", "key") else credentials
+                    if (fault == LibraryFault.UNACKNOWLEDGED) return
+                    if (fault != LibraryFault.UNATTRIBUTED_MATCH) onCommitted()
+                    unreadable = fault == LibraryFault.UNREADABLE
+                    throw IOException("private")
+                }
+            }
+            var actual: BackupRestoreResult? = null
+            val report = BackupRestoreCoordinator(failing).restore(prepared, RestoreOptions(RestoreMode.REPLACE)) { actual = it }
+            assertEquals(RestoreTarget(RestoreCategory.ACCOUNT, failed), report.stoppedAt)
+            for (site in Site.entries) {
+                val status = when {
+                    site.ordinal < failed.ordinal -> RestoreStatus.RESTORED
+                    site.ordinal > failed.ordinal -> RestoreStatus.NOT_ATTEMPTED
+                    fault == LibraryFault.AFTER -> RestoreStatus.RESTORED
+                    fault == LibraryFault.BEFORE -> RestoreStatus.FAILED
+                    else -> RestoreStatus.UNKNOWN
+                }
+                val count = if (status == RestoreStatus.RESTORED || status == RestoreStatus.FAILED) 1 else null
+                assertEquals("$failed $fault $site", RestoreOutcome(status, count), report.outcomes[RestoreTarget(RestoreCategory.ACCOUNT, site)])
+                val name = when {
+                    site.ordinal > failed.ordinal || site == failed && fault == LibraryFault.BEFORE -> site.id
+                    site == failed && fault == LibraryFault.OTHER_VALUE -> "other"
+                    else -> "import-${site.id}"
+                }
+                assertEquals(name, store.accounts.getValue(site).username)
+                if (site == failed && fault == LibraryFault.UNREADABLE) {
+                    assertEquals(RestoreStatus.UNKNOWN, report.outcomes.getValue(RestoreTarget(RestoreCategory.SESSION, site)).status)
+                    assertFalse(checkNotNull(actual).sites.getValue(site).credentialsReadable)
+                } else assertEquals(name, checkNotNull(actual).sites.getValue(site).credentials?.username)
+                assertEquals(RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)).status)
+            }
+            assertEquals(RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+            assertTrue(store.savedSearches.isEmpty())
+            assertEquals(Site.E621, store.settings.activeSite)
+            for (secret in listOf("import-", "test-", "private", "search-20")) assertFalse(report.toString().contains(secret))
+        }
+    }
+
+    @Test
+    fun unreadableSearchesAndRulesAfterCommitAreDistinctFromAnEmptyScopeAndDoNotUndoRestoration() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore()
+        var unavailable = true
+        val failing = object : BackupRestoreStore by store {
+            override suspend fun readSavedSearches(site: Site, scope: String?): List<String> {
+                if (unavailable && site == Site.E621 && "preferences" in store.writes) throw IOException("private")
+                return store.readSavedSearches(site, scope)
+            }
+            override suspend fun readSettings(): BackupSettings {
+                if (unavailable && "preferences" in store.writes) throw IOException("private")
+                return store.readSettings()
+            }
+        }
+        val coordinator = BackupRestoreCoordinator(failing)
+        val backup = prepare(coordinator, setOf(site))
+        val report = coordinator.restore(backup, RestoreOptions(RestoreMode.REPLACE)) { result ->
+            val actual = result.sites.getValue(site)
+            assertTrue(actual.credentialsReadable)
+            assertEquals("import-e621", actual.credentials?.username)
+            assertNull(actual.savedSearches)
+            assertNull(actual.safeOnly)
+        }
+        assertEquals(RestoreStatus.UNKNOWN, report.outcomes.getValue(RestoreTarget(RestoreCategory.SESSION, site)).status)
+        assertEquals(RestoreStatus.RESTORED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreStatus.RESTORED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)).status)
+        assertEquals(RestoreStatus.RESTORED, report.outcomes.getValue(RestoreTarget(RestoreCategory.ACCOUNT, site)).status)
+        val written = store.writes.toList()
+        unavailable = false
+        store.savedSearches[site to "id:42"] = emptyList()
+        val checked = coordinator.recheckSession(site)
+        assertEquals(emptyList<String>(), checked.savedSearches)
+        assertEquals(true, checked.safeOnly)
+        assertEquals(written, store.writes)
+    }
+
+    @Test
+    fun sessionRefreshFailureAfterAccountCommitReportsTheNewScopedDataSeparately() = runBlocking {
+        val store = FakeBackupStore()
+        val coordinator = BackupRestoreCoordinator(store)
+        val site = Site.E621
+        val backup = prepare(coordinator, setOf(site))
+        val report = coordinator.restore(backup, RestoreOptions(RestoreMode.REPLACE)) { result ->
+            val actual = result.sites.getValue(site)
+            assertEquals("import-e621", actual.credentials?.username)
+            assertEquals(listOf("search-20"), actual.savedSearches)
+            throw IOException("private")
+        }
+        assertEquals(RestoreOutcome(RestoreStatus.FAILED), report.outcomes[RestoreTarget(RestoreCategory.SESSION)])
+        assertEquals(RestoreOutcome(RestoreStatus.RESTORED, 1), report.outcomes[RestoreTarget(RestoreCategory.ACCOUNT, site)])
+        assertEquals("import-e621", store.accounts.getValue(site).username)
+        assertEquals(listOf("search-20"), store.savedSearches[site to "id:42"])
+        assertFalse(report.toString().contains("private"))
+    }
+
+    @Test
     fun interruptedRestoreRefreshesTheCommittedAccountAndItsActualSavedSearchesBeforeRetry() = runBlocking {
         val store = FakeBackupStore().apply {
             failPreferences = true
@@ -778,8 +887,10 @@ private class FakeBackupStore : BackupRestoreStore {
             }
         }
     }
-    override suspend fun saveCredentials(site: Site, credentials: Credentials) {
+
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
         accounts[site] = credentials
+        onCommitted()
     }
 }

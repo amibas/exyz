@@ -191,6 +191,7 @@ internal fun SearchScreen(
         drawerContent = {
             SavedSearches(
                 searches = searches,
+                retry = model::loadScopedSearches,
                 currentQuery = currentQuery,
                 save = { model.saveSearch(currentQuery) },
                 remove = model::removeSavedSearch,
@@ -439,14 +440,14 @@ private fun RecentSearchChip(
 
 @Composable
 private fun SavedSearches(
-    searches: List<String>,
+    searches: List<String>?,
+    retry: () -> Unit,
     currentQuery: String,
     save: () -> Unit,
     remove: (String) -> Unit,
     close: () -> Unit,
     search: (String) -> Unit,
 ) {
-    val saved = searches.any { it.equals(currentQuery, ignoreCase = true) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -454,6 +455,14 @@ private fun SavedSearches(
                 style = MaterialTheme.typography.titleLarge)
             IconButton(close) { Icon(Icons.Default.Close, stringResource(R.string.close_saved_searches)) }
         }
+        if (searches == null) {
+            Text(stringResource(R.string.saved_searches_unavailable), Modifier.padding(20.dp))
+            FilledTonalButton(retry, Modifier.padding(horizontal = 20.dp), shape = appFullShape()) {
+                Text(stringResource(R.string.retry))
+            }
+            return@Column
+        }
+        val saved = searches.any { it.equals(currentQuery, ignoreCase = true) }
         LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
             if (currentQuery.isNotEmpty()) item {
                 FilledTonalButton(save, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), enabled = !saved, shape = appFullShape()) {
