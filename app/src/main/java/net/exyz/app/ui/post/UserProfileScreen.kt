@@ -41,12 +41,76 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.Site
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.Post
+import net.exyz.app.state.ProfileUploadsState
+import net.exyz.app.state.ProfileUploadsViewModel
+import net.exyz.app.ui.account.retryWaitText
+import net.exyz.app.ui.gallery.PostGrid
+import net.exyz.app.ui.gallery.PostGridScrollStates
+import androidx.compose.foundation.layout.fillMaxWidth
 import net.exyz.app.state.UserProfileState
 import net.exyz.app.ui.navigation.ProfileTab
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
 import java.time.format.FormatStyle
+
+@Composable
+internal fun ProfileGrid(
+    vm: ProfileUploadsViewModel,
+    state: ProfileUploadsState,
+    posts: List<Post>,
+    scroll: PostGridScrollStates,
+    display: GalleryDisplaySettings,
+    tab: ProfileTab,
+    favoriteCount: Long?,
+    waiting: Boolean,
+    saved: Set<Long>,
+    pendingFavorites: Set<Long>,
+    showStats: Boolean,
+    login: () -> Unit,
+    open: (Post) -> Unit,
+    bookmark: (Post) -> Unit,
+    chooseBookmarkFolder: (Post) -> Unit,
+    favorite: (Post) -> Unit,
+) {
+    Column {
+        ProfileGridError(state.error, state.retryAfterMs, vm::retry, login)
+        if (state.error != null && posts.isEmpty()) return@Column
+        PostGrid(
+            posts = posts, saved = saved, states = scroll, display = display,
+            loading = state.loading || waiting || (state.page == 0 && !state.visibilityDenied),
+            page = state.page, ranked = false, hasMore = !state.endReached && state.error == null, error = null,
+            empty = when {
+                tab == ProfileTab.UPLOADS -> R.string.user_profile_uploads_empty
+                state.visibilityDenied || (state.emptyRaw && favoriteCount != 0L) -> R.string.user_profile_favorites_unavailable
+                state.emptyRaw -> R.string.user_profile_favorites_empty
+                else -> R.string.user_profile_end_page
+            },
+            more = vm::loadMore,
+            previousPage = if (display.paginated) vm::previousPage else null,
+            goToPage = if (display.paginated) vm::goToPage else null,
+            pageChanging = state.loadingMore, refresh = if (state.retryBlocked) null else vm::refresh,
+            open = open, bookmark = bookmark, chooseBookmarkFolder = chooseBookmarkFolder,
+            pendingFavorites = pendingFavorites, showStats = showStats,
+            filtered = state.filtered || (posts.isEmpty() && state.posts.isNotEmpty()), favorite = favorite,
+        )
+    }
+}
+
+@Composable
+private fun ProfileGridError(error: Int?, waitMs: Long, retry: () -> Unit, login: () -> Unit) {
+    if (error == null) return
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (waitMs > 0) retryWaitText(waitMs) else stringResource(error),
+            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+        TextButton(onClick = if (error == R.string.auth_error) login else retry, enabled = waitMs == 0L,
+            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
+            Text(stringResource(if (error == R.string.auth_error) R.string.sign_in else R.string.retry))
+        }
+    }
+}
 
 @Composable
 internal fun ProfileLink(

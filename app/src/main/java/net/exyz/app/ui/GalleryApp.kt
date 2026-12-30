@@ -2,7 +2,6 @@
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
@@ -46,7 +45,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -59,7 +57,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
@@ -87,7 +84,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -120,7 +116,6 @@ import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
-import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.model.toPoolSummary
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.DownloadFilter
@@ -137,10 +132,10 @@ import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.state.PoolDetailViewModel
 import net.exyz.app.state.UserProfileViewModel
 import net.exyz.app.state.ProfileUploadsViewModel
-import net.exyz.app.state.ProfileUploadsState
 import net.exyz.app.ui.gallery.PostGridScrollStates
 import net.exyz.app.model.passesContentFilter
 import net.exyz.app.state.withFavoriteOverrides
+import net.exyz.app.state.visibleList
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostBrowsingSequences
@@ -150,8 +145,7 @@ import net.exyz.app.state.PreferenceState
 import net.exyz.app.state.SubscriptionsViewModel
 import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.toLocalPost
-import net.exyz.app.state.SortMode
-import net.exyz.app.state.adjacentPosts
+import net.exyz.app.ui.gallery.PostLists
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.StartupUpdateSheet
 import net.exyz.app.ui.about.isActiveUpdateTransfer
@@ -167,11 +161,13 @@ import net.exyz.app.ui.components.GalleryToggleSetting
 import net.exyz.app.data.passesContentFilter
 import net.exyz.app.ui.downloads.DownloadNoteActions
 import net.exyz.app.ui.downloads.DownloadsScreen
-import net.exyz.app.ui.gallery.BookmarkFolderPicker
+import net.exyz.app.ui.gallery.BookmarkPickerOverlay
+import net.exyz.app.ui.gallery.rememberBookmarkPickerState
 import net.exyz.app.ui.gallery.BookmarkPostsContent
-import net.exyz.app.ui.gallery.DiscoveryFilters
-import net.exyz.app.ui.gallery.PopularCalendar
-import net.exyz.app.ui.gallery.PostGrid
+import net.exyz.app.ui.gallery.FollowPage
+import net.exyz.app.ui.gallery.FeedResults
+import net.exyz.app.ui.gallery.PopularResults
+import net.exyz.app.ui.gallery.FavoriteResults
 import net.exyz.app.ui.gallery.galleryPage
 import net.exyz.app.ui.gallery.rememberBookmarkPostsState
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
@@ -199,6 +195,7 @@ import net.exyz.app.ui.navigation.appBottomBarHeight
 import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.hint
 import net.exyz.app.ui.navigation.isTopLevel
+import net.exyz.app.ui.navigation.topLevelDestination
 import net.exyz.app.ui.navigation.mainDestinations
 import net.exyz.app.ui.pools.BookmarksSwitcher
 import net.exyz.app.ui.pools.PoolBookmarksScreen
@@ -213,13 +210,14 @@ import net.exyz.app.ui.pools.resolveQuickRead
 import net.exyz.app.ui.post.ArtworkConnectionsCache
 import net.exyz.app.ui.post.ArtworkPoolReader
 import net.exyz.app.ui.post.PostDetailScreen
+import net.exyz.app.ui.post.ProfileGrid
 import net.exyz.app.ui.post.UserProfileScreen
 import net.exyz.app.ui.post.rememberPoolDownloadAction
 import net.exyz.app.ui.search.DownloadSearch
-import net.exyz.app.ui.search.FavoriteSearch
 import net.exyz.app.ui.search.SearchScreen
 import net.exyz.app.ui.search.SearchViewport
-import net.exyz.app.ui.subscriptions.ManageSubscriptionsSheet
+import net.exyz.app.ui.subscriptions.SubscriptionManagement
+import net.exyz.app.ui.subscriptions.rememberSubscriptionUiState
 import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
@@ -290,62 +288,6 @@ internal fun ReaderPreferenceGate(
                     OutlinedButton(login, shape = appFullShape()) { Text(stringResource(R.string.sign_in)) }
                 }
             }
-        }
-    }
-}
-
-@Composable
-internal fun ProfileGrid(
-    vm: ProfileUploadsViewModel,
-    state: ProfileUploadsState,
-    posts: List<Post>,
-    scroll: PostGridScrollStates,
-    display: GalleryDisplaySettings,
-    tab: ProfileTab,
-    favoriteCount: Long?,
-    waiting: Boolean,
-    saved: Set<Long>,
-    pendingFavorites: Set<Long>,
-    showStats: Boolean,
-    login: () -> Unit,
-    open: (Post) -> Unit,
-    bookmark: (Post) -> Unit,
-    chooseBookmarkFolder: (Post) -> Unit,
-    favorite: (Post) -> Unit,
-) {
-    Column {
-        ProfileGridError(state.error, state.retryAfterMs, vm::retry, login)
-        if (state.error != null && posts.isEmpty()) return@Column
-        PostGrid(
-            posts = posts, saved = saved, states = scroll, display = display,
-            loading = state.loading || waiting || (state.page == 0 && !state.visibilityDenied),
-            page = state.page, ranked = false, hasMore = !state.endReached && state.error == null, error = null,
-            empty = when {
-                tab == ProfileTab.UPLOADS -> R.string.user_profile_uploads_empty
-                state.visibilityDenied || (state.emptyRaw && favoriteCount != 0L) -> R.string.user_profile_favorites_unavailable
-                state.emptyRaw -> R.string.user_profile_favorites_empty
-                else -> R.string.user_profile_end_page
-            },
-            more = vm::loadMore,
-            previousPage = if (display.paginated) vm::previousPage else null,
-            goToPage = if (display.paginated) vm::goToPage else null,
-            pageChanging = state.loadingMore, refresh = if (state.retryBlocked) null else vm::refresh,
-            open = open, bookmark = bookmark, chooseBookmarkFolder = chooseBookmarkFolder,
-            pendingFavorites = pendingFavorites, showStats = showStats,
-            filtered = state.filtered || (posts.isEmpty() && state.posts.isNotEmpty()), favorite = favorite,
-        )
-    }
-}
-
-@Composable
-private fun ProfileGridError(error: Int?, waitMs: Long, retry: () -> Unit, login: () -> Unit) {
-    if (error == null) return
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (waitMs > 0) retryWaitText(waitMs) else stringResource(error),
-            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
-        TextButton(onClick = if (error == R.string.auth_error) login else retry, enabled = waitMs == 0L,
-            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-            Text(stringResource(if (error == R.string.auth_error) R.string.sign_in else R.string.retry))
         }
     }
 }
@@ -460,7 +402,6 @@ internal fun GalleryApp(
     val bookmarkFolders by libraryVm.bookmarkFolders.collectAsStateWithLifecycle()
     val bookmarkAssignments by libraryVm.bookmarkFolderByPostId.collectAsStateWithLifecycle()
     val bookmarkPostsState = rememberBookmarkPostsState(site)
-    var bookmarkPickerPost by remember(site) { mutableStateOf<Post?>(null) }
     val browsingHistory by libraryVm.browsingHistory.collectAsStateWithLifecycle()
     val historyFavoriteChanges by libraryVm.historyFavoriteOverrides.collectAsStateWithLifecycle()
     val progressItems by libraryVm.readingProgress.collectAsStateWithLifecycle(initialValue = null)
@@ -471,11 +412,11 @@ internal fun GalleryApp(
     val subscriptions by subscriptionsVm.subscriptions.collectAsStateWithLifecycle()
     val subscriptionFeed by subscriptionsVm.state.collectAsStateWithLifecycle()
     val observedSubscriptionPosts by subscriptionsVm.observedPosts.collectAsStateWithLifecycle()
-    val artistSuggestions by subscriptionsVm.artistSuggestions.collectAsStateWithLifecycle()
-    val artistSuggestionsLoading by subscriptionsVm.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by siteSession.account.collectAsStateWithLifecycle()
     val sessionEpoch = siteSession.sessionEpoch.collectAsStateWithLifecycle().value
+    val bookmarkPicker = rememberBookmarkPickerState(libraryVm, sessionEpoch)
     val sequences = viewModel { PostBrowsingSequences(siteSession) }
+    val postLists = remember(siteSession) { PostLists(browseVm, popularVm, favoritesVm, subscriptionsVm, libraryVm, sequences) }
     LaunchedEffect(backStack.toList(), sessionEpoch) { sequences.retain(backStack) }
     val accountTransition: AccountTransition = viewModel { AccountTransition(sessionEpoch, siteSession.accountGeneration) }
     var loginReturnId by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
@@ -484,7 +425,7 @@ internal fun GalleryApp(
         val switched = accountTransition.generation != siteSession.accountGeneration
         accountTransition.epoch = sessionEpoch
         accountTransition.generation = siteSession.accountGeneration
-        bookmarkPickerPost = null
+        bookmarkPicker.dismiss()
         bookmarkPostsState.selection = null
         loginReturnId = navigator.onAccountChanged(
             signedIn = siteSession.credentials.get().isSignedIn,
@@ -495,7 +436,6 @@ internal fun GalleryApp(
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(sessionEpoch) { mutableStateOf(DownloadFilter()) }
     val favoritesState by favoritesVm.state.collectAsStateWithLifecycle()
-    val favoriteFilter = favoritesState.filter
     val prefState by siteSession.preferences.state.collectAsStateWithLifecycle()
     if (prefState.storageBlocked) {
         Surface(Modifier.fillMaxSize()) {
@@ -521,7 +461,6 @@ internal fun GalleryApp(
         prefState.poolReadingPolicy(safeOnly, revokedIds, deniedIds)
     }
     val coverFilterKey = remember(poolPolicy) { if (waiting) null else poolPolicy.coverFilterKey() }
-    fun visible(post: Post) = post.site == site && post.id !in revokedIds && post.passesContentFilter(safe, rules, prefs.blockAuthors)
     val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady, sessionEpoch) {
         subscriptionsVm.unreadState()
     }
@@ -569,10 +508,8 @@ internal fun GalleryApp(
         downloadsReady = true
     }
 
-    var manageSubscriptions by key(sessionEpoch) { rememberSaveable(site.id) { mutableStateOf(false) } }
-    LaunchedEffect(site.id, sessionEpoch) {
-        subscriptionsVm.clearArtistSuggestions()
-    }
+    val subscriptionUi = rememberSubscriptionUiState(subscriptionsVm, sessionEpoch)
+    LaunchedEffect(site.id, sessionEpoch) { subscriptionsVm.clearArtistSuggestions() }
     val poolDownloadAction = key(sessionEpoch) {
         rememberPoolDownloadAction(
             loadPool = ::artworkPool,
@@ -611,29 +548,9 @@ internal fun GalleryApp(
     val remote = activeDestination == Destination.Favorites
     LaunchedEffect(board.period) { popularGrid.reset() }
 
-    fun sourceFor(target: Destination) = when (target) {
-        Destination.Browse -> feed.posts
-        Destination.Search -> emptyList()
-        Destination.Popular -> board.posts
-        Destination.Bookmarks -> saved
-        Destination.History -> historyPosts
-        Destination.Favorites -> favoritesState.posts
-        Destination.Subscriptions -> subscriptionFeed.posts
-        Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> emptyList()
-    }
-
-    fun visiblePostsFor(target: Destination, raw: List<Post> = sourceFor(target)): List<Post> {
-        return when {
-            target == Destination.History -> raw
-            !prefState.filterReady -> emptyList()
-            else -> raw.filter(::visible)
-        }
-    }
-
-
     fun navigate(target: Destination) {
         quickReadBookmark = null
-        manageSubscriptions = false
+        subscriptionUi.dismissManagement()
         if (AppRoute.Subscriptions in backStack &&
             (target != Destination.Subscriptions || backStack.lastOrNull() != AppRoute.Subscriptions)) {
             subscriptionsVm.onLeave()
@@ -708,18 +625,8 @@ internal fun GalleryApp(
             }
         }
     }
-    LaunchedEffect(feed.loading, feed.page) {
-        if (feed.loading) feedGrid.reset()
-        else if (browseDisplay.paginated && feed.page > 0) {
-            feedGrid.animateScrollToTop(browseDisplay.layoutMode)
-        }
-    }
-    LaunchedEffect(favoritesState.loading, favoritesState.page) {
-        if (favoritesState.loading) favoritesGrid.reset()
-        else if (favoritesDisplay.paginated && favoritesState.page > 0) {
-            favoritesGrid.animateScrollToTop(favoritesDisplay.layoutMode)
-        }
-    }
+    feedGrid.FollowPage(feed.loading, feed.page, browseDisplay)
+    favoritesGrid.FollowPage(favoritesState.loading, favoritesState.page, favoritesDisplay)
     LaunchedEffect(subscriptionFeed.selectedArtist, subscriptionFeed.loading) {
         if (subscriptionFeed.loading) subscriptionsGrid.reset()
         else if (subscriptionFeed.page > 0) {
@@ -834,17 +741,28 @@ internal fun GalleryApp(
         val gallery = if (searchPage && entrySearchVm != null) entrySearchVm else browseVm
         val galleryState = if (searchPage) searchStateValue else feed
         val hasGallery = browse || searchPage
+        val results = remember(target, gallery, galleryState, board, favoritesState, targetDisplay, account.signedIn, prefState, safeOnly, revokedIds) {
+            when {
+                hasGallery -> FeedResults(gallery, galleryState, targetDisplay, searchPage, viewport?.grid ?: feedGrid)
+                popularPage -> PopularResults(popularVm, board, popularGrid)
+                remotePage && account.signedIn -> FavoriteResults(favoritesVm, favoritesState, targetDisplay, favoritesGrid)
+                else -> null
+            }
+        }
         val refresh: (() -> Unit)? = when {
-            hasGallery -> gallery::refresh
-            popularPage -> { { popularVm.load(board.period) } }
-            remotePage && account.signedIn -> favoritesVm::refresh
+            results != null -> results.refresh
             target == Destination.Subscriptions -> { { subscriptionsVm.refresh(keepContent = true) } }
             target == Destination.Downloads && !waiting -> { { scope.launch(Dispatchers.IO) { downloads.sync() } } }
             else -> null
         }
-        val rawPosts = if (searchPage) searchStateValue.posts else sourceFor(target)
-        val visiblePosts = remember(target, rawPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
-            visiblePostsFor(target, rawPosts)
+        val rawPosts = when (target) {
+            Destination.Bookmarks -> saved
+            Destination.History -> historyPosts
+            Destination.Subscriptions -> subscriptionFeed.posts
+            else -> emptyList()
+        }
+        val visiblePosts = remember(target, rawPosts, results, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
+            results?.posts ?: if (target == Destination.History) rawPosts else siteSession.visibleList(rawPosts)
         }
         fun openFromGrid(selected: Post) {
             synchronized(siteSession) {
@@ -855,8 +773,11 @@ internal fun GalleryApp(
                     siteSession.postCache.put(post)
                     navigator.openPost(post.id, PostDetailSource.from(target), sequenceId = sequenceId)
                 } else {
-                    siteSession.postCache.put(selected)
-                    navigator.openPost(selected.id, PostDetailSource.from(target))
+                    if (sessionEpoch != siteSession.epoch.get()) return
+                    if (navigator.current.topLevelDestination != target || results?.contains(selected.id) != true) return
+                    val post = sequences.permitted(selected) ?: return
+                    siteSession.postCache.put(post)
+                    navigator.openPost(post.id, PostDetailSource.from(target))
                 }
             }
         }
@@ -912,7 +833,7 @@ internal fun GalleryApp(
                     },
                     bookmark = libraryVm::toggleBookmark,
                     favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
-                    chooseFolder = { bookmarkPickerPost = it },
+                    chooseFolder = bookmarkPicker::open,
                     createFolder = libraryVm::createBookmarkFolder,
                     renameFolder = libraryVm::renameBookmarkFolder,
                     deleteFolder = libraryVm::deleteBookmarkFolder,
@@ -957,26 +878,7 @@ internal fun GalleryApp(
                     ),
                 )
             } else {
-                if (browse) DiscoveryFilters(
-                    feed.sort,
-                    feed.rankingPeriod,
-                    selectSort = { sort ->
-                        if (sort != feed.sort) {
-                            feedGrid.reset()
-                            browseVm.setSort(sort)
-                        }
-                    },
-                    selectPeriod = { period ->
-                        if (period != feed.rankingPeriod) {
-                            feedGrid.reset()
-                            browseVm.setRankingPeriod(period)
-                        }
-                    },
-                )
-                if (popularPage) PopularCalendar(board.period, popularVm::load)
-                if (remotePage && account.signedIn && !waiting) {
-                    FavoriteSearch(site, safe, favoriteFilter, favoritesVm::setFilter)
-                }
+                results?.Filters()
                 if (accountPage) {
                     AccountScreen(
                         account,
@@ -1095,7 +997,7 @@ internal fun GalleryApp(
                         preferenceStatus = preferenceStatus.takeIf { waiting },
                         onOpen = ::openFromGrid,
                         onBookmark = libraryVm::toggleBookmark,
-                        chooseBookmarkFolder = { bookmarkPickerPost = it },
+                        chooseBookmarkFolder = bookmarkPicker::open,
                         onFavorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
                         reserveBottomBar = !useRail && appSettings.showBottomBar,
                         bottomBarHeight = bottomBarHeight,
@@ -1117,101 +1019,38 @@ internal fun GalleryApp(
                         onRefresh = { subscriptionsVm.refresh(keepContent = true) },
                         onLoadMore = subscriptionsVm::loadMore,
                         onRetry = subscriptionsVm::retry,
-                        onOpen = {
-                            siteSession.postCache.put(it)
-                            navigator.openPost(it.id, PostDetailSource.SUBSCRIPTIONS)
+                        onOpen = { selected ->
+                            synchronized(siteSession) {
+                                if (navigator.current != AppRoute.Subscriptions || sessionEpoch != siteSession.epoch.get()) return@synchronized
+                                val post = sequences.permitted(selected) ?: return@synchronized
+                                val origin = subscriptionsVm.scopeFor(post.id) ?: return@synchronized
+                                siteSession.postCache.put(post)
+                                navigator.openPost(post.id, PostDetailSource.SUBSCRIPTIONS, subscriptionScope = origin)
+                            }
                         },
                         onBookmark = libraryVm::toggleBookmark,
-                        chooseBookmarkFolder = { bookmarkPickerPost = it },
+                        chooseBookmarkFolder = bookmarkPicker::open,
                         onFavorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
                         toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
                         reserveBottomBar = !useRail && appSettings.showBottomBar,
                         bottomBarHeight = bottomBarHeight,
-                        onManageSubscriptions = { manageSubscriptions = true },
+                        onManageSubscriptions = subscriptionUi::openManagement,
                         unread = subscriptionUnread,
                     )
                 } else {
-                    val grid = when (target) {
-                        Destination.Browse -> feedGrid
-                        Destination.Search -> checkNotNull(viewport).grid
-                        Destination.Popular -> popularGrid
-                        else -> favoritesGrid
-                    }
-                    PostGrid(
-                        posts = visiblePosts,
-                        saved = savedIds,
-                        states = grid,
+                    checkNotNull(results).Content(
                         display = targetDisplay,
-                        loading = when {
-                            popularPage -> board.needsLoad || board.loading
-                            hasGallery -> galleryState.loading
-                            remotePage -> favoritesState.loading
-                            else -> false
-                        },
-                        page = if (hasGallery) galleryState.page else favoritesState.page,
-                        ranked = popularPage || (browse && feed.sort == SortMode.TOP_SCORE),
-                        discoverySort = if (browse) feed.sort else null,
-                        rankingPeriod = if (browse && feed.sort == SortMode.TOP_SCORE) feed.rankingPeriod else null,
-                        hasMore = when {
-                            hasGallery -> !galleryState.endReached
-                            remotePage -> !favoritesState.endReached
-                            else -> false
-                        },
-                        error = when {
-                            popularPage -> board.error
-                            hasGallery -> galleryState.error
-                            remotePage -> favoritesState.error
-                            else -> null
-                        },
-                        refreshError = when {
-                            popularPage -> board.error != null
-                            hasGallery -> galleryState.refreshFailed
-                            remotePage -> favoritesState.refreshFailed
-                            else -> false
-                        },
-                        empty = when {
-                            popularPage -> R.string.popular_empty
-                            searchPage -> R.string.empty_search
-                            browse -> R.string.empty_discovery
-                            remotePage -> R.string.empty_favorites
-                            else -> R.string.empty_bookmarks
-                        },
-                        more = { if (hasGallery) gallery.loadMore() else favoritesVm.loadMore() },
-                        previousPage = when {
-                            !targetDisplay.paginated -> null
-                            hasGallery -> gallery::previousPage
-                            remotePage -> favoritesVm::previousPage
-                            else -> null
-                        },
-                        goToPage = when {
-                            !targetDisplay.paginated -> null
-                            hasGallery -> gallery::goToPage
-                            remotePage -> favoritesVm::goToPage
-                            else -> null
-                        },
-                        pageChanging = if (hasGallery) galleryState.loadingMore else remotePage && favoritesState.loadingMore,
-                        deferLoadMore = viewport?.restoredPage != null && galleryState.page == 1,
-                        refresh = refresh,
-                        open = ::openFromGrid,
-                        bookmark = libraryVm::toggleBookmark,
-                        chooseBookmarkFolder = { bookmarkPickerPost = it },
+                        saved = savedIds,
                         pendingFavorites = account.pendingFavoriteIds,
                         showStats = showStats,
-                        filtered = visiblePosts.size < rawPosts.size || (visiblePosts.isEmpty() && when {
-                            hasGallery -> galleryState.page > 0 && !galleryState.endReached
-                            remotePage -> favoritesState.page > 0 && !favoritesState.endReached
-                            else -> false
-                        }),
-                        favorite = {
-                            when {
-                                !account.signedIn -> navigator.openLogin()
-                                remotePage -> favoritesVm.toggleFavorite(it)
-                                else -> siteSession.toggleFavorite(it)
-                            }
-                        },
-                        toolbarBottomPadding = if (showBottomBar) bottomBarHeight + 16.dp else 24.dp,
+                        open = ::openFromGrid,
+                        bookmark = libraryVm::toggleBookmark,
+                        chooseFolder = bookmarkPicker::open,
+                        login = if (account.signedIn) null else navigator::openLogin,
                         reserveBottomBar = barOnPage,
                         bottomBarHeight = bottomBarHeight,
+                        showBottomBar = showBottomBar,
+                        restoringSearch = viewport?.restoredPage != null,
                     )
                 }
             }
@@ -1289,7 +1128,7 @@ internal fun GalleryApp(
                                     today = if (popularPage) ({ popularVm.load(PopularPeriod(scale = board.period.scale)) }) else null,
                                     refresh = refresh,
                                     manageSubscriptions = if (target == Destination.Subscriptions) {
-                                        { manageSubscriptions = true }
+                                        subscriptionUi::openManagement
                                     } else {
                                         null
                                     },
@@ -1317,7 +1156,7 @@ internal fun GalleryApp(
                             today = if (popularPage) ({ popularVm.load(PopularPeriod(scale = board.period.scale)) }) else null,
                             refresh = refresh,
                             manageSubscriptions = if (target == Destination.Subscriptions) {
-                                { manageSubscriptions = true }
+                                subscriptionUi::openManagement
                             } else {
                                 null
                             },
@@ -1521,8 +1360,16 @@ internal fun GalleryApp(
                                         display = displays.global, tab = tab, favoriteCount = profileState.profile?.favoriteCount,
                                         waiting = waiting, saved = savedIds, pendingFavorites = account.pendingFavoriteIds,
                                         showStats = showStats, login = navigator::openLogin,
-                                        open = { navigator.openPost(it.id, PostDetailSource.PROFILE, tab) },
-                                        bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = { bookmarkPickerPost = it },
+                                        open = { selected ->
+                                            synchronized(siteSession) {
+                                                if (navigator.current != route || sessionEpoch != siteSession.epoch.get()) return@synchronized
+                                                val model = if (favoritesTab) favoritesVm else uploadsVm
+                                                val post = model.listedPost(selected.id) ?: return@synchronized
+                                                siteSession.postCache.put(post)
+                                                navigator.openPost(post.id, PostDetailSource.PROFILE, tab)
+                                            }
+                                        },
+                                        bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = bookmarkPicker::open,
                                         favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
                                     )
                                 }
@@ -1559,20 +1406,13 @@ internal fun GalleryApp(
                                     },
                                 )
                                 val detailState by detailVm.state.collectAsStateWithLifecycle()
-                                val originDest = route.source.toDestination()
                                 val profileOrigin = route.profileEntryId?.let { profileUploads[it to route.profileTab] }
-                                val profilePosts = profileOrigin?.state?.collectAsStateWithLifecycle()?.value?.posts.orEmpty()
                                 LaunchedEffect(profileOrigin, detailState.post, detailState.error) {
                                     if (detailState.post != null || detailState.error == R.string.denied ||
                                         detailState.error == R.string.not_found) {
                                         profileOrigin?.applyDetail(route.postId, detailState.post)
                                     }
                                 }
-                                val originPosts = if (route.source == PostDetailSource.PROFILE) {
-                                    if (waiting || profileOrigin == null) emptyList() else profilePosts.filter {
-                                        profileOrigin.permits(it, safe, rules, prefs.blockAuthors)
-                                    }
-                                } else visiblePostsFor(originDest)
                                 val targetPost = detailState.post?.takeIf {
                                     !waiting && it.site == site && it.id !in revokedIds &&
                                         it.passesContentFilter(safe, rules, prefs.blockAuthors, uploadOwner) &&
@@ -1616,16 +1456,8 @@ internal fun GalleryApp(
                                 }
                                 val commentsThread = detailVm.comments
                                 if (targetPost != null && commentsThread != null) {
-                                    val (previousPost, nextPost) = when {
-                                        route.source == PostDetailSource.SEARCH || route.source == PostDetailSource.HISTORY -> sequences.neighbors(route, historyPosts)
-                                        route.source == PostDetailSource.BOOKMARKS -> {
-                                            val inFolder = remember(originPosts, bookmarkAssignments, route.bookmarkFilter, bookmarkFolders) {
-                                                originPosts.filterByBookmarkFolder(bookmarkAssignments, route.bookmarkFilter, bookmarkFolders)
-                                            }
-                                            adjacentPosts(inFolder, targetPost.id)
-                                        }
-                                        else -> adjacentPosts(originPosts, targetPost.id)
-                                    }
+                                    val traversal = postLists.traversal(route, profileOrigin, historyPosts, navigator.hasLiveOrigin(route))
+                                    val (previousPost, nextPost) = traversal.neighbors
                                     PostDetailScreen(
                                         post = targetPost,
                                         openProfile = { id, name -> navigator.openUserProfile(id, name) },
@@ -1646,7 +1478,7 @@ internal fun GalleryApp(
                                         snacks = snacks,
                                         back = { navigator.pop() },
                                         bookmark = { libraryVm.toggleBookmark(targetPost) },
-                                        chooseBookmarkFolder = { bookmarkPickerPost = targetPost },
+                                        chooseBookmarkFolder = { bookmarkPicker.open(targetPost) },
                                         favorite = {
                                             if (account.signedIn) detailVm.toggleFavorite() else navigator.openLogin()
                                         },
@@ -1682,9 +1514,9 @@ internal fun GalleryApp(
                                                 if (navigator.current != route || sessionEpoch != siteSession.epoch.get() ||
                                                     !detailVm.isPostPermitted(targetPost) || targetPost.id in siteSession.postCache.revokedIds.value ||
                                                     neighbor.id in siteSession.postCache.revokedIds.value) return@open
-                                                val post = if (route.source == PostDetailSource.SEARCH || route.source == PostDetailSource.HISTORY) {
-                                                    sequences.permitted(neighbor) ?: return@open
-                                                } else neighbor
+                                                if (!navigator.hasLiveOrigin(route)) return@open
+                                                val listed = traversal.select(neighbor.id) ?: return@open
+                                                val post = sequences.permitted(listed) ?: return@open
                                                 siteSession.postCache.put(post)
                                                 navigator.replaceTopPost(post.id)
                                             }
@@ -1793,7 +1625,7 @@ internal fun GalleryApp(
                                         readingProgress = readingProgress[detail.id],
                                         progressReady = progressItems != null,
                                         bookmark = libraryVm::toggleBookmark,
-                                        chooseBookmarkFolder = { bookmarkPickerPost = it },
+                                        chooseBookmarkFolder = bookmarkPicker::open,
                                         favorite = {
                                             if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin()
                                         },
@@ -1878,30 +1710,10 @@ internal fun GalleryApp(
         }
     }
 
-    bookmarkPickerPost?.let { picked ->
-        BookmarkFolderPicker(
-            folders = bookmarkFolders.orEmpty(),
-            title = stringResource(if (picked.id in savedIds) R.string.bookmark_move_to_folder else R.string.bookmark_choose_folder),
-            dismiss = { bookmarkPickerPost = null },
-            createFolder = libraryVm::createBookmarkFolder,
-            choose = { libraryVm.assignBookmarkToFolder(picked, it) },
-        )
+    BookmarkPickerOverlay(bookmarkPicker, libraryVm) { id ->
+        (navigator.current as? AppRoute.PostDetail)?.takeIf { it.postId == id }?.let(navigator::uploadOwner)
     }
-    if (manageSubscriptions) {
-        ManageSubscriptionsSheet(
-            site = site,
-            subscriptions = subscriptions.map { it.artistTag },
-            suggestions = artistSuggestions,
-            suggestionsLoading = artistSuggestionsLoading,
-            onArtistPrefixChange = subscriptionsVm::suggestArtists,
-            onSubscribe = subscriptionsVm::subscribeArtist,
-            onUnsubscribe = subscriptionsVm::unsubscribeArtist,
-            onDismiss = {
-                manageSubscriptions = false
-                subscriptionsVm.clearArtistSuggestions()
-            },
-        )
-    }
+    SubscriptionManagement(subscriptionsVm, subscriptionUi)
     val activeStartupRelease = startupNotice
     if (activeStartupRelease != null && !isAbout) {
         val downloadContinuesHint = stringResource(R.string.update_download_continues_in_about)

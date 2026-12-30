@@ -19,18 +19,6 @@ internal enum class PostDetailSource {
     DOWNLOADS,
     PROFILE;
 
-    fun toDestination(): Destination = when (this) {
-        BROWSE -> Destination.Browse
-        SEARCH -> Destination.Search
-        POPULAR -> Destination.Popular
-        SUBSCRIPTIONS -> Destination.Subscriptions
-        BOOKMARKS -> Destination.Bookmarks
-        HISTORY -> Destination.History
-        FAVORITES -> Destination.Favorites
-        DOWNLOADS -> Destination.Downloads
-        PROFILE -> Destination.Browse
-    }
-
     companion object {
         fun from(destination: Destination): PostDetailSource = when (destination) {
             Destination.Browse -> BROWSE
@@ -48,6 +36,9 @@ internal enum class PostDetailSource {
 
 @Serializable
 internal enum class ProfileTab { UPLOADS, FAVORITES }
+
+@Serializable
+internal data class SubscriptionScope(val artist: String?)
 
 /**
  * Lightweight, serializable Navigation 3 route keys for the entire app.
@@ -85,6 +76,7 @@ internal sealed interface AppRoute : NavKey {
         val entryId: String = java.util.UUID.randomUUID().toString(),
         val bookmarkFilter: BookmarkFilter? = null,
         val sequenceId: String? = null,
+        val subscriptionScope: SubscriptionScope? = null,
     ) : AppRoute
 
     @Serializable data class UserProfile(

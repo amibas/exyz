@@ -32,6 +32,7 @@ import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.eligibleArtistTags
 import net.exyz.app.model.passesContentFilter
 import net.exyz.app.ui.navigation.PostDetailSource
+import net.exyz.app.ui.navigation.SubscriptionScope
 import java.io.IOException
 
 /**
@@ -153,6 +154,20 @@ internal class SubscriptionsViewModel(
     fun retry() = feed.retry()
 
     fun loadMore(allowRetry: Boolean = false) = feed.loadMore(allowRetry)
+
+    fun scopeFor(postId: Long): SubscriptionScope? {
+        val current = state.value
+        val artist = current.selectedArtist
+        if ((artist != null && artist !in subscribedArtistTags.value) || current.posts.none { it.id == postId }) return null
+        return SubscriptionScope(artist)
+    }
+
+    fun neighbors(postId: Long, scope: SubscriptionScope?): Pair<Post?, Post?> {
+        val current = state.value
+        if (scope == null || scope.artist != current.selectedArtist ||
+            (scope.artist != null && scope.artist !in subscribedArtistTags.value)) return null to null
+        return siteSession.listNeighbors(current.posts, postId)
+    }
 
     fun toggleFavorite(post: Post) = siteSession.toggleFavorite(post)
 

@@ -879,6 +879,38 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun deletedArtistCannotTurnAnExistingDetailIntoTheAllArtistsFeed() = runBlocking {
+        val calls = AtomicInteger()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if ("\"op\":\"search\"" in opJson) {
+                    calls.incrementAndGet()
+                    return """{"ok":[${postJson(40)},${postJson(41)}]}"""
+                }
+                return """{"ok":{}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val store = FakeSubscriptionStore(listOf(
+            ArtistSubscription(Site.E621, "artist_a", 1L, 0L),
+            ArtistSubscription(Site.E621, "artist_b", 2L, 0L),
+        ))
+        val repo = ArtistSubscriptionRepository(store, Site.E621).also { it.load() }
+        val vm = SubscriptionsViewModel(session, settings, repo, autoLoad = true, coroutineScope = scope)
+        withTimeout(2_000) { vm.state.first { it.hasLoaded && it.posts.size == 2 } }
+        vm.selectArtist("artist_a")
+        withTimeout(2_000) { vm.state.first { it.selectedArtist == "artist_a" && it.hasLoaded && !it.loading } }
+        val origin = checkNotNull(vm.scopeFor(40))
+        assertEquals(41L, vm.neighbors(40, origin).first?.id)
+        repo.unsubscribe("artist_a")
+        withTimeout(2_000) { vm.state.first { calls.get() >= 3 && it.selectedArtist == null && it.hasLoaded && !it.loading && it.posts.size == 2 } }
+        assertEquals(null to null, vm.neighbors(40, origin))
+        assertEquals(41L, vm.neighbors(40, vm.scopeFor(40)).first?.id)
+        session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = "tag_41"))
+        assertEquals(null to null, vm.neighbors(40, vm.scopeFor(40)))
+    }
+
+    @Test
     fun switchingUnderSearchDropsTheLatePageAndRepeatsOnlySubmittedCriteria() = runBlocking {
         val pending = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
