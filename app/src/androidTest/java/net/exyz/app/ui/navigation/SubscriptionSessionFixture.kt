@@ -31,7 +31,10 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** A production host with real Room and controllable responses; no production state is replaced. */
-internal class SubscriptionSessionFixture(private val gapDatabase: String? = null) : AutoCloseable {
+internal class SubscriptionSessionFixture(
+    private val gapDatabase: String? = null,
+    private val primaryArtist: String = "alpha",
+) : AutoCloseable {
     private val gapScenario = gapDatabase != null
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
     private val name = "subscription-session-${System.nanoTime()}"
@@ -75,9 +78,9 @@ internal class SubscriptionSessionFixture(private val gapDatabase: String? = nul
             requests += "$siteId:$username:$generation:$kind:$tags"
             fun post(id: Long): String {
                 val artists = when (id) {
-                    103L, 104L -> listOf("alpha", "beta")
-                    102L -> if (gapScenario) listOf("alpha") else listOf("beta")
-                    else -> listOf("alpha")
+                    103L, 104L -> listOf(primaryArtist, "beta")
+                    102L -> if (gapScenario) listOf(primaryArtist) else listOf("beta")
+                    else -> listOf(primaryArtist)
                 }
                 val general = when (id) {
                     103L, 702L, 901L -> listOf("fixture_tag", "fixture")
@@ -187,6 +190,13 @@ internal class SubscriptionSessionFixture(private val gapDatabase: String? = nul
     fun observe(label: String) {
         val (subscriptions, history) = records()
         trace("$label site=$site subscriptions=$subscriptions visits=${history.map { it.post.id to it.viewedAt }}")
+    }
+    fun restoreBackup(file: String) = runBlocking {
+        val coordinator = BackupRestoreCoordinator(LiveBackupStore(context, settings, libraries::getValue, downloads))
+        val raw = InstrumentationRegistry.getInstrumentation().context.assets.open(file).bufferedReader().use { it.readText() }
+        val backup = coordinator.preview(coordinator.inspect(raw))
+        val plan = coordinator.plan(backup, RestoreOptions(RestoreMode.REPLACE, applySettings = false))
+        check(coordinator.restore(plan) {}.report.complete)
     }
     fun revealHidden() { session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = "")) }
     fun switchAccount(name: String, key: String) { session.session.switchAccount(Credentials(name, key)) }

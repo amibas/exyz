@@ -51,7 +51,9 @@ internal class LiveBackupStore(
             RestoreCategory.POST_BOOKMARKS -> repositories.bookmarks.replaceSnapshot(after.bookmarks, before.bookmarks)
             RestoreCategory.POOL_BOOKMARKS -> repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks, before.poolBookmarks)
             RestoreCategory.READING_PROGRESS -> repositories.readingProgress.replaceSnapshot(after.readingProgress, before.readingProgress)
-            RestoreCategory.ARTIST_SUBSCRIPTIONS -> repositories.artistSubscriptions.replaceSnapshot(after.artistSubscriptions, before.artistSubscriptions)
+            RestoreCategory.ARTIST_SUBSCRIPTIONS -> repositories.artistSubscriptions.replaceSnapshot(
+                checkNotNull(after.artistSubscriptions), checkNotNull(before.artistSubscriptions),
+            )
             RestoreCategory.BROWSING_HISTORY -> repositories.browsingHistory.replaceSnapshot(
                 checkNotNull(after.browsingHistory), checkNotNull(before.browsingHistory),
             )

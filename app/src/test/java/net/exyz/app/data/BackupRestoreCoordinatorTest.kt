@@ -28,6 +28,47 @@ import java.nio.charset.CharacterCodingException
 
 class BackupRestoreCoordinatorTest {
     @Test
+    fun missingArtistCategoryAndMissingSitePreserveLocalCoverageInBothModes() = runBlocking {
+        val incoming = """{
+            "schemaVersion":1,"exportedAt":100,"encrypted":false,
+            "payload":{"sites":{"e621":{
+                "bookmarkFolders":[],"postBookmarks":[],"poolBookmarks":[],"readingProgress":[],"savedSearches":[]
+            }}}
+        }"""
+        for (mode in RestoreMode.entries) {
+            val store = FakeBackupStore()
+            val coordinator = BackupRestoreCoordinator(store)
+            val local = Site.entries.associateWith { listOf(ArtistSubscription(it, "artist", 30, 100, setOf(102L))) }
+            for ((site, artists) in local) store.libraries[site] = BackupSiteSnapshot(site, artistSubscriptions = artists)
+            val backup = coordinator.preview(coordinator.inspect(incoming))
+            val plan = coordinator.plan(backup, RestoreOptions(mode))
+            assertEquals(BackupImpactStatus.OMITTED, plan.sites.getValue(Site.E621).artistSubscriptions.status)
+            val result = coordinator.restore(plan) {}.report
+            assertTrue(result.complete)
+            assertEquals(setOf(Site.BLEP, Site.FLOOFGENS), result.omittedSites)
+            assertEquals(RestoreOutcome(RestoreStatus.OMITTED), result.outcomes[RestoreTarget(RestoreCategory.ARTIST_SUBSCRIPTIONS, Site.E621)])
+            assertEquals(local, store.libraries.mapValues { it.value.artistSubscriptions })
+        }
+    }
+
+    @Test
+    fun explicitEmptyArtistCategoryClearsOnlyInReplace() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore()
+        val artist = ArtistSubscription(site, "artist", 30, 100, setOf(102L))
+        store.libraries[site] = BackupSiteSnapshot(site, artistSubscriptions = listOf(artist))
+        val coordinator = BackupRestoreCoordinator(store)
+        val backup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(1, BackupSnapshot()))))
+        val merged = coordinator.restore(coordinator.plan(backup)) {}.report
+        assertTrue(merged.complete)
+        assertEquals(listOf(artist), store.libraries.getValue(site).artistSubscriptions)
+        val plan = coordinator.plan(backup, RestoreOptions(RestoreMode.REPLACE))
+        assertEquals(BackupCategoryImpact(BackupImpactStatus.CLEAR, 1, 0, 0), plan.sites.getValue(site).artistSubscriptions)
+        assertTrue(coordinator.restore(plan) {}.report.complete)
+        assertEquals(emptyList<ArtistSubscription>(), store.libraries.getValue(site).artistSubscriptions)
+    }
+
+    @Test
     fun documentReadEnforcesTheByteLimitAndStrictUtf8() {
         val utf8 = "\"书签\"".encodeToByteArray()
         assertEquals("\"书签\"", readBackupDocument(utf8.inputStream(), maxBytes = 8))
@@ -199,7 +240,7 @@ class BackupRestoreCoordinatorTest {
             assertEquals(RestoreOutcome(RestoreStatus.UNKNOWN), retry.report.outcomes[artists])
             assertEquals(RestoreOutcome(RestoreStatus.RESTORED, 1), retry.report.outcomes[progress])
             assertEquals(incoming.readingProgress, store.libraries.getValue(site).readingProgress)
-            assertTrue(store.libraries.getValue(site).artistSubscriptions.isEmpty())
+            assertEquals(emptyList<ArtistSubscription>(), store.libraries.getValue(site).artistSubscriptions)
             val expectedHistory = when (mode) {
                 RestoreMode.MERGE -> checkNotNull(incoming.browsingHistory) + localHistory
                 RestoreMode.REPLACE -> incoming.browsingHistory
@@ -209,7 +250,7 @@ class BackupRestoreCoordinatorTest {
             store.unreadableTargets -= artists
             val review = coordinator.restore(retry.plan, retry.report) {}
             assertTrue(review.needsConfirmation)
-            assertTrue(store.libraries.getValue(site).artistSubscriptions.isEmpty())
+            assertEquals(emptyList<ArtistSubscription>(), store.libraries.getValue(site).artistSubscriptions)
             val done = coordinator.restore(review.plan, review.report) {}
             assertTrue(done.report.complete)
             assertEquals(incoming.artistSubscriptions, store.libraries.getValue(site).artistSubscriptions)
@@ -345,7 +386,7 @@ class BackupRestoreCoordinatorTest {
             assertEquals(setOf("folder-10", "folder-20"), data.bookmarks.folders.map { it.folderId }.toSet())
             assertEquals(setOf(10L, 20L), data.poolBookmarks.map { it.poolId }.toSet())
             assertEquals(setOf(10L, 20L), data.readingProgress.map { it.poolId }.toSet())
-            assertEquals(setOf("artist_10", "artist_20"), data.artistSubscriptions.map { it.artistTag }.toSet())
+            assertEquals(setOf("artist_10", "artist_20"), checkNotNull(data.artistSubscriptions).map { it.artistTag }.toSet())
             val historyIds = if (site == Site.BLEP) setOf(10L) else setOf(10L, 20L)
             assertEquals(historyIds, data.browsingHistory?.map { it.postId }?.toSet())
         }
@@ -1329,6 +1370,57 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
+    fun readCoverageSurvivesPartialRestoreRetryAndLocalEdits() = runBlocking {
+        val site = Site.E621
+        for (mode in RestoreMode.entries) {
+            val store = FakeBackupStore()
+            val local = ArtistSubscription(site, "artist", 10, 100, setOf(102L))
+            store.libraries[site] = BackupSiteSnapshot(site, artistSubscriptions = listOf(local), browsingHistory = emptyList())
+            val sites = Site.entries.associateWith { s ->
+                if (s != site) BackupSiteSnapshot(s) else BackupSiteSnapshot(
+                    site, artistSubscriptions = listOf(ArtistSubscription(site, "artist", 30, 100, setOf(101L, 103L))),
+                    browsingHistory = listOf(BrowsingHistoryEntry(site, backupPost(site, 9), 9)),
+                )
+            }
+            val coordinator = BackupRestoreCoordinator(store)
+            val backup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(1, BackupSnapshot(sites)))))
+            store.failLibrary = RestoreTarget(RestoreCategory.BROWSING_HISTORY, site)
+            val first = coordinator.restore(coordinator.plan(backup, RestoreOptions(mode, applySettings = false))) {}
+            assertEquals(RestoreStatus.RESTORED, first.report.outcomes.getValue(RestoreTarget(RestoreCategory.ARTIST_SUBSCRIPTIONS, site)).status)
+            assertEquals(RestoreStatus.FAILED, first.report.outcomes.getValue(RestoreTarget(RestoreCategory.BROWSING_HISTORY, site)).status)
+            val after = checkNotNull(store.libraries.getValue(site).artistSubscriptions).single()
+            assertEquals(if (mode == RestoreMode.MERGE) setOf(101L, 102L, 103L) else setOf(101L, 103L), after.readPostIds)
+            store.libraries[site] = store.libraries.getValue(site).copy(artistSubscriptions = listOf(after.copy(readPostIds = after.readPostIds + 104L)))
+            store.failLibrary = null
+            val retried = coordinator.restore(first.plan, first.report) {}
+            assertTrue(retried.report.complete)
+            assertTrue(retried.report.outcomes.getValue(RestoreTarget(RestoreCategory.ARTIST_SUBSCRIPTIONS, site)).skipped)
+            assertEquals(after.readPostIds + 104L, checkNotNull(store.libraries.getValue(site).artistSubscriptions).single().readPostIds)
+        }
+    }
+
+    @Test
+    fun replaceApprovalDoesNotFollowAnIdenticalResubscription() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore()
+        val coordinator = BackupRestoreCoordinator(store)
+        fun subscribe(generation: String) {
+            val artist = ArtistSubscription(site, "artist", 30, 100, setOf(102L)).apply { this.generation = generation }
+            store.libraries[site] = BackupSiteSnapshot(site, artistSubscriptions = listOf(artist))
+        }
+        subscribe("original")
+        val backup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(1, BackupSnapshot()))))
+        val approval = coordinator.plan(backup, RestoreOptions(RestoreMode.REPLACE))
+        subscribe("resubscribed")
+        val paused = coordinator.restore(approval) {}
+        assertTrue(paused.needsConfirmation)
+        assertEquals(setOf(102L), checkNotNull(store.libraries.getValue(site).artistSubscriptions).single().readPostIds)
+        val confirmed = coordinator.restore(paused.plan, paused.report) {}
+        assertTrue(confirmed.report.complete)
+        assertEquals(emptyList<ArtistSubscription>(), store.libraries.getValue(site).artistSubscriptions)
+    }
+
+    @Test
     fun replaceBarrierWaitsForConcurrentWriteAtBoundaryBeforeCommitting() = runBlocking {
         val site = Site.E621
         val reached = CompletableDeferred<Unit>()
@@ -1354,7 +1446,7 @@ class BackupRestoreCoordinatorTest {
         assertTrue(paused.needsConfirmation)
         assertEquals(RestoreStatus.RESTORED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.READING_PROGRESS, site)).status)
         assertEquals(RestoreStatus.NOT_ATTEMPTED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.ARTIST_SUBSCRIPTIONS, site)).status)
-        assertEquals(listOf("artist_99"), store.libraries.getValue(site).artistSubscriptions.map { it.artistTag })
+        assertEquals(listOf("artist_99"), checkNotNull(store.libraries.getValue(site).artistSubscriptions).map { it.artistTag })
     }
 
     private suspend fun prepare(

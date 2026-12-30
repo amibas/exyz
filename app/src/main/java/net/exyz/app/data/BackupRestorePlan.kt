@@ -151,7 +151,8 @@ internal data class BackupRestorePlan(
                 if (!attempt.pending(category, site)) continue
                 if (next.impact(category) != prior.impact(category)) return true
                 if (category == RestoreCategory.POST_BOOKMARKS && next.bookmarkFolders != prior.bookmarkFolders) return true
-                if (replace && current.library != null && old.library != null && !current.library.matches(category, old.library)) return true
+                if (replace && current.library != null && old.library != null &&
+                    !current.library.matchesRestoreBasis(category, old.library)) return true
             }
             if (attempt.pending(RestoreCategory.ACCOUNT, site)) {
                 if (next.account != prior.account || next.preservesLocalAccount != prior.preservesLocalAccount ||
@@ -246,7 +247,7 @@ internal suspend fun BackupRestoreCoordinator.plan(
         suspend fun read(category: RestoreCategory): BackupSiteSnapshot? {
             if (!pending(category)) return null
             val snapshot = readOptional { store.readLibraryForRestore(site, category) }.second
-            if (snapshot == null || category == RestoreCategory.BROWSING_HISTORY && snapshot.browsingHistory == null) {
+            if (snapshot == null || snapshot.omits(category)) {
                 unreadableLibrary += category
             }
             return snapshot
@@ -321,10 +322,17 @@ internal suspend fun BackupRestoreCoordinator.plan(
             compareListImpact(localLibrary.readingProgress, incomingSite.readingProgress, desiredSite.readingProgress, replace) { a, b -> a.sameRows(b) }
         } else unknownImpact(incomingSite.readingProgress.size)
 
-        val artistSubscriptions = if (!pending(RestoreCategory.ARTIST_SUBSCRIPTIONS)) excluded
-        else if (RestoreCategory.ARTIST_SUBSCRIPTIONS !in unreadableLibrary && localLibrary != null && desiredSite != null) {
-            compareListImpact(localLibrary.artistSubscriptions, incomingSite.artistSubscriptions, desiredSite.artistSubscriptions, replace)
-        } else unknownImpact(incomingSite.artistSubscriptions.size)
+        val artistSubscriptions = when {
+            incomingSite.artistSubscriptions == null -> BackupCategoryImpact(BackupImpactStatus.OMITTED)
+            !pending(RestoreCategory.ARTIST_SUBSCRIPTIONS) -> excluded
+            RestoreCategory.ARTIST_SUBSCRIPTIONS !in unreadableLibrary && localLibrary != null && desiredSite != null -> compareListImpact(
+                local = checkNotNull(localLibrary.artistSubscriptions),
+                incoming = incomingSite.artistSubscriptions,
+                desired = checkNotNull(desiredSite.artistSubscriptions),
+                replace = replace,
+            )
+            else -> unknownImpact(incomingSite.artistSubscriptions.size)
+        }
 
         val browsingHistory = when {
             incomingSite.browsingHistory == null -> BackupCategoryImpact(BackupImpactStatus.OMITTED)

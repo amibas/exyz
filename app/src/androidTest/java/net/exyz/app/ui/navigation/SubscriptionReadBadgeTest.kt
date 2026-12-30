@@ -13,6 +13,41 @@ import org.junit.Test
 class SubscriptionReadBadgeTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    // Real v1 exports, including the old reader's re-export of new-v1 (9bf15449).
+    @Test fun restoredBackupBadgesSurviveRoomReopenAndPolicyRelaxation() {
+        val host = mutableStateOf<SubscriptionSessionFixture?>(null)
+        compose.setContent { host.value?.Show() }
+        fun badge(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
+        for ((file, expected) in mapOf("old-v1" to 3, "new-v1" to 1, "old-reexport-v1" to 3)) {
+            val database = "subscription-backup-$file-${System.nanoTime()}.db"
+            try {
+                SubscriptionSessionFixture(database).use { it.restoreBackup("v53-legacy/$file.json") }
+                SubscriptionSessionFixture(database, primaryArtist = "artist").use { reopened ->
+                    val record = reopened.records().first.single()
+                    assertEquals(file, 100L, record.lastSeenPostId)
+                    assertEquals(file, if (expected == 1) setOf(101L, 103L) else emptySet<Long>(), record.readPostIds)
+                    compose.runOnIdle { host.value = reopened }
+                    val post101 = compose.activity.getString(R.string.post, 101)
+                    compose.waitUntil(10_000) { compose.onNodeWithContentDescription(post101).isDisplayed() }
+                    compose.runOnIdle { reopened.revealHidden() }
+                    compose.waitUntil(10_000) { badge("post_new_badge_102").isDisplayed() }
+                    val count = compose.activity.resources.getQuantityString(R.plurals.subscriptions_unread_count, expected, expected)
+                    badge("subscriptions_unread_all").assertIsDisplayed().assertContentDescriptionEquals(count)
+                    badge("subscriptions_unread_artist").assertIsDisplayed().assertContentDescriptionEquals(count)
+                    badge("post_new_badge_99").assertDoesNotExist()
+                    for (id in listOf(101, 103)) {
+                        if (expected == 1) badge("post_new_badge_$id").assertDoesNotExist()
+                        else badge("post_new_badge_$id").assertIsDisplayed()
+                    }
+                    compose.runOnIdle { host.value = null }
+                    compose.waitForIdle()
+                }
+            } finally {
+                compose.activity.deleteDatabase(database)
+            }
+        }
+    }
+
     @Test fun hiddenGapSurvivesOpenMarkAllAndRoomReopen() {
         val database = "subscription-gap-${System.nanoTime()}.db"
         val host = mutableStateOf<SubscriptionSessionFixture?>(null)

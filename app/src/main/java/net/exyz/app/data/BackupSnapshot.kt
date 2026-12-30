@@ -30,7 +30,8 @@ internal data class BackupSiteSnapshot(
     val bookmarks: BookmarkLibrarySnapshot = BookmarkLibrarySnapshot(site),
     val poolBookmarks: List<PoolBookmark> = emptyList(),
     val readingProgress: List<ReadingProgress> = emptyList(),
-    val artistSubscriptions: List<ArtistSubscription> = emptyList(),
+    /** Null omits subscriptions. An included empty list can clear them in Replace. */
+    val artistSubscriptions: List<ArtistSubscription>? = emptyList(),
     /** Null omits this Site's history. An empty list includes history with zero entries. */
     val browsingHistory: List<BrowsingHistoryEntry>? = null,
 )

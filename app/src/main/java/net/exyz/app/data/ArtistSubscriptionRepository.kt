@@ -16,6 +16,10 @@ import net.exyz.app.model.mergeArtistSubscriptionSnapshots
 import net.exyz.app.model.validateArtistTag
 import java.util.UUID
 
+/** Replace approval belongs to the original membership even after an identical resubscription. */
+internal fun List<ArtistSubscription>.sameRestoreBasis(other: List<ArtistSubscription>): Boolean =
+    this == other && indices.all { this[it].generation == other[it].generation }
+
 internal class SubscriptionReadChange(
     private val generations: Map<String, String>,
     private val idsByArtist: Map<String, Set<Long>>,
@@ -142,9 +146,7 @@ internal class ArtistSubscriptionRepository(
         mutex.withLock {
             if (expected != null) {
                 val current = reloadLocked(forRestore = true)
-                if (current != expected || current.zip(expected).any { (actual, prior) -> actual.generation != prior.generation }) {
-                    throw RestoreConflict()
-                }
+                if (!current.sameRestoreBasis(expected)) throw RestoreConflict()
             }
             val next = mergeArtistSubscriptionSnapshots(items.asSequence())
             store.replaceAll(site.id, next.map { it.toEntity().copy(generation = UUID.randomUUID().toString()) })

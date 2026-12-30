@@ -16,6 +16,25 @@ import org.junit.Test
 
 class BackupReconciliationTest {
     @Test
+    fun mergeUnionsCoverageAcrossDifferentBaselinesAndKeepsLocalOnlyArtists() {
+        val site = Site.E621
+        val local = BackupSiteSnapshot(site, artistSubscriptions = listOf(
+            ArtistSubscription(site, "artist", 20, 105, setOf(107L)),
+            ArtistSubscription(site, "local", 10, 20, setOf(21L)),
+        ))
+        val incoming = BackupSiteSnapshot(site, artistSubscriptions = listOf(
+            ArtistSubscription(site, "artist", 30, 100, setOf(101L, 103L, 106L)),
+            ArtistSubscription(site, "incoming", 40, 10, setOf(11L)),
+        ))
+        val merged = checkNotNull(reconcileSite(local, incoming, false).artistSubscriptions).associateBy { it.artistTag }
+        assertEquals(ArtistSubscription(site, "artist", 20, 105, setOf(106L, 107L)), merged.getValue("artist"))
+        assertEquals(setOf("artist", "local", "incoming"), merged.keys)
+        val replaced = checkNotNull(reconcileSite(local, incoming, true).artistSubscriptions).associateBy { it.artistTag }
+        assertEquals(setOf("artist", "incoming"), replaced.keys)
+        assertEquals(ArtistSubscription(site, "artist", 30, 100, setOf(101L, 103L, 106L)), replaced.getValue("artist"))
+    }
+
+    @Test
     fun mergeResolvesLibraryConflictsWithinEachSiteAndReplaceUsesIncomingLibraries() {
         val localSites = Site.entries.associateWith { site ->
             BackupSiteSnapshot(

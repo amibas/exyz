@@ -52,8 +52,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
     init {
         for ((site, incoming) in backup.sites) {
             for (category in libraryCategories) {
-                val omitted = category == RestoreCategory.BROWSING_HISTORY && incoming.browsingHistory == null
-                outcomes[RestoreTarget(category, site)] = pending(omitted)
+                outcomes[RestoreTarget(category, site)] = pending(incoming.omits(category))
             }
             outcomes[RestoreTarget(RestoreCategory.ACCOUNT, site)] = pending(backup.accounts?.get(site) == null)
             outcomes[RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)] = pending(false)
@@ -165,7 +164,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
                 stop(target, when {
                     actual == null -> RestoreOutcome(RestoreStatus.UNKNOWN)
                     committed && actual.matches(category, after) -> actual.outcome(category, RestoreStatus.RESTORED)
-                    !committed && actual.matches(category, before) -> actual.outcome(category, RestoreStatus.FAILED)
+                    !committed && !actual.omits(category) && actual.matchesRestoreBasis(category, before) -> actual.outcome(category, RestoreStatus.FAILED)
                     else -> RestoreOutcome(RestoreStatus.UNKNOWN)
                 })
                 return false
@@ -175,6 +174,17 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
         return true
     }
 }
+
+internal fun BackupSiteSnapshot.omits(category: RestoreCategory): Boolean = when (category) {
+    RestoreCategory.ARTIST_SUBSCRIPTIONS -> artistSubscriptions == null
+    RestoreCategory.BROWSING_HISTORY -> browsingHistory == null
+    else -> false
+}
+
+internal fun BackupSiteSnapshot.matchesRestoreBasis(category: RestoreCategory, other: BackupSiteSnapshot): Boolean =
+    if (category == RestoreCategory.ARTIST_SUBSCRIPTIONS) {
+        checkNotNull(artistSubscriptions).sameRestoreBasis(checkNotNull(other.artistSubscriptions))
+    } else matches(category, other)
 
 internal fun BackupSiteSnapshot.matches(category: RestoreCategory, other: BackupSiteSnapshot): Boolean = when (category) {
     RestoreCategory.POST_BOOKMARKS -> bookmarks == other.bookmarks
@@ -192,7 +202,7 @@ private fun BackupSiteSnapshot.outcome(category: RestoreCategory, status: Restor
     RestoreCategory.POST_BOOKMARKS -> RestoreOutcome(status, bookmarks.bookmarks.size, bookmarks.folders.size)
     RestoreCategory.POOL_BOOKMARKS -> RestoreOutcome(status, poolBookmarks.size)
     RestoreCategory.READING_PROGRESS -> RestoreOutcome(status, readingProgress.size)
-    RestoreCategory.ARTIST_SUBSCRIPTIONS -> RestoreOutcome(status, artistSubscriptions.size)
+    RestoreCategory.ARTIST_SUBSCRIPTIONS -> RestoreOutcome(status, checkNotNull(artistSubscriptions).size)
     RestoreCategory.BROWSING_HISTORY -> RestoreOutcome(status, checkNotNull(browsingHistory).size)
     else -> error("Expected library category")
 }
