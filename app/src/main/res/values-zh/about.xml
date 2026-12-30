@@ -45,6 +45,7 @@
     <string name="update_error_save_snapshot">无法保存更新信息。已保留下载的安装包，请重新保存以继续。</string>
     <string name="update_error_save_pending">无法保存待安装记录。已保留下载的安装包，请重新保存以继续。</string>
     <string name="update_error_save_permission">无法保存安装权限请求。已保留安装包，请重新保存以继续。</string>
+    <string name="update_error_save_claim">无法确认安装请求是否已保存。已保留安装包，请重新保存以继续。</string>
     <string name="update_retry_save">重新保存</string>
     <string name="update_error_permission">无法打开安装权限设置。已保留安装包，请重试或在系统设置中允许 Exyz 安装未知应用。</string>
     <string name="update_error_installer">无法启动系统安装器。已校验的更新文件已保留，可重试安装或在浏览器中打开。</string>

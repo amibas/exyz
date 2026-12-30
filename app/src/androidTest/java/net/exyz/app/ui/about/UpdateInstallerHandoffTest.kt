@@ -21,6 +21,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -240,6 +243,139 @@ class UpdateInstallerHandoffTest {
         } finally {
             apkFile.delete()
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun aboutShowsAccessibleClaimRetryAfterReturningFromSettings() {
+        val release = sampleRelease()
+        val apk = createCacheApk("claim-retry.apk")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val preferences = TestPreferencesDataStore(startupUpdatesPreferences())
+        var granted = false
+        var settings = 0
+        var installers = 0
+        val model = AppUpdateViewModel(
+            store = SettingsRepository(preferences, scope),
+            gateway = { _, _ -> ReleaseCheckResult.Fetched(release, "etag", cachedReleaseJson(release)) },
+            downloadApk = { _, _, _ -> UpdateDownloadResult.Ready(apk) },
+            verifyCachedApk = { file, _, _, _ -> file.isFile },
+            canRequestPackageInstalls = { granted },
+            installHost = object : UpdateInstallHost {
+                override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                    settings++
+                    return UpdateLaunchResult.Launched
+                }
+                override fun launchInstaller(apkFile: File): UpdateLaunchResult {
+                    installers++
+                    return UpdateLaunchResult.Launched
+                }
+            },
+            installedVersion = "1.0.0",
+            coroutineScope = scope,
+        )
+        try {
+            model.startDownload()
+            composeRule.setContent { MaterialTheme { AboutScreen(updates = model, back = {}) } }
+            composeRule.onNodeWithText(context.getString(R.string.update_open_settings)).performScrollTo().performClick()
+            composeRule.runOnIdle {
+                assertEquals(1, settings)
+                granted = true
+                preferences.rejectWrites = true
+                model.onHostResumed()
+                preferences.rejectWrites = false
+                model.onHostResumed()
+                assertEquals(0, installers)
+                assertTrue(apk.isFile)
+            }
+            composeRule.onNode(hasText(context.getString(R.string.update_error_save_claim)) and isPoliteLiveRegion)
+                .performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.update_install_now)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_retry_save)).performScrollTo()
+                .assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertIsEnabled().performClick()
+            composeRule.onNodeWithText(context.getString(R.string.update_ready_to_install)).performScrollTo().assertIsDisplayed()
+            composeRule.runOnIdle {
+                model.onHostResumed()
+                assertEquals(1, settings)
+                assertEquals(1, installers)
+                assertTrue(apk.isFile)
+            }
+        } finally {
+            scope.cancel()
+            apk.delete()
+        }
+    }
+
+    @Test
+    fun recreatedActivityResumesRetainedSettingsRequestOnce() {
+        val release = sampleRelease()
+        val apk = createCacheApk("recreated.apk")
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        var granted = false
+        var settings = 0
+        var installers = 0
+        val factory = viewModelFactory {
+            initializer {
+                AppUpdateViewModel(
+                    store = SettingsRepository(TestPreferencesDataStore(startupUpdatesPreferences()), scope),
+                    gateway = { _, _ -> ReleaseCheckResult.Fetched(release, "etag", cachedReleaseJson(release)) },
+                    downloadApk = { _, _, _ -> UpdateDownloadResult.Ready(apk) },
+                    verifyCachedApk = { file, _, _, _ -> file.isFile },
+                    canRequestPackageInstalls = { granted },
+                    installedVersion = "1.0.0",
+                )
+            }
+        }
+        fun attach(activity: ComponentActivity): AppUpdateViewModel {
+            val model = ViewModelProvider(activity, factory)[AppUpdateViewModel::class.java]
+            val host = object : UpdateInstallHost {
+                override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                    settings++
+                    return UpdateLaunchResult.Launched
+                }
+                override fun launchInstaller(apkFile: File): UpdateLaunchResult {
+                    assertEquals(Lifecycle.State.RESUMED, activity.lifecycle.currentState)
+                    installers++
+                    return UpdateLaunchResult.Launched
+                }
+            }
+            activity.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> {
+                        model.attachInstallHost(host)
+                        model.onHostResumed()
+                    }
+                    Lifecycle.Event.ON_PAUSE -> model.detachInstallHost(host)
+                    else -> Unit
+                }
+            })
+            return model
+        }
+        try {
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    val model = attach(activity)
+                    model.startDownload()
+                    model.openInstallPermissionSettings()
+                    assertEquals(1, settings)
+                    granted = true
+                }
+                scenario.recreate()
+                scenario.onActivity { activity ->
+                    val model = attach(activity)
+                    assertEquals(UpdateStatus.ReadyToInstall(release, apk), model.status.value)
+                    assertEquals(1, installers)
+                }
+                scenario.moveToState(Lifecycle.State.CREATED)
+                scenario.moveToState(Lifecycle.State.RESUMED)
+                scenario.onActivity {
+                    assertEquals(1, installers)
+                    assertEquals(1, settings)
+                }
+            }
+        } finally {
+            scope.cancel()
+            apk.delete()
         }
     }
 

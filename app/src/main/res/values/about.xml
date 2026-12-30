@@ -45,6 +45,7 @@
     <string name="update_error_save_snapshot">Could not save the update details. The downloaded file is still available. Try saving again to continue.</string>
     <string name="update_error_save_pending">Could not save the pending installation. The downloaded file is still available. Try saving again to continue.</string>
     <string name="update_error_save_permission">Couldn’t save the install permission request. The update file is still available. Retry saving to continue.</string>
+    <string name="update_error_save_claim">Couldn’t confirm the installation request was saved. The update file is still available. Retry saving to continue.</string>
     <string name="update_retry_save">Retry saving</string>
     <string name="update_error_permission">Couldn’t open install permission settings. The update file is still available. Try again or allow Exyz to install unknown apps in Settings.</string>
     <string name="update_error_installer">Couldn’t launch the system installer. The verified update file is kept ready so you can try again or open it in your browser.</string>

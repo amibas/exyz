@@ -73,6 +73,24 @@ try {
             throw 'Failure was not recorded'
         }
     }
+    # Exercise both two-phase runners without a device.
+    function Invoke-Adb {
+        $start
+        "INSTRUMENTATION_STATUS: $($args[-3])Pid=123"
+        'INSTRUMENTATION_STATUS_CODE: 2'
+        $case
+        'INSTRUMENTATION_STATUS_CODE: 0'
+        $ok
+    }
+    $runDir = $root
+    $summary = @{ classes = @('Example'); stageMs = @{}; processIds = @{}; passed = 0; failed = 0; skipped = 0 }
+    Invoke-Instrumentation prepare
+    Invoke-Instrumentation reopen updateProcess
+    if ($summary.processIds.prepare -ne 123 -or $summary.processIds.reopen -ne 123 -or
+        !(Select-String -LiteralPath "$root/prepare.txt" -Pattern 'backupProcessPid=123') -or
+        !(Select-String -LiteralPath "$root/reopen.txt" -Pattern 'updateProcessPid=123')) {
+        throw 'Wrong process evidence for Backup or App Update.'
+    }
     Write-Host 'Verification scheduling and failure reporting passed.'
 } finally {
     Exit-VerificationLock $held

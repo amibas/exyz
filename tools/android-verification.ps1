@@ -65,12 +65,12 @@ function Install-VerificationApks {
     $summary.stageMs.install = $clock.ElapsedMilliseconds
 }
 
-function Invoke-Instrumentation([string]$Phase) {
+function Invoke-Instrumentation([string]$Phase, [string]$ProcessArgument = 'backupProcess') {
     $runner = 'net.exyz.app.test/androidx.test.runner.AndroidJUnitRunner'
     $options = @('-e', 'class', ($summary.classes -join ','))
     $name = 'instrumentation'
     if ($Phase) {
-        $options += @('-e', 'backupProcess', $Phase)
+        $options += @('-e', $ProcessArgument, $Phase)
         $name = $Phase
     }
     $log = Join-Path $runDir "$name.txt"
@@ -94,7 +94,7 @@ function Invoke-Instrumentation([string]$Phase) {
     if ($result.error) { throw "$($result.error) See $log" }
     Write-Host "$name passed $($result.passed), skipped $($result.skipped)."
     if ($Phase) {
-        $marker = @($lines -match '^INSTRUMENTATION_STATUS: backupProcessPid=[1-9]\d*$')
+        $marker = @($lines -match "^INSTRUMENTATION_STATUS: ${ProcessArgument}Pid=[1-9]\d*$")
         if ($marker.Count -ne 1) { throw "Missing or ambiguous process ID in $log" }
         $summary.processIds[$Phase] = [int]($marker[0] -split '=')[1]
     }

@@ -89,6 +89,7 @@ private enum class UpdatePhase {
     FailedSaveSnapshot,
     FailedSavePending,
     FailedSavePermission,
+    FailedSaveClaim,
     FailedPermission,
     FailedInstaller,
 }
@@ -115,6 +116,7 @@ private fun UpdateStatus.phase(): UpdatePhase = when (this) {
             UpdateSaveStep.ReleaseSnapshot -> UpdatePhase.FailedSaveSnapshot
             UpdateSaveStep.PendingInstall -> UpdatePhase.FailedSavePending
             UpdateSaveStep.PermissionMarker -> UpdatePhase.FailedSavePermission
+            UpdateSaveStep.PermissionClaim -> UpdatePhase.FailedSaveClaim
         }
         UpdateFailureReason.InstallPermissionUnavailable -> UpdatePhase.FailedPermission
         UpdateFailureReason.InstallerLaunchFailed -> UpdatePhase.FailedInstaller
@@ -525,6 +527,7 @@ private fun PhaseAnnouncement(
         UpdatePhase.FailedSaveSnapshot -> stringResource(R.string.update_error_save_snapshot)
         UpdatePhase.FailedSavePending -> stringResource(R.string.update_error_save_pending)
         UpdatePhase.FailedSavePermission -> stringResource(R.string.update_error_save_permission)
+        UpdatePhase.FailedSaveClaim -> stringResource(R.string.update_error_save_claim)
         UpdatePhase.FailedPermission -> stringResource(R.string.update_error_permission)
         UpdatePhase.FailedInstaller -> stringResource(R.string.update_error_installer)
     }

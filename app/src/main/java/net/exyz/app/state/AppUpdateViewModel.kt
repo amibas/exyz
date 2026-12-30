@@ -32,7 +32,7 @@ import net.exyz.app.data.isStartupCooldownActive
 import java.io.File
 import java.io.IOException
 
-internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall, PermissionMarker }
+internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall, PermissionMarker, PermissionClaim }
 
 internal sealed interface UpdateFailureReason {
     data class SaveFailed(val step: UpdateSaveStep) : UpdateFailureReason
