@@ -44,7 +44,7 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             val op = Json.parseToJsonElement(opJson).jsonObject
             val kind = op.getValue("op").jsonPrimitive.content
-            val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
+            val tags = if (kind == "search") op["tags"]?.jsonPrimitive?.content.orEmpty() else ""
             val page = op["page"]?.jsonPrimitive?.intOrNull ?: 1
             val id = op["id"]?.jsonPrimitive?.longOrNull
             Log.i(tag, "request kind=$kind tags=$tags page=$page id=$id")
