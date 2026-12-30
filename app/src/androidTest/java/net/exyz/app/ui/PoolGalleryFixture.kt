@@ -51,6 +51,16 @@ internal class PoolGalleryFixture : AutoCloseable {
     fun moveSavedPage() { order = ids.toMutableList().apply { add(67, removeAt(64)) } }
     private val pool get() = """{"id":42,"name":"Online chapter","category":"series","post_count":100,"post_ids":$order}"""
     val requests = ConcurrentLinkedQueue<String>()
+    var searchPage: ((tags: String, page: Int) -> IntRange)? = null
+
+    fun usePaginatedSearch() = runBlocking {
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(
+            layoutMode = GalleryLayoutMode.GRID, titleMode = ThumbnailTitleMode.ID, paginated = true, columns = 2,
+        )) }
+        withTimeout(5_000) { settings.settings.first { it.galleryDisplay.paginated } }
+    }
+
+    fun holdGuestPolicy() = session.session.preferences.clear()
     val orderReady = CompletableDeferred<Unit>()
     @Volatile var timeout = false
     @Volatile var timeoutId = "65"
@@ -62,8 +72,8 @@ internal class PoolGalleryFixture : AutoCloseable {
     @Volatile var omitSaved = false
     @Volatile var confirmationTimeout = false
     @Volatile private var settingsFailure: String? = null
-    private fun post(id: String) =
-        """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8}"""
+    private fun post(id: String, fields: String = "") =
+        """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8$fields}"""
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             requests += opJson
@@ -80,6 +90,12 @@ internal class PoolGalleryFixture : AutoCloseable {
                 "pools" -> """{"ok":[$pool]}"""
                 "search" -> {
                     val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
+                    searchPage?.let { page ->
+                        val rows = page(tags, op.getValue("page").jsonPrimitive.content.toInt()).joinToString { id ->
+                            post(id.toString(), ""","score":50,"tags":["fox","bear"]""")
+                        }
+                        return """{"ok":[$rows]}"""
+                    }
                     if (tags.substringBefore(' ') == "comic" && op["page"]?.jsonPrimitive?.content == "1") {
                         val rows = (65..104).joinToString { id ->
                             val tag = if (id == 66) "source" else "comic_page"
@@ -90,7 +106,7 @@ internal class PoolGalleryFixture : AutoCloseable {
                     if (!tags.startsWith("id:")) return """{"ok":[]}"""
                     val batch = tags.removePrefix("id:").split(',')
                     if (timeout && timeoutId in batch) throw java.net.SocketTimeoutException()
-                    val posts = batch.filterNot { omitSaved && it == "65" }.joinToString(transform = ::post)
+                    val posts = batch.filterNot { omitSaved && it == "65" }.joinToString { post(it) }
                     """{"ok":[$posts]}"""
                 }
                 "post" -> {
