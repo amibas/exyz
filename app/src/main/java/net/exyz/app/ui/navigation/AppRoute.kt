@@ -91,6 +91,7 @@ internal sealed interface AppRoute : NavKey {
         val userId: Long,
         @kotlinx.serialization.Transient val displayName: String? = null,
         val entryId: String = java.util.UUID.randomUUID().toString(),
+        val initialTab: ProfileTab = ProfileTab.UPLOADS,
     ) : AppRoute
 
     @Serializable data class PoolDetail(

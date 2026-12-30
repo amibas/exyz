@@ -75,6 +75,9 @@ internal class SiteSession(
     val viewerId: Long? get() = viewer.value.id
     @Volatile var accountGeneration: Long = 0
         private set
+    // A verified Login can return to its Post. Backup, logout and explicit switches cannot.
+    @Volatile var activatedByLogin: Boolean = false
+        private set
     private var verification: Job? = null
 
     @Synchronized
@@ -303,6 +306,7 @@ internal class SiteSession(
             onReset()
         }
         _viewer.value = ViewerIdentity(verifiedId)
+        activatedByLogin = verifiedId != null
         _sessionEpoch.value = accountSession.epoch.get()
     }
 
@@ -515,6 +519,7 @@ internal class SiteSession(
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
         clearCaches()
+        activatedByLogin = false
         _sessionEpoch.value = nextEpoch
     }
 

@@ -72,6 +72,7 @@ internal class PostDetailViewModel(
     coroutineScope: CoroutineScope? = null,
     private val fromDownload: Boolean = false,
     uploadOwner: Long? = null,
+    revalidateOnOpen: Boolean = false,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val baseState = MutableStateFlow(PostDetailUiState())
@@ -128,7 +129,7 @@ internal class PostDetailViewModel(
                 }
             }
         }
-        hydrate()
+        hydrate(forceRemote = revalidateOnOpen && !fromDownload)
         vmScope.launch {
             combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.filterPolicy }
                 .distinctUntilChanged().collect {
@@ -166,7 +167,10 @@ internal class PostDetailViewModel(
                 if (next != epoch) {
                     epoch = next
                     if (ownerAccount == siteSession.accountGeneration) {
-                        hydrate(forceRemote = true)
+                        // Renewal keeps discussion drafts, but never presents the previous credentials' Post.
+                        download = null
+                        baseState.value = PostDetailUiState(loading = true)
+                        hydrate(forceRemote = !fromDownload)
                     } else {
                         opening++
                         detailJob?.cancel()

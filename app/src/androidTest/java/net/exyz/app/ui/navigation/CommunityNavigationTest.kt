@@ -4,6 +4,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isEnabled
@@ -77,12 +78,16 @@ class CommunityNavigationTest {
     private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
     private val allowSecondAccount = CompletableDeferred<Unit>()
     private val secondSearches = ConcurrentLinkedQueue<String>()
+    private val coveredSearchStarted = CompletableDeferred<Unit>()
+    private val releaseCoveredSearch = CompletableDeferred<Unit>()
+    private val coveredSearchReturned = CompletableDeferred<Unit>()
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             val op = Json.parseToJsonElement(opJson).jsonObject
             val id = op["id"]?.jsonPrimitive?.content
             return when (op.getValue("op").jsonPrimitive.content) {
-                "verify" -> """{"ok":{"id":7,"name":"Reader"}}"""
+                "verify" -> if (username == "Second") """{"ok":{"id":8,"name":"Second"}}"""
+                    else """{"ok":{"id":7,"name":"Reader"}}"""
                 "settings" -> {
                     if (username == "Second") {
                         runBlocking { withTimeout(15_000) { allowSecondAccount.await() } }
@@ -95,17 +100,31 @@ class CommunityNavigationTest {
                 "post" -> when {
                     id == "1" -> """{"ok":{"id":1,"rating":"s","uploader_id":17,"uploader_name":"Uploader"}}"""
                     id == "101" && apiKey == "expired" -> """{"err":{"code":"auth","http_status":401}}"""
+                    id == "101" && username == "Second" -> """{"err":{"code":"denied","http_status":403}}"""
                     else -> """{"ok":{"id":$id,"rating":"s","vote":0}}"""
                 }
                 "comments" -> if (op["post_id"]?.jsonPrimitive?.content == "1") {
                     """{"ok":[{"id":8,"post_id":1,"creator_id":17,"creator_name":"Commenter","body":"Hello","created_at":"now","score":3,"is_hidden":false}]}"""
                 } else """{"ok":[]}"""
                 "user_profile" -> """{"ok":{"id":$id,"name":"Owner $id"}}"""
-                "public_favorites" -> """{"err":{"code":"denied","http_status":403}}"""
+                "public_favorites" -> when {
+                    op["owner_id"]?.jsonPrimitive?.content != "18" -> """{"err":{"code":"denied","http_status":403}}"""
+                    username == "Second" -> """{"ok":{"posts":[{"id":304,"rating":"s"}],"raw_count":1}}"""
+                    else -> """{"ok":{"posts":[{"id":101,"rating":"s"},{"id":303,"rating":"s"}],"raw_count":2}}"""
+                }
                 "search" -> {
                     val tags = op.getValue("tags").jsonPrimitive.content
-                    if (username == "Second" && !tags.startsWith("id:") && "-id:" !in tags) secondSearches += tags
+                    if ((username == "Second" || apiKey == "replacement") && !tags.startsWith("id:") && "-id:" !in tags) {
+                        secondSearches += tags
+                    }
                     when {
+                        "delayed" in tags && apiKey == "expired" -> {
+                            coveredSearchStarted.complete(Unit)
+                            runBlocking { withTimeout(20_000) { releaseCoveredSearch.await() } }
+                            coveredSearchReturned.complete(Unit)
+                            """{"ok":[{"id":901,"rating":"s"}]}"""
+                        }
+                        "delayed" in tags -> """{"ok":[{"id":205,"rating":"s"}]}"""
                         "user_id:17" in tags -> """{"ok":[{"id":101,"rating":"s"},{"id":102,"rating":"s"}]}"""
                         "bear" in tags -> """{"ok":[{"id":204,"rating":"s"}]}"""
                         "fox" in tags -> """{"ok":[{"id":203,"rating":"s"}]}"""
@@ -113,7 +132,7 @@ class CommunityNavigationTest {
                     }
                 }
                 "favorites" -> """{"ok":{"posts":[],"raw_count":0}}"""
-                "pools", "notes" -> """{"ok":[]}"""
+                "pools", "notes", "suggestions" -> """{"ok":[]}"""
                 "avatar_previews", "tag_counts" -> """{"ok":{}}"""
                 else -> error("Unexpected operation ${op["op"]}")
             }
@@ -129,13 +148,14 @@ class CommunityNavigationTest {
 
     @After fun close() {
         allowSecondAccount.complete(Unit)
+        releaseCoveredSearch.complete(Unit)
         compose.runOnIdle { container.release() }
         db.close()
     }
 
-    private fun signIn(key: String) = runBlocking {
+    private fun signIn(key: String, username: String = "Reader") = runBlocking {
         // Verify through the session without writing fixture credentials to the device.
-        withContext(Dispatchers.Main) { container.session.signIn("Reader", key) {} }
+        withContext(Dispatchers.Main) { container.session.signIn(username, key) {} }
         withTimeout(5000) { container.session.preferences.state.first { it.ready } }
     }
 
@@ -207,6 +227,57 @@ class CommunityNavigationTest {
         assertEquals(listOf("user_id:17 score:>=5", "blue fox score:>=5"), secondSearches.map { it.substringBefore(" rating:") })
     }
 
+    @Test fun sameNameSwitchRefreshesCoveredSearchesOnlyOnBackAndKeepsEachDraft() {
+        val nav = AppNavigator(show(AppRoute.Search("user_id:17")))
+        text(context.getString(R.string.advanced_search)).performClick()
+        text(context.getString(R.string.advanced_min_score)).performScrollTo().performTextReplacement("5")
+        text(context.getString(R.string.advanced_apply)).performClick()
+        text("#102").assertIsDisplayed()
+        fun submit(draft: String) {
+            compose.onNode(hasSetTextAction()).performTextReplacement(draft)
+            compose.onNodeWithContentDescription(context.getString(R.string.search)).performClick()
+        }
+        submit("delayed")
+        compose.waitUntil(8_000) { coveredSearchStarted.isCompleted }
+        submit("bear")
+        text("#204").performSemanticsAction(SemanticsActions.OnClick)
+        text(context.getString(R.string.hint_post)).assertIsDisplayed()
+        compose.runOnIdle { container.session.switchAccount(Credentials("Reader", "replacement")) }
+        text("bear").assertIsDisplayed()
+        text("#204").assertIsDisplayed()
+        compose.waitUntil(8_000) { secondSearches.isNotEmpty() }
+        releaseCoveredSearch.complete(Unit)
+        compose.waitUntil(8_000) { coveredSearchReturned.isCompleted }
+        fun queries() = secondSearches.map { it.substringBefore(" rating:") }
+        assertEquals(listOf("bear score:>=5"), queries())
+        compose.runOnIdle { nav.pop() }
+        text("#205").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextContains("bear")
+        compose.onNodeWithText("#901").assertDoesNotExist()
+        assertEquals(listOf("bear score:>=5", "delayed score:>=5"), queries())
+        compose.runOnIdle { nav.pop() }
+        text("#102").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextContains("delayed")
+        text(context.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
+        assertEquals(listOf("bear score:>=5", "delayed score:>=5", "user_id:17 score:>=5"), queries())
+    }
+
+    @Test fun sameViewerRenewalClosesAdvancedSearchButKeepsTheDraftAndSubmittedQuery() {
+        show(AppRoute.Search("user_id:17"))
+        text("#102").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performTextReplacement("blue fox")
+        text(context.getString(R.string.advanced_search)).performClick()
+        text(context.getString(R.string.advanced_min_score)).performScrollTo().performTextReplacement("5")
+        signIn("replacement")
+        compose.waitUntil(8_000) { secondSearches.isNotEmpty() }
+        compose.onNodeWithText(context.getString(R.string.advanced_apply)).assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).assertTextContains("blue fox")
+        assertEquals("user_id:17", secondSearches.single().substringBefore(" rating:"))
+        compose.onNodeWithContentDescription(context.getString(R.string.search)).performClick()
+        text("#203").assertIsDisplayed()
+        assertEquals(listOf("user_id:17", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
+    }
+
     @Test fun policyConfirmationDefersCoveredSubmissionAndPreservesDraftUntilSearch() {
         val stack = show(AppRoute.Search("user_id:17"))
         val nav = AppNavigator(stack)
@@ -269,9 +340,26 @@ class CommunityNavigationTest {
 
     @Test fun renewedBlacklistHidesUploadsEvenWhenDetailOmitsUploader() {
         openFromUploaderAndRenew("filtered")
-        text(context.getString(R.string.filtered_post)).assertIsDisplayed()
+        text(context.getString(R.string.user_profile_uploads)).assertIsSelected()
+        compose.onNodeWithText(context.getString(R.string.hint_post)).assertDoesNotExist()
         compose.onNodeWithText("#101").assertDoesNotExist()
         assertEquals(null, container.postCache.get(101))
+    }
+
+    @Test fun deniedLoginWithDifferentViewerReturnsToOriginalPublicFavoritesWithFreshResults() {
+        show(AppRoute.UserProfile(18))
+        text(context.getString(R.string.user_profile_public_favorites)).performClick()
+        text("#303").assertIsDisplayed()
+        text("#101").performSemanticsAction(SemanticsActions.OnClick)
+        text(context.getString(R.string.sign_in)).performClick()
+        text(context.getString(R.string.username)).assertIsDisplayed()
+        allowSecondAccount.complete(Unit)
+        signIn("other", "Second")
+        text("#304").assertIsDisplayed()
+        text(context.getString(R.string.user_profile_public_favorites)).assertIsSelected()
+        compose.onNodeWithText("#101").assertDoesNotExist()
+        compose.onNodeWithText("#303").assertDoesNotExist()
+        compose.onNodeWithText(context.getString(R.string.hint_post)).assertDoesNotExist()
     }
 
     @Test fun poolCreatorOpensProductionProfile() {
