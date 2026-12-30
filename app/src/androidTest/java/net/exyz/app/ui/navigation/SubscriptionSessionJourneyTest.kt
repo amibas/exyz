@@ -28,8 +28,12 @@ class SubscriptionSessionJourneyTest {
     }
     private fun open(id: Int = 103) {
         await(post(id))
-        compose.onNode(post(id)).performSemanticsAction(SemanticsActions.OnClick)
-        await(hasText("#$id"))
+        compose.onNode(post(id)).assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        awaitDetail(id)
+    }
+    private fun awaitDetail(id: Int) {
+        await(hasText(text(R.string.hint_post)))
+        compose.onNodeWithText("#$id").assertIsDisplayed()
     }
     private fun selectAlpha(f: SubscriptionSessionFixture) {
         compose.setContent { f.Show() }
@@ -38,6 +42,8 @@ class SubscriptionSessionJourneyTest {
         compose.waitUntil(10_000) { f.requests.any { it.contains(":search:alpha") } }
         compose.waitUntil(10_000) { present(post(101)) && !present(post(102)) }
         compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
+        compose.onNodeWithTag("post_new_badge_103", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
         compose.onNode(post(107)).assertDoesNotExist()
         compose.onNode(post(65)).assertDoesNotExist()
         observe(f, "alpha presented 103,101 and offscreen 65; hidden 107; page-two buffer 62..60; continuation failure=${f.failAlphaContinuation}")
@@ -47,7 +53,9 @@ class SubscriptionSessionJourneyTest {
             val tag = it.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
             tag.startsWith("subscriptions_unread_") || tag.startsWith("post_new_badge_")
         }, useUnmergedTree = true).fetchSemanticsNodes().map {
-            it.config[SemanticsProperties.TestTag] to it.config.getOrNull(SemanticsProperties.Text)?.joinToString()
+            val tag = it.config[SemanticsProperties.TestTag]
+            val count = it.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString()
+            if (count == null) tag else "$tag=$count"
         }
         f.observe("$stage badges=$badges")
     }
@@ -58,8 +66,11 @@ class SubscriptionSessionJourneyTest {
     }
     private fun followTag() {
         detailList().performScrollToNode(hasText("fixture tag"))
-        compose.onNodeWithText("fixture tag").performClick()
-        await(hasSetTextAction())
+        compose.onNodeWithText("fixture tag").performScrollTo().performClick()
+        val reveal = hasContentDescription(text(R.string.show_search_pane))
+        await(hasSetTextAction() or reveal)
+        if (present(reveal)) compose.onNode(reveal).performClick()
+        await(hasSetTextAction() and hasText("fixture_tag"))
     }
     private fun releaseLate(f: SubscriptionSessionFixture) {
         f.releaseSearch.complete(Unit)
@@ -78,12 +89,12 @@ class SubscriptionSessionJourneyTest {
             await(hasText(text(R.string.username)))
             observe(f, "covered by Login")
             back()
-            await(hasText("#103"))
+            awaitDetail(103)
             followTag()
             await(post(103))
             observe(f, "covered by tag Search")
             back()
-            await(hasText("#103"))
+            awaitDetail(103)
             observe(f, "detail re-entry")
             back()
             await(post(101))
@@ -96,13 +107,15 @@ class SubscriptionSessionJourneyTest {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)
             open()
-            detailList().performScrollToNode(hasContentDescription("#104"))
-            compose.onNodeWithContentDescription("#104").performClick()
-            await(hasText("#104"))
+            detailList().performScrollToNode(hasText(text(R.string.artwork_related)))
+            val child = hasContentDescription("#104") and hasClickAction()
+            await(child)
+            compose.onNode(child).performScrollTo().assertIsDisplayed().performClick()
+            awaitDetail(104)
             compose.waitUntil(10_000) { f.records().second.any { it.post.id == 104L } }
             observe(f, "unloaded collaboration")
             back()
-            await(hasText("#103"))
+            awaitDetail(103)
             back()
             await(post(101))
             observe(f, "badges after related")
@@ -204,6 +217,8 @@ class SubscriptionSessionJourneyTest {
             await(post(702))
             compose.onNode(hasSetTextAction()).assertTextContains("fixture_tag")
             back()
+            await(hasText(text(R.string.browse)) or hasContentDescription(text(R.string.browse)))
+            compose.onNodeWithText(text(R.string.hint_post)).assertDoesNotExist()
             compose.onNodeWithText("#103").assertDoesNotExist()
             observe(f, "Back after account change under tag Search")
             assertEquals(before, f.records())
@@ -217,20 +232,28 @@ class SubscriptionSessionJourneyTest {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)
             open()
-            compose.waitUntil(10_000) { f.records().second.isNotEmpty() }
+            compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
             val before = f.records().second
             compose.onNodeWithContentDescription(text(R.string.favorite)).performClick()
             await(hasText(text(R.string.username)))
             compose.onNodeWithText(text(R.string.username)).performTextInput("Reader")
-            compose.onNodeWithText(text(R.string.api_key)).performTextInput("fixture-key")
             f.denyDetail = denied
-            compose.onNode(hasText(text(R.string.sign_in)) and hasClickAction()).performScrollTo().performClick()
-            compose.waitUntil(10_000) { f.requests.any { it.contains(":settings:") } }
-            await(hasText("#103") or hasTestTag("subscriptions_filter_all"))
-            compose.waitForIdle()
-            val detail = present(hasText("#103"))
+            val key = compose.onNodeWithText(text(R.string.api_key))
+            key.performTextInput("fixture-key")
+            key.performImeAction()
+            compose.waitUntil(10_000) { f.requests.any { it.contains(":Reader:signed:settings:") } }
+            val header = hasText(text(R.string.hint_post))
+            compose.waitUntil(10_000) { present(header) || (present(hasTestTag("subscriptions_filter_all")) && present(post(101))) }
+            val detail = present(header)
             observe(f, "denied=$denied detail=$detail selectedAlpha=${present(hasTestTag("subscriptions_filter_alpha") and isSelected())}")
-            if (denied) assertFalse(detail)
+            if (denied) {
+                assertFalse(detail)
+                compose.onNode(post(103)).assertDoesNotExist()
+            } else if (detail) {
+                awaitDetail(103)
+            } else {
+                compose.onNode(post(103)).assertIsDisplayed()
+            }
             assertTrue(f.requests.none { it.contains(":set_favorite:") })
             assertEquals(before, f.records().second)
         }
@@ -240,6 +263,7 @@ class SubscriptionSessionJourneyTest {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)
             open()
+            compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
             val previous = f.session
             assertNotNull(previous.postCache.get(103))
             f.holdSearch = true
@@ -248,6 +272,7 @@ class SubscriptionSessionJourneyTest {
             f.holdSearch = false
             compose.runOnIdle { f.switchSite(Site.BLEP) }
             await(post(801))
+            compose.onNode(post(801)).assertIsDisplayed()
             releaseLate(f)
             assertNull(previous.postCache.get(103))
             assertNull(previous.postCache.get(901))

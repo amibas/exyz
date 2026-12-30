@@ -8,6 +8,7 @@ import android.util.Log
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,7 +63,8 @@ internal class SubscriptionSessionFixture : AutoCloseable {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             val op = Json.parseToJsonElement(opJson).jsonObject
             val kind = op.getValue("op").jsonPrimitive.content
-            val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
+            // Search has a query string. Detail's tag_counts sends an array instead.
+            val tags = if (kind == "search") op.getValue("tags").jsonPrimitive.content else ""
             val generation = when (apiKey) {
                 "account-a" -> "first"
                 "account-b" -> "replacement"
@@ -70,15 +72,31 @@ internal class SubscriptionSessionFixture : AutoCloseable {
             }
             requests += "$siteId:$username:$generation:$kind:$tags"
             fun post(id: Long): String {
-                val artist = if (id == 103L || id == 104L) "\"alpha\",\"beta\"" else if (id == 102L) "\"beta\"" else "\"alpha\""
-                val hidden = if (id == 107L || (id == 103L && denyDetail && username.isNotEmpty())) ",\"hidden\"" else ""
+                val artists = when (id) {
+                    103L, 104L -> listOf("alpha", "beta")
+                    102L -> listOf("beta")
+                    else -> listOf("alpha")
+                }
+                val general = when (id) {
+                    103L, 702L, 901L -> listOf("fixture_tag", "fixture")
+                    107L -> listOf("hidden")
+                    else -> listOf("landscape")
+                }
                 val rating = if (id == 100L) "e" else "s"
                 val children = if (id == 103L) "104" else ""
-                return """{"id":$id,"rating":"$rating","artists":[$artist],"tags":["fixture_tag"$hidden],"child_ids":[$children],"original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8}"""
+                val parent = if (id == 104L) 103L else null
+                val media = image.toURI()
+                return """{"id":$id,"rating":"$rating","artists":${Json.encodeToString(artists)},
+                    "tags":${Json.encodeToString(artists + general)},"tag_groups":[["artist",${artists.size}],["general",${general.size}]],
+                    "child_ids":[$children],"parent_id":$parent,"original":"$media","sample":"$media","preview":"$media","ext":"png","width":8,"height":8}"""
             }
+            val viewerId = if (username == "Other") 8 else 7
             return when (kind) {
-                "verify" -> """{"ok":{"id":7,"name":"Reader"}}"""
-                "settings" -> """{"ok":{"id":7,"name":"Reader","enable_safe_mode":true,"blacklisted_tags":"hidden","blacklist_users":true}}"""
+                "verify" -> """{"ok":{"id":$viewerId,"name":"$username"}}"""
+                "settings" -> {
+                    val blocked = if (denyDetail) "hidden\nid:103" else "hidden"
+                    """{"ok":{"id":$viewerId,"name":"$username","enable_safe_mode":true,"blacklisted_tags":${Json.encodeToString(blocked)},"blacklist_users":true}}"""
+                }
                 "search" -> {
                     val held = holdSearch && !tags.startsWith("id:") && !tags.contains("-id:")
                     if (held) {
@@ -110,7 +128,13 @@ internal class SubscriptionSessionFixture : AutoCloseable {
                 }
                 "post" -> """{"ok":${post(op.getValue("id").jsonPrimitive.long)}}"""
                 "favorites" -> """{"ok":{"posts":[],"raw_count":0}}"""
-                "avatar_previews", "tag_counts" -> """{"ok":{}}"""
+                "tag_counts" -> {
+                    val counts = buildJsonObject {
+                        for (tag in op.getValue("tags").jsonArray) put(tag.jsonPrimitive.content, 42)
+                    }
+                    """{"ok":$counts}"""
+                }
+                "avatar_previews" -> """{"ok":{}}"""
                 else -> """{"ok":[]}"""
             }
         }
@@ -162,13 +186,16 @@ internal class SubscriptionSessionFixture : AutoCloseable {
 
     @Composable fun Show(initial: AppRoute = AppRoute.Subscriptions) {
         val active = site
-        val owner = host.viewModelStoreOwnerFor(active)
-        CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
-            val stack = rememberSaveable(active.id, saver = AppRouteBackStackSaver) {
-                if (active == Site.E621) NavBackStack<AppRoute>(AppRoute.Browse, initial)
-                else NavBackStack<AppRoute>(AppRoute.Browse)
+        // Match MainActivity's SiteTransition boundary, including disposal of old NavDisplay entries.
+        key(active.id) {
+            val owner = host.viewModelStoreOwnerFor(active)
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+                val stack = rememberSaveable(active.id, saver = AppRouteBackStackSaver) {
+                    if (active == Site.E621) NavBackStack<AppRoute>(AppRoute.Browse, initial)
+                    else NavBackStack<AppRoute>(AppRoute.Browse)
+                }
+                ExyzTheme { GalleryApp(active, host.sessionFor(active), settings, db, downloads, updates, {}, stack) { switchSite(it) } }
             }
-            ExyzTheme { GalleryApp(active, host.sessionFor(active), settings, db, downloads, updates, {}, stack) { switchSite(it) } }
         }
     }
 
