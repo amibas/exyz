@@ -907,7 +907,9 @@ class BackupRestoreSettingsTest {
         val backupProgress = localProgress.mapIndexed { index, entry ->
             if (index == 0) entry.copy(lastPostId = 9_999L, lastPageIndex = 5, updatedAt = 200L) else entry
         }
-        runBlocking { store.seedLibrary(BackupSiteSnapshot(Site.E621, readingProgress = localProgress)) }
+        runBlocking {
+            store.seedLibrary(BackupSiteSnapshot(Site.E621, readingProgress = localProgress, browsingHistory = emptyList()))
+        }
         val backup = partialBackup(BackupSiteSnapshot(Site.E621, readingProgress = backupProgress))
         openGeneral(TestDocuments(backup), store)
         node(R.string.backup_import).performScrollTo().performClick()

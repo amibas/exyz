@@ -130,6 +130,7 @@ try {
     $runner = 'net.exyz.app.test/androidx.test.runner.AndroidJUnitRunner'
     $lines = [System.Collections.Generic.List[string]]::new()
     $passed = [System.Collections.Generic.List[string]]::new()
+    $assumptionFailures = 0
     $currentClass = $null
     $currentTest = $null
     Invoke-Adb shell am instrument -w -r -e class ($classes -join ',') $runner | ForEach-Object {
@@ -145,7 +146,11 @@ try {
             } elseif ($code -in '-1','-2') {
                 $summary.failed++
                 Write-Host "FAIL $currentClass#$currentTest (code $code)"
-            } elseif ($code -in '-3','-4') { $summary.skipped++ }
+            } elseif ($code -in '-3','-4') {
+                $summary.skipped++
+                # JUnit counts started tests that fail an assumption, but excludes ignored tests.
+                if ($code -eq '-4') { $assumptionFailures++ }
+            }
             if ($code -ne '1') { $currentClass = $null; $currentTest = $null }
         }
         $line
@@ -153,7 +158,7 @@ try {
     if ($lines.Count -eq 0 -or
         $lines[-1] -ne 'INSTRUMENTATION_CODE: -1' -or
         ($lines -match '^INSTRUMENTATION_STATUS_CODE: -(1|2)$|^FAILURES!!!|^INSTRUMENTATION_FAILED') -or
-        !($lines -match "^OK \($($passed.Count) tests?\)$")) {
+        !($lines -match "^OK \($($passed.Count + $assumptionFailures) tests?\)$")) {
         $lines | Select-Object -Last 40 | Write-Host
         throw "Android test run failed or incomplete. See $log"
     }
