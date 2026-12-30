@@ -23,6 +23,8 @@ import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEvent
 import androidx.navigationevent.NavigationEventTransitionState
 import net.exyz.app.R
+import net.exyz.app.state.RankingPeriod
+import net.exyz.app.state.SortMode
 import net.exyz.app.ui.PoolGalleryFixture
 import net.exyz.app.ui.navigation.AppRoute
 import org.junit.Assert.assertEquals
@@ -40,7 +42,7 @@ class SearchJourneyTest {
     private fun icon(id: Int) = compose.onNodeWithContentDescription(label(id))
     private fun field() = compose.onNode(hasSetTextAction())
 
-    private fun show(gallery: PoolGalleryFixture) {
+    private fun show(gallery: PoolGalleryFixture, initial: AppRoute.Search = AppRoute.Search()) {
         gallery.usePaginatedSearch()
         gallery.searchPage = { tags, page ->
             requests.add(tags to page)
@@ -48,6 +50,9 @@ class SearchJourneyTest {
             val first = when (tags) {
                 "fox score:>=10 rating:s" -> 101
                 "fox score:>=20 rating:s" -> 201
+                "fox order:score date:week score:>=10 rating:s" -> 601
+                "bear order:score date:week score:>=10 rating:s" -> 701
+                "fox score:>=10 rating:s order:score age:<7d" -> 801
                 "score:>=10 rating:s" -> 301
                 "bear rating:s" -> 401
                 "fox rating:s" -> 501
@@ -65,7 +70,7 @@ class SearchJourneyTest {
                     override val containerDpSize = size
                 }
                 CompositionLocalProvider(LocalWindowInfo provides window, LocalDensity provides density) {
-                    Box(Modifier.requiredSize(size)) { gallery.Show(AppRoute.Search()) }
+                    Box(Modifier.requiredSize(size)) { gallery.Show(initial) }
                 }
             }
         }
@@ -116,6 +121,31 @@ class SearchJourneyTest {
         }
     }
 
+    @Test fun advancedOrderAndPeriodTravelWithChangedTermsAndBack() {
+        PoolGalleryFixture().use { gallery ->
+            show(gallery)
+            field().performTextReplacement("  fox  ")
+            text(R.string.advanced_search).performClick()
+            text(R.string.advanced_order).performClick()
+            compose.onNodeWithText("${label(R.string.advanced_order_score)} ${label(R.string.advanced_descending)}")
+                .performClick()
+            text(R.string.advanced_date).performClick()
+            text(R.string.advanced_date_week).performClick()
+            text(R.string.advanced_min_score).performScrollTo().performTextReplacement("10")
+            text(R.string.advanced_apply).performClick()
+            expectPage("fox order:score date:week score:>=10 rating:s", 601)
+            field().performTextReplacement("bear")
+            compose.waitForIdle()
+            assertTrue(requests.toString(), requests.isEmpty())
+            icon(R.string.search).performClick()
+            expectPage("bear order:score date:week score:>=10 rating:s", 701)
+            back()
+            field().assertTextContains("bear")
+            icon(R.string.clear_search).assertIsDisplayed()
+            assertTrue(requests.toString(), requests.isEmpty())
+        }
+    }
+
     @Test fun filtersAloneSurviveAddingTermsAndBack() {
         PoolGalleryFixture().use { gallery ->
             show(gallery)
@@ -130,17 +160,42 @@ class SearchJourneyTest {
         }
     }
 
+    @Test fun pendingSubmissionCarriesRankingPeriodIntoItsFirstRequest() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.holdGuestPolicy()
+            show(gallery, AppRoute.Search("bear", sort = SortMode.TOP_SCORE, rankingPeriod = RankingPeriod.WEEK))
+            field().performTextReplacement("  fox  ")
+            applyScore(10)
+            compose.waitForIdle()
+            assertTrue(requests.toString(), requests.isEmpty())
+            compose.runOnIdle { gallery.setFilter() }
+            expectPage("fox score:>=10 rating:s order:score age:<7d", 801)
+            assertTrue(requests.toString(), requests.isEmpty())
+        }
+    }
+
     @Test fun submissionWaitsForGuestPolicy() {
         PoolGalleryFixture().use { gallery ->
             gallery.holdGuestPolicy()
             show(gallery)
             field().performTextReplacement("fox")
             applyScore(10)
+            field().performTextReplacement("pending draft")
             compose.waitForIdle()
             assertTrue(requests.toString(), requests.isEmpty())
             compose.onNodeWithText("#101").assertDoesNotExist()
             compose.runOnIdle { gallery.setFilter() }
+            compose.waitUntil(8_000) { requests.isNotEmpty() }
+            assertEquals("fox score:>=10 rating:s" to 1, requests.remove())
+            field().assertTextContains("pending draft")
+            text(R.string.recent).assertIsDisplayed()
+            compose.onNodeWithText("fox").assertIsDisplayed()
+            compose.onNodeWithText("pending draft").assertIsDisplayed()
+            assertEquals(1, compose.onAllNodesWithText("pending draft").fetchSemanticsNodes().size)
+            field().performTextReplacement("fox")
+            icon(R.string.search).performClick()
             expectPage("fox score:>=10 rating:s", 101)
+            assertTrue(requests.toString(), requests.isEmpty())
         }
     }
 
@@ -209,11 +264,13 @@ class SearchJourneyTest {
             text(R.string.advanced_search).assertIsDisplayed()
             compose.waitUntil(8_000) { compose.onNodeWithText("fox").isDisplayed() }
             text(R.string.recent).assertIsDisplayed()
-            Log.i("SearchJourney", "Recent fox=true bear=${compose.onNodeWithText("bear").isDisplayed()}")
+            compose.onNodeWithText("bear").assertIsDisplayed()
+            compose.onNodeWithText("last draft").assertDoesNotExist()
+            compose.onNodeWithText("first draft").assertDoesNotExist()
             field().performTextReplacement("blank draft")
             field().assertTextContains("blank draft")
             selectSearch()
-            field().assertIsDisplayed()
+            field().assertIsDisplayed().assertTextContains("blank draft")
             text(R.string.advanced_search).assertIsDisplayed()
             trace("blank reselection")
             assertTrue(requests.toString(), requests.isEmpty())

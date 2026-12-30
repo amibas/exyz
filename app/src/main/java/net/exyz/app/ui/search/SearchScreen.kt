@@ -82,9 +82,10 @@ internal fun SearchScreen(
     snackbarHost: @Composable () -> Unit,
     results: @Composable () -> Unit,
     onSavedDrawerOpen: (Boolean) -> Unit,
-    onBeforeSearch: () -> Unit = {},
-    onSearchSubmit: ((String) -> Unit)? = null,
-    onFiltersSubmit: ((String, Map<String, String>) -> Unit)? = null,
+    onSearchSubmit: (String, Map<String, String>) -> Boolean = { terms, filters ->
+        model.submit(terms, filters)
+        true
+    },
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val site = model.siteSession.site
@@ -104,13 +105,10 @@ internal fun SearchScreen(
     val draftText = textFieldState.text.toString()
     val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }
 
-    LaunchedEffect(query, searchState.loading, searchState.page, searchState.error) {
+    LaunchedEffect(query) {
         if (!editing && textFieldState.text.toString() != query) {
             lastObservedText = query
             textFieldState.setTextAndPlaceCursorAtEnd(query)
-        }
-        if (currentQuery == query && (searchState.loading || searchState.page > 0 || searchState.error != null)) {
-            editing = false
         }
     }
     LaunchedEffect(textFieldState) {
@@ -136,12 +134,11 @@ internal fun SearchScreen(
         editing = false
     }
 
-    fun search(text: String) {
+    fun search(text: String, filters: Map<String, String> = searchState.filters) {
         val submitted = normalizeSearchQuery(text)
-        onBeforeSearch()
-        finishEditing(submitted)
-        if (onSearchSubmit != null) onSearchSubmit(submitted) else model.submit(submitted)
-        onSidePaneVisibleChange(submitted.isEmpty())
+        val inPlace = onSearchSubmit(submitted, filters)
+        if (inPlace) finishEditing(submitted) else focus.clearFocus()
+        onSidePaneVisibleChange(submitted.isEmpty() && filters.isEmpty())
     }
 
     fun complete(tag: String) {
@@ -168,11 +165,7 @@ internal fun SearchScreen(
     }
     if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, site, dismiss = { showAdvanced = false }) { filters ->
         showAdvanced = false
-        finishEditing(currentQuery)
-        onBeforeSearch()
-        if (onFiltersSubmit != null) onFiltersSubmit(currentQuery, filters)
-        else model.submit(currentQuery, filters)
-        onSidePaneVisibleChange(currentQuery.isEmpty() && filters.isEmpty())
+        search(textFieldState.text.toString(), filters)
     }
     if (quickSettings) GalleryQuickSettingsDialog(
         page = GalleryPage.SEARCH,
@@ -283,7 +276,7 @@ internal fun SearchScreen(
                         }
                     }
                     val suggestions: @Composable () -> Unit = {
-                        SearchSuggestions(model, site, ::complete, ::search)
+                        SearchSuggestions(model, site, ::complete) { search(it) }
                     }
                     BoxWithConstraints(contentModifier.consumeWindowInsets(padding)) {
                         val useTwoPaneLayout = adaptiveLayout.usesTwoPaneLayout(maxWidth)

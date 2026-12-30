@@ -45,7 +45,6 @@ internal class FeedViewModel(
     private val recentLoadEpoch = AtomicLong(0)
     private val savedLoadEpoch = AtomicLong(0)
     private var suggestionsJob: Job? = null
-    private var draft = ""
     private var active = initialActive
     private var dirty = false
 
@@ -97,7 +96,7 @@ internal class FeedViewModel(
                 change == QueryChange.SESSION -> {
                     dismissSuggestions()
                     resetSearchesForAccount()
-                    feed.setQuery(draft)
+                    feed.resetResults()
                 }
                 safe == null -> feed.cancelInFlight()
                 change == QueryChange.INITIAL -> {
@@ -130,12 +129,16 @@ internal class FeedViewModel(
         if (active && dirty) refresh()
     }
 
-    fun submit(query: String, filters: Map<String, String> = feed.state.value.filters) {
+    fun submit(
+        query: String,
+        filters: Map<String, String> = feed.state.value.filters,
+        sort: SortMode = feed.state.value.sort,
+        rankingPeriod: RankingPeriod = feed.state.value.rankingPeriod,
+    ) {
         val normalized = normalizeSearchQuery(query)
         if (normalized.isNotEmpty()) addRecentSearch(normalized)
         dismissSuggestions()
-        draft = normalized
-        feed.setQuery(normalized, filters)
+        feed.setQuery(normalized, filters, sort, rankingPeriod)
         refresh()
     }
 
@@ -167,10 +170,8 @@ internal class FeedViewModel(
     fun toggleFavorite(post: Post) = siteSession.toggleFavorite(post)
 
     fun onQueryChange(text: String) {
-        draft = normalizeSearchQuery(text)
         if (!siteSession.isFilterPolicyReady()) {
             dismissSuggestions()
-            feed.setQuery(draft)
             return
         }
         val prefix = currentTagToken(text)

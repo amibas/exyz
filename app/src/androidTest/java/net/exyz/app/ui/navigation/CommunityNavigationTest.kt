@@ -180,7 +180,7 @@ class CommunityNavigationTest {
         assertEquals(downloads, media.load())
     }
 
-    @Test fun switchingAccountUnderPostReturnsToCurrentSearchAndRunsOnlyTheLatestFilteredDraft() {
+    @Test fun switchingAccountUnderPostKeepsSubmittedFiltersUntilExplicitSearch() {
         val stack = show(AppRoute.Search("user_id:17"))
         text(context.getString(R.string.advanced_search)).performClick()
         text(context.getString(R.string.advanced_min_score)).performScrollTo().performTextReplacement("5")
@@ -194,16 +194,20 @@ class CommunityNavigationTest {
         compose.onNode(hasSetTextAction()).performTextReplacement("bear")
         compose.onNode(hasSetTextAction()).performTextReplacement("blue fox")
         compose.runOnIdle {
-            assertEquals("blue fox", AppNavigator(stack).activeSearchQuery())
+            assertEquals("user_id:17", AppNavigator(stack).activeSearchQuery())
             assertEquals(emptyList<String>(), secondSearches.toList())
             allowSecondAccount.complete(Unit)
         }
+        compose.waitUntil(8_000) { secondSearches.isNotEmpty() }
+        assertEquals("user_id:17 score:>=5", secondSearches.single().substringBefore(" rating:"))
+        text("blue fox").assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.search)).performClick()
         text("#203").assertIsDisplayed()
         compose.onNodeWithText("#102").assertDoesNotExist()
-        assertEquals("blue fox score:>=5", secondSearches.single().substringBefore(" rating:"))
+        assertEquals(listOf("user_id:17 score:>=5", "blue fox score:>=5"), secondSearches.map { it.substringBefore(" rating:") })
     }
 
-    @Test fun policyConfirmationRunsOnlyTheTopSearchAndDefersTheLatestDraftBelowIt() {
+    @Test fun policyConfirmationDefersCoveredSubmissionAndPreservesDraftUntilSearch() {
         val stack = show(AppRoute.Search("user_id:17"))
         val nav = AppNavigator(stack)
         text("#102").assertIsDisplayed()
@@ -218,8 +222,17 @@ class CommunityNavigationTest {
         assertEquals("bear", secondSearches.single().substringBefore(" rating:"))
         compose.runOnIdle { nav.pop() }
         text("blue fox").assertIsDisplayed()
+        compose.waitUntil(8_000) { secondSearches.size >= 2 }
+        assertEquals(listOf("bear", "user_id:17"), secondSearches.map { it.substringBefore(" rating:") })
+        compose.onNodeWithContentDescription(context.getString(R.string.search)).performClick()
         text("#203").assertIsDisplayed()
-        assertEquals(listOf("bear", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
+        assertEquals(listOf("bear", "user_id:17", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
+        compose.runOnIdle { nav.pop() }
+        text("blue fox").assertIsDisplayed()
+        assertEquals(listOf("bear", "user_id:17", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
+        compose.onNodeWithContentDescription(context.getString(R.string.search)).performClick()
+        text("#203").assertIsDisplayed()
+        assertEquals(listOf("bear", "user_id:17", "blue fox", "blue fox"), secondSearches.map { it.substringBefore(" rating:") })
     }
 
     private fun text(value: String) = compose.onNodeWithText(value).also {

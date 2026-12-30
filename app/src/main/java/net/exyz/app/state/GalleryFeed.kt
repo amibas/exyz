@@ -37,9 +37,14 @@ internal class GalleryFeed(
         current.value = state.copy(loading = false, loadingMore = false)
     }
 
-    fun setQuery(query: String, filters: Map<String, String> = current.value.filters) {
+    fun setQuery(query: String, filters: Map<String, String>, sort: SortMode, rankingPeriod: RankingPeriod) {
         pager.invalidate()
-        current.update { GalleryUiState(query = query, filters = filters, sort = it.sort, rankingPeriod = it.rankingPeriod) }
+        current.value = GalleryUiState(query = query, filters = filters, sort = sort, rankingPeriod = rankingPeriod)
+    }
+
+    fun resetResults() {
+        val state = current.value
+        setQuery(state.query, state.filters, state.sort, state.rankingPeriod)
     }
 
     fun cancelInFlight() {
@@ -89,8 +94,8 @@ internal class GalleryFeed(
     }
 
     private fun reloadWithSort(sort: SortMode, period: RankingPeriod) {
-        pager.invalidate()
-        current.update { GalleryUiState(query = it.query, filters = it.filters, sort = sort, rankingPeriod = period) }
+        val state = current.value
+        setQuery(state.query, state.filters, sort, period)
         refresh()
     }
 

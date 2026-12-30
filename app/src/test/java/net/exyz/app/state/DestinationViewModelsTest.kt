@@ -852,7 +852,7 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun switchingUnderSearchDropsTheLatePageAndRepeatsOnlyTheLatestFilteredDraft() = runBlocking {
+    fun switchingUnderSearchDropsTheLatePageAndRepeatsOnlySubmittedCriteria() = runBlocking {
         val pending = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val returned = CompletableDeferred<Unit>()
@@ -909,6 +909,7 @@ class DestinationViewModelsTest {
             assertEquals(listOf("recent_b"), vm.recentSearches.value)
             vm.onQueryChange("dog")
             vm.onQueryChange("blue  fox")
+            assertEquals("cat", vm.state.value.query)
             release.complete(Unit)
             withTimeout(2_000) { returned.await() }
             assertTrue(vm.state.value.posts.isEmpty())
@@ -917,9 +918,10 @@ class DestinationViewModelsTest {
             allowBob.complete(Unit)
             val result = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
             assertEquals(listOf(23L), result.posts.map { it.id })
-            assertEquals("blue fox", result.query)
+            assertEquals("cat", result.query)
             assertEquals(filters, result.filters)
-            assertTrue(searches.single().contains("blue fox type:png"))
+            assertTrue(searches.single().contains("cat type:png"))
+            assertEquals(listOf("recent_b"), settings.recentSearches(Site.E621, "bob"))
             assertEquals(listOf("cat"), settings.recentSearches(Site.E621, "alice"))
             assertEquals(listOf("alice_private"), settings.savedSearches(Site.E621, "alice"))
         } finally {

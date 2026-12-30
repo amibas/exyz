@@ -2,6 +2,8 @@ package net.exyz.app.ui.navigation
 
 import kotlinx.serialization.json.Json
 import net.exyz.app.model.GalleryPage
+import net.exyz.app.state.RankingPeriod
+import net.exyz.app.state.SortMode
 import net.exyz.app.ui.account.SettingsSection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -66,6 +68,38 @@ class AppNavigatorTest {
         navigator.openDestination(Destination.Browse)
         assertEquals(listOf(AppRoute.Browse), stack)
         assertEquals(Destination.Browse, navigator.activeDestination())
+    }
+
+    @Test
+    fun blankSearchReselectionRetainsDraftEntryButSubmittedSearchResets() {
+        val navigator = AppNavigator(mutableListOf(AppRoute.Browse))
+        navigator.openDestination(Destination.Search)
+        val blank = navigator.current
+        navigator.openDestination(Destination.Search)
+        assertEquals(blank, navigator.current)
+
+        navigator.openSearch("", mapOf("type" to "png"))
+        navigator.openDestination(Destination.Search)
+        assertEquals(emptyMap<String, String>(), (navigator.current as AppRoute.Search).filters)
+        assertTrue(navigator.pop())
+        assertEquals(AppRoute.Browse, navigator.current)
+    }
+
+    @Test
+    fun refiningNormalizedTermsUpdatesOneEntryAndKeepsFiltersWhenBranching() {
+        val navigator = AppNavigator(mutableListOf(AppRoute.Browse))
+        navigator.openDestination(Destination.Search)
+        navigator.openSearch("fox blue", mapOf("type" to "png"))
+        val first = navigator.current as AppRoute.Search
+        navigator.openSearch(" fox   blue ", mapOf("type" to "jpg"))
+        val refined = first.copy(filters = mapOf("type" to "jpg"))
+        assertEquals(refined, navigator.current)
+        navigator.openSearch("bear")
+        assertEquals(refined.filters, (navigator.current as AppRoute.Search).filters)
+        navigator.pop()
+        assertEquals(refined, navigator.current)
+        navigator.pop()
+        assertEquals(AppRoute.Browse, navigator.current)
     }
 
     @Test
@@ -358,7 +392,7 @@ class AppNavigatorTest {
     fun appRouteSerializationRoundTripsEveryRouteVariant() {
         val routes: List<AppRoute> = listOf(
             AppRoute.Browse,
-            AppRoute.Search("fox blue", mapOf("type" to "png")),
+            AppRoute.Search("fox blue", mapOf("type" to "png"), sort = SortMode.TOP_SCORE, rankingPeriod = RankingPeriod.WEEK),
             AppRoute.Popular,
             AppRoute.Pools,
             AppRoute.Subscriptions,

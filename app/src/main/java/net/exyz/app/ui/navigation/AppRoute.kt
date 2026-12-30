@@ -61,7 +61,11 @@ internal sealed interface AppRoute : NavKey {
         val query: String = "",
         val filters: Map<String, String> = emptyMap(),
         val entryId: String = java.util.UUID.randomUUID().toString(),
-    ) : AppRoute
+        val sort: net.exyz.app.state.SortMode = net.exyz.app.state.SortMode.NEWEST,
+        val rankingPeriod: net.exyz.app.state.RankingPeriod = net.exyz.app.state.RankingPeriod.DAY,
+    ) : AppRoute {
+        val isBlank: Boolean get() = query.isBlank() && filters.isEmpty()
+    }
     @Serializable data object Popular : AppRoute
     @Serializable data object Pools : AppRoute
     @Serializable data object Subscriptions : AppRoute

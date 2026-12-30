@@ -43,6 +43,9 @@ internal class AppNavigator(
     }
 
     fun openDestination(target: Destination) {
+        if (target == Destination.Search && backStack.size == 2 && backStack[0] == AppRoute.Browse &&
+            (current as? AppRoute.Search)?.isBlank == true
+        ) return
         val route = target.toTopLevelRoute()
         if (route == AppRoute.Browse) {
             if (backStack.size == 1 && backStack[0] == AppRoute.Browse) return
@@ -56,25 +59,22 @@ internal class AppNavigator(
         }
     }
 
-    fun openSearch(rawQuery: String, filters: Map<String, String> = emptyMap()) {
+    /** A tag starts a fresh Search above its origin. A refinement keeps the current entry. */
+    fun openSearch(
+        rawQuery: String,
+        filters: Map<String, String> = (current as? AppRoute.Search)?.filters.orEmpty(),
+    ): AppRoute.Search {
         val query = normalizeSearchQuery(rawQuery)
-        val top = current
-        when {
-            top is AppRoute.Search && top.query == query && top.filters == filters -> return
-            top is AppRoute.Search && top.query.isEmpty() && top.filters.isEmpty() -> {
-                backStack[backStack.lastIndex] = AppRoute.Search(query, filters)
-            }
-            else -> backStack.add(AppRoute.Search(query, filters))
+        val top = current as? AppRoute.Search
+        if (top != null && normalizeSearchQuery(top.query) == query) {
+            if (top.query == query && top.filters == filters) return top
+            return top.copy(query = query, filters = filters).also { backStack[backStack.lastIndex] = it }
         }
-    }
-
-    fun updateSearch(entryId: String, query: String, filters: Map<String, String>) {
-        val index = backStack.indexOfLast { it is AppRoute.Search && it.entryId == entryId }
-        if (index < 0) return
-        val current = backStack[index] as AppRoute.Search
-        if (current.query != query || current.filters != filters) {
-            backStack[index] = current.copy(query = query, filters = filters)
+        val next = if (top == null) AppRoute.Search(query, filters) else {
+            AppRoute.Search(query, filters, sort = top.sort, rankingPeriod = top.rankingPeriod)
         }
+        if (top?.isBlank == true) backStack[backStack.lastIndex] = next else backStack.add(next)
+        return next
     }
 
     fun openPost(
