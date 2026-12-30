@@ -19,7 +19,8 @@
     <string name="update_download_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="update_verifying">正在校验更新…</string>
     <string name="update_permission_required_title">允许安装未知应用</string>
-    <string name="update_permission_required_body">要安装此已校验的更新，请在系统设置中允许 Exyz 安装未知应用。返回后 Exyz 将自动继续安装。</string>
+    <string name="update_permission_required_body">要安装此更新，请在系统设置中允许 Exyz 安装未知应用，然后返回 Exyz。</string>
+    <string name="update_permission_denied">Exyz 仍未获准安装未知应用。请打开设置授予权限，或选择“稍后”保留安装包。</string>
     <string name="update_open_settings">打开设置</string>
     <string name="update_ready_to_install">更新已校验完成，可以安装。</string>
     <string name="update_install_now">立即安装</string>
@@ -40,8 +41,9 @@
     <string name="update_error_integrity">更新校验失败（校验和、包名、版本或签名不匹配）。已删除下载的文件，无法绕过校验安装。</string>
     <string name="update_error_save_snapshot">无法保存更新信息。已保留下载的安装包，请重新保存以继续。</string>
     <string name="update_error_save_pending">无法保存待安装记录。已保留下载的安装包，请重新保存以继续。</string>
+    <string name="update_error_save_permission">无法保存安装权限请求。已保留安装包，请重新保存以继续。</string>
     <string name="update_retry_save">重新保存</string>
-    <string name="update_error_permission">未授予安装权限，或无法打开系统设置。请允许 Exyz 安装未知应用，或在浏览器中打开下载页面。</string>
+    <string name="update_error_permission">无法打开安装权限设置。已保留安装包，请重试或在系统设置中允许 Exyz 安装未知应用。</string>
     <string name="update_error_installer">无法启动系统安装器。已校验的更新文件已保留，可重试安装或在浏览器中打开。</string>
     <string name="site_policies">站点协议</string>
     <string name="visit_site">访问 %1$s</string>

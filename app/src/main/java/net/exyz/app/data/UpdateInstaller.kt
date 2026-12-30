@@ -32,6 +32,7 @@ internal class AndroidUpdateInstaller(
         app.packageManager.canRequestPackageInstalls()
 
     override fun openUnknownAppSourcesSettings(activity: Activity): UpdateLaunchResult {
+        if (activity.isFinishing || activity.isDestroyed) return UpdateLaunchResult.Unavailable
         val intent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
             Uri.parse("package:${app.packageName}"),
@@ -40,6 +41,7 @@ internal class AndroidUpdateInstaller(
     }
 
     override fun launchInstaller(activity: Activity, apkFile: File): UpdateLaunchResult {
+        if (activity.isFinishing || activity.isDestroyed) return UpdateLaunchResult.Unavailable
         val uri = try {
             FileProvider.getUriForFile(app, authority, apkFile)
         } catch (_: IllegalArgumentException) {

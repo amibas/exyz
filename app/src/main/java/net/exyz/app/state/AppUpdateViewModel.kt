@@ -33,7 +33,7 @@ import net.exyz.app.data.isStartupCooldownActive
 import java.io.File
 import java.io.IOException
 
-internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall }
+internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall, PermissionMarker }
 
 internal sealed interface UpdateFailureReason {
     data class SaveFailed(val step: UpdateSaveStep) : UpdateFailureReason
@@ -237,6 +237,8 @@ internal class AppUpdateViewModel(
             bytesRead = 0L,
             totalBytes = release.asset.sizeBytes,
         )
+        val initialHostGeneration = handoff.captureHostGeneration()
+        var verifyingHostGeneration: Long? = null
         val job = scope.launch(start = CoroutineStart.LAZY) {
             previousJob?.join()
             val result = try {
@@ -251,6 +253,9 @@ internal class AppUpdateViewModel(
                     },
                     {
                         if (generation == activeDownloadGeneration) {
+                            if (verifyingHostGeneration == null) {
+                                verifyingHostGeneration = handoff.captureHostGeneration()
+                            }
                             _status.value = UpdateStatus.Verifying(release)
                         }
                     },
@@ -268,7 +273,7 @@ internal class AppUpdateViewModel(
                 actionMutex.withLock {
                     if (generation != activeDownloadGeneration || !handoff.isCurrentRelease(release)) return@withLock
                     handedOff = true
-                    handleDownloadResult(release, result)
+                    handleDownloadResult(release, result, verifyingHostGeneration ?: initialHostGeneration)
                 }
             } finally {
                 if (!handedOff && result is UpdateDownloadResult.Ready) releaseFinalizedFile(result.file)
@@ -296,7 +301,9 @@ internal class AppUpdateViewModel(
             is UpdateStatus.ReadyToInstall -> installReady()
             is UpdateStatus.PermissionRequired -> openInstallPermissionSettings()
             is UpdateStatus.Failed -> when (current.reason) {
-                is UpdateFailureReason.SaveFailed -> {
+                is UpdateFailureReason.SaveFailed -> if (current.reason.step == UpdateSaveStep.PermissionMarker) {
+                    openInstallPermissionSettings()
+                } else {
                     checkGeneration++
                     handoff.retrySave(current)
                 }
@@ -324,7 +331,7 @@ internal class AppUpdateViewModel(
         val current = _status.value
         if (handoff.saveFailure != null || current == UpdateStatus.Checking ||
             current is UpdateStatus.Downloading ||
-            (current is UpdateStatus.Verifying && (activeDownloadJob != null || handoff.retryingSave))
+            current is UpdateStatus.Verifying
         ) {
             return
         }
@@ -475,9 +482,13 @@ internal class AppUpdateViewModel(
         _startupNotice.value = if (keepNotice && !suppressedBySkip) release else null
     }
 
-    private suspend fun handleDownloadResult(release: AppRelease, result: UpdateDownloadResult) {
+    private suspend fun handleDownloadResult(
+        release: AppRelease,
+        result: UpdateDownloadResult,
+        expectedHostGeneration: Long,
+    ) {
         when (result) {
-            is UpdateDownloadResult.Ready -> handoff.downloadReady(release, result.file)
+            is UpdateDownloadResult.Ready -> handoff.downloadReady(release, result.file, expectedHostGeneration)
             UpdateDownloadResult.AlreadyRunning -> Unit
             UpdateDownloadResult.Cancelled -> {
                 _status.value = UpdateStatus.Available(release)
