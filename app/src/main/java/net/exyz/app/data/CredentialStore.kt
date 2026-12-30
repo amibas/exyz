@@ -5,6 +5,8 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import net.exyz.app.model.IdentityMode
 import net.exyz.app.model.Site
 import org.json.JSONObject
@@ -53,7 +55,7 @@ class CredentialStore(context: Context, private val site: Site) {
         if (unconfirmed[site.ordinal]) throw java.io.IOException("storage")
         val encrypted = prefs.getString(KEY_DATA, null)
         val iv = prefs.getString(KEY_IV, null)
-        if (encrypted == null && iv == null) return null
+        if (encrypted == null && iv == null) return@synchronized null
         if (encrypted == null || iv == null) throw java.io.IOException("storage")
         val secretKey = existingKey() ?: throw java.io.IOException("storage")
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -71,7 +73,27 @@ class CredentialStore(context: Context, private val site: Site) {
         ).also { if (!it.isSignedIn) throw java.io.IOException("storage") }
     }
 
-    fun save(credentials: Credentials) = synchronized(prefs) { saveLocked(credentials) }
+    // Sign-in verifies the session epoch and activates the account synchronously around save.
+    // Acquire the suspending lock before entering that section, never inside it.
+    internal class Writer private constructor() {
+        fun save(store: CredentialStore, credentials: Credentials) = synchronized(store.prefs) {
+            store.saveLocked(credentials)
+        }
+
+        companion object {
+            private val lock = Mutex()
+            private val writer = Writer()
+
+            suspend fun <T> withLock(action: suspend Writer.() -> T): T = lock.withLock { writer.action() }
+        }
+    }
+
+    suspend fun save(credentials: Credentials) = Writer.withLock { save(this@CredentialStore, credentials) }
+
+    internal suspend fun restore(credentials: Credentials, expected: BackupAccount?) = Writer.withLock {
+        if (loadForBackup()?.let { BackupAccount.fromCredentials(site, it) } != expected) throw RestoreConflict()
+        save(this@CredentialStore, credentials)
+    }
 
     private fun saveLocked(credentials: Credentials) {
         if (!credentials.isSignedIn) {
@@ -95,7 +117,7 @@ class CredentialStore(context: Context, private val site: Site) {
         }
     }
 
-    fun clear() = synchronized(prefs) { clearLocked() }
+    suspend fun clear() = Writer.withLock { synchronized(prefs) { clearLocked() } }
 
     private fun clearLocked() {
         commitLocked(prefs.edit().clear())

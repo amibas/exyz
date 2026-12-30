@@ -21,16 +21,20 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import net.exyz.app.model.AppSettings
+import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.Site
+import net.exyz.app.model.SiteContentSettings
+import net.exyz.app.model.SitePreferences
 import net.exyz.app.state.changedGalleryDisplayPages
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertThrows
 import org.junit.Test
 import java.io.IOException
 
@@ -221,6 +225,105 @@ class SettingsRepositoryTest {
         }
     }
 
+    @Test
+    fun restoreBackupPreferencesGuardDetectsDownloadGuestSearchAndLocalScopeChanges() = runBlocking {
+        val fakeStore = InMemoryPreferencesDataStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = SettingsRepository(fakeStore, scope)
+            val site = Site.E621
+            val omitted = Site.FLOOFGENS
+            val initial = repo.readBackupSettings().normalized()
+            repo.setSavedSearches(site, null, listOf("guest-1"))
+            repo.setSavedSearches(site, "id:42", listOf("acct-1"))
+            val siteBasis = BackupSiteRestoreBasis(
+                site = site,
+                libraryReadable = true,
+                library = BackupSiteSnapshot(site),
+                desiredLibrary = BackupSiteSnapshot(site),
+                credentialsReadable = true,
+                localAccount = null,
+                localScope = null,
+                targetAccount = BackupAccount(site, "bob", "k", "42"),
+                targetScope = "id:42",
+                localSavedSearchesReadable = true,
+                localSavedSearches = listOf("guest-1"),
+                targetSavedSearchesReadable = true,
+                targetSavedSearches = listOf("acct-1"),
+                desiredSavedSearches = listOf("guest-1", "acct-1", "backup"),
+            )
+            val basis = BackupRestoreBasis(
+                mode = RestoreMode.MERGE,
+                sites = mapOf(site to siteBasis),
+                settingsReadable = true,
+                settings = initial,
+            )
+            val incoming = initial.copy(
+                showNotes = false,
+                siteContent = mapOf(site to SiteContentSettings(safeOnly = true)),
+                guestPreferences = mapOf(site to SitePreferences(blocked = "restored")),
+            )
+            val searches = mapOf(site to BackupSavedSearches("id:42", listOf("guest-1", "acct-1", "backup")))
+
+            // Omitted site content change does not conflict.
+            repo.edit { it.copy(siteContent = mapOf(omitted to SiteContentSettings(safeOnly = false))) }
+            withTimeout(2_000) {
+                repo.settingsState.filterIsInstance<SettingsLoadState.Ready>()
+                    .first { it.settings.contentFor(omitted).safeOnly.not() }
+            }
+
+            // Concurrent download preference edit conflicts.
+            repo.saveDownloadPreferences(DownloadPreferences(wifiOnly = !initial.download.wifiOnly))
+            assertThrows(RestoreConflict::class.java) {
+                runBlocking { repo.restoreBackupPreferences(incoming, searches, setOf(site), basis) }
+            }
+            val afterDownload = basis.copy(settings = repo.readBackupSettings().normalized())
+
+            // Concurrent guest preference edit conflicts.
+            repo.setLocalPreferences(site, null, """{"blacklisted_tags":"local"}""")
+            assertThrows(RestoreConflict::class.java) {
+                runBlocking { repo.restoreBackupPreferences(incoming, searches, setOf(site), afterDownload) }
+            }
+            val afterGuest = afterDownload.copy(settings = repo.readBackupSettings().normalized())
+
+            // Concurrent localScope saved search edit in Merge conflicts.
+            repo.setSavedSearches(site, null, listOf("guest-1", "guest-2"))
+            assertThrows(RestoreConflict::class.java) {
+                runBlocking { repo.restoreBackupPreferences(incoming, searches, setOf(site), afterGuest) }
+            }
+            val afterLocalSearch = afterGuest.copy(
+                sites = mapOf(site to siteBasis.copy(localSavedSearches = listOf("guest-1", "guest-2"))),
+            )
+
+            // Matching updated basis commits cleanly and leaves omitted site content intact.
+            repo.restoreBackupPreferences(incoming, searches, setOf(site), afterLocalSearch)
+            assertFalse(repo.readBackupSettings().showNotes)
+            assertEquals("restored", repo.readBackupSettings().guestPreferences[site]?.blocked)
+            assertFalse(repo.readBackupSettings().siteContent.getValue(omitted).safeOnly)
+            assertEquals(listOf("guest-1", "acct-1", "backup"), repo.savedSearches(site, "id:42"))
+
+            // Malformed saved search JSON cannot satisfy guard silently.
+            fakeStore.updateData { prefs ->
+                prefs.toMutablePreferences().apply {
+                    this[stringPreferencesKey("saved_searches:${site.id}:id:42")] = "{bad-json"
+                }
+            }
+            val malformed = runCatching {
+                repo.restoreBackupPreferences(
+                    backup = null,
+                    savedSearches = searches,
+                    includedSites = setOf(site),
+                    expected = afterLocalSearch.copy(
+                        sites = mapOf(site to siteBasis.copy(targetSavedSearches = emptyList())),
+                    ),
+                )
+            }.exceptionOrNull()
+            assertTrue(malformed != null && malformed !is RestoreConflict)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private class DeferredPreferencesDataStore(
         private val gate: CompletableDeferred<Preferences>,
     ) : DataStore<Preferences> {
@@ -257,3 +360,4 @@ class SettingsRepositoryTest {
             }
     }
 }
+                                                                                                                                                                                                                                            

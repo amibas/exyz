@@ -40,6 +40,7 @@ import net.exyz.app.R
 import net.exyz.app.SiteSessionContainer
 import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.BackupPayload
+import net.exyz.app.data.BackupRestoreBasis
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreStore
 import net.exyz.app.data.BackupSavedSearches
@@ -59,6 +60,7 @@ import net.exyz.app.data.RestoreOptions
 import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.encodeBackup
+import net.exyz.app.data.plan
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Site
@@ -83,7 +85,7 @@ class BackupSessionRecoveryTest {
     private val appContainer get() = (context.applicationContext as ExyzApp).appContainer
 
     @Test
-    fun damagedCredentialsStayUnavailableAndCanBeReadAfterStorageRecovers() {
+    fun damagedCredentialsStayUnavailableAndCanBeReadAfterStorageRecovers() = runBlocking {
         val site = Site.BLEP
         val store = CredentialStore(context, site)
         val before = store.loadForBackup()
@@ -131,10 +133,11 @@ class BackupSessionRecoveryTest {
             withTimeout(5_000) { vm.savedSearches.first { it == listOf("alice-tag") } }
 
             val backup = prepareAccountBackup(site, live, BackupAccount(site, "bob", "bob-key", "2"), listOf("bob-restored"))
-            val report = coordinator.restore(backup, RestoreOptions(RestoreMode.REPLACE)) { result ->
+            val plan = coordinator.plan(backup, RestoreOptions(RestoreMode.REPLACE))
+            val run = coordinator.restore(plan) { result ->
                 container.session.reconcileAfterBackup(result.sites.getValue(site), coordinator::recheckSession)
             }
-            assertTrue(report.complete)
+            assertTrue(run.report.complete)
             assertEquals("bob", credStore.loadForBackup()?.username)
             assertEquals("bob", container.session.account.value.username)
             assertEquals(listOf("bob-restored"), withTimeout(5_000) { vm.savedSearches.first { it == listOf("bob-restored") } })
@@ -191,7 +194,7 @@ class BackupSessionRecoveryTest {
     }
 
     @Test
-    fun failureBeforeCredentialWriteGatesOpenViewsAcrossCloseAndRecoversWithoutRepeatingRestore() {
+    fun failureBeforeCredentialWriteGatesOpenViewsAcrossCloseAndRecoversWithoutRepeatingRestore() = runBlocking {
         val site = Site.E621
         val settings = appContainer.settingsRepository
         val credStore = CredentialStore(context, site)
@@ -212,19 +215,20 @@ class BackupSessionRecoveryTest {
                 live.replaceLibrary(category, before, after, onCommitted)
             }
 
-            override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
+            override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {
                 writes.incrementAndGet()
-                live.saveCredentials(site, credentials, onCommitted)
+                live.saveCredentials(site, credentials, expected, onCommitted)
             }
 
             override suspend fun restorePreferences(
                 settings: net.exyz.app.data.BackupSettings?,
                 savedSearches: Map<Site, BackupSavedSearches>,
                 includedSites: Set<Site>,
+                expected: BackupRestoreBasis,
                 onCommitted: () -> Unit,
             ) {
                 writes.incrementAndGet()
-                live.restorePreferences(settings, savedSearches, includedSites, onCommitted)
+                live.restorePreferences(settings, savedSearches, includedSites, expected, onCommitted)
             }
         }
         val coordinator = BackupRestoreCoordinator(tracking)
@@ -258,10 +262,8 @@ class BackupSessionRecoveryTest {
         try {
             credStore.save(Credentials("alice", "alice-key", "1"))
             val savedData = checkNotNull(previousPrefs.getString("data", null))
-            runBlocking {
-                container.session.switchAccount(Credentials("alice", "alice-key", "1"))
-                withTimeout(5_000) { container.session.preferences.state.first { it.ready } }
-            }
+            container.session.switchAccount(Credentials("alice", "alice-key", "1"))
+            withTimeout(5_000) { container.session.preferences.state.first { it.ready } }
             assertTrue(previousPrefs.edit().putString("data", "corrupted-ciphertext").commit())
 
             compose.setContent {

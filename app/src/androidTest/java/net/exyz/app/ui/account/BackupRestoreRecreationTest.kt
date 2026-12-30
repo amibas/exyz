@@ -29,6 +29,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
 import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.BackupPayload
+import net.exyz.app.data.BackupRestoreBasis
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreStore
 import net.exyz.app.data.BackupSavedSearches
@@ -189,6 +190,7 @@ private class RecreationBackupStore : BackupRestoreStore {
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        expected: BackupRestoreBasis,
         onCommitted: () -> Unit,
     ) {
         writes += "preferences"
@@ -198,7 +200,7 @@ private class RecreationBackupStore : BackupRestoreStore {
     override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
         DownloadSettingsReload(DownloadPreferences(), DownloadPreferences())
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
         onCommitted()
     }

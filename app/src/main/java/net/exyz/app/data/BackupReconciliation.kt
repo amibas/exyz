@@ -42,7 +42,7 @@ internal fun reconcileBackup(
     ))
 }
 
-private fun reconcileSite(local: BackupSiteSnapshot, incoming: BackupSiteSnapshot, replace: Boolean): BackupSiteSnapshot {
+internal fun reconcileSite(local: BackupSiteSnapshot, incoming: BackupSiteSnapshot, replace: Boolean): BackupSiteSnapshot {
     val seed = local.takeUnless { replace }
     return incoming.copy(
         bookmarks = if (replace) incoming.bookmarks else mergeBookmarkLibraries(local.bookmarks, incoming.bookmarks),

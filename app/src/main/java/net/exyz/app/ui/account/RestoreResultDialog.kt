@@ -69,7 +69,7 @@ internal fun RestoreResultDialog(report: RestoreReport, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun OutcomeRow(category: RestoreCategory, outcome: RestoreOutcome) {
+internal fun OutcomeRow(category: RestoreCategory, outcome: RestoreOutcome) {
     val status = when (outcome.status) {
         RestoreStatus.RESTORED -> R.string.backup_result_restored
         RestoreStatus.MATCHING -> R.string.backup_result_matching

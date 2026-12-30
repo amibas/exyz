@@ -966,7 +966,7 @@ internal fun GalleryApp(
                                 siteSession.account.value = siteSession.account.value.copy(busy = true, error = null)
                                 scope.launch {
                                     try {
-                                        siteSession.signIn(username, key, session.credentialStore::save)
+                                        siteSession.signIn(username, key) { save(session.credentialStore, it) }
                                     } catch (_: UnconfirmedCredentialCommit) {
                                         siteSession.blockUnverifiedStorage(settingsStore, session.credentialStore::loadForBackup)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
@@ -982,11 +982,13 @@ internal fun GalleryApp(
                             }
                         },
                         logout = {
-                            try {
-                                session.credentialStore.clear()
-                                siteSession.switchAccount(net.exyz.app.data.Credentials.ANONYMOUS)
-                            } catch (_: UnconfirmedCredentialCommit) {
-                                siteSession.blockUnverifiedStorage(settingsStore, session.credentialStore::loadForBackup)
+                            scope.launch {
+                                try {
+                                    session.credentialStore.clear()
+                                    siteSession.switchAccount(net.exyz.app.data.Credentials.ANONYMOUS)
+                                } catch (_: UnconfirmedCredentialCommit) {
+                                    siteSession.blockUnverifiedStorage(settingsStore, session.credentialStore::loadForBackup)
+                                }
                             }
                         },
                         setSafeOnly = { enabled ->

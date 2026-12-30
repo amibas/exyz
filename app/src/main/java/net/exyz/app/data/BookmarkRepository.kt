@@ -251,13 +251,15 @@ internal class BookmarkRepository(
     }
 
     suspend fun readSnapshot(): BookmarkLibrarySnapshot = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            val bookmarks = reloadLocked()
-            BookmarkLibrarySnapshot(site, _folders.value, bookmarks)
-        }
+        mutex.withLock { snapshotLocked() }
     }
 
-    suspend fun replaceSnapshot(snapshot: BookmarkLibrarySnapshot) = withContext(Dispatchers.IO) {
+    private suspend fun snapshotLocked(): BookmarkLibrarySnapshot {
+        val bookmarks = reloadLocked()
+        return BookmarkLibrarySnapshot(site, _folders.value, bookmarks)
+    }
+
+    suspend fun replaceSnapshot(snapshot: BookmarkLibrarySnapshot, expected: BookmarkLibrarySnapshot? = null) = withContext(Dispatchers.IO) {
         require(snapshot.site == site) { "snapshot belongs to another Site" }
         require(snapshot.folders.all { it.site == site })
         require(snapshot.bookmarks.all { it.post.site == site })
@@ -268,7 +270,8 @@ internal class BookmarkRepository(
         require(snapshot.bookmarks.map { it.post.id }.toSet().size == snapshot.bookmarks.size)
         require(snapshot.bookmarks.all { it.folderId == null || it.folderId in folderIds })
         mutex.withLock {
-            migrateLegacyLocked()
+            if (expected == null) migrateLegacyLocked()
+            else if (snapshotLocked() != expected) throw RestoreConflict()
             val folders = snapshot.folders.map { folder ->
                 val name = folder.name.trim()
                 if (name == folder.name) folder else folder.copy(name = name)

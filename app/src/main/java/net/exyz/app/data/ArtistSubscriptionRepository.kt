@@ -119,9 +119,10 @@ internal class ArtistSubscriptionRepository(
 
     suspend fun readSnapshot(): List<ArtistSubscription> = load()
 
-    suspend fun replaceSnapshot(items: List<ArtistSubscription>) = withContext(Dispatchers.IO) {
+    suspend fun replaceSnapshot(items: List<ArtistSubscription>, expected: List<ArtistSubscription>? = null) = withContext(Dispatchers.IO) {
         validateSnapshot(items)
         mutex.withLock {
+            if (expected != null && reloadLocked() != expected) throw RestoreConflict()
             val next = mergeArtistSubscriptionSnapshots(items.asSequence())
             store.replaceAll(site.id, next.map { it.toEntity() })
             publish(next)

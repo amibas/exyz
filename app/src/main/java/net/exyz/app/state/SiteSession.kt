@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
@@ -107,15 +108,17 @@ internal class SiteSession(
         }
     }
 
-    suspend fun signIn(username: String, key: String, save: (Credentials) -> Unit) {
+    suspend fun signIn(username: String, key: String, save: CredentialStore.Writer.(Credentials) -> Unit) {
         val requestEpoch = epoch.get()
         val identity = galleryGateway.verify(username, key)
         if (identity.id <= 0) throw BridgeException.Auth()
         val auth = site.verifiedCredentials(username, key, identity)
-        synchronized(this) {
-            if (epoch.get() != requestEpoch) throw CancellationException()
-            save(auth)
-            activate(auth, identity.id, requireFresh = true) {}
+        CredentialStore.Writer.withLock {
+            synchronized(this@SiteSession) {
+                if (epoch.get() != requestEpoch) throw CancellationException()
+                save.invoke(this, auth)
+                activate(auth, identity.id, requireFresh = true) {}
+            }
         }
     }
 

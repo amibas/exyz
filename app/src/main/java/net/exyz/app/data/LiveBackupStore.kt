@@ -34,11 +34,13 @@ internal class LiveBackupStore(
     ) {
         val repositories = siteLibraries(after.site)
         when (category) {
-            RestoreCategory.POST_BOOKMARKS -> repositories.bookmarks.replaceSnapshot(after.bookmarks)
-            RestoreCategory.POOL_BOOKMARKS -> repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks)
-            RestoreCategory.READING_PROGRESS -> repositories.readingProgress.replaceSnapshot(after.readingProgress)
-            RestoreCategory.ARTIST_SUBSCRIPTIONS -> repositories.artistSubscriptions.replaceSnapshot(after.artistSubscriptions)
-            RestoreCategory.BROWSING_HISTORY -> repositories.browsingHistory.replaceSnapshot(checkNotNull(after.browsingHistory))
+            RestoreCategory.POST_BOOKMARKS -> repositories.bookmarks.replaceSnapshot(after.bookmarks, before.bookmarks)
+            RestoreCategory.POOL_BOOKMARKS -> repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks, before.poolBookmarks)
+            RestoreCategory.READING_PROGRESS -> repositories.readingProgress.replaceSnapshot(after.readingProgress, before.readingProgress)
+            RestoreCategory.ARTIST_SUBSCRIPTIONS -> repositories.artistSubscriptions.replaceSnapshot(after.artistSubscriptions, before.artistSubscriptions)
+            RestoreCategory.BROWSING_HISTORY -> repositories.browsingHistory.replaceSnapshot(
+                checkNotNull(after.browsingHistory), checkNotNull(before.browsingHistory),
+            )
             else -> error("Expected library category")
         }
         onCommitted()
@@ -48,17 +50,28 @@ internal class LiveBackupStore(
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        expected: BackupRestoreBasis,
         onCommitted: () -> Unit,
     ) {
-        settingsRepository.restoreBackupPreferences(settings, savedSearches, includedSites)
-        onCommitted()
+        // Keep each destination account stable until DataStore has committed the scoped searches.
+        CredentialStore.Writer.withLock {
+            for ((site, searches) in savedSearches) {
+                val basis = expected.sites.getValue(site)
+                val current = readCredentials(site)?.let { BackupAccount.fromCredentials(site, it) }
+                if (!basis.credentialsReadable || current != basis.targetAccount || searches.scope != basis.targetScope) {
+                    throw RestoreConflict()
+                }
+            }
+            settingsRepository.restoreBackupPreferences(settings, savedSearches, includedSites, expected)
+            onCommitted()
+        }
     }
 
     override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
         downloadCoordinator.reloadSettings()
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
-        CredentialStore(context, site).save(credentials)
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {
+        CredentialStore(context, site).restore(credentials, expected)
         onCommitted()
     }
 }

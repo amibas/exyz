@@ -1,5 +1,7 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.ArtistSubscription
@@ -334,8 +336,8 @@ class BackupRestoreCoordinatorTest {
                     if (site == failed && unreadable) throw IOException("private")
                     return store.readCredentials(site)
                 }
-                override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
-                    if (site != failed) return store.saveCredentials(site, credentials, onCommitted)
+                override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {
+                    if (site != failed) return store.saveCredentials(site, credentials, expected, onCommitted)
                     if (fault == LibraryFault.BEFORE) throw IOException("private")
                     store.accounts[site] = if (fault == LibraryFault.OTHER_VALUE) Credentials("other", "key") else credentials
                     if (fault == LibraryFault.UNACKNOWLEDGED) return
@@ -646,6 +648,7 @@ class BackupRestoreCoordinatorTest {
         assertEquals(RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.E621), report.stoppedAt)
         assertEquals(RestoreStatus.MATCHING, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
         assertEquals(RestoreOutcome(RestoreStatus.FAILED, 0), report.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.E621)))
+        assertEquals(RestoreOutcome(RestoreStatus.MATCHING, 0), report.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.BLEP)))
         assertEquals(RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
         assertEquals(0, store.reloadCalls)
     }
@@ -708,6 +711,186 @@ class BackupRestoreCoordinatorTest {
         }
     }
 
+    @Test
+    fun sameCountReplaceEditsRequireFreshApprovalAndConfirmedBookmarksStaySkipped() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore().apply { libraries[site] = library(site, 10) }
+        val coordinator = BackupRestoreCoordinator(store)
+        val backup = prepare(coordinator, emptySet())
+        val approval = coordinator.plan(backup, RestoreOptions(RestoreMode.REPLACE))
+        store.beforeLibraryWrite = { category ->
+            if (category == RestoreCategory.READING_PROGRESS) {
+                store.libraries[site] = store.libraries.getValue(site).copy(readingProgress = library(site, 30).readingProgress)
+            }
+        }
+        val paused = coordinator.restore(approval) {}
+        assertTrue(paused.needsConfirmation)
+        val posts = RestoreTarget(RestoreCategory.POST_BOOKMARKS, site)
+        assertEquals(RestoreStatus.RESTORED, paused.report.outcomes.getValue(posts).status)
+        assertEquals(RestoreStatus.NOT_ATTEMPTED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.READING_PROGRESS, site)).status)
+        assertEquals(library(site, 30).readingProgress, store.libraries.getValue(site).readingProgress)
+        assertEquals(library(site, 10).artistSubscriptions, store.libraries.getValue(site).artistSubscriptions)
+        store.beforeLibraryWrite = null
+        store.libraries[site] = store.libraries.getValue(site).copy(
+            bookmarks = library(site, 40).bookmarks, readingProgress = library(site, 40).readingProgress,
+        )
+        val again = coordinator.restore(paused.plan, paused.report) {}
+        assertTrue(again.needsConfirmation)
+        assertEquals(library(site, 40).readingProgress, store.libraries.getValue(site).readingProgress)
+        store.libraries[site] = store.libraries.getValue(site).copy(bookmarks = library(site, 50).bookmarks)
+        val resumed = coordinator.restore(again.plan, again.report) {}
+        assertTrue(resumed.report.complete)
+        assertEquals(RestoreStatus.RESTORED, resumed.report.outcomes.getValue(posts).status)
+        assertEquals(library(site, 50).bookmarks, store.libraries.getValue(site).bookmarks)
+        assertEquals(library(site, 20).readingProgress, store.libraries.getValue(site).readingProgress)
+    }
+
+    @Test
+    fun mergeRecomputesSameImpactAgainstLatestRowsAndPausesWhenCountsChange() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore().apply { libraries[site] = library(site, 10) }
+        val coordinator = BackupRestoreCoordinator(store)
+        val approval = coordinator.plan(prepare(coordinator, emptySet()))
+        store.beforeLibraryWrite = { category ->
+            val current = store.libraries.getValue(site)
+            when (category) {
+                RestoreCategory.POOL_BOOKMARKS -> store.libraries[site] = current.copy(poolBookmarks = library(site, 30).poolBookmarks)
+                RestoreCategory.READING_PROGRESS -> {
+                    store.libraries[site] = current.copy(readingProgress = current.readingProgress + library(site, 40).readingProgress)
+                    store.beforeLibraryWrite = null
+                }
+                else -> Unit
+            }
+        }
+        val paused = coordinator.restore(approval) {}
+        assertTrue(paused.needsConfirmation)
+        assertEquals(setOf(20L, 30L), store.libraries.getValue(site).poolBookmarks.map { it.poolId }.toSet())
+        assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 2, 1, 3), paused.plan.sites.getValue(site).readingProgress)
+        assertEquals(listOf(10L, 40L), store.libraries.getValue(site).readingProgress.map { it.poolId })
+        assertTrue(coordinator.restore(paused.plan, paused.report) {}.report.complete)
+        assertEquals(setOf(10L, 20L, 40L), store.libraries.getValue(site).readingProgress.map { it.poolId }.toSet())
+    }
+
+    @Test
+    fun unreadableCredentialsSearchesOrSettingsBlockAllWritesAndReportUnknown() = runBlocking {
+        val site = Site.E621
+        val backup = prepare(BackupRestoreCoordinator(FakeBackupStore()), importedAccounts = setOf(site))
+
+        val badCreds = FakeBackupStore().apply { unreadableCredentials = site }
+        val credReport = BackupRestoreCoordinator(badCreds).restore(backup, RestoreOptions(RestoreMode.REPLACE)) {}
+        assertFalse(credReport.complete)
+        assertEquals(RestoreStatus.UNKNOWN, credReport.outcomes.getValue(RestoreTarget(RestoreCategory.ACCOUNT, site)).status)
+        assertTrue(badCreds.writes.isEmpty())
+
+        val badSearches = FakeBackupStore().apply { unreadableSearches = site }
+        val searchReport = BackupRestoreCoordinator(badSearches).restore(backup, RestoreOptions(RestoreMode.REPLACE)) {}
+        assertFalse(searchReport.complete)
+        assertEquals(RestoreStatus.UNKNOWN, searchReport.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)).status)
+        assertTrue(badSearches.writes.isEmpty())
+
+        val badSettings = FakeBackupStore().apply { unreadableSettings = true }
+        val settingsReport = BackupRestoreCoordinator(badSettings).restore(backup, RestoreOptions(RestoreMode.REPLACE, applySettings = true)) {}
+        assertFalse(settingsReport.complete)
+        assertEquals(RestoreStatus.UNKNOWN, settingsReport.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertTrue(badSettings.writes.isEmpty())
+    }
+
+    @Test
+    fun preferencesConflictReevaluatesSettingsAndUnchangedSearchesWithoutPrematureMatching() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore().apply {
+            for (s in Site.entries) {
+                libraries[s] = library(s, 20, includeHistory = s != Site.BLEP)
+                savedSearches[s to s.id] = listOf("search-20")
+            }
+            settings = BackupSettings.fromAppSettings(
+                AppSettings(activeSite = Site.BLEP, showNotes = false),
+                mapOf(Site.BLEP to SitePreferences(blocked = "blocked")),
+            )
+            savedSearches[site to site.id] = listOf("local-old")
+        }
+        val coordinator = BackupRestoreCoordinator(store)
+        val backup = prepare(coordinator, emptySet())
+        val approval = coordinator.plan(backup, RestoreOptions(RestoreMode.REPLACE, applySettings = true))
+        assertEquals(BackupImpactStatus.UNCHANGED, approval.settings.overall)
+        assertEquals(BackupImpactStatus.UNCHANGED, approval.sites.getValue(Site.BLEP).savedSearches.status)
+        store.beforePreferencesWrite = {
+            store.beforePreferencesWrite = null
+            store.settings = store.settings.copy(showNotes = true)
+            store.savedSearches[Site.BLEP to Site.BLEP.id] = listOf("concurrent-blep")
+            throw RestoreConflict()
+        }
+        val paused = coordinator.restore(approval) {}
+        assertTrue(paused.needsConfirmation)
+        assertEquals(RestoreStatus.NOT_ATTEMPTED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreStatus.NOT_ATTEMPTED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertEquals(0, store.reloadCalls)
+        assertEquals(RestoreStatus.NOT_ATTEMPTED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.BLEP)).status)
+        assertEquals(BackupImpactStatus.CHANGE, paused.plan.settings.overall)
+        assertEquals(BackupImpactStatus.CHANGE, paused.plan.sites.getValue(Site.BLEP).savedSearches.status)
+        assertTrue(coordinator.restore(paused.plan, paused.report) {}.report.complete)
+        assertFalse(store.settings.showNotes)
+        assertEquals(listOf("search-20"), store.savedSearches[Site.BLEP to Site.BLEP.id])
+    }
+
+    @Test
+    fun mergeGuestToAccountScopeTransitionPreservesConcurrentLocalSearchesAndPausesOnChange() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore().apply {
+            accounts.remove(site)
+            savedSearches[site to null] = listOf("guest-1")
+            savedSearches[site to "id:42"] = listOf("acct-1")
+            for (s in Site.entries) libraries[s] = library(s, 20, includeHistory = s != Site.BLEP)
+        }
+        val coordinator = BackupRestoreCoordinator(store)
+        val backup = prepare(coordinator, importedAccounts = setOf(site))
+        val approval = coordinator.plan(backup, RestoreOptions(RestoreMode.MERGE))
+        store.beforePreferencesWrite = {
+            store.beforePreferencesWrite = null
+            store.savedSearches[site to null] = listOf("guest-1", "guest-concurrent")
+            throw RestoreConflict()
+        }
+        val paused = coordinator.restore(approval) {}
+        assertTrue(paused.needsConfirmation)
+        assertEquals(RestoreStatus.RESTORED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.ACCOUNT, site)).status)
+        assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 1, 1, 4), paused.plan.sites.getValue(site).savedSearches)
+        val resumed = coordinator.restore(paused.plan, paused.report) {}
+        assertTrue(resumed.report.complete)
+        assertEquals(
+            listOf("guest-1", "guest-concurrent", "acct-1", "search-20"),
+            store.savedSearches[site to "id:42"],
+        )
+    }
+
+    @Test
+    fun replaceBarrierWaitsForConcurrentWriteAtBoundaryBeforeCommitting() = runBlocking {
+        val site = Site.E621
+        val reached = CompletableDeferred<Unit>()
+        val proceed = CompletableDeferred<Unit>()
+        val store = FakeBackupStore().apply {
+            libraries[site] = library(site, 10)
+            onBeforeLibraryWrite = { category ->
+                if (category == RestoreCategory.ARTIST_SUBSCRIPTIONS) {
+                    reached.complete(Unit)
+                    proceed.await()
+                }
+            }
+        }
+        val coordinator = BackupRestoreCoordinator(store)
+        val approval = coordinator.plan(prepare(coordinator, emptySet()), RestoreOptions(RestoreMode.REPLACE))
+        val job = async { coordinator.restore(approval) {} }
+        reached.await()
+        store.libraries[site] = store.libraries.getValue(site).copy(
+            artistSubscriptions = listOf(ArtistSubscription(site, "artist_99", 99, 99)),
+        )
+        proceed.complete(Unit)
+        val paused = job.await()
+        assertTrue(paused.needsConfirmation)
+        assertEquals(RestoreStatus.RESTORED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.READING_PROGRESS, site)).status)
+        assertEquals(RestoreStatus.NOT_ATTEMPTED, paused.report.outcomes.getValue(RestoreTarget(RestoreCategory.ARTIST_SUBSCRIPTIONS, site)).status)
+        assertEquals(listOf("artist_99"), store.libraries.getValue(site).artistSubscriptions.map { it.artistTag })
+    }
+
     private suspend fun prepare(
         coordinator: BackupRestoreCoordinator,
         importedAccounts: Set<Site>,
@@ -729,6 +912,12 @@ class BackupRestoreCoordinatorTest {
         }
     }
 }
+
+internal suspend fun BackupRestoreCoordinator.restore(
+    backup: PreparedBackup,
+    options: RestoreOptions,
+    refresh: suspend (BackupRestoreResult) -> Unit,
+): RestoreReport = restore(plan(backup, options), refresh = refresh).report
 
 private fun backupPost(site: Site, id: Long) = Post(
     id = id, preview = "", sample = "", original = "", video = "", ext = "jpg",
@@ -775,12 +964,16 @@ private class FakeBackupStore : BackupRestoreStore {
     var preferencesFault: PreferenceFault? = null
     var reloadFault: ReloadFault? = null
     var reloadCalls = 0
-    var unreadableSettings = false
-    var unreadableSearches = false
     var failSettingsReadAfterReload = false
+    var beforeLibraryWrite: ((RestoreCategory) -> Unit)? = null
+    var onBeforeLibraryWrite: (suspend (RestoreCategory) -> Unit)? = null
+    var beforePreferencesWrite: (suspend () -> Unit)? = null
     var failLibrary: RestoreTarget? = null
     var libraryFault = LibraryFault.BEFORE
     var unreadable: Site? = null
+    var unreadableCredentials: Site? = null
+    var unreadableSearches: Site? = null
+    var unreadableSettings = false
 
     override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot {
         reads += "library:${site.id}:$includeHistory"
@@ -796,7 +989,7 @@ private class FakeBackupStore : BackupRestoreStore {
 
     override suspend fun readSavedSearches(site: Site, scope: String?): List<String> {
         reads += "search:${site.id}:$scope"
-        if (unreadableSearches) throw IOException("storage error")
+        if (site == unreadableSearches) throw IOException("storage error")
         return savedSearches[site to scope].orEmpty()
     }
 
@@ -808,6 +1001,7 @@ private class FakeBackupStore : BackupRestoreStore {
 
     override suspend fun readCredentials(site: Site): Credentials? {
         reads += "account:${site.id}"
+        if (site == unreadableCredentials) throw IOException("account error")
         return accounts[site]
     }
 
@@ -818,6 +1012,9 @@ private class FakeBackupStore : BackupRestoreStore {
         onCommitted: () -> Unit,
     ) {
         val site = after.site
+        beforeLibraryWrite?.invoke(category)
+        onBeforeLibraryWrite?.invoke(category)
+        if (!libraries.getValue(site).matches(category, before)) throw RestoreConflict()
         val fault = libraryFault.takeIf { failLibrary == RestoreTarget(category, site) }
         writes += "library:${site.id}"
         if (fault == LibraryFault.BEFORE) throw IOException("storage error")
@@ -841,8 +1038,10 @@ private class FakeBackupStore : BackupRestoreStore {
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        expected: BackupRestoreBasis,
         onCommitted: () -> Unit,
     ) {
+        beforePreferencesWrite?.invoke()
         writes += "preferences"
         val fault = preferencesFault ?: if (failPreferences) PreferenceFault.BEFORE else null
         if (fault == PreferenceFault.BEFORE) throw IOException("storage error")
@@ -868,7 +1067,7 @@ private class FakeBackupStore : BackupRestoreStore {
         }
         onCommitted()
         if (fault == PreferenceFault.UNREADABLE_SEARCHES_AFTER) {
-            unreadableSearches = true
+            unreadableSearches = savedSearches.keys.single()
             throw IOException("storage error")
         }
         if (fault == PreferenceFault.AFTER) throw IOException("storage error")
@@ -888,7 +1087,7 @@ private class FakeBackupStore : BackupRestoreStore {
         }
     }
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
         accounts[site] = credentials
         onCommitted()

@@ -85,7 +85,7 @@ internal sealed interface BackupScreen {
         val options: RestoreOptions = RestoreOptions(),
         val plan: BackupRestorePlan? = null,
         val loadingPlan: Boolean = false,
-        val checkingBeforeRestore: Boolean = false,
+        val progress: RestoreReport? = null,
         val confirmationRequired: Boolean = false,
     ) : BackupScreen
 }
@@ -209,7 +209,7 @@ internal class BackupRestoreViewModel(
 
     fun selectRestoreMode(mode: RestoreMode) {
         val current = screen.value as? BackupScreen.Preview ?: return
-        if (current.checkingBeforeRestore || mode == current.options.mode) return
+        if (current.progress != null || mode == current.options.mode) return
         val next = RestoreOptions(
             mode = mode,
             applySettings = current.backup.summary.includesSettings && mode == RestoreMode.REPLACE,
@@ -219,7 +219,7 @@ internal class BackupRestoreViewModel(
 
     fun setApplySettings(enabled: Boolean) {
         val current = screen.value as? BackupScreen.Preview ?: return
-        if (current.checkingBeforeRestore || !current.backup.summary.includesSettings) return
+        if (current.progress != null || !current.backup.summary.includesSettings) return
         val next = current.options.copy(applySettings = enabled)
         if (next == current.options) return
         refreshPreviewPlan(current, next)
@@ -228,37 +228,17 @@ internal class BackupRestoreViewModel(
     fun confirmPreview() {
         val current = screen.value as? BackupScreen.Preview ?: return
         val displayed = current.plan ?: return
-        if (current.loadingPlan || current.checkingBeforeRestore) return
-        val backup = current.backup
-        val options = current.options
-        _screen.value = current.copy(checkingBeforeRestore = true)
         planJob?.cancel()
-        planJob = viewModelScope.launch {
-            val latest = try {
-                coordinator.plan(backup, options)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
-                if (stillCurrent.backup === backup && stillCurrent.options == options) {
-                    _screen.value = stillCurrent.copy(checkingBeforeRestore = false)
-                    _notice.value = BackupNotice(R.string.backup_read_failed)
-                }
-                return@launch
-            }
-            val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
-            if (stillCurrent.backup !== backup || stillCurrent.options != options) return@launch
-            if (latest.differsFrom(displayed)) {
-                _screen.value = stillCurrent.copy(
-                    plan = latest,
-                    loadingPlan = false,
-                    checkingBeforeRestore = false,
+        _screen.value = BackupScreen.Working(R.string.backup_restoring)
+        runOperation(R.string.backup_restore_failed) {
+            val run = coordinator.restore(displayed, current.progress, refresh)
+            _screen.value = if (run.needsConfirmation) {
+                current.copy(
+                    plan = run.plan,
                     confirmationRequired = true,
+                    progress = run.report.takeIf { report -> report.outcomes.values.any { it.confirmed } },
                 )
-            } else {
-                _screen.value = stillCurrent.copy(checkingBeforeRestore = false)
-                restore(options)
-            }
+            } else BackupScreen.Result(run.report)
         }
     }
 
@@ -269,7 +249,6 @@ internal class BackupRestoreViewModel(
             options = nextOptions,
             plan = null,
             loadingPlan = true,
-            checkingBeforeRestore = false,
             confirmationRequired = false,
         )
         planJob = viewModelScope.launch {
@@ -289,14 +268,6 @@ internal class BackupRestoreViewModel(
             if (stillCurrent.backup === backup && stillCurrent.options == nextOptions) {
                 _screen.value = stillCurrent.copy(plan = computed, loadingPlan = false)
             }
-        }
-    }
-
-    fun restore(options: RestoreOptions) {
-        val current = screen.value as? BackupScreen.Preview ?: return
-        _screen.value = BackupScreen.Working(R.string.backup_restoring)
-        runOperation(R.string.backup_restore_failed) {
-            _screen.value = BackupScreen.Result(coordinator.restore(current.backup, options, refresh))
         }
     }
 
