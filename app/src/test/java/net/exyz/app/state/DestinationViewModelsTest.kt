@@ -15,6 +15,7 @@ import net.exyz.app.NativeClient
 import net.exyz.app.data.ArtistSubscriptionRepository
 import net.exyz.app.data.ArtistSubscriptionEntity
 import net.exyz.app.data.ArtistSubscriptionStore
+import net.exyz.app.data.SubscriptionReadChange
 import net.exyz.app.data.BrowsingHistoryRepository
 import net.exyz.app.data.BrowsingHistoryStore
 import net.exyz.app.data.Credentials
@@ -49,7 +50,6 @@ private class FakeSubscriptionStore(
     private val items = initial.associateBy { it.artistTag }.mapValues { (_, s) ->
         ArtistSubscriptionEntity(s.site.id, s.artistTag, s.createdAt, s.lastSeenPostId)
     }.toMutableMap()
-    val updatedWatermarks = mutableMapOf<String, Long>()
 
     override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> =
         items.values.filter { it.site == site }
@@ -62,14 +62,8 @@ private class FakeSubscriptionStore(
         items.remove(artistTag)
     }
 
-    override suspend fun updateCoverage(items: List<ArtistSubscriptionEntity>) {
-        items.forEach { item ->
-            if (this.items[item.artistTag]?.generation == item.generation) {
-                this.items[item.artistTag] = item
-                updatedWatermarks[item.artistTag] = item.lastSeenPostId ?: 0L
-            }
-        }
-    }
+    override suspend fun updateCoverage(site: String, change: SubscriptionReadChange): List<ArtistSubscriptionEntity> =
+        loadAll(site).map(change::applyTo).also { rows -> rows.forEach { items[it.artistTag] = it } }
 
     override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
         this.items.entries.removeAll { it.value.site == site }
@@ -644,7 +638,7 @@ class DestinationViewModelsTest {
         withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
 
         // First activation seeds ONLY the uninitialized baseline; existing watermark stays untouched.
-        withTimeout(2_000) { while (subStore.updatedWatermarks["artist_uninit"] != 41L) kotlinx.coroutines.delay(5) }
+        withTimeout(2_000) { subRepo.subscriptions.first { rows -> rows.any { it.artistTag == "artist_uninit" && it.lastSeenPostId == 41L } } }
         assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
         assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_uninit" }.lastSeenPostId)
 

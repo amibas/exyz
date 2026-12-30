@@ -700,6 +700,9 @@ internal fun GalleryApp(
         currentRoute is AppRoute.Settings ||
         currentRoute is AppRoute.GalleryDisplaySettings ||
         (remote && !account.signedIn)
+    LaunchedEffect(subscriptionsVm) {
+        subscriptionsVm.readFailures.collect { snacks.showSnackbar(resources.getString(R.string.generic_error)) }
+    }
     LaunchedEffect(account.error, showAccount, remote, currentRoute) {
         if (!showAccount && (!remote || currentRoute is AppRoute.PostDetail)) {
             account.error?.let {

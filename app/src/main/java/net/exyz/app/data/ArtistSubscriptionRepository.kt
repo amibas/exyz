@@ -16,10 +16,32 @@ import net.exyz.app.model.mergeArtistSubscriptionSnapshots
 import net.exyz.app.model.validateArtistTag
 import java.util.UUID
 
+internal class SubscriptionReadChange(
+    private val generations: Map<String, String>,
+    private val idsByArtist: Map<String, Set<Long>>,
+    private val seeds: Map<String, Long>,
+) {
+    fun applyTo(row: ArtistSubscriptionEntity): ArtistSubscriptionEntity {
+        val tag = row.artistTag
+        if (generations[tag] != row.generation) return row
+        val baseline = row.lastSeenPostId ?: seeds[tag]?.takeIf { it > 0L }
+        val requested = idsByArtist[tag].orEmpty()
+        if (requested.isEmpty() && baseline == row.lastSeenPostId) return row
+        val existing = decodeReadIds(row.readPostIds)
+        val minimum = baseline ?: 0L
+        if (baseline == row.lastSeenPostId && requested.none { it > minimum && it !in existing }) return row
+        val reads = (existing + requested).filter { it > minimum }.sorted()
+        return row.copy(lastSeenPostId = baseline, readPostIds = reads.joinToString(","))
+    }
+}
+
+private fun decodeReadIds(value: String): Set<Long> =
+    if (value.isEmpty()) emptySet() else value.splitToSequence(',').map { it.toLong() }.toSet()
+
 internal interface ArtistSubscriptionStore {
     suspend fun loadAll(site: String): List<ArtistSubscriptionEntity>
     suspend fun insert(item: ArtistSubscriptionEntity)
-    suspend fun updateCoverage(items: List<ArtistSubscriptionEntity>)
+    suspend fun updateCoverage(site: String, change: SubscriptionReadChange): List<ArtistSubscriptionEntity>
     suspend fun delete(site: String, artistTag: String)
     suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>)
 }
@@ -31,7 +53,7 @@ internal class RoomArtistSubscriptionStore(
 
     override suspend fun insert(item: ArtistSubscriptionEntity) = dao.insert(item)
 
-    override suspend fun updateCoverage(items: List<ArtistSubscriptionEntity>) = dao.updateCoverageBatch(items)
+    override suspend fun updateCoverage(site: String, change: SubscriptionReadChange) = dao.updateCoverageBatch(site, change)
 
     override suspend fun delete(site: String, artistTag: String) = dao.delete(site, artistTag)
 
@@ -44,7 +66,7 @@ internal class ArtistSubscriptionRepository(
     private val now: () -> Long = System::currentTimeMillis,
 ) {
     private val mutex = locks.getValue(site)
-    private var loaded = false
+    // UI equality intentionally ignores a new membership with identical Backup content.
     @Volatile private var currentSubscriptions: List<ArtistSubscription> = emptyList()
     private val _subscriptions = MutableStateFlow<List<ArtistSubscription>>(emptyList())
     val subscriptions: StateFlow<List<ArtistSubscription>> = _subscriptions.asStateFlow()
@@ -58,10 +80,7 @@ internal class ArtistSubscriptionRepository(
     /** Returns true when [rawTag] is valid and subscribed, including when already subscribed. */
     suspend fun subscribe(rawTag: String): Boolean = mutate(rawTag) { tag ->
         if (tag in _subscribedArtistTags.value) return@mutate true
-        val createdAt = now()
-        val generation = UUID.randomUUID().toString()
-        store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt, generation = generation))
-        publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt).apply { this.generation = generation }).sortedWith(artistSubscriptionOrder))
+        insertLocked(tag)
         true
     }
 
@@ -69,7 +88,7 @@ internal class ArtistSubscriptionRepository(
     suspend fun unsubscribe(rawTag: String): Boolean = mutate(rawTag) { tag ->
         store.delete(site.id, tag)
         if (tag in _subscribedArtistTags.value) {
-            publish(_subscriptions.value.filterNot { it.artistTag == tag })
+            publish(currentSubscriptions.filterNot { it.artistTag == tag })
         }
         true
     }
@@ -78,15 +97,17 @@ internal class ArtistSubscriptionRepository(
     suspend fun toggle(rawTag: String): Boolean = mutate(rawTag) { tag ->
         if (tag in _subscribedArtistTags.value) {
             store.delete(site.id, tag)
-            publish(_subscriptions.value.filterNot { it.artistTag == tag })
+            publish(currentSubscriptions.filterNot { it.artistTag == tag })
             false
         } else {
-            val createdAt = now()
-            val generation = UUID.randomUUID().toString()
-            store.insert(ArtistSubscriptionEntity(site.id, tag, createdAt, generation = generation))
-            publish((_subscriptions.value + ArtistSubscription(site, tag, createdAt).apply { this.generation = generation }).sortedWith(artistSubscriptionOrder))
+            insertLocked(tag)
             true
         }
+    }
+
+    private suspend fun insertLocked(tag: String) {
+        store.insert(ArtistSubscriptionEntity(site.id, tag, now(), generation = UUID.randomUUID().toString()))
+        reloadLocked()
     }
 
     /** Seeds an uninitialized baseline; an established baseline never moves. */
@@ -105,20 +126,9 @@ internal class ArtistSubscriptionRepository(
         if (idsByArtist.isEmpty() && seeds.isEmpty()) return
         withContext(Dispatchers.IO) {
             mutex.withLock {
-                val rows = store.loadAll(site.id)
                 val generations = expected.asSequence().filter { it.site == site }.associate { it.artistTag to it.generation }
-                val updates = rows.mapNotNull { row ->
-                    if (generations[row.artistTag] != row.generation) return@mapNotNull null
-                    val seed = seeds[row.artistTag]?.takeIf { it > 0L }
-                    val baseline = row.lastSeenPostId ?: seed
-                    val existing = decodeReadIds(row.readPostIds)
-                    val added = idsByArtist[row.artistTag].orEmpty().filter { it > 0L && (baseline == null || it > baseline) }
-                    val reads = existing + added
-                    if (baseline == row.lastSeenPostId && reads == existing) null
-                    else row.copy(lastSeenPostId = baseline, readPostIds = reads.sorted().joinToString(","))
-                }
-                if (updates.isNotEmpty()) store.updateCoverage(updates)
-                reloadLocked()
+                val change = SubscriptionReadChange(generations, idsByArtist, seeds)
+                publishRows(store.updateCoverage(site.id, change))
             }
         }
     }
@@ -139,7 +149,7 @@ internal class ArtistSubscriptionRepository(
             val next = mergeArtistSubscriptionSnapshots(items.asSequence())
             store.replaceAll(site.id, next.map { it.toEntity().copy(generation = UUID.randomUUID().toString()) })
             reloadLocked()
-            loaded = true
+            Unit
         }
     }
 
@@ -149,9 +159,6 @@ internal class ArtistSubscriptionRepository(
 
     private fun ArtistSubscription.toEntity() = ArtistSubscriptionEntity(site.id, artistTag, createdAt, lastSeenPostId,
         generation, readPostIds.sorted().joinToString(","))
-
-    private fun decodeReadIds(value: String): Set<Long> =
-        if (value.isEmpty()) emptySet() else value.split(',').map { it.toLong() }.toSet()
 
     private suspend fun mutate(rawTag: String, action: suspend (String) -> Boolean): Boolean {
         val validation = validateArtistTag(rawTag)
@@ -165,12 +172,10 @@ internal class ArtistSubscriptionRepository(
         }
     }
 
-    private suspend fun ensureLoadedLocked() {
-        if (!loaded) reloadLocked()
-    }
+    private suspend fun reloadLocked(forRestore: Boolean = false): List<ArtistSubscription> =
+        publishRows(store.loadAll(site.id), forRestore)
 
-    private suspend fun reloadLocked(forRestore: Boolean = false): List<ArtistSubscription> {
-        val rows = store.loadAll(site.id)
+    private fun publishRows(rows: List<ArtistSubscriptionEntity>, forRestore: Boolean = false): List<ArtistSubscription> {
         val items = rows.mapNotNull { entity ->
             if (entity.site != site.id) return@mapNotNull null
             val validation = validateArtistTag(entity.artistTag)
@@ -183,7 +188,6 @@ internal class ArtistSubscriptionRepository(
         }.distinctBy { it.artistTag }.sortedWith(artistSubscriptionOrder)
         if (forRestore) check(items.size == rows.size)
         publish(items)
-        loaded = true
         return items
     }
 

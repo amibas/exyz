@@ -31,7 +31,8 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** A production host with real Room and controllable responses; no production state is replaced. */
-internal class SubscriptionSessionFixture(private val gapScenario: Boolean = false) : AutoCloseable {
+internal class SubscriptionSessionFixture(private val gapDatabase: String? = null) : AutoCloseable {
+    private val gapScenario = gapDatabase != null
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
     private val name = "subscription-session-${System.nanoTime()}"
     private val preferenceKeys = mutableSetOf<String>()
@@ -47,7 +48,8 @@ internal class SubscriptionSessionFixture(private val gapScenario: Boolean = fal
     private val image = context.filesDir.resolve("post.png").also { file ->
         file.outputStream().use { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
-    private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
+    private val db = gapDatabase?.let { AppDatabase.create(context, it) }
+        ?: Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
     private val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
@@ -107,6 +109,7 @@ internal class SubscriptionSessionFixture(private val gapScenario: Boolean = fal
                     val ids = when {
                         tags.startsWith("id:") -> tags.substringAfter("id:").substringBefore(' ').split(',').mapNotNull { it.toLongOrNull() }
                         tags.contains("-id:") -> emptyList()
+                        gapScenario -> listOf(103L, 102L, 101L, 99L)
                         held -> listOf(901L)
                         siteId == Site.BLEP.id -> listOf(103L, 801L)
                         tags.startsWith("fixture") -> listOf(if (username.isEmpty()) 103L else 702L)
@@ -164,9 +167,12 @@ internal class SubscriptionSessionFixture(private val gapScenario: Boolean = fal
         runBlocking {
             var time = 0L
             val seed = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(db.artistSubscriptionDao()), Site.E621) { ++time }
-            check(seed.subscribe("beta"))
-            check(seed.subscribe("alpha"))
-            seed.updateLastSeen(mapOf("alpha" to if (gapScenario) 100L else 50L, "beta" to if (gapScenario) 100L else 50L))
+            if (seed.load().isEmpty()) {
+                check(seed.subscribe("beta"))
+                check(seed.subscribe("alpha"))
+                val baseline = if (gapScenario) 100L else 50L
+                seed.updateLastSeen(mapOf("alpha" to baseline, "beta" to baseline))
+            }
         }
     }
 

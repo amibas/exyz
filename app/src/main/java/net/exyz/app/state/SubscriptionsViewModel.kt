@@ -1,9 +1,12 @@
 package net.exyz.app.state
 
+import android.database.sqlite.SQLiteException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,10 +29,10 @@ import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.eligibleArtistTags
 import net.exyz.app.model.passesContentFilter
+import java.io.IOException
 
 /**
- * Pure Navigation 3 entry-scoped [ViewModel] wrapping [SubscriptionsFeed],
- * [ArtistSuggestionController], and unread watermark tracking.
+ * Site-scoped [ViewModel] for the subscriptions feed, artist suggestions and read actions.
  */
 internal class SubscriptionsViewModel(
     val siteSession: SiteSession,
@@ -44,6 +47,9 @@ internal class SubscriptionsViewModel(
     private var active = initialActive
     val subscriptions: StateFlow<List<ArtistSubscription>> = subscriptionRepository.subscriptions
     val subscribedArtistTags: StateFlow<Set<String>> = subscriptionRepository.subscribedArtistTags
+
+    private val _readFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val readFailures = _readFailures.asSharedFlow()
 
     private val _observedPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
     val observedPosts: StateFlow<Map<Long, Post>> = _observedPosts
@@ -193,7 +199,7 @@ internal class SubscriptionsViewModel(
             selectedArtist = feedState.selectedArtist,
         )
         if (seeds.isNotEmpty()) {
-            vmScope.launch { subscriptionRepository.recordReads(expected, emptyMap(), seeds) }
+            persist { subscriptionRepository.recordReads(expected, emptyMap(), seeds) }
         }
     }
 
@@ -212,6 +218,18 @@ internal class SubscriptionsViewModel(
                 if (artist in targets) updates.getOrPut(artist) { mutableSetOf() }.add(post.id)
             }
         }
-        if (updates.isNotEmpty()) vmScope.launch { subscriptionRepository.recordReads(expected, updates) }
+        if (updates.isNotEmpty()) persist { subscriptionRepository.recordReads(expected, updates) }
+    }
+
+    private fun persist(write: suspend () -> Unit) {
+        vmScope.launch {
+            try {
+                write()
+            } catch (_: SQLiteException) {
+                _readFailures.emit(Unit)
+            } catch (_: IOException) {
+                _readFailures.emit(Unit)
+            }
+        }
     }
 }

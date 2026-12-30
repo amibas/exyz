@@ -10,6 +10,7 @@ data class ArtistSubscription(
     val lastSeenPostId: Long? = null,
     val readPostIds: Set<Long> = emptySet(),
 ) {
+    // Local write identity only. Backup content and UI equality are independent of this token.
     internal var generation: String = ""
 }
 
@@ -112,7 +113,7 @@ fun computeSubscriptionUnread(
         for (artist in eligibleArtistTags(post.artists)) {
             val record = records[artist] ?: continue
             val lastSeen = record.lastSeenPostId ?: continue
-            if (post.id > lastSeen && post.id !in record.readPostIds) {
+            if (post.site == record.site && post.id > lastSeen && post.id !in record.readPostIds) {
                 newPosts.add(post.id)
                 counts[artist] = (counts[artist] ?: 0) + 1
             }

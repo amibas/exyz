@@ -142,13 +142,21 @@ internal abstract class ArtistSubscriptionDao {
     )
     abstract suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
 
-    @Query("UPDATE artist_subscriptions SET lastSeenPostId = :baseline, readPostIds = :readIds WHERE site = :site AND artistTag = :artistTag AND generation = :generation")
-    abstract suspend fun updateCoverage(site: String, artistTag: String, generation: String, baseline: Long?, readIds: String)
+    @Query(
+        "UPDATE artist_subscriptions SET lastSeenPostId = :baseline, readPostIds = :readIds " +
+            "WHERE site = :site AND artistTag = :artistTag AND generation = :generation",
+    )
+    protected abstract suspend fun updateCoverage(site: String, artistTag: String, generation: String, baseline: Long?, readIds: String): Int
 
     @Transaction
-    open suspend fun updateCoverageBatch(items: List<ArtistSubscriptionEntity>) {
-        for (item in items) updateCoverage(item.site, item.artistTag, item.generation, item.lastSeenPostId, item.readPostIds)
-    }
+    open suspend fun updateCoverageBatch(site: String, change: SubscriptionReadChange): List<ArtistSubscriptionEntity> =
+        loadAll(site).map { row ->
+            val next = change.applyTo(row)
+            if (next !== row) {
+                check(updateCoverage(site, row.artistTag, row.generation, next.lastSeenPostId, next.readPostIds) == 1)
+            }
+            next
+        }
 
     @Query("DELETE FROM artist_subscriptions WHERE site = :site AND artistTag = :artistTag")
     abstract suspend fun delete(site: String, artistTag: String)

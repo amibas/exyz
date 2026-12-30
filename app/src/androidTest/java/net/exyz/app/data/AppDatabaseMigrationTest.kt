@@ -30,6 +30,37 @@ class AppDatabaseMigrationTest {
     fun v8PreservesLibraryAndSupportsBookmarkFoldersAndBrowsingHistory() = verifyMigration(8)
 
     @Test
+    fun failedCollaborationWriteRollsBackAndRetryCommitsBothArtists() = withLegacyDatabase(10) { context, name ->
+        val database = AppDatabase.create(context, name)
+        try {
+            val repository = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(database.artistSubscriptionDao()), Site.BLEP) { 1L }
+            repository.subscribe("second")
+            repository.updateLastSeen(mapOf("second" to 321L))
+            val before = repository.readSnapshot()
+            val reads = mapOf("legacy_artist" to setOf(324L), "second" to setOf(324L))
+            val flags = SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+            SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, flags).use { sqlite ->
+                sqlite.execSQL(
+                    "CREATE TRIGGER reject_read BEFORE UPDATE ON artist_subscriptions WHEN NEW.artistTag = 'second' " +
+                        "BEGIN SELECT RAISE(ABORT, 'controlled write failure'); END",
+                )
+                try {
+                    repository.recordReads(before, reads)
+                    org.junit.Assert.fail("Expected SQLite to reject the second artist")
+                } catch (_: android.database.sqlite.SQLiteException) {
+                    assertEquals(before, repository.subscriptions.value)
+                    assertEquals(before, repository.readSnapshot())
+                }
+                sqlite.execSQL("DROP TRIGGER reject_read")
+            }
+            repository.recordReads(before, reads)
+            assertEquals(reads, repository.readSnapshot().associate { it.artistTag to it.readPostIds })
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun v10SubscriptionCoverageSurvivesUpgradeAndReopen() = withLegacyDatabase(10) { context, name ->
         var database = AppDatabase.create(context, name)
         val repository = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(database.artistSubscriptionDao()), Site.BLEP)

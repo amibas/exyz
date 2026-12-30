@@ -90,25 +90,6 @@ class SubscriptionSessionJourneyTest {
         compose.onNode(post(901)).assertDoesNotExist()
     }
 
-    @Test fun hiddenGapRemainsNewAfterReadingHigherAndLowerPosts() {
-        SubscriptionSessionFixture(gapScenario = true).use { f ->
-            compose.setContent { f.Show() }
-            await(post(103))
-            compose.onNode(post(102)).assertDoesNotExist()
-            open(103)
-            compose.waitUntil(10_000) { f.records().first.any { it.artistTag == "alpha" && 103L in it.readPostIds } }
-            back()
-            open(101)
-            compose.waitUntil(10_000) { f.records().first.any { it.artistTag == "alpha" && it.readPostIds.containsAll(setOf(101L, 103L)) } }
-            back()
-            compose.runOnIdle { f.revealHidden() }
-            await(post(102))
-            compose.onNodeWithTag("post_new_badge_102", useUnmergedTree = true).assertIsDisplayed()
-            compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertDoesNotExist()
-            compose.onNodeWithTag("post_new_badge_103", useUnmergedTree = true).assertDoesNotExist()
-        }
-    }
-
     @Test fun selectedArtistSurvivesDetailLoginTagSearchAndBack() {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)

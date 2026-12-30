@@ -26,12 +26,11 @@ class ArtistSubscriptionRepositoryTest {
             rows.putIfAbsent(item.site to item.artistTag, item)
         }
 
-        override suspend fun updateCoverage(items: List<ArtistSubscriptionEntity>) {
+        override suspend fun updateCoverage(site: String, change: SubscriptionReadChange): List<ArtistSubscriptionEntity> {
+            val next = loadAll(site).map(change::applyTo)
             if (failWrite) throw java.io.IOException("controlled write failure")
-            items.forEach { item ->
-                val key = item.site to item.artistTag
-                if (rows[key]?.generation == item.generation) rows[key] = item
-            }
+            next.forEach { rows[site to it.artistTag] = it }
+            return next
         }
 
         override suspend fun delete(site: String, artistTag: String) {
