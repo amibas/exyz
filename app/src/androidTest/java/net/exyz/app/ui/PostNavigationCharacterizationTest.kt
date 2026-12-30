@@ -14,7 +14,6 @@ import net.exyz.app.ui.navigation.PostDetailSource
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
-import java.util.concurrent.TimeUnit
 
 /** Evidence is emitted as instrumentation status, including correction candidates, not asserted as contracts. */
 class PostNavigationCharacterizationTest {
@@ -25,31 +24,43 @@ class PostNavigationCharacterizationTest {
     private fun evidence(name: String, value: Any?) {
         instrumentation.sendStatus(2, Bundle().apply { putString("postNavigation.$name", value.toString()) })
     }
-    private fun waitText(text: String) {
-        compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    private fun awaitOne(matcher: SemanticsMatcher): SemanticsNodeInteraction {
+        compose.waitUntil(10_000) { compose.onAllNodes(matcher).fetchSemanticsNodes().size == 1 }
+        return compose.onNode(matcher)
+    }
+    private fun waitText(text: String) = awaitOne(hasText(text))
+    private fun waitDetail(id: Long) {
+        waitText(label(R.string.hint_post)).assertIsDisplayed()
+        awaitOne(hasText("#$id") and !hasClickAction()).assertIsDisplayed()
     }
     private fun open(id: Long) {
-        waitText("#$id")
-        compose.onNodeWithText("#$id").performSemanticsAction(SemanticsActions.OnClick)
-        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(label(R.string.back)).fetchSemanticsNodes().isNotEmpty() }
-        waitText("#$id")
+        awaitOne(hasText("#$id") and hasClickAction() and isEnabled()).performSemanticsAction(SemanticsActions.OnClick)
+        waitDetail(id)
     }
-    private fun back() = compose.onNodeWithContentDescription(label(R.string.back)).performClick()
+    private fun back() = awaitOne(hasContentDescription(label(R.string.back))).assertIsDisplayed().performClick()
+    private val verticalList = hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+    private fun detailControl(text: String): SemanticsNodeInteraction {
+        awaitOne(verticalList).performScrollToNode(hasText(text))
+        return waitText(text).performScrollTo().assertIsDisplayed()
+    }
     private fun neighborState(): String {
         val previous = label(R.string.previous_artwork)
         val next = label(R.string.next_artwork)
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(previous))
+        detailControl(previous)
         fun enabled(text: String) = !compose.onNodeWithText(text).fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)
         return "previous=${enabled(previous)},next=${enabled(next)}"
     }
     private fun related(id: Long) {
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label(R.string.artwork_related)))
-        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("#$id").fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription("#$id").performClick()
-        waitText("#$id")
+        val heading = label(R.string.artwork_related)
+        detailControl(heading)
+        // The same artist row can also contain this Post.
+        val row = hasScrollToIndexAction() and hasAnySibling(hasText(heading))
+        val card = hasContentDescription("#$id") and hasAnyAncestor(row) and hasClickAction()
+        awaitOne(card).assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        waitDetail(id)
     }
-    private fun waitVisit(g: PostNavigationFixture, id: Long) {
-        compose.waitUntil(10_000) { g.history().any { it.postId == id && it.viewedAt > 1_000L } }
+    private fun waitVisit(g: PostNavigationFixture, id: Long, after: Long = 1_000L) {
+        compose.waitUntil(10_000) { g.history().any { it.postId == id && it.viewedAt > after } }
     }
 
     private fun search(paginated: Boolean) = PostNavigationFixture().use { g ->
@@ -63,12 +74,12 @@ class PostNavigationCharacterizationTest {
         evidence("search.$paginated.records", "history=${g.history().map { it.postId to it.viewedAt }} subscriptions=${g.subscriptions()} progress=${g.progress()}")
         back()
         waitText("#11")
-        val requests = g.requests.size
-        g.order = listOf(11, 13, 12)
+        val firstVisit = g.history().first { it.postId == 11L }.viewedAt
+        g.order = listOf(11, 13, 12, 14)
         compose.onNodeWithContentDescription(label(R.string.refresh)).performClick()
-        compose.waitUntil(10_000) { g.requests.size > requests }
+        waitText("#14")
         open(11)
-        waitVisit(g, 11)
+        waitVisit(g, 11, after = firstVisit)
         evidence("search.$paginated.refreshed", neighborState())
         evidence("search.$paginated.reopen", g.history().map { it.postId to it.viewedAt })
     }
@@ -82,20 +93,19 @@ class PostNavigationCharacterizationTest {
         g.start(AppRoute.Search("fox"))
         compose.setContent { g.Show() }
         waitText("#11")
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("#30"))
+        awaitOne(verticalList).performScrollToIndex(19)
         open(30)
         waitVisit(g, 30)
         evidence("searchBoundary.$paginated.lastFirstPage", neighborState())
         back()
-        waitText("#30")
+        awaitOne(hasText("#30") and hasClickAction())
         if (paginated) {
-            compose.onAllNodesWithText(label(R.string.gallery_next_page))[0].performClick()
+            awaitOne(hasText(label(R.string.gallery_next_page)) and isEnabled()).performSemanticsAction(SemanticsActions.OnClick)
         } else {
-            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
-            compose.waitUntil(10_000) { g.requests.any { "\"search\"" in it && "\"page\":2" in it } }
-            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("#31"))
+            awaitOne(verticalList).performScrollToIndex(20)
+            compose.waitUntil(10_000) { g.requests.any { "fox" in it && "\"page\":2" in it } }
+            awaitOne(verticalList).performScrollToNode(hasText("#31"))
         }
-        waitText("#31")
         open(31)
         waitVisit(g, 31)
         evidence("searchBoundary.$paginated.firstSecondPage", "neighbors=${neighborState()} requests=${g.requests.filter { "\"search\"" in it }} history=${g.history().map { it.postId to it.viewedAt }}")
@@ -111,8 +121,8 @@ class PostNavigationCharacterizationTest {
         open(11)
         waitVisit(g, 11)
         evidence("history.before", "${neighborState()} rows=${g.history().map { it.postId to it.viewedAt }}")
-        compose.onNodeWithText(label(R.string.next_artwork)).performClick()
-        waitText("#12")
+        detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
+        waitDetail(12)
         waitVisit(g, 12)
         evidence("history.after", "${neighborState()} rows=${g.history().map { it.postId to it.viewedAt }}")
         assertEquals(12L, g.history().first().postId)
@@ -154,7 +164,7 @@ class PostNavigationCharacterizationTest {
         val before = g.history()
         evidence("folder.restoreBefore", neighborState())
         restoration.emulateSavedInstanceStateRestore()
-        waitText("#11")
+        waitDetail(11)
         evidence("folder.restoreAfter", "${neighborState()} historyBefore=$before historyAfter=${g.history()}")
     }
 
@@ -171,18 +181,29 @@ class PostNavigationCharacterizationTest {
         waitText(label(R.string.filtered_post))
         evidence("browse.hiddenCurrent", "history=${g.history()} progress=${g.progress()}")
         compose.runOnIdle { g.filter("") }
-        waitText("#11")
+        waitDetail(11)
         evidence("browse.revealed", neighborState())
         evidence("browse.revealHistoryUnchanged", before == g.history())
         back()
         waitText("#11")
-        g.order = listOf(13, 11, 12)
-        val requests = g.requests.size
+        g.order = listOf(14, 11, 12)
         compose.onNodeWithContentDescription(label(R.string.refresh)).performClick()
-        compose.waitUntil(10_000) { g.requests.size > requests }
-        waitText("#13")
+        waitText("#14")
         open(11)
+        waitVisit(g, 11, after = before.first().viewedAt)
         evidence("browse.refreshed", neighborState())
+    }
+
+    private fun refreshCoveredList(g: PostNavigationFixture, operation: String, stage: String) {
+        // Previous becomes available only after the new page has actually been presented.
+        g.order = listOf(14, 11, 13, 12)
+        g.setPageSize(21)
+        compose.waitUntil(10_000) { g.requests.any { "\"$operation\"" in it && "\"limit\":21" in it } }
+        awaitOne(hasText(label(R.string.previous_artwork)) and isEnabled())
+        evidence(stage, neighborState())
+        detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
+        waitDetail(13)
+        waitVisit(g, 13)
     }
 
     @Test fun coveredBrowseUsesTheListAfterARealRefresh() = PostNavigationFixture().use { g ->
@@ -191,14 +212,7 @@ class PostNavigationCharacterizationTest {
         open(11)
         waitVisit(g, 11)
         evidence("coveredBrowse.before", neighborState())
-        val searchCount = g.requests.count { "\"search\"" in it }
-        g.order = listOf(11, 13, 12)
-        g.setPageSize(21)
-        compose.waitUntil(10_000) { g.requests.count { "\"search\"" in it } > searchCount }
-        compose.waitForIdle()
-        evidence("coveredBrowse.afterRefresh", neighborState())
-        compose.onNodeWithText(label(R.string.next_artwork)).performClick()
-        compose.waitUntil(10_000) { (g.stack.lastOrNull() as? AppRoute.PostDetail)?.postId != 11L }
+        refreshCoveredList(g, "search", "coveredBrowse.afterRefresh")
         evidence("coveredBrowse.next", "stack=${g.stack.toList()} history=${g.history()}")
     }
 
@@ -225,14 +239,7 @@ class PostNavigationCharacterizationTest {
         open(11)
         waitVisit(g, 11)
         evidence("favorites.before", neighborState())
-        val calls = g.requests.count { "\"favorites\"" in it }
-        g.order = listOf(11, 13, 12)
-        g.setPageSize(21)
-        compose.waitUntil(10_000) { g.requests.count { "\"favorites\"" in it } > calls }
-        compose.waitForIdle()
-        evidence("favorites.refreshed", neighborState())
-        compose.onNodeWithText(label(R.string.next_artwork)).performClick()
-        compose.waitUntil(10_000) { (g.stack.lastOrNull() as? AppRoute.PostDetail)?.postId != 11L }
+        refreshCoveredList(g, "favorites", "favorites.refreshed")
         evidence("favorites.next", "stack=${g.stack.toList()} history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
     }
 
@@ -252,8 +259,8 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         waitText("11.png")
         compose.onNodeWithContentDescription(label(R.string.more_actions)).performClick()
-        compose.onNodeWithText(label(R.string.download_view_details)).performClick()
-        waitText("#11")
+        waitText(label(R.string.download_view_details)).performClick()
+        waitDetail(11)
         waitVisit(g, 11)
         evidence("download.neighbors", neighborState())
         evidence("download.records", "subscriptions=${g.subscriptions()} progress=${g.progress()}")
@@ -269,14 +276,14 @@ class PostNavigationCharacterizationTest {
         val beforeBack = g.history().associate { it.postId to it.viewedAt }
         val stackBeforeReselect = g.stack.toList()
         compose.runOnIdle { AppNavigator(g.stack).openRelatedPost(12) }
+        waitDetail(12)
         evidence("related.currentReselection", "stackBefore=$stackBeforeReselect stackAfter=${g.stack.toList()} history=${g.history().associate { it.postId to it.viewedAt }}")
         back()
-        waitText("#11")
+        waitDetail(11)
         evidence("related.back", "before=$beforeBack after=${g.history().associate { it.postId to it.viewedAt }}")
         related(12)
-        waitText("#12")
+        waitVisit(g, 12, after = beforeBack.getValue(12L))
         related(11)
-        waitText("#11")
         evidence("related.explicitUnwind", g.history().map { it.postId to it.viewedAt })
         evidence("related.stack", g.stack.toList())
     }
@@ -286,10 +293,12 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         open(11)
         related(12)
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label(R.string.previous_artwork)))
-        compose.onNodeWithText(label(R.string.previous_artwork)).performClick()
-        waitText("#11")
+        waitVisit(g, 12)
+        detailControl(label(R.string.previous_artwork)).assertIsEnabled().performClick()
+        waitDetail(11)
+        evidence("related.duplicate.stack", g.stack.toList())
         related(13)
+        waitVisit(g, 13)
         related(11)
         evidence("related.duplicateUnwind.stack", g.stack.toList())
         evidence("related.duplicateUnwind.history", g.history().map { it.postId to it.viewedAt })
@@ -301,23 +310,23 @@ class PostNavigationCharacterizationTest {
         open(11)
         waitVisit(g, 11)
         val visited = g.history()
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(context.getString(R.string.artwork_pool_id, 42)))
-        compose.onNodeWithText(context.getString(R.string.artwork_pool_id, 42)).performClick()
-        compose.waitUntil(10_000) { g.progress().any { it.poolId == 42L } }
+        detailControl(context.getString(R.string.artwork_pool_id, 42)).performClick()
+        waitText("Chapter").assertIsDisplayed()
+        compose.waitUntil(10_000) { g.progress().any { it.poolId == 42L && it.lastPostId == 11L } }
         val readerProgress = g.progress()
         back()
-        waitText("#11")
+        waitDetail(11)
         evidence("pool.return", "historyBefore=$visited historyAfter=${g.history()} readerProgress=$readerProgress afterProgress=${g.progress()}")
         evidence("pool.returnHistoryUnchanged", visited == g.history())
-        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(label(R.string.view_original)))
-        compose.onNodeWithText(label(R.string.view_original)).performClick()
-        compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(label(R.string.close)).fetchSemanticsNodes().isNotEmpty() }
+        detailControl(label(R.string.view_original)).performClick()
+        awaitOne(hasContentDescription(label(R.string.close))).assertIsDisplayed()
         compose.runOnIdle { g.filter("tag_11") }
         waitText(label(R.string.filtered_post))
         compose.onNodeWithContentDescription(label(R.string.close)).assertDoesNotExist()
         evidence("overlay.hidden", "history=${g.history()} progress=${g.progress()}")
         compose.runOnIdle { g.filter("") }
-        waitText("#11")
+        waitDetail(11)
+        compose.onNodeWithContentDescription(label(R.string.close)).assertDoesNotExist()
         evidence("overlay.revealHistoryUnchanged", visited == g.history())
     }
 
@@ -325,7 +334,7 @@ class PostNavigationCharacterizationTest {
         g.pageMode(false)
         g.start(AppRoute.PostDetail(11, PostDetailSource.SEARCH))
         compose.setContent { g.Show() }
-        waitText("#11")
+        waitDetail(11)
         waitVisit(g, 11)
         evidence("missingOrigin.detail", "neighbors=${neighborState()} history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
     }
@@ -335,13 +344,22 @@ class PostNavigationCharacterizationTest {
         g.delayedId = 91
         g.start(AppRoute.PostDetail(91, PostDetailSource.SEARCH))
         compose.setContent { g.Show() }
-        assertTrue(g.requestStarted.await(10, TimeUnit.SECONDS))
+        compose.waitUntil(10_000) { g.requestStarted.count == 0L }
         compose.runOnIdle { g.filter("tag_91") }
         g.releaseRequest.countDown()
-        waitText(label(R.string.filtered_post))
+        waitText(label(R.string.filtered_post)).assertIsDisplayed()
+        compose.onNodeWithText("#91").assertDoesNotExist()
+        assertTrue(g.history().isEmpty())
         evidence("delayed.hidden", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
         compose.runOnIdle { g.filter("") }
-        waitText("#91")
+        compose.waitForIdle()
+        val needsRetry = compose.onNodeWithText(label(R.string.filtered_post)).isDisplayed()
+        evidence("delayed.policyRelaxed", "needsRetry=$needsRetry history=${g.history()}")
+        if (needsRetry) {
+            waitText(label(R.string.retry)).performClick()
+            waitVisit(g, 91)
+        }
+        waitDetail(91)
         evidence("delayed.revealed", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
     }
 
@@ -353,13 +371,18 @@ class PostNavigationCharacterizationTest {
         waitText(label(R.string.not_found))
         assertTrue(g.history().isEmpty())
         back()
+        waitText("#11").assertIsDisplayed()
         g.delayedId = 91
         compose.runOnIdle { AppNavigator(g.stack).openPost(91, PostDetailSource.SEARCH) }
-        assertTrue(g.requestStarted.await(10, TimeUnit.SECONDS))
+        compose.waitUntil(10_000) { g.requestStarted.count == 0L }
         back()
+        waitText("#11").assertIsDisplayed()
         g.releaseRequest.countDown()
         compose.waitForIdle()
         evidence("abandoned.records", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
         assertTrue(g.history().isEmpty())
+        open(11)
+        waitVisit(g, 11)
+        assertEquals(listOf(11L), g.history().map { it.postId })
     }
 }
