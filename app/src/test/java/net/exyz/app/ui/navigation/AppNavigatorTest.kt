@@ -65,6 +65,17 @@ class AppNavigatorTest {
     private val json = Json { encodeDefaults = true }
 
     @Test
+    fun relatedAndNeighborPostsRetainTheOpeningArtistAfterRestoration() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse, AppRoute.Subscriptions)
+        val navigator = AppNavigator(stack)
+        navigator.openPost(11, PostDetailSource.SUBSCRIPTIONS, subscriptionScope = SubscriptionScope("artist_a"))
+        navigator.replaceTopPost(12)
+        navigator.openRelatedPost(13)
+        val restored = json.decodeFromString<AppRoute>(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), navigator.current))
+        assertEquals("artist_a", (restored as AppRoute.PostDetail).subscriptionScope?.artist)
+    }
+
+    @Test
     fun relatedReturnsToNearestDuplicateWithoutCrossingSearch() {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)

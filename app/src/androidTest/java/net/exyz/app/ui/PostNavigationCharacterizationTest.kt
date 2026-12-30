@@ -11,6 +11,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
@@ -323,16 +324,23 @@ class PostNavigationCharacterizationTest {
         open(11)
         waitVisit(g, 11)
         val before = g.history()
-        evidence("browse.initial", neighborState())
-        compose.runOnIdle { g.filter("tag_12") }
-        evidence("browse.hiddenNeighbor", neighborState())
+        assertEquals("previous=false,next=true", neighborState())
         compose.runOnIdle { g.filter("tag_11") }
-        waitText(label(R.string.filtered_post))
-        evidence("browse.hiddenCurrent", "history=${g.history()} progress=${g.progress()}")
-        compose.runOnIdle { g.filter("") }
+        waitText(label(R.string.filtered_post)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.next_artwork)).assertDoesNotExist()
+        compose.onNodeWithText(label(R.string.previous_artwork)).assertDoesNotExist()
+        assertTrue(g.progress().isEmpty())
+        compose.runOnIdle { g.filter("tag_12") }
         waitDetail(11)
-        evidence("browse.revealed", neighborState())
+        assertEquals("previous=false,next=true", neighborState())
         assertEquals(before, g.history())
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(13)
+        waitVisit(g, 13)
+        compose.runOnIdle { g.filter("") }
+        detailControl(label(R.string.previous_artwork)).performClick()
+        waitDetail(12)
+        waitVisit(g, 12)
         back()
         waitText("#11")
         g.order = listOf(14, 11, 12)
@@ -340,19 +348,43 @@ class PostNavigationCharacterizationTest {
         waitText("#14")
         open(11)
         waitVisit(g, 11, after = before.first().viewedAt)
-        evidence("browse.refreshed", neighborState())
+        assertEquals("previous=true,next=true", neighborState())
+        detailControl(label(R.string.previous_artwork)).performClick()
+        waitDetail(14)
     }
 
-    private fun refreshCoveredList(g: PostNavigationFixture, operation: String, stage: String) {
-        // Previous becomes available only after the new page has actually been presented.
+    private fun refreshCoveredList(g: PostNavigationFixture, operation: String) {
+        assertEquals("previous=false,next=true", neighborState())
         g.order = listOf(14, 11, 13, 12)
-        g.setPageSize(21)
-        compose.waitUntil(10_000) { g.requests.any { "\"$operation\"" in it && "\"limit\":21" in it } }
+        if (operation == "popular") {
+            compose.runOnIdle {
+                g.session.session.safeOnly.value = false
+                g.filter("", safe = false)
+            }
+        } else g.setPageSize(21)
+        compose.waitUntil(10_000) { g.requests.count { "\"op\":\"$operation\"" in it } >= 2 }
         awaitOne(hasText(label(R.string.previous_artwork)) and isEnabled())
-        evidence(stage, neighborState())
+        assertEquals("previous=true,next=true", neighborState())
         detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
         waitDetail(13)
         waitVisit(g, 13)
+    }
+
+    @Test fun browseDistinguishesEmptyResultsFromFilteredResultsAndRefreshes(): Unit = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.order = emptyList()
+        compose.setContent { g.Show() }
+        waitText(label(R.string.empty_discovery)).assertIsDisplayed()
+        g.order = listOf(11)
+        compose.runOnIdle { g.filter("tag_11") }
+        awaitOne(hasContentDescription(label(R.string.refresh))).performClick()
+        waitText(label(R.string.filtered_page)).assertIsDisplayed()
+        compose.onNodeWithText("#11").assertDoesNotExist()
+        compose.runOnIdle { g.filter("") }
+        open(11)
+        waitVisit(g, 11)
+        assertEquals("previous=false,next=false", neighborState())
+        assertTrue(g.progress().isEmpty())
     }
 
     @Test fun coveredBrowseUsesTheListAfterARealRefresh() = PostNavigationFixture().use { g ->
@@ -360,9 +392,52 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         open(11)
         waitVisit(g, 11)
-        evidence("coveredBrowse.before", neighborState())
-        refreshCoveredList(g, "search", "coveredBrowse.afterRefresh")
-        evidence("coveredBrowse.next", "stack=${g.stack.toList()} history=${g.history()}")
+        refreshCoveredList(g, "search")
+        assertEquals(listOf(13L, 11L), g.history().map { it.postId })
+    }
+
+    @Test fun popularChangesNeighborsWhenTheSafetySettingReloadsTheBoard() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.start(AppRoute.Popular)
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        refreshCoveredList(g, "popular")
+    }
+
+    @Test fun refreshedArtistListNeverWidensToAllAfterDeletion(): Unit = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.subscribe()
+        g.collaborators = setOf(11, 12, 14)
+        val artists = g.libraries.artistSubscriptions
+        runBlocking { artists.subscribe("second") }
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { g.ShowRestorable(AppRoute.Subscriptions) }
+        waitText("#11")
+        compose.onNodeWithTag("subscriptions_filter_artist").performClick()
+        compose.onNodeWithTag("subscriptions_filter_artist").assertIsSelected()
+        open(12)
+        waitVisit(g, 12)
+        assertEquals("previous=true,next=true", neighborState())
+        g.order = listOf(12, 14)
+        g.setPageSize(21)
+        awaitOne(hasText(label(R.string.next_artwork)) and !isEnabled())
+        detailControl(label(R.string.previous_artwork)).performClick()
+        waitDetail(14)
+        waitVisit(g, 14)
+        assertEquals("previous=false,next=true", neighborState())
+        g.order = listOf(14, 12, 11)
+        runBlocking { artists.unsubscribe("artist") }
+        compose.waitUntil(10_000) { g.requests.any { "\"tags\":\"second " in it } }
+        awaitOne(hasText(label(R.string.next_artwork)) and !isEnabled())
+        restoration.emulateSavedInstanceStateRestore()
+        waitDetail(14)
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        waitText("#11")
+        compose.onNodeWithTag("subscriptions_filter_all").assertIsSelected()
+        open(14)
+        assertEquals("previous=false,next=true", neighborState())
     }
 
     @Test fun subscriptionOriginAndRelatedHaveObservableRecords() = PostNavigationFixture().use { g ->
@@ -387,19 +462,50 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         open(11)
         waitVisit(g, 11)
-        evidence("favorites.before", neighborState())
-        refreshCoveredList(g, "favorites", "favorites.refreshed")
-        evidence("favorites.next", "stack=${g.stack.toList()} history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        refreshCoveredList(g, "favorites")
+        assertTrue(g.progress().isEmpty())
+        assertTrue(g.subscriptions().isEmpty())
     }
 
-    @Test fun profileAndDownloadOriginsAreIndependent() = PostNavigationFixture().use { g ->
+    @Test fun profilePositionsAndNeighborsBelongToTheirOriginalTabs(): Unit = PostNavigationFixture().use { g ->
         g.pageMode(false)
+        g.setPageSize(60)
+        g.order = (41L..61L).toList() + listOf(11L, 12L)
+        g.publicFavorites = (71L..85L).toList() + listOf(11L, 13L)
         g.start(AppRoute.UserProfile(7))
         compose.setContent { g.Show() }
+        waitText("#41")
+        awaitOne(verticalList).performScrollToNode(hasText("#12"))
         open(11)
-        waitVisit(g, 11)
-        evidence("profile.neighbors", neighborState())
-        evidence("profile.records", "subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(12)
+        back()
+        waitText("#11").assertIsDisplayed()
+        waitText(label(R.string.user_profile_public_favorites)).performClick()
+        waitText("#71")
+        awaitOne(verticalList).performScrollToNode(hasText("#13"))
+        open(11)
+        related(12)
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        waitDetail(11)
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(13)
+        back()
+        waitText("#11").assertIsDisplayed()
+        waitText(label(R.string.user_profile_uploads)).performClick()
+        waitText("#12").assertIsDisplayed()
+        waitText(label(R.string.user_profile_public_favorites)).performClick()
+        waitText("#13").assertIsDisplayed()
+        open(11)
+        assertEquals("previous=true,next=true", neighborState())
+        g.privateFavorites = true
+        g.setPageSize(21)
+        awaitOne(hasText(label(R.string.next_artwork)) and !isEnabled())
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        waitText(label(R.string.user_profile_favorites_unavailable)).assertIsDisplayed()
+        compose.onNodeWithText("#11").assertDoesNotExist()
     }
     @Test fun downloadDetailHasNoSourceRange() = PostNavigationFixture().use { g ->
         g.pageMode(false)
@@ -411,8 +517,9 @@ class PostNavigationCharacterizationTest {
         waitText(label(R.string.download_view_details)).performClick()
         waitDetail(11)
         waitVisit(g, 11)
-        evidence("download.neighbors", neighborState())
-        evidence("download.records", "subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        assertEquals("previous=false,next=false", neighborState())
+        assertTrue(g.subscriptions().isEmpty())
+        assertTrue(g.progress().isEmpty())
     }
 
     @Test fun relatedBackAndExplicitUnwindProduceComparableHistory() = PostNavigationFixture().use { g ->
@@ -508,6 +615,26 @@ class PostNavigationCharacterizationTest {
         compose.onNodeWithContentDescription(label(R.string.close)).assertDoesNotExist()
         assertEquals(visited, g.history())
         assertEquals(readerProgress, g.progress())
+    }
+
+    @Test fun bookmarkPickerClosesWhenItsPostBecomesHidden(): Unit = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.seedFolder()
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        val history = g.history()
+        awaitOne(hasContentDescription(label(R.string.unsave)) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+            .performSemanticsAction(SemanticsActions.OnLongClick)
+        waitText(label(R.string.bookmark_move_to_folder)).assertIsDisplayed()
+        compose.runOnIdle { g.filter("tag_11") }
+        waitText(label(R.string.filtered_post)).assertIsDisplayed()
+        compose.onNodeWithText(label(R.string.bookmark_move_to_folder)).assertDoesNotExist()
+        compose.runOnIdle { g.filter("") }
+        waitDetail(11)
+        compose.onNodeWithText(label(R.string.bookmark_move_to_folder)).assertDoesNotExist()
+        assertEquals(history, g.history())
+        assertTrue(g.progress().isEmpty())
     }
 
     @Test fun permittedDetailWithoutItsSearchOrigin() = PostNavigationFixture().use { g ->

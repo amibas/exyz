@@ -20,6 +20,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -36,9 +41,43 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.SubscriptionUnreadState
 import net.exyz.app.model.formatUnreadCount
 import net.exyz.app.state.SubscriptionsFeedUiState
+import net.exyz.app.state.SubscriptionsViewModel
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.gallery.PostGridScrollStates
 import net.exyz.app.ui.theme.appFullShape
+
+internal class SubscriptionUiState(private val model: SubscriptionsViewModel) {
+    var managing by mutableStateOf(false)
+        private set
+
+    fun openManagement() { managing = true }
+    fun dismissManagement() {
+        managing = false
+        model.clearArtistSuggestions()
+    }
+}
+
+@Composable
+internal fun rememberSubscriptionUiState(model: SubscriptionsViewModel, epoch: Long): SubscriptionUiState =
+    remember(model, epoch) { SubscriptionUiState(model) }
+
+@Composable
+internal fun SubscriptionManagement(model: SubscriptionsViewModel, state: SubscriptionUiState) {
+    if (!state.managing) return
+    val subscriptions by model.subscriptions.collectAsStateWithLifecycle()
+    val suggestions by model.artistSuggestions.collectAsStateWithLifecycle()
+    val loading by model.artistSuggestionsLoading.collectAsStateWithLifecycle()
+    ManageSubscriptionsSheet(
+        site = model.siteSession.site,
+        subscriptions = subscriptions.map { it.artistTag },
+        suggestions = suggestions,
+        suggestionsLoading = loading,
+        onArtistPrefixChange = model::suggestArtists,
+        onSubscribe = model::subscribeArtist,
+        onUnsubscribe = model::unsubscribeArtist,
+        onDismiss = state::dismissManagement,
+    )
+}
 
 @Composable
 internal fun SubscriptionsScreen(

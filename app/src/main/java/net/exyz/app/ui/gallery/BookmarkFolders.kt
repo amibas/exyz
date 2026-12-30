@@ -21,6 +21,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +49,48 @@ import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import net.exyz.app.model.filterByBookmarkFolder
+import net.exyz.app.model.passesContentFilter
+import net.exyz.app.state.LibraryViewModel
 import net.exyz.app.ui.theme.appFullShape
+
+internal class BookmarkPickerState {
+    var post by mutableStateOf<Post?>(null)
+        private set
+
+    fun open(post: Post) { this.post = post }
+    fun dismiss() { post = null }
+}
+
+@Composable
+internal fun rememberBookmarkPickerState(model: LibraryViewModel, epoch: Long): BookmarkPickerState =
+    remember(model, epoch) { BookmarkPickerState() }
+
+@Composable
+internal fun BookmarkPickerOverlay(state: BookmarkPickerState, model: LibraryViewModel, uploadOwner: (Long) -> Long?) {
+    val picked = state.post ?: return
+    val session = model.siteSession
+    val prefs by session.preferences.state.collectAsStateWithLifecycle()
+    val safeOnly by session.safeOnly.collectAsStateWithLifecycle()
+    val revoked by session.postCache.revokedIds.collectAsStateWithLifecycle()
+    val folders by model.bookmarkFolders.collectAsStateWithLifecycle()
+    val bookmarks by model.bookmarks.collectAsStateWithLifecycle()
+    fun permitted(): Boolean {
+        val current = session.preferences.state.value
+        return current.filterReady && picked.site == session.site && picked.id !in session.postCache.revokedIds.value &&
+            picked.passesContentFilter(current.effectiveSafe(session.safeOnly.value), current.value.rules, current.value.blockAuthors, uploadOwner(picked.id))
+    }
+    val allowed = prefs.filterReady && picked.site == session.site && picked.id !in revoked &&
+        picked.passesContentFilter(prefs.effectiveSafe(safeOnly), prefs.value.rules, prefs.value.blockAuthors, uploadOwner(picked.id))
+    if (!allowed) {
+        SideEffect { if (state.post === picked) state.dismiss() }
+    } else BookmarkFolderPicker(
+        folders = folders.orEmpty(),
+        title = stringResource(if (bookmarks.any { it.id == picked.id }) R.string.bookmark_move_to_folder else R.string.bookmark_choose_folder),
+        dismiss = state::dismiss,
+        createFolder = model::createBookmarkFolder,
+        choose = { if (permitted()) model.assignBookmarkToFolder(picked, it) else false },
+    )
+}
 
 internal class BookmarkPostsState(initialFilter: BookmarkFilter = BookmarkFilter.All) {
     var filter by mutableStateOf(initialFilter)
@@ -206,7 +249,9 @@ internal fun BookmarkPostsContent(
         )
     }
     move?.let { ids ->
-        BookmarkFolderPicker(
+        if (!visibleIds.containsAll(ids)) {
+            LaunchedEffect(ids, visibleIds) { if (move == ids) move = null }
+        } else BookmarkFolderPicker(
             folders, title = stringResource(R.string.bookmark_move_to_folder), dismiss = { move = null },
             choose = { folderId ->
                 if (moveBookmarks(ids, folderId) == 0) false else {

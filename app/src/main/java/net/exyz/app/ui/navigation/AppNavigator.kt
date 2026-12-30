@@ -86,12 +86,29 @@ internal class AppNavigator(
         profileTab: ProfileTab = ProfileTab.UPLOADS,
         bookmarkFilter: BookmarkFilter? = null,
         sequenceId: String? = null,
+        subscriptionScope: SubscriptionScope? = null,
     ) {
         if (current.visiblePostId() == postId) return
         val profileEntryId = if (source == PostDetailSource.PROFILE) (current as? AppRoute.UserProfile)?.entryId else null
-        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab, bookmarkFilter = bookmarkFilter, sequenceId = sequenceId)
+        val next = AppRoute.PostDetail(
+            postId, source, profileEntryId, profileTab,
+            bookmarkFilter = bookmarkFilter, sequenceId = sequenceId, subscriptionScope = subscriptionScope,
+        )
         visits?.open(next)
         backStack.add(next)
+    }
+
+    fun hasLiveOrigin(route: AppRoute.PostDetail): Boolean = when (route.source) {
+        PostDetailSource.BROWSE -> AppRoute.Browse in backStack
+        PostDetailSource.POPULAR -> AppRoute.Popular in backStack
+        PostDetailSource.FAVORITES -> AppRoute.Favorites in backStack
+        PostDetailSource.SUBSCRIPTIONS -> AppRoute.Subscriptions in backStack
+        PostDetailSource.BOOKMARKS -> AppRoute.Bookmarks in backStack
+        PostDetailSource.PROFILE -> route.profileEntryId?.let { id ->
+            backStack.any { it is AppRoute.UserProfile && it.entryId == id }
+        } == true
+        PostDetailSource.SEARCH, PostDetailSource.HISTORY -> true
+        PostDetailSource.DOWNLOADS -> false
     }
 
     fun uploadOwner(route: AppRoute.PostDetail): Long? {

@@ -8,6 +8,40 @@ import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
 import java.util.UUID
 
+internal fun SiteSession.visibleList(posts: List<Post>): List<Post> {
+    val prefs = preferences.state.value
+    if (!prefs.filterReady || posts.isEmpty()) return emptyList()
+    val safe = prefs.effectiveSafe(safeOnly.value)
+    val revoked = postCache.revokedIds.value
+    return posts.filter { it.site == site && it.id !in revoked &&
+        it.passesContentFilter(safe, prefs.value.rules, prefs.value.blockAuthors) }
+}
+
+internal fun SiteSession.listNeighbors(posts: List<Post>, postId: Long, uploadOwner: Long? = null): Pair<Post?, Post?> {
+    val prefs = preferences.state.value
+    if (!prefs.filterReady) return null to null
+    val safe = prefs.effectiveSafe(safeOnly.value)
+    val revoked = postCache.revokedIds.value
+    fun allowed(post: Post) = post.site == site && post.id !in revoked &&
+        post.passesContentFilter(safe, prefs.value.rules, prefs.value.blockAuthors, uploadOwner)
+    val index = posts.indexOfFirst { it.id == postId }
+    if (index < 0 || !allowed(posts[index])) return null to null
+    return adjacent(index, posts.size) { posts[it].takeIf(::allowed) }
+}
+
+private fun adjacent(index: Int, size: Int, lookup: (Int) -> Post?): Pair<Post?, Post?> {
+    if (index < 0) return null to null
+    fun find(step: Int): Post? {
+        var i = index + step
+        while (i in 0 until size) {
+            lookup(i)?.let { return it }
+            i += step
+        }
+        return null
+    }
+    return find(-1) to find(1)
+}
+
 /** Site store lifetime. A refresh replaces the grid list, so sharing its immutable rows freezes
  * the exact ID order even for continuous results larger than the hot Post cache. */
 internal class PostBrowsingSequences(private val session: SiteSession) : ViewModel() {
@@ -36,30 +70,17 @@ internal class PostBrowsingSequences(private val session: SiteSession) : ViewMod
             is Search -> {
                 if (route.source != PostDetailSource.SEARCH || opening.epoch != session.epoch.get()) return null to null
                 val index = opening.posts.indexOfFirst { it.id == route.postId }
-                adjacent(index, opening.posts.size) { opening.posts[it] }
+                adjacent(index, opening.posts.size) { permitted(opening.posts[it]) }
             }
             is History -> {
                 if (route.source != PostDetailSource.HISTORY) return null to null
                 // A Login can reuse local IDs only while the current library still supplies them.
                 val byId = history.associateBy { it.id }
                 if (route.postId !in byId) return null to null
-                adjacent(opening.ids.indexOf(route.postId), opening.ids.size) { byId[opening.ids[it]] }
+                adjacent(opening.ids.indexOf(route.postId), opening.ids.size) { byId[opening.ids[it]]?.let(::permitted) }
             }
             null -> null to null
         }
-    }
-
-    private fun adjacent(index: Int, size: Int, lookup: (Int) -> Post?): Pair<Post?, Post?> {
-        if (index < 0) return null to null
-        fun find(step: Int): Post? {
-            var i = index + step
-            while (i in 0 until size) {
-                lookup(i)?.let(::permitted)?.let { return it }
-                i += step
-            }
-            return null
-        }
-        return find(-1) to find(1)
     }
 
     fun permitted(listed: Post): Post? {

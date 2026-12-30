@@ -52,6 +52,9 @@ internal class PostNavigationFixture : AutoCloseable {
     private val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
     val requests = ConcurrentLinkedQueue<String>()
     @Volatile var order = listOf(11L, 12L, 13L)
+    @Volatile var publicFavorites: List<Long>? = null
+    @Volatile var privateFavorites = false
+    @Volatile var collaborators = emptySet<Long>()
     @Volatile var pagedSearch = false
     @Volatile var missingId: Long? = null
     @Volatile var delayedId: Long? = null
@@ -65,7 +68,8 @@ internal class PostNavigationFixture : AutoCloseable {
     private fun wire(id: Long): String {
         val related = when (id) { 11L -> "[12,13]"; 12L -> "[11,13]"; 13L -> "[11,12]"; else -> "[]" }
         val media = if (brokenMedia) context.filesDir.resolve("missing.png").toURI() else image.toURI()
-        return """{"id":$id,"rating":"s","original":"$media","sample":"$media","preview":"$media","ext":"png","width":8,"height":8,"artists":["artist"],"tags":["tag_$id"],"description":"Description for $id","child_ids":$related,"pool_ids":[42]}"""
+        val artists = if (id in collaborators) """["artist","second"]""" else """["artist"]"""
+        return """{"id":$id,"rating":"s","original":"$media","sample":"$media","preview":"$media","ext":"png","width":8,"height":8,"artists":$artists,"tags":["tag_$id"],"description":"Description for $id","child_ids":$related,"pool_ids":[42]}"""
     }
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
@@ -100,7 +104,12 @@ internal class PostNavigationFixture : AutoCloseable {
                     if (id == missingId) """{"err":{"code":"not_found"}}""" else """{"ok":${wire(id)}}"""
                 }
                 "popular" -> """{"ok":[${rows(order)}]}"""
-                "favorites", "public_favorites" -> """{"ok":{"posts":[${rows(order)}],"raw_count":${order.size}}}"""
+                "favorites" -> """{"ok":{"posts":[${rows(order)}],"raw_count":${order.size}}}"""
+                "public_favorites" -> {
+                    val ids = publicFavorites ?: order
+                    if (privateFavorites) """{"err":{"code":"denied","http_status":403}}"""
+                    else """{"ok":{"posts":[${rows(ids)}],"raw_count":${ids.size}}}"""
+                }
                 "user_profile" -> """{"ok":{"id":7,"name":"profile"}}"""
                 "settings" -> """{"ok":{"id":7,"name":"reader","enable_safe_mode":true,"blacklisted_tags":""}}"""
                 "pool" -> """{"ok":{"id":42,"name":"Chapter","category":"series","post_count":3,"post_ids":[11,12,13]}}"""
@@ -164,7 +173,7 @@ internal class PostNavigationFixture : AutoCloseable {
             tags = listOf("tag_11"))
         check(AndroidDownloadStore(context, db, settings).save(listOf(record)))
     }
-    fun filter(blocked: String) = session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = blocked))
+    fun filter(blocked: String, safe: Boolean = true) = session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = safe, blocked = blocked))
     fun move(id: Long) = runBlocking { libraries.bookmarks.moveBookmark(id, null) }
     fun deleteFolder(id: String) = runBlocking { libraries.bookmarks.deleteFolder(id) }
     fun subscribe() = runBlocking { libraries.artistSubscriptions.subscribe("artist") }

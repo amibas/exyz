@@ -156,6 +156,9 @@ internal class FeedViewModel(
         }
     }
 
+    fun neighbors(postId: Long) = siteSession.listNeighbors(state.value.posts, postId)
+    fun contains(postId: Long) = state.value.posts.any { it.id == postId }
+
     fun loadMore() = feed.loadMore()
 
     fun previousPage() = feed.previousPage()

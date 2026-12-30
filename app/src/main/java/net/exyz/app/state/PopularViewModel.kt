@@ -76,6 +76,9 @@ internal class PopularViewModel(
         )
     }
 
+    fun neighbors(postId: Long) = siteSession.listNeighbors(state.value.posts, postId)
+    fun contains(postId: Long) = state.value.posts.any { it.id == postId }
+
     fun refresh() = load(board.state.value.period)
 
     fun invalidate() = board.invalidate()

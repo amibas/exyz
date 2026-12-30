@@ -18,6 +18,8 @@ import net.exyz.app.data.PoolBookmarkRepository
 import net.exyz.app.data.ReadingProgressRepository
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.model.BookmarkFilter
+import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.model.BookmarkFolder
 import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.PoolBookmark
@@ -91,6 +93,11 @@ internal class LibraryViewModel(
     init {
         vmScope.launch { browsingHistoryRepository.load() }
         vmScope.launch { poolBookmarkRepository.load() }
+    }
+
+    fun bookmarkNeighbors(id: Long, filter: BookmarkFilter?): Pair<Post?, Post?> {
+        val posts = bookmarks.value.filterByBookmarkFolder(bookmarkFolderByPostId.value, filter, bookmarkFolders.value)
+        return siteSession.listNeighbors(posts, id)
     }
 
     fun toggleBookmark(post: Post) {
