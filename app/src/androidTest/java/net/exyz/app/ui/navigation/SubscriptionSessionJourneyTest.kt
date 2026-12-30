@@ -596,8 +596,10 @@ class SubscriptionSessionJourneyTest {
             compose.onNode(post(103)).assertDoesNotExist()
             compose.onNode(hasSetTextAction()).assertIsDisplayed().assertTextContains("fixture_tag")
             back()
-            val browse = hasText(text(R.string.browse)) and !hasClickAction()
-            compose.waitUntil(10_000) { compose.onNode(browse).isDisplayed() }
+            await(post(101))
+            compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
+            compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithTag("post_new_badge_103", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithText(text(R.string.hint_post)).assertDoesNotExist()
             compose.onNode(hasText("#103") and !hasClickAction()).assertDoesNotExist()
             observe(f, "Back after account change under tag Search")
@@ -608,34 +610,59 @@ class SubscriptionSessionJourneyTest {
     @Test fun permittedSignInReturn() = signIn(false)
     @Test fun forbiddenSignInReturn() = signIn(true)
 
+    private fun signInFromFavorite(f: SubscriptionSessionFixture) {
+        compose.onNodeWithContentDescription(text(R.string.favorite)).performClick()
+        await(hasText(text(R.string.username)))
+        compose.onNodeWithText(text(R.string.username)).performTextInput("Reader")
+        val key = compose.onNodeWithText(text(R.string.api_key))
+        key.performTextInput("fixture-key")
+        key.performImeAction()
+        compose.waitUntil(10_000) { f.requests.any { it.contains(":Reader:signed:settings:") } }
+    }
+
     private fun signIn(denied: Boolean) {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)
             open()
-            compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
-            val before = f.records().second
-            compose.onNodeWithContentDescription(text(R.string.favorite)).performClick()
-            await(hasText(text(R.string.username)))
-            compose.onNodeWithText(text(R.string.username)).performTextInput("Reader")
+            awaitReads(f, setOf(103L), setOf(103L))
+            compose.waitUntil(10_000) { f.records().second.singleOrNull()?.viewedAt == 1_001L }
+            val before = f.records()
             f.denyDetail = denied
-            val key = compose.onNodeWithText(text(R.string.api_key))
-            key.performTextInput("fixture-key")
-            key.performImeAction()
-            compose.waitUntil(10_000) { f.requests.any { it.contains(":Reader:signed:settings:") } }
-            val header = hasText(text(R.string.hint_post))
-            compose.waitUntil(10_000) { present(header) || (present(hasTestTag("subscriptions_filter_all")) && present(post(101))) }
-            val detail = present(header)
-            observe(f, "denied=$denied detail=$detail selectedAlpha=${present(hasTestTag("subscriptions_filter_alpha") and isSelected())}")
-            if (denied) {
-                assertFalse(detail)
-                compose.onNode(post(103)).assertDoesNotExist()
-            } else if (detail) {
+            signInFromFavorite(f)
+            if (!denied) {
                 awaitDetail(103)
-            } else {
-                compose.onNode(post(103)).assertIsDisplayed()
+                assertTrue(f.requests.any { it.contains(":Reader:signed:post:") })
+                back()
             }
+            await(post(101))
+            compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
+            compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText(text(R.string.hint_post)).assertDoesNotExist()
+            if (denied) compose.onNode(post(103)).assertDoesNotExist()
+            else compose.onNode(post(103)).assertIsDisplayed()
+            observe(f, "returned to selected artist after Login denied=$denied")
             assertTrue(f.requests.none { it.contains(":set_favorite:") })
-            assertEquals(before, f.records().second)
+            assertEquals(before, f.records())
+        }
+    }
+
+    @Test fun loginReturnsToPermittedPostWithoutReusingTheGuestSearchSequence() {
+        SubscriptionSessionFixture().use { f ->
+            compose.setContent { f.Show(AppRoute.Search("alpha")) }
+            open()
+            compose.waitUntil(10_000) { f.records().second.singleOrNull()?.viewedAt == 1_001L }
+            val before = f.records()
+            neighbor(R.string.next_artwork).assertIsEnabled()
+            signInFromFavorite(f)
+            awaitDetail(103)
+            compose.waitUntil(10_000) { f.requests.any { it.contains(":Reader:signed:search:alpha") } }
+            detailList().performScrollToNode(hasText(text(R.string.previous_artwork)))
+            compose.onNodeWithText(text(R.string.previous_artwork)).assertIsNotEnabled()
+            compose.onNodeWithText(text(R.string.next_artwork)).assertIsNotEnabled()
+            back()
+            awaitTagResult(103)
+            assertTrue(f.requests.none { it.contains(":set_favorite:") })
+            assertEquals(before, f.records())
         }
     }
 

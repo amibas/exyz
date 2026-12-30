@@ -237,6 +237,8 @@ private class ActiveSearch : ViewModel() {
     }
 }
 
+private class AccountTransition(var epoch: Long, var generation: Long) : ViewModel()
+
 private val NavJson = Json { encodeDefaults = true }
 
 internal val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>> = Saver(
@@ -472,8 +474,23 @@ internal fun GalleryApp(
     val artistSuggestionsLoading by subscriptionsVm.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by siteSession.account.collectAsStateWithLifecycle()
     val sessionEpoch by siteSession.sessionEpoch.collectAsStateWithLifecycle()
+    val accountTransition: AccountTransition = viewModel { AccountTransition(sessionEpoch, siteSession.accountGeneration) }
+    var loginReturnId by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(siteSession, sessionEpoch) {
+        if (accountTransition.epoch == sessionEpoch || sessionEpoch != siteSession.epoch.get()) return@LaunchedEffect
+        val switched = accountTransition.generation != siteSession.accountGeneration
+        accountTransition.epoch = sessionEpoch
+        accountTransition.generation = siteSession.accountGeneration
+        bookmarkPickerPost = null
+        bookmarkPostsState.selection = null
+        loginReturnId = navigator.onAccountChanged(
+            signedIn = siteSession.credentials.get().isSignedIn,
+            switched = switched,
+            fromLogin = siteSession.activatedByLogin,
+        )?.entryId
+    }
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
-    var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
+    var downloadFilter by rememberSaveable(sessionEpoch) { mutableStateOf(DownloadFilter()) }
     val favoritesState by favoritesVm.state.collectAsStateWithLifecycle()
     val favoriteFilter = favoritesState.filter
     val prefState by siteSession.preferences.state.collectAsStateWithLifecycle()
@@ -509,14 +526,14 @@ internal fun GalleryApp(
     val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
     val subscriptionsDisplay = displays.forPage(GalleryPage.SUBSCRIPTIONS)
     var bookmarksPools by rememberSaveable(site.id) { mutableStateOf(false) }
-    var quickReadBookmark by remember(site, account.username) { mutableStateOf<PoolBookmark?>(null) }
+    var quickReadBookmark by remember(site, sessionEpoch) { mutableStateOf<PoolBookmark?>(null) }
     var quickRecovery by remember(site, sessionEpoch, safe, rules, prefs.blockAuthors) {
         mutableStateOf<Pair<Long, net.exyz.app.model.PoolReadingDecision>?>(null)
     }
     val activePage = activeDestination.galleryPage
     val activeDisplay = activePage?.let(displays::forPage) ?: displays.global
 
-    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val drawer = key(sessionEpoch) { rememberDrawerState(DrawerValue.Closed) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val resources = LocalResources.current
@@ -549,17 +566,19 @@ internal fun GalleryApp(
         downloadsReady = true
     }
 
-    var manageSubscriptions by rememberSaveable(site.id, account.username) { mutableStateOf(false) }
-    LaunchedEffect(site.id, account.username) {
+    var manageSubscriptions by key(sessionEpoch) { rememberSaveable(site.id) { mutableStateOf(false) } }
+    LaunchedEffect(site.id, sessionEpoch) {
         subscriptionsVm.clearArtistSuggestions()
     }
     var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
-    val poolDownloadAction = rememberPoolDownloadAction(
-        loadPool = ::artworkPool,
-        loadRelated = ::poolPosts,
-        policy = poolPolicy,
-        downloads = downloads,
-    )
+    val poolDownloadAction = key(sessionEpoch) {
+        rememberPoolDownloadAction(
+            loadPool = ::artworkPool,
+            loadRelated = ::poolPosts,
+            policy = poolPolicy,
+            downloads = downloads,
+        )
+    }
 
     val feedGrid = rememberPostGridScrollStates()
     val popularGrid = rememberPostGridScrollStates()
@@ -589,20 +608,6 @@ internal fun GalleryApp(
 
     val remote = activeDestination == Destination.Favorites
     LaunchedEffect(board.period) { popularGrid.reset() }
-
-    var lastAccountEpoch by remember(siteSession) { mutableStateOf(sessionEpoch) }
-    var lastAccountGeneration by remember(siteSession) { mutableStateOf(siteSession.accountGeneration) }
-    LaunchedEffect(siteSession, sessionEpoch) {
-        if (lastAccountEpoch == sessionEpoch) return@LaunchedEffect
-        lastAccountEpoch = sessionEpoch
-        val switched = lastAccountGeneration != siteSession.accountGeneration
-        lastAccountGeneration = siteSession.accountGeneration
-        if (switched) {
-            quickReadBookmark = null
-            manageSubscriptions = false
-        }
-        navigator.onAccountChanged(signedIn = siteSession.credentials.get().isSignedIn, switched = switched)
-    }
 
     fun sourceFor(target: Destination) = when (target) {
         Destination.Browse -> feed.posts
@@ -1443,7 +1448,7 @@ internal fun GalleryApp(
                                 shell(Destination.Subscriptions, null, null, null)
                             }
                             entry<AppRoute.Bookmarks>(metadata = destinationMetadata(Destination.Bookmarks)) {
-                                shell(Destination.Bookmarks, null, null, null)
+                                key(sessionEpoch) { shell(Destination.Bookmarks, null, null, null) }
                             }
                             entry<AppRoute.History>(metadata = destinationMetadata(Destination.History)) {
                                 shell(Destination.History, null, null, null)
@@ -1491,7 +1496,7 @@ internal fun GalleryApp(
                                 val visibleFavorites = visible(favorites.posts, favoritesVm)
                                 val uploadGrid = rememberPostGridScrollStates()
                                 val favoriteGrid = rememberPostGridScrollStates()
-                                var profileTab by rememberSaveable(route.entryId) { mutableStateOf(ProfileTab.UPLOADS) }
+                                var profileTab by rememberSaveable(route.entryId) { mutableStateOf(route.initialTab) }
                                 LaunchedEffect(route.entryId, uploadsVm, favoritesVm) {
                                     profileUploads[route.entryId to ProfileTab.UPLOADS] = uploadsVm
                                     profileUploads[route.entryId to ProfileTab.FAVORITES] = favoritesVm
@@ -1521,6 +1526,7 @@ internal fun GalleryApp(
                             }
                             entry<AppRoute.PostDetail>(clazzContentKey = { "post:${it.entryId}:${it.postId}" }) { route ->
                                 val uploadOwner = navigator.uploadOwner(route)
+                                val loginReturn = route.entryId == loginReturnId
                                 val detailVm: PostDetailViewModel = viewModel(
                                     factory = viewModelFactory {
                                         initializer {
@@ -1529,6 +1535,7 @@ internal fun GalleryApp(
                                                 postId = route.postId,
                                                 fromDownload = route.source == PostDetailSource.DOWNLOADS,
                                                 uploadOwner = uploadOwner,
+                                                revalidateOnOpen = loginReturn,
                                                 commentGateway = session.commentGateway,
                                                 offlineNotesResolver = offlineNotesResolver,
                                                 localPostLookup = { id ->
@@ -1563,10 +1570,20 @@ internal fun GalleryApp(
                                         (route.source != PostDetailSource.DOWNLOADS || it.id !in deniedIds &&
                                             downloadRecords[downloadKey(it)]?.passesContentFilter(safe, rules, prefs.blockAuthors) == true)
                                 }
-                                var presented by rememberSaveable { mutableStateOf(false) }
-                                LaunchedEffect(route, targetPost, currentRoute, detailState.error, detailState.vote.checking) {
+                                var presented by rememberSaveable { mutableStateOf(loginReturn) }
+                                val accessError = if (waiting) prefState.error else detailState.error
+                                LaunchedEffect(route, targetPost, currentRoute, accessError, detailState.vote.checking, loginReturn, waiting) {
                                     synchronized(siteSession) {
-                                        if (navigator.current != route) return@synchronized
+                                        if (navigator.current != route || sessionEpoch != siteSession.epoch.get()) return@synchronized
+                                        if (loginReturn) {
+                                            if (accessError.isActionableAccountError() || accessError == R.string.filtered_post ||
+                                                accessError == R.string.not_found || (!waiting && detailState.post != null && targetPost == null)
+                                            ) {
+                                                loginReturnId = null
+                                                navigator.rejectLoginReturn()
+                                                return@synchronized
+                                            }
+                                        }
                                         val post = targetPost?.takeIf {
                                             detailVm.comments != null && detailVm.isPostPermitted(it) &&
                                                 it.id !in siteSession.postCache.revokedIds.value &&
@@ -1574,6 +1591,7 @@ internal fun GalleryApp(
                                                     downloads.localRecord(it.id, site)?.let(siteSession::canReadOffline) == true)
                                         }
                                         if (post != null) {
+                                            if (loginReturn) loginReturnId = null
                                             presented = true
                                             visits.take(route, post)?.let { visit ->
                                                 try {
@@ -1684,10 +1702,10 @@ internal fun GalleryApp(
                                             waiting -> siteSession.preferences::refresh
                                             else -> ({
                                                 detailVm.retry()
-                                                if (!presented) visits.open(route)
+                                                if (!presented && !loginReturn) visits.open(route)
                                             })
                                         },
-                                        onLogin = if ((if (waiting) prefState.error else detailState.error).isActionableAccountError())
+                                        onLogin = if (accessError.isActionableAccountError())
                                             navigator::openLogin else null,
                                     )
                                 }

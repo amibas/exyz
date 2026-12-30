@@ -92,8 +92,9 @@ internal fun SearchScreen(
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val site = model.siteSession.site
     val query = searchState.query
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var quickSettings by remember { mutableStateOf(false) }
+    val sessionEpoch by model.siteSession.sessionEpoch.collectAsStateWithLifecycle()
+    var showAdvanced by key(sessionEpoch) { rememberSaveable { mutableStateOf(false) } }
+    var quickSettings by remember(sessionEpoch) { mutableStateOf(false) }
     var twoPane by remember { mutableStateOf(false) }
     val textFieldState = rememberTextFieldState(query)
     var input by rememberSaveable { mutableStateOf(SearchInput.Submitted) }
@@ -104,7 +105,7 @@ internal fun SearchScreen(
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val direction = LocalLayoutDirection.current
-    val drawer = rememberEndDrawerState()
+    val drawer = key(sessionEpoch) { rememberEndDrawerState() }
     val scope = rememberCoroutineScope()
     val draftText = textFieldState.text.toString()
     val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }

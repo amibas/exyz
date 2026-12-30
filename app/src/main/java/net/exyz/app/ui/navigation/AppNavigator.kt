@@ -186,31 +186,36 @@ internal class AppNavigator(
         }
     }
 
-    fun onAccountChanged(signedIn: Boolean, switched: Boolean) {
-        if (!switched) {
-            if (signedIn) onSignedIn()
-            return
+    /** Return the one Post that needs revalidation, without opening a new Visit. */
+    fun onAccountChanged(signedIn: Boolean, switched: Boolean, fromLogin: Boolean = false): AppRoute.PostDetail? {
+        val returning = if (fromLogin && current == AppRoute.Login) {
+            backStack.getOrNull(backStack.lastIndex - 1) as? AppRoute.PostDetail
+        } else null
+        if (signedIn) onSignedIn()
+        if (!switched) return returning
+
+        // Keep every Search key so its draft and submitted criteria survive removal of intervening details.
+        val profile = returning?.profileEntryId?.let { id ->
+            backStack.lastOrNull { it is AppRoute.UserProfile && it.entryId == id } as? AppRoute.UserProfile
         }
-        val top = current
-        val dest = activeDestination()
-        val communityStart = backStack.indexOfFirst {
-            it is AppRoute.PostDetail || it is AppRoute.UserProfile || it is AppRoute.PoolDetail || it is AppRoute.PoolReader
+        val directProfilePost = profile != null && backStack.getOrNull(backStack.lastIndex - 1) == profile
+        for (index in backStack.indices.reversed()) {
+            val route = backStack[index]
+            if (route.isReadingOverlay || route is AppRoute.UserProfile ||
+                (!signedIn && route == AppRoute.Favorites)
+            ) backStack.removeAt(index)
         }
-        if (communityStart >= 0) {
-            val keepLogin = top == AppRoute.Login && !signedIn
-            val root = backStack.lastOrNull { it is AppRoute.Search }
-                ?: backStack.subList(0, communityStart).lastOrNull { it.isTopLevel }
-                ?: AppRoute.Browse
-            backStack.clear()
-            backStack.add(AppRoute.Browse)
-            if (root != AppRoute.Browse && (signedIn || root != AppRoute.Favorites)) backStack.add(root)
-            if (keepLogin) openLogin()
-            return
-        }
-        if (!signedIn) {
-            if (top == AppRoute.Login) return
-            if (dest == Destination.Favorites) openDestination(Destination.Browse)
-        } else if (top == AppRoute.Login) onSignedIn()
+        if (returning == null) return null
+        // New entry keys release the previous viewer's ViewModels and saved overlays.
+        val origin = profile?.let { AppRoute.UserProfile(it.userId, initialTab = returning.profileTab).also(backStack::add) }
+        return returning.copy(
+            entryId = java.util.UUID.randomUUID().toString(),
+            profileEntryId = if (directProfilePost) origin?.entryId else null,
+        ).also(backStack::add)
+    }
+
+    fun rejectLoginReturn() {
+        while (current is AppRoute.PostDetail && canPop) pop()
     }
 
     fun pop(): Boolean {

@@ -197,17 +197,19 @@ class AppNavigatorTest {
     }
 
     @Test
-    fun accountSwitchKeepsTheLatestSearchEvenWhenOpenedFromAnOlderDetail() {
+    fun accountSwitchRemovesCoveredReadersAndDetailsWithoutDiscardingSearches() {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)
-        navigator.openSearch("old")
+        navigator.openDestination(Destination.Subscriptions)
+        val first = navigator.openSearch("old", mapOf("score" to ">=5"))
         navigator.openPost(11)
-        navigator.openSearch("latest")
-        val latest = navigator.current
+        navigator.openPoolDetail(7)
+        navigator.openPoolReader(7, 11)
+        val latest = navigator.openSearch("latest")
         navigator.openPost(12)
         navigator.openLogin()
         navigator.onAccountChanged(signedIn = true, switched = true)
-        assertEquals(listOf(AppRoute.Browse, latest), stack)
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Subscriptions, first, latest), stack)
         assertEquals("latest", navigator.activeSearchQuery())
     }
 
@@ -225,6 +227,21 @@ class AppNavigatorTest {
         navigator.openLogin()
         navigator.onAccountChanged(signedIn = true, switched = true)
         assertEquals(listOf(AppRoute.Browse, AppRoute.Favorites), stack)
+    }
+
+    @Test
+    fun loginRevalidatesOnlyTheChosenRelatedPostAndDenialReturnsToItsList() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse, AppRoute.Subscriptions)
+        val navigator = AppNavigator(stack)
+        navigator.openPost(103)
+        navigator.openRelatedPost(104)
+        navigator.openLogin()
+        val target = navigator.onAccountChanged(signedIn = true, switched = true, fromLogin = true)
+        assertEquals(104L, target?.postId)
+        assertEquals(PostDetailSource.SUBSCRIPTIONS, target?.source)
+        assertEquals(target, navigator.current)
+        navigator.rejectLoginReturn()
+        assertEquals(listOf(AppRoute.Browse, AppRoute.Subscriptions), stack)
     }
 
     @Test
