@@ -116,6 +116,8 @@ class PostNavigationCharacterizationTest {
         open(30)
         waitVisit(g, 30)
         assertEquals("previous=true,next=false", neighborState())
+        if (paginated) assertFalse(g.requests.any { "fox" in it && "\"page\":2" in it })
+        g.releaseSearch.countDown()
         back()
         if (paginated) {
             waitText(context.getString(R.string.gallery_page_number, 1)).assertIsDisplayed()
@@ -189,7 +191,7 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         open(11)
         g.order = listOf(11, 13, 12)
-        detailControl("tag_11").performClick()
+        detailControl("tag 11").performClick()
         awaitOne(hasText("#11") and hasClickAction())
         open(11)
         detailControl(label(R.string.next_artwork)).performClick()
@@ -251,8 +253,7 @@ class PostNavigationCharacterizationTest {
 
     @Test fun unrelatedHistoryPostHasNoNeighbors() = PostNavigationFixture().use { g ->
         g.pageMode(false)
-        g.seedHistory()
-        g.moveHistoryOutOfRange()
+        g.seedHistory(listOf(11, 12))
         g.start(AppRoute.History)
         compose.setContent { g.Show() }
         open(11)

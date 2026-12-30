@@ -56,7 +56,7 @@ function Visible-Posts([xml]$Frame) {
 }
 
 $cases = if ($GalleryScenario -eq 'All') {
-    'Completed','Pending','Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog','SearchDetail'
+    'Completed','Pending','Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog'
 } else { $GalleryScenario }
 $failed = @()
 foreach ($case in $cases) {
@@ -88,14 +88,6 @@ foreach ($case in $cases) {
                 [void](Wait-Log $pidA 'holding post=999')
                 $afterSelector = "//node[@text='#999']"
             }
-            'SearchDetail' {
-                Click-Label 'Post #103'
-                $opened = Wait-Frame opened $detail
-                if (!$opened.SelectSingleNode("//node[@text='Next artwork']")) { Swipe-Frame $opened }
-                $navigation = Wait-Frame neighborsBefore "//node[@text='Next artwork']"
-                $next = $navigation.SelectSingleNode("//node[@text='Next artwork']")
-                if ($next.SelectSingleNode("ancestor-or-self::node[@enabled='false']")) { throw 'Search opening did not retain its next Post.' }
-            }
             'Completed' {
                 Click-Label 'Post #103'
                 [void](Wait-Frame opened $detail)
@@ -103,7 +95,12 @@ foreach ($case in $cases) {
                 if ($result.opened -notmatch 'history=\[\(103,') { throw 'Deliberate opening did not record Post 103.' }
                 [void](Invoke-Shell 'input keyevent KEYCODE_F2')
                 [void](Wait-Log $pidA "create task=$taskId saved=true room=")
-                [void](Wait-Frame recreated $detail)
+                $recreated = Wait-Frame recreated $detail
+                if (!$recreated.SelectSingleNode("//node[@text='Next artwork']")) { Swipe-Frame $recreated }
+                $navigation = Wait-Frame neighborsBefore "//node[@text='Next artwork']"
+                $next = $navigation.SelectSingleNode("//node[@text='Next artwork']")
+                if ($next.SelectSingleNode("ancestor-or-self::node[@enabled='false']")) { throw 'Activity recreation lost the Search sequence.' }
+                $result.savedStateBytes = [int](Wait-Log $pidA 'savedStateBytes=').Message.Substring('savedStateBytes='.Length)
             }
             { $_ -in 'Search','Continuous' } {
                 Swipe-Frame $frame
@@ -230,15 +227,14 @@ foreach ($case in $cases) {
         if ($case -in 'Temporary','DeleteDialog') {
             $result.temporaryActions = @($afterFrame.SelectNodes("//node[@text='Select all' or @text='Move to folder' or @text='Delete Bookmark Folder']") | ForEach-Object { $_.GetAttribute('text') })
         }
-        if ($case -eq 'SearchDetail') {
-            if (!$result.sameAfterRedisplay) { throw 'Cold detail restoration changed Room.' }
-            $result.coldRequest = (Wait-Log $pidB 'request kind=post tags= page=1 id=103').Message
+        if ($case -eq 'Completed' -and !$result.sameAfterRedisplay) { throw 'Cold detail restoration changed Room.' }
+        if ($case -in 'Completed','Folder','DeletedFolder','Artist','DeletedArtist') {
             if (!$afterFrame.SelectSingleNode("//node[@text='Next artwork']")) { Swipe-Frame $afterFrame }
-            $navigation = Wait-Frame neighborsAfter "//node[@text='Next artwork']"
+            $navigation = Wait-Frame neighbors "//node[@text='Next artwork']"
             foreach ($direction in 'Previous','Next') {
                 $button = $navigation.SelectSingleNode("//node[@text='$direction artwork']")
                 $result["${direction}Enabled"] = !$button.SelectSingleNode("ancestor-or-self::node[@enabled='false']")
-                if ($result["${direction}Enabled"]) { throw 'Cold Search detail borrowed an unrecoverable sequence.' }
+                if ($case -eq 'Completed' -and $result["${direction}Enabled"]) { throw 'Cold Search detail borrowed an unrecoverable sequence.' }
             }
         }
         if ($case -in 'Completed','Pending') {
@@ -252,12 +248,6 @@ foreach ($case in $cases) {
             if ($result.deliberateRoom -eq $result.afterRoom) { throw 'Deliberate reopen did not change history.' }
         }
         if ($case -in 'Folder','DeletedFolder','Artist','DeletedArtist') {
-            if (!$afterFrame.SelectSingleNode("//node[@text='Next artwork']")) { Swipe-Frame $afterFrame }
-            $navigation = Wait-Frame neighbors "//node[@text='Next artwork']"
-            foreach ($direction in 'Previous','Next') {
-                $button = $navigation.SelectSingleNode("//node[@text='$direction artwork']")
-                $result["${direction}Enabled"] = !$button.SelectSingleNode("ancestor-or-self::node[@enabled='false']")
-            }
             [void](Invoke-Shell 'input keyevent KEYCODE_BACK')
             $returned = Wait-Frame returned $(if ($case -eq 'DeletedArtist') { "//node[@content-desc='Post #105']" } else { $grid })
             $result.returned = @(Visible-Posts $returned)

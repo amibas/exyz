@@ -75,9 +75,11 @@ internal class PostNavigationFixture : AutoCloseable {
             return when (op.getValue("op").jsonPrimitive.content) {
                 "search" -> {
                     val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
-                    if (tags.contains("fox") && op["limit"]?.jsonPrimitive?.content?.toIntOrNull() == delaySearchLimit) {
+                    val held = tags.contains("fox") && ((pagedSearch && op["page"]?.jsonPrimitive?.content == "2") ||
+                        (delaySearchLimit != null && op["limit"]?.jsonPrimitive?.content?.toIntOrNull() == delaySearchLimit))
+                    if (held) {
                         searchStarted.countDown()
-                        releaseSearch.await(10, TimeUnit.SECONDS)
+                        check(releaseSearch.await(10, TimeUnit.SECONDS))
                     }
                     val ids = when {
                         tags.startsWith("id:") -> tags.substringAfter("id:").substringBefore(' ').split(',').mapNotNull(String::toLongOrNull)
@@ -89,7 +91,7 @@ internal class PostNavigationFixture : AutoCloseable {
                         else -> order
                     }
                     """{"ok":[${rows(ids)}]}""".also {
-                        if (tags.contains("fox") && op["limit"]?.jsonPrimitive?.content?.toIntOrNull() == delaySearchLimit) searchReturned.countDown()
+                        if (held) searchReturned.countDown()
                     }
                 }
                 "post" -> {
@@ -143,12 +145,11 @@ internal class PostNavigationFixture : AutoCloseable {
     }
 
     fun post(id: Long): Post = PostJson.fromJson(org.json.JSONObject(wire(id)), site)
-    fun seedHistory() = runBlocking {
-        libraries.browsingHistory.replaceSnapshot(listOf(11L, 12L, 13L).mapIndexed { i, id ->
+    fun seedHistory(ids: List<Long> = listOf(11L, 12L, 13L)) = runBlocking {
+        libraries.browsingHistory.replaceSnapshot(ids.mapIndexed { i, id ->
             BrowsingHistoryEntry(site, post(id), 1_000L - i)
         })
     }
-    fun moveHistoryOutOfRange() = runBlocking { libraries.browsingHistory.remove(13) }
     fun history() = runBlocking { libraries.browsingHistory.readSnapshot() }
     fun subscriptions() = runBlocking { libraries.artistSubscriptions.readSnapshot() }
     fun progress() = runBlocking { libraries.readingProgress.readSnapshot() }
