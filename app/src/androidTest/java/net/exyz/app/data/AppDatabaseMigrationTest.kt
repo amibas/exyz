@@ -30,6 +30,24 @@ class AppDatabaseMigrationTest {
     fun v8PreservesLibraryAndSupportsBookmarkFoldersAndBrowsingHistory() = verifyMigration(8)
 
     @Test
+    fun v10SubscriptionCoverageSurvivesUpgradeAndReopen() = withLegacyDatabase(10) { context, name ->
+        var database = AppDatabase.create(context, name)
+        val repository = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(database.artistSubscriptionDao()), Site.BLEP)
+        val legacy = repository.readSnapshot()
+        assertEquals(321L, legacy.single().lastSeenPostId)
+        repository.recordReads(legacy, mapOf("legacy_artist" to setOf(322L, 324L)))
+        database.close()
+        database = AppDatabase.create(context, name)
+        try {
+            val reopened = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(database.artistSubscriptionDao()), Site.BLEP).readSnapshot().single()
+            assertEquals(321L, reopened.lastSeenPostId)
+            assertEquals(setOf(322L, 324L), reopened.readPostIds)
+        } finally {
+            database.close()
+        }
+    }
+
+    @Test
     fun v9PreservesDownloadsNotesAndReadingProgressAcrossSnapshotWritesAndRestart() = withLegacyDatabase(9) { context, name ->
         val first = PoolMembership(80, "Legacy Pool", 1, 2)
         val second = PoolMembership(40, "Second", 0, 4)
@@ -245,7 +263,7 @@ class AppDatabaseMigrationTest {
                 )
                 database.execSQL("INSERT INTO offline_notes VALUES ('e621', 7, '[]', 1000)")
             }
-            if (version == 9) {
+            if (version >= 9) {
                 database.execSQL("ALTER TABLE bookmarks ADD COLUMN folderId TEXT")
                 database.execSQL(
                     "CREATE TABLE bookmark_folders (site TEXT NOT NULL, folderId TEXT NOT NULL, " +
@@ -268,6 +286,10 @@ class AppDatabaseMigrationTest {
                 database.execSQL(
                     """INSERT INTO offline_notes VALUES ('e621', 12, '[{"id":1,"postId":12,"x":2,"y":3,"width":40,"height":10,"isActive":true,"body":"Translation"}]', 2000)""",
                 )
+            }
+            if (version >= 10) {
+                database.execSQL("ALTER TABLE downloads ADD COLUMN standalone INTEGER NOT NULL DEFAULT 1")
+                database.execSQL("CREATE TABLE download_pools (site TEXT NOT NULL, postId INTEGER NOT NULL, poolId INTEGER NOT NULL, poolName TEXT, poolPosition INTEGER, poolPostCount INTEGER, PRIMARY KEY(site, postId, poolId))")
             }
             database.version = version
         }
@@ -340,7 +362,7 @@ class AppDatabaseMigrationTest {
             database.artistSubscriptionDao().updateLastSeen("e621", "artist_one", 200L)
             assertEquals(500L, database.artistSubscriptionDao().loadAll("e621").single().lastSeenPostId)
             database.artistSubscriptionDao().updateLastSeen("e621", "artist_one", 750L)
-            assertEquals(750L, database.artistSubscriptionDao().loadAll("e621").single().lastSeenPostId)
+            assertEquals(500L, database.artistSubscriptionDao().loadAll("e621").single().lastSeenPostId)
 
             database.artistSubscriptionDao().insert(ArtistSubscriptionEntity("blep", "artist_two", 200L))
             assertEquals(1, database.artistSubscriptionDao().count(Site.BLEP.id))

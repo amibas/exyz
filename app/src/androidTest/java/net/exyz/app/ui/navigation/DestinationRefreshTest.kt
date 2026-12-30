@@ -467,7 +467,7 @@ class DestinationRefreshTest {
             waitForText("#12")
             compose.runOnIdle { AppNavigator(stack).openDestination(Destination.Browse) }
             compose.waitUntil(8_000) {
-                runBlocking { h.libraries.artistSubscriptions.subscriptions.value.single().lastSeenPostId == 12L }
+                runBlocking { h.libraries.artistSubscriptions.subscriptions.value.single().readPostIds == setOf(11L, 12L) }
             }
         }
     }
@@ -517,7 +517,9 @@ class DestinationRefreshTest {
             fun assertPersisted(expectedHistory: List<BrowsingHistoryEntry>, expectedWatermark: Long) = runBlocking {
                 assertEquals(expectedHistory, h.libraries.browsingHistory.readSnapshot())
                 assertEquals(initialProgress, h.libraries.readingProgress.load(42))
-                assertEquals(expectedWatermark, h.libraries.artistSubscriptions.readSnapshot().single().lastSeenPostId)
+                val subscription = h.libraries.artistSubscriptions.readSnapshot().single()
+                assertEquals(5L, subscription.lastSeenPostId)
+                assertEquals(if (expectedWatermark == 5L) emptySet<Long>() else setOf(expectedWatermark), subscription.readPostIds)
             }
 
             fun updateRemotePolicy(safe: Boolean = h.remoteSafe, blocked: String = h.remoteBlocked) {
@@ -576,7 +578,7 @@ class DestinationRefreshTest {
             val expectedWatermark = if (case.advancesWatermarkOnOpen) case.safeId else 5L
             if (case.advancesWatermarkOnOpen) {
                 compose.waitUntil(8_000) {
-                    runBlocking { h.libraries.artistSubscriptions.readSnapshot().single().lastSeenPostId == expectedWatermark }
+                    runBlocking { expectedWatermark in h.libraries.artistSubscriptions.readSnapshot().single().readPostIds }
                 }
             }
             val historyAfterOpen = runBlocking { h.libraries.browsingHistory.readSnapshot() }

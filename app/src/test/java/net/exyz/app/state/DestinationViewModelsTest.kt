@@ -62,9 +62,13 @@ private class FakeSubscriptionStore(
         items.remove(artistTag)
     }
 
-    override suspend fun updateLastSeen(site: String, artistTag: String, postId: Long) {
-        updatedWatermarks[artistTag] = postId
-        items[artistTag]?.let { items[artistTag] = it.copy(lastSeenPostId = postId) }
+    override suspend fun updateCoverage(items: List<ArtistSubscriptionEntity>) {
+        items.forEach { item ->
+            if (this.items[item.artistTag]?.generation == item.generation) {
+                this.items[item.artistTag] = item
+                updatedWatermarks[item.artistTag] = item.lastSeenPostId ?: 0L
+            }
+        }
     }
 
     override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
@@ -661,8 +665,8 @@ class DestinationViewModelsTest {
         withTimeout(2_000) { vm.state.first { it.selectedArtist == "artist_a" && it.hasLoaded && !it.loading } }
         assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
         vm.onLeave()
-        withTimeout(2_000) { while (subStore.updatedWatermarks["artist_a"] != 41L) kotlinx.coroutines.delay(5) }
-        assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        withTimeout(2_000) { while (subRepo.readSnapshot().first { it.artistTag == "artist_a" }.readPostIds != setOf(40L, 41L)) kotlinx.coroutines.delay(5) }
+        assertEquals(10L, subRepo.readSnapshot().first { it.artistTag == "artist_a" }.lastSeenPostId)
     }
 
     @Test
@@ -836,9 +840,9 @@ class DestinationViewModelsTest {
 
             vm.markAllRead()
             withTimeout(2_000) {
-                while (store.updatedWatermarks["artist_a"] != 40L) kotlinx.coroutines.delay(10)
+                while (repo.readSnapshot().single().readPostIds != setOf(40L)) kotlinx.coroutines.delay(10)
             }
-            assertEquals(40L, store.updatedWatermarks["artist_a"])
+            assertEquals(0L, repo.readSnapshot().single().lastSeenPostId)
 
             val callsBefore = searchCalls.get()
             settings.edit {

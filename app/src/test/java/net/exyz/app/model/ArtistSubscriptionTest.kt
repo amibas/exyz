@@ -106,14 +106,25 @@ class ArtistSubscriptionTest {
             samplePost(300L, "artist_new"),
         )
 
-        val unread = computeSubscriptionUnread(subs, posts, seenPostIds = emptySet())
+        val unread = computeSubscriptionUnread(subs, posts)
         assertEquals(setOf(260L, 250L, 150L), unread.newPostIds)
         assertEquals(3, unread.totalNewPosts)
         assertEquals(mapOf("artist_a" to 2, "artist_b" to 2), unread.countsByArtist)
 
-        val afterOpeningOne = computeSubscriptionUnread(subs, posts, seenPostIds = setOf(250L))
+        val afterOpeningOne = computeSubscriptionUnread(subs.map {
+            if (it.artistTag == "artist_b") it.copy(readPostIds = setOf(250L)) else it
+        }, posts)
         assertEquals(setOf(260L, 150L), afterOpeningOne.newPostIds)
         assertEquals(mapOf("artist_a" to 2, "artist_b" to 1), afterOpeningOne.countsByArtist)
+    }
+
+    @Test
+    fun durableReadsLeaveHiddenOrUnfetchedGapNew() {
+        val subscriptions = listOf(ArtistSubscription(Site.E621, "alpha", 1L, 100L, setOf(101L, 103L)))
+        val posts = listOf(99L, 101L, 102L, 103L).map { samplePost(it, "alpha") }
+        val unread = computeSubscriptionUnread(subscriptions, posts)
+        assertEquals(setOf(102L), unread.newPostIds)
+        assertEquals(mapOf("alpha" to 1), unread.countsByArtist)
     }
 
     @Test
@@ -140,39 +151,6 @@ class ArtistSubscriptionTest {
         assertEquals(
             emptyMap<String, Long>(),
             baselineSeedsForLoadedFeed(subs, posts, selectedArtist = "quiet_new"),
-        )
-    }
-
-    @Test
-    fun advancesWatermarkAcrossContiguousOpenedPostsAndMarkArtistsRead() {
-        val subs = listOf(
-            ArtistSubscription(Site.E621, "artist_b", 1L, lastSeenPostId = 200L),
-            ArtistSubscription(Site.E621, "artist_a", 2L, lastSeenPostId = 100L),
-        )
-        val p250 = samplePost(250L, "artist_b")
-        val p220 = samplePost(220L, "artist_b")
-        val p150 = samplePost(150L, "artist_a")
-        val loaded = listOf(p250, p220, p150)
-
-        // Opening the newer post first leaves watermark at 200 while p220 is still unseen
-        assertEquals(
-            emptyMap<String, Long>(),
-            watermarksForOpenedPost(p250, subs, loaded, seenPostIds = setOf(250L)),
-        )
-        // Opening p220 after p250 advances watermark all the way to 250
-        assertEquals(
-            mapOf("artist_b" to 250L),
-            watermarksForOpenedPost(p220, subs, loaded, seenPostIds = setOf(250L, 220L)),
-        )
-        // Opening p220 first advances watermark to 220 while p250 stays NEW
-        assertEquals(
-            mapOf("artist_b" to 220L),
-            watermarksForOpenedPost(p220, subs, loaded, seenPostIds = setOf(220L)),
-        )
-        // Marking all artists read advances both watermarks
-        assertEquals(
-            mapOf("artist_b" to 250L, "artist_a" to 150L),
-            watermarksForArtistsRead(listOf("artist_a", "artist_b"), subs, loaded),
         )
     }
 

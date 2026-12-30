@@ -87,6 +87,8 @@ internal data class ArtistSubscriptionEntity(
     val artistTag: String,
     val createdAt: Long,
     val lastSeenPostId: Long? = null,
+    @ColumnInfo(defaultValue = "''") val generation: String = "",
+    @ColumnInfo(defaultValue = "''") val readPostIds: String = "",
 )
 
 @Entity(tableName = "pool_bookmarks", primaryKeys = ["site", "poolId"])
@@ -136,9 +138,17 @@ internal abstract class ArtistSubscriptionDao {
     @Query(
         "UPDATE artist_subscriptions SET lastSeenPostId = :postId " +
             "WHERE site = :site AND artistTag = :artistTag " +
-            "AND (lastSeenPostId IS NULL OR lastSeenPostId < :postId)",
+            "AND lastSeenPostId IS NULL",
     )
     abstract suspend fun updateLastSeen(site: String, artistTag: String, postId: Long)
+
+    @Query("UPDATE artist_subscriptions SET lastSeenPostId = :baseline, readPostIds = :readIds WHERE site = :site AND artistTag = :artistTag AND generation = :generation")
+    abstract suspend fun updateCoverage(site: String, artistTag: String, generation: String, baseline: Long?, readIds: String)
+
+    @Transaction
+    open suspend fun updateCoverageBatch(items: List<ArtistSubscriptionEntity>) {
+        for (item in items) updateCoverage(item.site, item.artistTag, item.generation, item.lastSeenPostId, item.readPostIds)
+    }
 
     @Query("DELETE FROM artist_subscriptions WHERE site = :site AND artistTag = :artistTag")
     abstract suspend fun delete(site: String, artistTag: String)
@@ -571,6 +581,13 @@ private val MIGRATION_9_10 = object : Migration(9, 10) {
     }
 }
 
+internal val MIGRATION_10_11 = object : Migration(10, 11) {
+    override suspend fun migrate(connection: SQLiteConnection) {
+        connection.execute("ALTER TABLE artist_subscriptions ADD COLUMN generation TEXT NOT NULL DEFAULT ''")
+        connection.execute("ALTER TABLE artist_subscriptions ADD COLUMN readPostIds TEXT NOT NULL DEFAULT ''")
+    }
+}
+
 @Database(
     entities = [
         BookmarkEntity::class,
@@ -583,7 +600,7 @@ private val MIGRATION_9_10 = object : Migration(9, 10) {
         OfflineNoteEntity::class,
         BrowsingHistoryEntity::class,
     ],
-    version = 10,
+    version = 11,
     exportSchema = false,
 )
 internal abstract class AppDatabase : RoomDatabase() {
@@ -609,6 +626,7 @@ internal abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_7_8,
                     MIGRATION_8_9,
                     MIGRATION_9_10,
+                    MIGRATION_10_11,
                 )
                 .build()
     }

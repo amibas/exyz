@@ -31,7 +31,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** A production host with real Room and controllable responses; no production state is replaced. */
-internal class SubscriptionSessionFixture : AutoCloseable {
+internal class SubscriptionSessionFixture(private val gapScenario: Boolean = false) : AutoCloseable {
     private val target = InstrumentationRegistry.getInstrumentation().targetContext
     private val name = "subscription-session-${System.nanoTime()}"
     private val preferenceKeys = mutableSetOf<String>()
@@ -74,12 +74,13 @@ internal class SubscriptionSessionFixture : AutoCloseable {
             fun post(id: Long): String {
                 val artists = when (id) {
                     103L, 104L -> listOf("alpha", "beta")
-                    102L -> listOf("beta")
+                    102L -> if (gapScenario) listOf("alpha") else listOf("beta")
                     else -> listOf("alpha")
                 }
                 val general = when (id) {
                     103L, 702L, 901L -> listOf("fixture_tag", "fixture")
                     107L -> listOf("hidden")
+                    102L -> if (gapScenario) listOf("hidden") else listOf("landscape")
                     else -> listOf("landscape")
                 }
                 val rating = if (id == 100L) "e" else "s"
@@ -165,7 +166,7 @@ internal class SubscriptionSessionFixture : AutoCloseable {
             val seed = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(db.artistSubscriptionDao()), Site.E621) { ++time }
             check(seed.subscribe("beta"))
             check(seed.subscribe("alpha"))
-            seed.updateLastSeen(mapOf("alpha" to 50L, "beta" to 50L))
+            seed.updateLastSeen(mapOf("alpha" to if (gapScenario) 100L else 50L, "beta" to if (gapScenario) 100L else 50L))
         }
     }
 
@@ -181,6 +182,7 @@ internal class SubscriptionSessionFixture : AutoCloseable {
         val (subscriptions, history) = records()
         trace("$label site=$site subscriptions=$subscriptions visits=${history.map { it.post.id to it.viewedAt }}")
     }
+    fun revealHidden() { session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = "")) }
     fun switchAccount(name: String, key: String) { session.session.switchAccount(Credentials(name, key)) }
     fun switchSite(next: Site) { site = next }
 

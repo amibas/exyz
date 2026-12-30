@@ -1,6 +1,7 @@
 package net.exyz.app.data
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
 import net.exyz.app.model.ArtistSubscription
 import net.exyz.app.model.Site
 import org.junit.Assert.assertEquals
@@ -11,6 +12,7 @@ import org.junit.Test
 class ArtistSubscriptionRepositoryTest {
     private class FakeStore(initial: List<ArtistSubscriptionEntity> = emptyList()) : ArtistSubscriptionStore {
         val rows = linkedMapOf<Pair<String, String>, ArtistSubscriptionEntity>()
+        var failWrite = false
 
         init {
             initial.forEach { rows[it.site to it.artistTag] = it }
@@ -24,11 +26,11 @@ class ArtistSubscriptionRepositoryTest {
             rows.putIfAbsent(item.site to item.artistTag, item)
         }
 
-        override suspend fun updateLastSeen(site: String, artistTag: String, postId: Long) {
-            val key = site to artistTag
-            val existing = rows[key] ?: return
-            if (existing.lastSeenPostId == null || existing.lastSeenPostId < postId) {
-                rows[key] = existing.copy(lastSeenPostId = postId)
+        override suspend fun updateCoverage(items: List<ArtistSubscriptionEntity>) {
+            if (failWrite) throw java.io.IOException("controlled write failure")
+            items.forEach { item ->
+                val key = item.site to item.artistTag
+                if (rows[key]?.generation == item.generation) rows[key] = item
             }
         }
 
@@ -41,6 +43,94 @@ class ArtistSubscriptionRepositoryTest {
             rows.keys.removeAll { it.first == site }
             items.forEach { rows[site to it.artistTag] = it }
         }
+    }
+
+    @Test
+    fun readsSurviveReopenAndStaleWritersCannotAffectResubscriptionAtSameTime() = runBlocking {
+        val store = FakeStore()
+        val first = ArtistSubscriptionRepository(store, Site.E621) { 100L }
+        val other = ArtistSubscriptionRepository(store, Site.BLEP) { 100L }
+        first.subscribe("alpha")
+        first.subscribe("beta")
+        other.subscribe("alpha")
+        first.updateLastSeen(mapOf("alpha" to 100L, "beta" to 100L))
+        other.updateLastSeen(mapOf("alpha" to 100L))
+        val old = first.readSnapshot()
+        first.recordReads(old, mapOf("alpha" to setOf(101L, 103L), "beta" to setOf(103L)))
+        val reopened = ArtistSubscriptionRepository(store, Site.E621).readSnapshot().associateBy { it.artistTag }
+        assertEquals(100L, reopened.getValue("alpha").lastSeenPostId)
+        assertEquals(setOf(101L, 103L), reopened.getValue("alpha").readPostIds)
+        assertEquals(setOf(103L), reopened.getValue("beta").readPostIds)
+        assertEquals(emptySet<Long>(), other.readSnapshot().single().readPostIds)
+        first.unsubscribe("alpha")
+        first.subscribe("alpha")
+        first.recordReads(old, mapOf("alpha" to setOf(102L), "beta" to setOf(104L)), mapOf("alpha" to 999L))
+        val resubscribed = first.readSnapshot().associateBy { it.artistTag }
+        assertEquals(null, resubscribed.getValue("alpha").lastSeenPostId)
+        assertEquals(emptySet<Long>(), resubscribed.getValue("alpha").readPostIds)
+        assertEquals(setOf(103L, 104L), resubscribed.getValue("beta").readPostIds)
+    }
+
+    @Test
+    fun delayedWriterCannotSeedOrMarkAResubscriptionWithTheSameClock() = runBlocking {
+        val store = FakeStore()
+        val writer = ArtistSubscriptionRepository(store, Site.E621) { 100L }
+        val changer = ArtistSubscriptionRepository(store, Site.E621) { 100L }
+        writer.subscribe("alpha")
+        val old = writer.readSnapshot()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val pending = async {
+            release.await()
+            writer.recordReads(old, mapOf("alpha" to setOf(103L)), mapOf("alpha" to 100L))
+        }
+        changer.unsubscribe("alpha")
+        changer.subscribe("alpha")
+        release.complete(Unit)
+        pending.await()
+        val fresh = changer.readSnapshot().single()
+        assertEquals(null, fresh.lastSeenPostId)
+        assertEquals(emptySet<Long>(), fresh.readPostIds)
+        try {
+            writer.replaceSnapshot(old, expected = old)
+            org.junit.Assert.fail("resubscribing must conflict with an old restore")
+        } catch (_: RestoreConflict) { }
+        val current = writer.captureReadSubscriptions()
+        writer.recordReads(current, mapOf("alpha" to setOf(104L)))
+        assertEquals(setOf(104L), changer.readSnapshot().single().readPostIds)
+    }
+
+    @Test
+    fun failedWriteDoesNotPublishAndCanBeRetried() = runBlocking {
+        val store = FakeStore(listOf(ArtistSubscriptionEntity("e621", "alpha", 1L, 100L)))
+        val repo = ArtistSubscriptionRepository(store, Site.E621)
+        val before = repo.readSnapshot()
+        store.failWrite = true
+        try {
+            repo.recordReads(before, mapOf("alpha" to setOf(101L, 103L)))
+            org.junit.Assert.fail("write should fail")
+        } catch (_: java.io.IOException) { }
+        assertEquals(before, repo.subscriptions.value)
+        assertEquals(before, repo.readSnapshot())
+        store.failWrite = false
+        repo.recordReads(before, mapOf("alpha" to setOf(101L, 103L)))
+        assertEquals(setOf(101L, 103L), ArtistSubscriptionRepository(store, Site.E621).readSnapshot().single().readPostIds)
+    }
+
+    @Test
+    fun staleRepositoryRechecksDurableCoverageAndRestoreConflict() = runBlocking {
+        val store = FakeStore(listOf(ArtistSubscriptionEntity("e621", "alpha", 1L, 100L)))
+        val first = ArtistSubscriptionRepository(store, Site.E621)
+        val second = ArtistSubscriptionRepository(store, Site.E621)
+        val before = first.readSnapshot()
+        val stale = second.readSnapshot()
+        first.recordReads(before, mapOf("alpha" to setOf(101L)))
+        second.recordReads(stale, mapOf("alpha" to setOf(103L)))
+        assertEquals(setOf(101L, 103L), first.readSnapshot().single().readPostIds)
+        try {
+            first.replaceSnapshot(before, expected = before)
+            org.junit.Assert.fail("stale restore must conflict")
+        } catch (_: RestoreConflict) { }
+        assertEquals(setOf(101L, 103L), first.readSnapshot().single().readPostIds)
     }
 
     @Test
@@ -240,9 +330,9 @@ class ArtistSubscriptionRepositoryTest {
         repository.updateLastSeen(mapOf("artist_one" to 300L))
         assertEquals(500L, repository.subscriptions.value.single().lastSeenPostId)
 
-        // Advances to a newer post ID and persists across reload
+        // An established baseline remains unchanged across refreshes and reload.
         repository.updateLastSeen(mapOf("artist_one" to 620L))
         val restarted = ArtistSubscriptionRepository(store, Site.E621)
-        assertEquals(620L, restarted.load().single().lastSeenPostId)
+        assertEquals(500L, restarted.load().single().lastSeenPostId)
     }
 }

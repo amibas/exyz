@@ -466,7 +466,6 @@ internal fun GalleryApp(
     val subscriptions by subscriptionsVm.subscriptions.collectAsStateWithLifecycle()
     val subscriptionFeed by subscriptionsVm.state.collectAsStateWithLifecycle()
     val observedSubscriptionPosts by subscriptionsVm.observedPosts.collectAsStateWithLifecycle()
-    val sessionSeenSubscriptionPosts by subscriptionsVm.sessionSeenPosts.collectAsStateWithLifecycle()
     val artistSuggestions by subscriptionsVm.artistSuggestions.collectAsStateWithLifecycle()
     val artistSuggestionsLoading by subscriptionsVm.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by siteSession.account.collectAsStateWithLifecycle()
@@ -501,12 +500,12 @@ internal fun GalleryApp(
     }
     val coverFilterKey = remember(poolPolicy) { if (waiting) null else poolPolicy.coverFilterKey() }
     fun visible(post: Post) = post.site == site && post.id !in revokedIds && post.passesContentFilter(safe, rules, prefs.blockAuthors)
-    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, sessionSeenSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
+    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
         if (!prefState.filterReady) {
             SubscriptionUnreadState()
         } else {
             val visibleObserved = observedSubscriptionPosts.values.filter(::visible)
-            computeSubscriptionUnread(subscriptions, visibleObserved, sessionSeenSubscriptionPosts)
+            computeSubscriptionUnread(subscriptions, visibleObserved)
         }
     }
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)

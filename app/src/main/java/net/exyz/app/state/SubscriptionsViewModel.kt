@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import net.exyz.app.data.ArtistSubscriptionRepository
 import net.exyz.app.data.GalleryGateway
@@ -25,8 +24,8 @@ import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Post
 import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
-import net.exyz.app.model.watermarksForArtistsRead
-import net.exyz.app.model.watermarksForOpenedPost
+import net.exyz.app.model.eligibleArtistTags
+import net.exyz.app.model.passesContentFilter
 
 /**
  * Pure Navigation 3 entry-scoped [ViewModel] wrapping [SubscriptionsFeed],
@@ -48,8 +47,6 @@ internal class SubscriptionsViewModel(
 
     private val _observedPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
     val observedPosts: StateFlow<Map<Long, Post>> = _observedPosts
-    private val _sessionSeenPosts = MutableStateFlow<Set<Long>>(emptySet())
-    val sessionSeenPosts: StateFlow<Set<Long>> = _sessionSeenPosts
 
     private fun currentPageSize() = GalleryDisplayState(
         settingsRepository.settings.value.galleryDisplay,
@@ -108,7 +105,6 @@ internal class SubscriptionsViewModel(
             if (change == QueryChange.SESSION) {
                 suggestionController.clear()
                 _observedPosts.value = emptyMap()
-                _sessionSeenPosts.value = emptySet()
                 feed.reset()
                 if (active && safe != null) feed.refresh(keepContent = false)
             } else if (change == QueryChange.POLICY) {
@@ -164,31 +160,9 @@ internal class SubscriptionsViewModel(
         }
     }
 
-    fun markPostOpened(post: Post) {
-        val nextSeen = _sessionSeenPosts.updateAndGet { it + post.id }
-        val updates = watermarksForOpenedPost(
-            post = post,
-            subscriptions = subscriptions.value,
-            loadedPosts = _observedPosts.value.values.toList(),
-            seenPostIds = nextSeen,
-        )
-        if (updates.isNotEmpty()) {
-            vmScope.launch { subscriptionRepository.updateLastSeen(updates) }
-        }
-    }
+    fun markPostOpened(post: Post) = recordReads(listOf(post), subscriptions.value.map { it.artistTag })
 
-    fun markAllRead() {
-        val subs = subscriptions.value
-        val updates = watermarksForArtistsRead(
-            artists = subs.map { it.artistTag },
-            subscriptions = subs,
-            loadedPosts = _observedPosts.value.values.toList(),
-        )
-        _sessionSeenPosts.value = emptySet()
-        if (updates.isNotEmpty()) {
-            vmScope.launch { subscriptionRepository.updateLastSeen(updates) }
-        }
-    }
+    fun markAllRead() = recordReads(_observedPosts.value.values, subscriptions.value.map { it.artistTag })
 
     fun subscribeArtist(tag: String) {
         vmScope.launch { subscriptionRepository.subscribe(tag) }
@@ -212,24 +186,32 @@ internal class SubscriptionsViewModel(
         _observedPosts.update { current ->
             if (feedState.page == 1 && feedState.selectedArtist == null) byId else current + byId
         }
+        val expected = subscriptionRepository.captureReadSubscriptions()
         val seeds = baselineSeedsForLoadedFeed(
-            subscriptions = subscriptions.value,
+            subscriptions = expected,
             loadedPosts = posts,
             selectedArtist = feedState.selectedArtist,
         )
         if (seeds.isNotEmpty()) {
-            vmScope.launch { subscriptionRepository.updateLastSeen(seeds) }
+            vmScope.launch { subscriptionRepository.recordReads(expected, emptyMap(), seeds) }
         }
     }
 
-    private fun markArtistsRead(artists: Collection<String>) {
-        val updates = watermarksForArtistsRead(
-            artists = artists,
-            subscriptions = subscriptions.value,
-            loadedPosts = _observedPosts.value.values.toList(),
-        )
-        if (updates.isNotEmpty()) {
-            vmScope.launch { subscriptionRepository.updateLastSeen(updates) }
+    private fun markArtistsRead(artists: Collection<String>) = recordReads(_observedPosts.value.values, artists)
+
+    private fun recordReads(posts: Collection<Post>, artists: Collection<String>) {
+        val expected = subscriptionRepository.captureReadSubscriptions()
+        val targets = artists.toSet()
+        val prefs = siteSession.preferences.state.value
+        if (!prefs.filterReady) return
+        val updates = mutableMapOf<String, MutableSet<Long>>()
+        for (post in posts) {
+            if (post.site != siteSession.site || post.id in siteSession.postCache.revokedIds.value ||
+                !post.passesContentFilter(prefs.effectiveSafe(siteSession.safeOnly.value), prefs.value.rules, prefs.value.blockAuthors)) continue
+            for (artist in eligibleArtistTags(post.artists)) {
+                if (artist in targets) updates.getOrPut(artist) { mutableSetOf() }.add(post.id)
+            }
         }
+        if (updates.isNotEmpty()) vmScope.launch { subscriptionRepository.recordReads(expected, updates) }
     }
 }
