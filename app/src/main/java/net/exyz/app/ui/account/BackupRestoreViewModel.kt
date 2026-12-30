@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -16,9 +17,12 @@ import net.exyz.app.data.BackupException
 import net.exyz.app.data.BackupExportOptions
 import net.exyz.app.data.BackupImportFile
 import net.exyz.app.data.BackupRestoreCoordinator
+import net.exyz.app.data.BackupRestorePlan
 import net.exyz.app.data.BackupRestoreResult
 import net.exyz.app.data.PreparedBackup
+import net.exyz.app.data.RestoreMode
 import net.exyz.app.data.RestoreOptions
+import net.exyz.app.data.plan
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -74,7 +78,14 @@ internal sealed interface BackupScreen {
     data object AwaitImport : BackupScreen
     data class Working(@get:StringRes val message: Int) : BackupScreen
     data class Unlock(val file: BackupImportFile, val checking: Boolean = false, val incorrect: Boolean = false) : BackupScreen
-    data class Preview(val backup: PreparedBackup) : BackupScreen
+    data class Preview(
+        val backup: PreparedBackup,
+        val options: RestoreOptions = RestoreOptions(),
+        val plan: BackupRestorePlan? = null,
+        val loadingPlan: Boolean = false,
+        val checkingBeforeRestore: Boolean = false,
+        val confirmationRequired: Boolean = false,
+    ) : BackupScreen
 }
 
 internal class BackupNotice(@get:StringRes val message: Int)
@@ -90,6 +101,7 @@ internal class BackupRestoreViewModel(
     private val _notice = MutableStateFlow<BackupNotice?>(null)
     val notice = _notice.asStateFlow()
     private var pendingExport: String? = null
+    private var planJob: Job? = null
 
     fun showExportOptions() {
         if (screen.value == BackupScreen.Idle) _screen.value = BackupScreen.ExportOptions
@@ -160,8 +172,14 @@ internal class BackupRestoreViewModel(
         _screen.value = BackupScreen.Working(R.string.backup_reading)
         runOperation(R.string.backup_read_failed) {
             val file = coordinator.inspect(documents.read(uri))
-            _screen.value = if (file.info.encrypted) BackupScreen.Unlock(file)
-            else BackupScreen.Preview(coordinator.preview(file))
+            if (file.info.encrypted) {
+                _screen.value = BackupScreen.Unlock(file)
+            } else {
+                val prepared = coordinator.preview(file)
+                val options = RestoreOptions()
+                val plan = coordinator.plan(prepared, options)
+                _screen.value = BackupScreen.Preview(prepared, options, plan)
+            }
         }
     }
 
@@ -173,12 +191,101 @@ internal class BackupRestoreViewModel(
         }
         _screen.value = current.copy(checking = true, incorrect = false)
         runOperation(R.string.backup_read_failed) {
-            try {
-                _screen.value = BackupScreen.Preview(coordinator.preview(current.file, passphrase))
+            val prepared = try {
+                coordinator.preview(current.file, passphrase)
             } catch (_: BackupException.WrongPassphraseOrTampered) {
                 _screen.value = current.copy(incorrect = true)
+                return@runOperation
             } finally {
                 passphrase.fill('\u0000')
+            }
+            val options = RestoreOptions()
+            val plan = coordinator.plan(prepared, options)
+            _screen.value = BackupScreen.Preview(prepared, options, plan)
+        }
+    }
+
+    fun selectRestoreMode(mode: RestoreMode) {
+        val current = screen.value as? BackupScreen.Preview ?: return
+        if (current.checkingBeforeRestore || mode == current.options.mode) return
+        val next = RestoreOptions(
+            mode = mode,
+            applySettings = current.backup.summary.includesSettings && mode == RestoreMode.REPLACE,
+        )
+        refreshPreviewPlan(current, next)
+    }
+
+    fun setApplySettings(enabled: Boolean) {
+        val current = screen.value as? BackupScreen.Preview ?: return
+        if (current.checkingBeforeRestore || !current.backup.summary.includesSettings) return
+        val next = current.options.copy(applySettings = enabled)
+        if (next == current.options) return
+        refreshPreviewPlan(current, next)
+    }
+
+    fun confirmPreview() {
+        val current = screen.value as? BackupScreen.Preview ?: return
+        val displayed = current.plan ?: return
+        if (current.loadingPlan || current.checkingBeforeRestore) return
+        val backup = current.backup
+        val options = current.options
+        _screen.value = current.copy(checkingBeforeRestore = true)
+        planJob?.cancel()
+        planJob = viewModelScope.launch {
+            val latest = try {
+                coordinator.plan(backup, options)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
+                if (stillCurrent.backup === backup && stillCurrent.options == options) {
+                    _screen.value = stillCurrent.copy(checkingBeforeRestore = false)
+                    _notice.value = BackupNotice(R.string.backup_read_failed)
+                }
+                return@launch
+            }
+            val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
+            if (stillCurrent.backup !== backup || stillCurrent.options != options) return@launch
+            if (latest.differsFrom(displayed)) {
+                _screen.value = stillCurrent.copy(
+                    plan = latest,
+                    loadingPlan = false,
+                    checkingBeforeRestore = false,
+                    confirmationRequired = true,
+                )
+            } else {
+                _screen.value = stillCurrent.copy(checkingBeforeRestore = false)
+                restore(options)
+            }
+        }
+    }
+
+    private fun refreshPreviewPlan(current: BackupScreen.Preview, nextOptions: RestoreOptions) {
+        val backup = current.backup
+        planJob?.cancel()
+        _screen.value = current.copy(
+            options = nextOptions,
+            plan = null,
+            loadingPlan = true,
+            checkingBeforeRestore = false,
+            confirmationRequired = false,
+        )
+        planJob = viewModelScope.launch {
+            val computed = try {
+                coordinator.plan(backup, nextOptions)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
+                if (stillCurrent.backup === backup && stillCurrent.options == nextOptions) {
+                    _screen.value = stillCurrent.copy(loadingPlan = false)
+                    _notice.value = BackupNotice(R.string.backup_read_failed)
+                }
+                return@launch
+            }
+            val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
+            if (stillCurrent.backup === backup && stillCurrent.options == nextOptions) {
+                _screen.value = stillCurrent.copy(plan = computed, loadingPlan = false)
             }
         }
     }
