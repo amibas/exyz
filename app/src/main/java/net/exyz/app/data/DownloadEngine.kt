@@ -98,6 +98,7 @@ internal class DownloadEngine(
     val speeds: StateFlow<Map<DownloadKey, Long>> = _speeds.asStateFlow()
 
     private val mutex = Mutex()
+    private val settingsMutex = Mutex()
     private val activeJobs = mutableMapOf<DownloadKey, Job>()
     private val generations = ConcurrentHashMap<DownloadKey, Long>()
     private var nextGeneration = 0L
@@ -109,6 +110,8 @@ internal class DownloadEngine(
 
     private data class TransferClaim(val record: DownloadRecord, val partFile: File, val generation: Long)
     private var preferences = DownloadPreferences()
+    private var pendingWifiReschedule = false
+    private var unconfirmedWifiOnly: Boolean? = null
 
     suspend fun loadRecord(postId: Long, site: Site): DownloadRecord? = mutex.withLock {
         ensureLoaded()
@@ -139,6 +142,7 @@ internal class DownloadEngine(
 
     suspend fun initialize() {
         var shouldScheduleWifi: Boolean? = null
+        var reschedule = false
         mutex.withLock {
             ensureLoaded()
             val updated = LinkedHashMap(_records.value)
@@ -185,13 +189,15 @@ internal class DownloadEngine(
             if (changed || pendingPersistence) persistOrRetry(updated)
             if (pendingPersistence || updated.values.any { it.state == DownloadState.QUEUED }) {
                 shouldScheduleWifi = preferences.wifiOnly
+                reschedule = pendingWifiReschedule
             }
         }
-        shouldScheduleWifi?.let(scheduler::schedule)
+        shouldScheduleWifi?.let { scheduleBestEffort(it, reschedule) }
     }
 
     suspend fun sync(activeOnly: Boolean = false) {
         var shouldScheduleWifi: Boolean? = null
+        var reschedule = false
         mutex.withLock {
             ensureLoaded()
             if (!activeOnly) {
@@ -209,42 +215,143 @@ internal class DownloadEngine(
             }
             if (_records.value.values.any { it.state == DownloadState.QUEUED } && activeJobs.isEmpty()) {
                 shouldScheduleWifi = preferences.wifiOnly
+                reschedule = pendingWifiReschedule
             }
         }
-        shouldScheduleWifi?.let(scheduler::schedule)
+        shouldScheduleWifi?.let { scheduleBestEffort(it, reschedule) }
     }
 
-    suspend fun updateSettings(preferences: DownloadPreferences) {
-        applySettings {
-            val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
-            store.savePreferences(normalized)
-            normalized
-        }
-    }
-
-    suspend fun reloadSettings(): DownloadSettingsReload = applySettings { store.loadPreferences() }
-
-    private suspend fun applySettings(load: suspend () -> DownloadPreferences): DownloadSettingsReload {
+    suspend fun updateSettings(preferences: DownloadPreferences) = settingsMutex.withLock {
         var scheduleWifi: Boolean? = null
         var reschedule = false
-        val reload = mutex.withLock {
+        mutex.withLock {
             ensureLoaded()
-            val previous = preferences
-            val normalized = load()
+            val previous = this.preferences
+            val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
+            store.savePreferences(normalized)
             val wifiChanged = previous.wifiOnly != normalized.wifiOnly
-            preferences = normalized
-            val hasWork = _records.value.values.any {
-                it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING
-            }
-            if (hasWork) {
+            this.preferences = normalized
+            if (hasScheduledWorkLocked()) {
+                if (wifiChanged) {
+                    if (!pendingWifiReschedule) unconfirmedWifiOnly = previous.wifiOnly
+                    pendingWifiReschedule = true
+                }
                 scheduleWifi = normalized.wifiOnly
-                reschedule = wifiChanged
+                reschedule = pendingWifiReschedule
             }
-            DownloadSettingsReload(previous, normalized)
         }
-        val wifiOnly = scheduleWifi ?: return reload
-        if (reschedule) scheduler.reschedule(wifiOnly) else scheduler.schedule(wifiOnly)
-        return reload
+        val wifiOnly = scheduleWifi ?: return@withLock
+        if (reschedule) {
+            rescheduleBestEffortWithSettingsLock(wifiOnly)
+        } else {
+            scheduleKeepBestEffort(wifiOnly)
+        }
+    }
+
+    suspend fun reloadSettings(): DownloadSettingsReload = settingsMutex.withLock {
+        var scheduleWifi: Boolean? = null
+        var reschedule = false
+        var previous: DownloadPreferences? = null
+        var normalized: DownloadPreferences? = null
+        val immediate = mutex.withLock {
+            val wasLoaded = loaded
+            ensureLoaded()
+            val current = preferences
+            val loadedPrefs = store.loadPreferences()
+            val reportedPrevious = if (pendingWifiReschedule) {
+                unconfirmedWifiOnly?.let { current.copy(wifiOnly = it) } ?: current
+            } else {
+                current
+            }
+            val wifiChanged = current.wifiOnly != loadedPrefs.wifiOnly
+            if (hasScheduledWorkLocked()) {
+                scheduleWifi = loadedPrefs.wifiOnly
+                reschedule = !wasLoaded || wifiChanged || pendingWifiReschedule
+                previous = reportedPrevious
+                normalized = loadedPrefs
+                null
+            } else {
+                preferences = loadedPrefs
+                unconfirmedWifiOnly = null
+                DownloadSettingsReload(reportedPrevious, loadedPrefs)
+            }
+        }
+        if (immediate != null) return@withLock immediate
+
+        val target = checkNotNull(normalized)
+        val wifiOnly = checkNotNull(scheduleWifi)
+        var succeeded = false
+        try {
+            if (reschedule) scheduler.reschedule(wifiOnly) else scheduler.schedule(wifiOnly)
+            succeeded = true
+        } finally {
+            if (!succeeded && reschedule) {
+                withContext(NonCancellable) {
+                    mutex.withLock {
+                        if (!pendingWifiReschedule) unconfirmedWifiOnly = preferences.wifiOnly
+                        pendingWifiReschedule = true
+                    }
+                }
+            }
+        }
+        mutex.withLock {
+            preferences = target
+            pendingWifiReschedule = false
+            unconfirmedWifiOnly = null
+        }
+        DownloadSettingsReload(checkNotNull(previous), target)
+    }
+
+    private fun hasScheduledWorkLocked(): Boolean = _records.value.values.any {
+        it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING
+    }
+
+    private suspend fun scheduleBestEffort(wifiOnly: Boolean, reschedule: Boolean) {
+        if (reschedule) {
+            val fallbackWifi = settingsMutex.withLock {
+                val (currentWifi, needsReschedule) = mutex.withLock {
+                    preferences.wifiOnly to pendingWifiReschedule
+                }
+                if (needsReschedule) {
+                    rescheduleBestEffortWithSettingsLock(currentWifi)
+                    null
+                } else {
+                    currentWifi
+                }
+            }
+            if (fallbackWifi != null) scheduleKeepBestEffort(fallbackWifi)
+            return
+        }
+        scheduleKeepBestEffort(wifiOnly)
+    }
+
+    private suspend fun rescheduleBestEffortWithSettingsLock(wifiOnly: Boolean) {
+        val scheduled = try {
+            scheduler.reschedule(wifiOnly)
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            false
+        }
+        if (scheduled) {
+            mutex.withLock {
+                if (preferences.wifiOnly == wifiOnly) {
+                    pendingWifiReschedule = false
+                    unconfirmedWifiOnly = null
+                }
+            }
+        }
+    }
+
+    private suspend fun scheduleKeepBestEffort(wifiOnly: Boolean) {
+        try {
+            scheduler.schedule(wifiOnly)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Best-effort wake outside verified settings reload.
+        }
     }
 
     /** Backfills or refreshes Post projection metadata without recreating a deleted record. */
@@ -270,6 +377,7 @@ internal class DownloadEngine(
 
     suspend fun start(post: Post): Boolean {
         var scheduleWifi: Boolean? = null
+        var reschedule = false
         val started = mutex.withLock {
             ensureLoaded()
             val key = key(post)
@@ -301,9 +409,10 @@ internal class DownloadEngine(
             cancelledKeys.remove(key)
             retryCounts.remove(key)
             scheduleWifi = preferences.wifiOnly
+            reschedule = pendingWifiReschedule
             true
         }
-        scheduleWifi?.let(scheduler::schedule)
+        scheduleWifi?.let { scheduleBestEffort(it, reschedule) }
         return started
     }
 
@@ -328,6 +437,7 @@ internal class DownloadEngine(
         poolPostIds: List<Long> = posts.map { it.id },
     ): PoolStartResult {
         var scheduleWifi: Boolean? = null
+        var reschedule = false
         val result = mutex.withLock {
             ensureLoaded()
             if (posts.isEmpty()) return@withLock PoolStartResult(0, 0)
@@ -395,15 +505,19 @@ internal class DownloadEngine(
             }
             if (updated != _records.value && !save(updated)) return@withLock PoolStartResult(0, 0)
             queuedKeys.forEach { cancelledKeys.remove(it) }
-            if (count > 0) scheduleWifi = preferences.wifiOnly
+            if (count > 0) {
+                scheduleWifi = preferences.wifiOnly
+                reschedule = pendingWifiReschedule
+            }
             PoolStartResult(count, reused, deniedCount)
         }
-        scheduleWifi?.let(scheduler::schedule)
+        scheduleWifi?.let { scheduleBestEffort(it, reschedule) }
         return result
     }
 
     suspend fun retry(key: DownloadKey): Boolean {
         var scheduleWifi: Boolean? = null
+        var reschedule = false
         val retried = mutex.withLock {
             ensureLoaded()
             val current = _records.value[key] ?: return@withLock false
@@ -431,14 +545,16 @@ internal class DownloadEngine(
             cancelledKeys.remove(key)
             retryCounts.remove(key)
             scheduleWifi = preferences.wifiOnly
+            reschedule = pendingWifiReschedule
             true
         }
-        scheduleWifi?.let(scheduler::schedule)
+        scheduleWifi?.let { scheduleBestEffort(it, reschedule) }
         return retried
     }
 
     suspend fun retryPoolFailed(site: Site, poolId: Long): Int {
         var scheduleWifi: Boolean? = null
+        var reschedule = false
         val requeued = mutex.withLock {
             ensureLoaded()
             val now = clock()
@@ -470,10 +586,13 @@ internal class DownloadEngine(
             }
             if (changed && !save(updated)) return@withLock 0
             queuedKeys.forEach { key -> cancelledKeys.remove(key); retryCounts.remove(key) }
-            if (count > 0) scheduleWifi = preferences.wifiOnly
+            if (count > 0) {
+                scheduleWifi = preferences.wifiOnly
+                reschedule = pendingWifiReschedule
+            }
             count
         }
-        scheduleWifi?.let(scheduler::schedule)
+        scheduleWifi?.let { scheduleBestEffort(it, reschedule) }
         return requeued
     }
 

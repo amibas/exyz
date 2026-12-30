@@ -24,19 +24,21 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.bookmarkFolderNameKey
 import net.exyz.app.model.bookmarkFolderOrder
 import net.exyz.app.model.validateBookmarkFolderName
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
 internal interface BookmarkCodec {
     fun encode(post: Post): String
-    fun decode(payload: String, site: Site): Post?
+    fun decode(payload: String, site: Site, forRestore: Boolean = false): Post?
 }
 
 internal object PostJsonBookmarkCodec : BookmarkCodec {
     override fun encode(post: Post): String = PostJson.toJson(post.copy(favorited = false)).toString()
 
-    override fun decode(payload: String, site: Site): Post? =
-        runCatching { PostJson.fromJson(JSONObject(payload), site).copy(favorited = false) }.getOrNull()
+    override fun decode(payload: String, site: Site, forRestore: Boolean): Post? =
+        if (forRestore) PostJson.fromRestoreRow(JSONObject(payload), site).copy(favorited = false)
+        else runCatching { PostJson.fromJson(JSONObject(payload), site).copy(favorited = false) }.getOrNull()
 }
 
 /** Persistence boundary for Site-scoped Post Bookmarks and Bookmark Folders. */
@@ -98,7 +100,7 @@ internal class BookmarkRepository(
     private val store: BookmarkStore,
     private val site: Site,
     private val codec: BookmarkCodec = PostJsonBookmarkCodec,
-    private val legacyMigration: (suspend () -> Unit)? = null,
+    private val legacyMigration: (suspend (Boolean) -> Unit)? = null,
     private val now: () -> Long = System::currentTimeMillis,
     private val newFolderId: () -> String = { UUID.randomUUID().toString() },
 ) {
@@ -250,12 +252,12 @@ internal class BookmarkRepository(
         }
     }
 
-    suspend fun readSnapshot(): BookmarkLibrarySnapshot = withContext(Dispatchers.IO) {
-        mutex.withLock { snapshotLocked() }
+    suspend fun readSnapshot(forRestore: Boolean = false): BookmarkLibrarySnapshot = withContext(Dispatchers.IO) {
+        mutex.withLock { snapshotLocked(forRestore) }
     }
 
-    private suspend fun snapshotLocked(): BookmarkLibrarySnapshot {
-        val bookmarks = reloadLocked()
+    private suspend fun snapshotLocked(forRestore: Boolean): BookmarkLibrarySnapshot {
+        val bookmarks = reloadLocked(forRestore)
         return BookmarkLibrarySnapshot(site, _folders.value, bookmarks)
     }
 
@@ -271,7 +273,7 @@ internal class BookmarkRepository(
         require(snapshot.bookmarks.all { it.folderId == null || it.folderId in folderIds })
         mutex.withLock {
             if (expected == null) migrateLegacyLocked()
-            else if (snapshotLocked() != expected) throw RestoreConflict()
+            else if (snapshotLocked(forRestore = true) != expected) throw RestoreConflict()
             val folders = snapshot.folders.map { folder ->
                 val name = folder.name.trim()
                 if (name == folder.name) folder else folder.copy(name = name)
@@ -305,22 +307,26 @@ internal class BookmarkRepository(
         if (!loaded) reloadLocked()
     }
 
-    private suspend fun migrateLegacyLocked() {
-        legacyMigration?.invoke()
+    private suspend fun migrateLegacyLocked(forRestore: Boolean = false) {
+        legacyMigration?.invoke(forRestore)
     }
 
-    private suspend fun reloadLocked(): List<PostBookmark> {
-        migrateLegacyLocked()
-        val folders = freshFoldersLocked()
+    private suspend fun reloadLocked(forRestore: Boolean = false): List<PostBookmark> {
+        migrateLegacyLocked(forRestore)
+        val folders = freshFoldersLocked(forRestore)
         val folderIds = folders.mapTo(HashSet()) { it.folderId }
         val bookmarkRows = store.loadBookmarks(site.id)
             .filter { it.site == site.id }
             .sortedBy { it.position }
         val bookmarks = ArrayList<PostBookmark>(bookmarkRows.size)
         for (row in bookmarkRows) {
-            val post = codec.decode(row.payload, site) ?: continue
-            if (post.site != site || post.id != row.postId) continue
+            val post = codec.decode(row.payload, site, forRestore)
+            if (post == null || post.site != site || post.id != row.postId) {
+                check(!forRestore)
+                continue
+            }
             val folderId = row.folderId?.takeIf { it in folderIds }
+            if (forRestore) check(folderId == row.folderId)
             bookmarks += PostBookmark(post, folderId)
         }
         publishBookmarks(bookmarks)
@@ -328,12 +334,16 @@ internal class BookmarkRepository(
         return bookmarks
     }
 
-    private suspend fun freshFoldersLocked(): List<BookmarkFolder> {
+    private suspend fun freshFoldersLocked(forRestore: Boolean = false): List<BookmarkFolder> {
         val folders = store.loadFolders(site.id)
             .filter { it.site == site.id }
             .map { it.toModel(site) }
             .distinctBy { it.folderId }
             .sortedWith(bookmarkFolderOrder)
+        if (forRestore) {
+            check(folders.none { it.folderId.isBlank() || it.name.isBlank() })
+            check(folders.mapTo(HashSet()) { bookmarkFolderNameKey(it.name) }.size == folders.size)
+        }
         publishFolders(folders)
         return folders
     }
@@ -367,17 +377,20 @@ internal class BookmarkRepository(
                 store = store,
                 site = site,
                 legacyMigration = if (site == Site.E621) {
-                    { importLegacyBookmarks(application, store) }
+                    { forRestore -> importLegacyBookmarks(application, store, forRestore) }
                 } else {
                     null
                 },
             )
         }
 
-        private suspend fun importLegacyBookmarks(context: Context, store: BookmarkStore) {
+        private suspend fun importLegacyBookmarks(context: Context, store: BookmarkStore, forRestore: Boolean) {
             val prefs = context.getSharedPreferences("e621_local", Context.MODE_PRIVATE)
             val raw = prefs.getString("bookmarks", null) ?: return
-            val posts = PostJson.decodeList(raw, Site.E621)
+            val posts = if (forRestore) {
+                val entries = JSONArray(raw)
+                List(entries.length()) { PostJson.fromRestoreRow(entries.getJSONObject(it), Site.E621) }
+            } else PostJson.decodeList(raw, Site.E621)
             if (posts.isNotEmpty() && store.loadBookmarks(Site.E621.id).isEmpty()) {
                 store.replaceBookmarks(
                     Site.E621.id,

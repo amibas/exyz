@@ -96,12 +96,18 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
     /** Only a readable, still-changing target needs another write or approval. */
     fun classifyRetry(plan: BackupRestorePlan) {
         val unknown = RestoreOutcome(RestoreStatus.UNKNOWN)
+        // A retry must still guard matching preferences alongside any pending transaction.
+        val writesPreferences = pending(RestoreCategory.SETTINGS) && plan.settings.overall in
+            setOf(BackupImpactStatus.CHANGE, BackupImpactStatus.CLEAR) || plan.basis.sites.any { (site, basis) ->
+                pending(RestoreCategory.SAVED_SEARCHES, site) && basis.desiredSavedSearches != null &&
+                    basis.desiredSavedSearches != basis.targetSavedSearches
+            }
         for ((site, basis) in plan.basis.sites) {
             for (category in libraryCategories) {
                 if (!pending(category, site)) continue
                 val target = RestoreTarget(category, site)
                 val before = basis.library
-                if (before == null) record(target, unknown)
+                if (before == null || category in basis.unreadableLibrary) record(target, unknown)
                 else if (before.matches(category, checkNotNull(basis.desiredLibrary))) {
                     record(target, before.outcome(category, RestoreStatus.MATCHING))
                 }
@@ -117,7 +123,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
                 val target = RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)
                 val desired = basis.desiredSavedSearches
                 if (!basis.credentialsReadable || desired == null) record(target, unknown)
-                else if (desired == basis.targetSavedSearches && !pending(RestoreCategory.ACCOUNT, site)) {
+                else if (!writesPreferences && desired == basis.targetSavedSearches && !pending(RestoreCategory.ACCOUNT, site)) {
                     record(target, RestoreOutcome(RestoreStatus.MATCHING, desired.size))
                 }
             }
@@ -126,7 +132,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
             val target = RestoreTarget(RestoreCategory.SETTINGS)
             when (plan.settings.overall) {
                 BackupImpactStatus.UNKNOWN -> record(target, unknown)
-                BackupImpactStatus.UNCHANGED -> record(target, RestoreOutcome(RestoreStatus.MATCHING))
+                BackupImpactStatus.UNCHANGED -> if (!writesPreferences) record(target, RestoreOutcome(RestoreStatus.MATCHING))
                 else -> Unit
             }
         }
@@ -152,7 +158,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
             if (!returned || !committed) {
                 // A matching value alone could be another writer's. Reading also republishes Room state.
                 val actual = try {
-                    store.readLibrary(before.site, includeHistory = category == RestoreCategory.BROWSING_HISTORY)
+                    store.readLibraryForRestore(before.site, category)
                 } catch (_: Exception) {
                     null
                 }
@@ -180,7 +186,7 @@ internal fun BackupSiteSnapshot.matches(category: RestoreCategory, other: Backup
 }
 
 // These repositories sort rows by timestamp on publication. The list order is not persisted.
-private fun <T> List<T>.sameRows(other: List<T>): Boolean = this == other || size == other.size && toSet().containsAll(other)
+internal fun <T> List<T>.sameRows(other: List<T>): Boolean = this == other || size == other.size && toSet().containsAll(other)
 
 private fun BackupSiteSnapshot.outcome(category: RestoreCategory, status: RestoreStatus) = when (category) {
     RestoreCategory.POST_BOOKMARKS -> RestoreOutcome(status, bookmarks.bookmarks.size, bookmarks.folders.size)

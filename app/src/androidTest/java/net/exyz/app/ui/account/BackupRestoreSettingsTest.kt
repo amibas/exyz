@@ -57,6 +57,8 @@ import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.RestoreCategory
 import net.exyz.app.data.RestoreMode
 import net.exyz.app.data.RestoreOptions
+import net.exyz.app.data.RestoreStatus
+import net.exyz.app.data.RestoreTarget
 import net.exyz.app.data.plan
 import net.exyz.app.data.downloadKey
 import net.exyz.app.data.libraryCategories
@@ -696,6 +698,70 @@ class BackupRestoreSettingsTest {
     }
 
     @Test
+    fun matchingSearchesAndSettingsStayGuardedThroughRepeatedPreferenceConflicts() = withLiveStore { store ->
+        val repo = appContainer.settingsRepository
+        runBlocking {
+            val site = Site.E621
+            val other = Site.BLEP
+            val scope = store.readCredentials(site)?.accountScope()
+            val otherScope = store.readCredentials(other)?.accountScope()
+            val initial = store.readSettings()
+            val backup = BackupSnapshot(
+                sites = Site.entries.associateWith {
+                    store.readLibrary(it, includeHistory = false).copy(savedSearches = when (it) {
+                        site -> listOf("incoming")
+                        other -> listOf("matching")
+                        else -> emptyList()
+                    })
+                },
+                settings = initial,
+            )
+            val file = encodeBackup(BackupPayload(123, backup))
+            for (mode in RestoreMode.entries) {
+                repo.saveDownloadPreferences(initial.download)
+                repo.setSavedSearches(site, scope, listOf("original"))
+                repo.setSavedSearches(other, otherScope, listOf("matching"))
+                val racing = object : BackupRestoreStore by store {
+                    var edit = 0
+                    override suspend fun restorePreferences(
+                        settings: BackupSettings?,
+                        savedSearches: Map<Site, BackupSavedSearches>,
+                        includedSites: Set<Site>,
+                        expected: BackupRestoreBasis,
+                        onCommitted: () -> Unit,
+                    ) {
+                        when (edit++) {
+                            0 -> repo.setSavedSearches(other, otherScope, listOf("edited"))
+                            1 -> repo.saveDownloadPreferences(initial.download.copy(wifiOnly = !initial.download.wifiOnly))
+                        }
+                        store.restorePreferences(settings, savedSearches, includedSites, expected, onCommitted)
+                    }
+                }
+                val coordinator = BackupRestoreCoordinator(racing)
+                val backupFile = coordinator.preview(coordinator.inspect(file))
+                val approved = coordinator.plan(backupFile, RestoreOptions(mode, applySettings = true))
+                val first = coordinator.restore(approved) {}
+                assertTrue(first.needsConfirmation)
+                val otherSearches = RestoreTarget(RestoreCategory.SAVED_SEARCHES, other)
+                assertEquals(RestoreStatus.NOT_ATTEMPTED, first.report.outcomes.getValue(otherSearches).status)
+                assertEquals(listOf("original"), repo.savedSearches(site, scope))
+                assertEquals(listOf("edited"), repo.savedSearches(other, otherScope))
+                val second = coordinator.restore(first.plan, first.report) {}
+                assertTrue(second.needsConfirmation)
+                assertEquals(RestoreStatus.NOT_ATTEMPTED, second.report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+                assertEquals(!initial.download.wifiOnly, store.readSettings().download.wifiOnly)
+                assertEquals(listOf("original"), repo.savedSearches(site, scope))
+                assertEquals(listOf("edited"), repo.savedSearches(other, otherScope))
+                assertTrue(coordinator.restore(second.plan, second.report) {}.report.complete)
+                assertEquals(initial.download, store.readSettings().download)
+                val merged = mode == RestoreMode.MERGE
+                assertEquals(if (merged) listOf("original", "incoming") else listOf("incoming"), repo.savedSearches(site, scope))
+                assertEquals(if (merged) listOf("edited", "matching") else listOf("matching"), repo.savedSearches(other, otherScope))
+            }
+        }
+    }
+
+    @Test
     fun ordinarySettingsAndSearchWritesAtCommitInvalidateTheWholePreferencesEdit() = withLiveStore { store ->
         val repo = appContainer.settingsRepository
         val site = Site.E621
@@ -836,6 +902,26 @@ class BackupRestoreSettingsTest {
     ))
 
     @Test
+    fun previewSameCountReadingProgressChangeReportsTotalRemainsWithoutClaimingAllUpdated() = withLiveStore { store ->
+        val localProgress = (1L..100L).map { id -> ReadingProgress(Site.E621, id, id * 10L, 1, 10, false, id) }
+        val backupProgress = localProgress.mapIndexed { index, entry ->
+            if (index == 0) entry.copy(lastPostId = 9_999L, lastPage = 5, updatedAt = 200L) else entry
+        }
+        runBlocking { store.seedLibrary(BackupSiteSnapshot(Site.E621, readingProgress = localProgress)) }
+        val backup = partialBackup(BackupSiteSnapshot(Site.E621, readingProgress = backupProgress))
+        openGeneral(TestDocuments(backup), store)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        val label = context.getString(R.string.backup_preview_category_reading_progress)
+        compose.onNodeWithText(context.getString(R.string.backup_preview_impact_update_same_count, label, 100, 100))
+            .performScrollTo().assertIsDisplayed()
+        assertEquals(
+            localProgress.toSet(),
+            runBlocking { store.readLibrary(Site.E621, includeHistory = false).readingProgress.toSet() },
+        )
+    }
+
+    @Test
     fun previewShowsActualChangesClearOmittedAndUnknownWithoutWriting() = withLiveStore { store ->
         val local = library(740L)
         runBlocking { store.seedLibrary(local) }
@@ -865,6 +951,10 @@ class BackupRestoreSettingsTest {
     fun previewReportsUnknownCountsWhenLocalLibraryCannotBeRead() = withLiveStore { store ->
         val unreadableStore = object : BackupRestoreStore by store {
             override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot {
+                throw IOException("library unreadable")
+            }
+
+            override suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot {
                 throw IOException("library unreadable")
             }
         }

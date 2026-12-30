@@ -20,7 +20,7 @@
     <string name="backup_preview_category_saved_searches">已保存的搜索</string>
     <string name="backup_preview_category_account">已登录的账号</string>
     <string name="backup_preview_impact_change">%1$s：%2$d → %3$d（备份：%4$d）</string>
-    <string name="backup_preview_impact_update_same_count">%1$s：将更新 %2$d 项（备份：%3$d）</string>
+    <string name="backup_preview_impact_update_same_count">%1$s：内容将发生变化，总数仍为 %2$d 项（备份：%3$d）</string>
     <string name="backup_preview_impact_clear">%1$s：将清空本地 %2$d 项（备份为空）</string>
     <string name="backup_preview_impact_unchanged">%1$s：无变化（%2$d）</string>
     <string name="backup_preview_impact_omitted">%1$s：未包含，保持不变</string>

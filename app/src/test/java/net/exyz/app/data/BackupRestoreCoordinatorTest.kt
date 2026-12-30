@@ -175,6 +175,43 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
+    fun retryRecoversProgressWhileAnotherCategoryOnTheSameSiteRemainsUnreadable() = runBlocking {
+        val site = Site.E621
+        val posts = RestoreTarget(RestoreCategory.POST_BOOKMARKS, site)
+        val progress = RestoreTarget(RestoreCategory.READING_PROGRESS, site)
+        val artists = RestoreTarget(RestoreCategory.ARTIST_SUBSCRIPTIONS, site)
+        val incoming = library(site, 20)
+        val sites = Site.entries.associateWith { if (it == site) incoming else BackupSiteSnapshot(it) }
+        val backup = PreparedBackup.decode(encodeBackup(BackupPayload(123, BackupSnapshot(sites))), null)
+        for (mode in RestoreMode.entries) {
+            val store = FakeBackupStore().apply { failLibrary = progress }
+            val coordinator = BackupRestoreCoordinator(store)
+            val first = coordinator.restore(coordinator.plan(backup, RestoreOptions(mode))) {}
+            assertEquals(RestoreStatus.RESTORED, first.report.outcomes.getValue(posts).status)
+            assertEquals(RestoreStatus.FAILED, first.report.outcomes.getValue(progress).status)
+
+            store.failLibrary = null
+            store.unreadableTargets += setOf(posts, artists)
+            val retry = coordinator.restore(first.plan, first.report) {}
+            assertFalse(retry.needsConfirmation)
+            assertTrue(retry.report.outcomes.getValue(posts).skipped)
+            assertEquals(RestoreOutcome(RestoreStatus.UNKNOWN), retry.report.outcomes[artists])
+            assertEquals(RestoreOutcome(RestoreStatus.RESTORED, 1), retry.report.outcomes[progress])
+            assertEquals(incoming.readingProgress, store.libraries.getValue(site).readingProgress)
+            assertTrue(store.libraries.getValue(site).artistSubscriptions.isEmpty())
+            assertEquals(incoming.browsingHistory, store.libraries.getValue(site).browsingHistory)
+
+            store.unreadableTargets -= artists
+            val review = coordinator.restore(retry.plan, retry.report) {}
+            assertTrue(review.needsConfirmation)
+            assertTrue(store.libraries.getValue(site).artistSubscriptions.isEmpty())
+            val done = coordinator.restore(review.plan, review.report) {}
+            assertTrue(done.report.complete)
+            assertEquals(incoming.artistSubscriptions, store.libraries.getValue(site).artistSubscriptions)
+        }
+    }
+
+    @Test
     fun unreadableCommitBlocksOnlyThatLibraryAndALaterMatchIsNeverAttributed() = runBlocking {
         val site = Site.E621
         val history = RestoreTarget(RestoreCategory.BROWSING_HISTORY, site)
@@ -514,6 +551,9 @@ class BackupRestoreCoordinatorTest {
                 if (unavailable && "preferences" in store.writes) throw IOException("private")
                 return store.readSettings()
             }
+            override suspend fun readSafeOnly(site: Site): Boolean =
+                readSettings().let { it.siteContent[site]?.safeOnly ?: SiteContentSettings().safeOnly }
+            override suspend fun readSessionSettings(): BackupSettings = readSettings()
         }
         val coordinator = BackupRestoreCoordinator(failing)
         val backup = prepare(coordinator, setOf(site))
@@ -535,6 +575,77 @@ class BackupRestoreCoordinatorTest {
         assertEquals(emptyList<String>(), checked.savedSearches)
         assertEquals(true, checked.safeOnly)
         assertEquals(written, store.writes)
+    }
+
+    @Test
+    fun sessionRecoveryIsolatesUnrelatedSiteGuestPreferenceFailure() = runBlocking {
+        val site = Site.E621
+        val store = FakeBackupStore().apply {
+            settings = BackupSettings.fromAppSettings(
+                AppSettings(
+                    activeSite = site,
+                    siteContent = mapOf(site to SiteContentSettings(safeOnly = false)),
+                ),
+            )
+            accounts[site] = Credentials("alice", "alice-key", "1")
+            savedSearches[site to "id:1"] = listOf("kept")
+        }
+        var failFullSettings = false
+        var failAfterReload = false
+        val scoped = object : BackupRestoreStore by store {
+            override suspend fun readSettings(): BackupSettings {
+                if (failFullSettings) throw IOException("blep guest corrupt")
+                return store.readSettings()
+            }
+            override suspend fun readSafeOnly(site: Site): Boolean =
+                store.settings.siteContent[site]?.safeOnly ?: SiteContentSettings().safeOnly
+            override suspend fun readSessionSettings(): BackupSettings = store.settings
+            override suspend fun reloadDownloadSettings(): DownloadSettingsReload {
+                if (failAfterReload) failFullSettings = true
+                return store.reloadDownloadSettings()
+            }
+        }
+        val coordinator = BackupRestoreCoordinator(scoped)
+        val backup = prepare(coordinator, setOf(site))
+        failFullSettings = true
+
+        val checked = coordinator.recheckSession(site)
+        assertTrue(checked.credentialsReadable)
+        assertEquals(false, checked.safeOnly)
+        assertEquals(listOf("kept"), checked.savedSearches)
+
+        val noSettingsRun = coordinator.restore(
+            coordinator.plan(backup, RestoreOptions(RestoreMode.MERGE, applySettings = false)),
+        ) { result ->
+            val actual = result.sites.getValue(site)
+            assertTrue(actual.credentialsReadable)
+            assertEquals(false, actual.safeOnly)
+            assertNull(result.settings)
+        }
+        assertNull(noSettingsRun.report.outcomes[RestoreTarget(RestoreCategory.SESSION)])
+        assertNull(noSettingsRun.report.outcomes[RestoreTarget(RestoreCategory.SESSION, site)])
+
+        failFullSettings = false
+        val withSettingsBackup = coordinator.preview(
+            coordinator.inspect(
+                encodeBackup(
+                    BackupPayload(
+                        123L,
+                        BackupSnapshot(sites = mapOf(site to BackupSiteSnapshot(site)), settings = store.settings),
+                    ),
+                ),
+            ),
+        )
+        val plan = coordinator.plan(withSettingsBackup, RestoreOptions(RestoreMode.MERGE, applySettings = true))
+        failAfterReload = true
+        val withSettingsRun = coordinator.restore(plan) { result ->
+            val actual = result.sites.getValue(site)
+            assertTrue(actual.credentialsReadable)
+            assertEquals(false, actual.safeOnly)
+            assertEquals(site, result.settings?.activeSite)
+        }
+        assertNull(withSettingsRun.report.outcomes[RestoreTarget(RestoreCategory.SESSION)])
+        assertNull(withSettingsRun.report.outcomes[RestoreTarget(RestoreCategory.SESSION, site)])
     }
 
     @Test
@@ -1322,6 +1433,7 @@ private class FakeBackupStore : BackupRestoreStore {
     var failLibrary: RestoreTarget? = null
     var libraryFault = LibraryFault.BEFORE
     var unreadable: Site? = null
+    val unreadableTargets = mutableSetOf<RestoreTarget>()
     var unreadableCredentials: Site? = null
     var unreadableSearches: Site? = null
     var unreadableSettings = false
@@ -1331,6 +1443,11 @@ private class FakeBackupStore : BackupRestoreStore {
         if (site == unreadable) throw IOException("storage error")
         val library = libraries.getValue(site)
         return if (includeHistory) library else library.copy(browsingHistory = null)
+    }
+
+    override suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot {
+        if (RestoreTarget(category, site) in unreadableTargets) throw IOException("storage error")
+        return readLibrary(site, category == RestoreCategory.BROWSING_HISTORY)
     }
 
     override suspend fun readAllSavedSearches(site: Site): List<String> {

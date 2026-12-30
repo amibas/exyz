@@ -33,17 +33,28 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
 
 class BackupRestoreProcessTest {
     // For actual process death, run instrumentation with -e backupProcess prepare, then -e backupProcess reopen.
-    // Without arguments exercise the same fresh-owner contract in a single invocation.
     @Test
     fun freshOwnerRequiresSelectionAndUnlockAndRechecksCurrentStorage() = runBlocking<Unit> {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val phase = InstrumentationRegistry.getArguments().getString("backupProcess")
+        assumeTrue("Requires two instrumentation processes", phase == "prepare" || phase == "reopen")
+        checkReopen(phase)
+    }
+
+    @Test
+    fun explicitCloseDropsRetryAndRequiresUnlockEvenInSameProcess() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("backupProcess") == null)
+        checkReopen(null)
+    }
+
+    private suspend fun checkReopen(phase: String?) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = File(context.cacheDir, "restore-process-${if (phase == null) "local" else "external"}")
         val document = File(directory, "backup.json")
         val pid = File(directory, "pid")
@@ -63,7 +74,8 @@ class BackupRestoreProcessTest {
         } else {
             assertNotEquals(pid.readText(), Process.myPid().toString())
         }
-        val app = (context.applicationContext as ExyzApp).appContainer
+        val application = context.applicationContext as ExyzApp
+        val app = application.appContainer
         val site = Site.E621
         suspend fun open(reopening: Boolean) {
             val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -75,13 +87,21 @@ class BackupRestoreProcessTest {
                 val account = store.readCredentials(site)?.accountScope()
                 val factory = viewModelFactory {
                     initializer {
-                        BackupRestoreViewModel(BackupRestoreCoordinator(store), SafBackupDocuments(context.contentResolver)) {
+                        BackupRestoreViewModel(
+                            BackupRestoreCoordinator(store), SafBackupDocuments(context.contentResolver), application.backupRestoreSession,
+                        ) {
                             throw IOException("session unavailable")
                         }
                     }
                 }
                 withContext(Dispatchers.Main) {
-                    val flow = ViewModelProvider.create(owner, factory)[BackupRestoreViewModel::class]
+                    val flow = ViewModelProvider(owner, factory)[BackupRestoreViewModel::class.java]
+                    if (reopening && phase == null) {
+                        val retained = flow.screen.value as BackupScreen.Result
+                        assertFalse(retained.report.complete)
+                        assertTrue(retained.retryPlan != null)
+                        flow.dismiss()
+                    }
                     assertEquals(BackupScreen.Idle, flow.screen.value)
                     flow.showImportPicker()
                     flow.pickerLaunched()
@@ -98,6 +118,7 @@ class BackupRestoreProcessTest {
                         assertEquals(2, searches.localCount)
                         assertEquals(3, searches.desiredCount)
                         assertEquals(listOf("edit-a", "edit-b"), settings.savedSearches(site, account))
+                        flow.dismiss()
                     } else {
                         assertEquals(0, searches.localCount)
                         flow.confirmPreview()

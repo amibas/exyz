@@ -42,9 +42,14 @@ internal class PreparedBackup private constructor(internal val payload: BackupPa
 
 internal interface BackupRestoreStore {
     suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot
+    /** Only the requested category is populated. A partial or unreadable category must throw. */
+    suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot
     suspend fun readAllSavedSearches(site: Site): List<String>
     suspend fun readSavedSearches(site: Site, scope: String?): List<String>
     suspend fun readSettings(): BackupSettings
+    suspend fun readSafeOnly(site: Site): Boolean =
+        readSettings().let { it.siteContent[site]?.safeOnly ?: SiteContentSettings().safeOnly }
+    suspend fun readSessionSettings(): BackupSettings = readSettings()
     suspend fun readCredentials(site: Site): Credentials?
     /** Replace one atomic group. Acknowledge the commit before any subsequent work that may fail. */
     suspend fun replaceLibrary(
@@ -146,8 +151,8 @@ internal class BackupRestoreCoordinator(
         val basis = plan.basis
         val settingsTarget = RestoreTarget(RestoreCategory.SETTINGS)
         for ((site, local) in basis.sites) {
-            if (!local.libraryReadable && libraryCategories.any { attempt.pending(it, site) }) {
-                for (category in libraryCategories) {
+            if (local.unreadableLibrary.any { attempt.pending(it, site) }) {
+                for (category in local.unreadableLibrary) {
                     if (attempt.pending(category, site)) attempt.stop(RestoreTarget(category, site))
                 }
                 return
@@ -201,8 +206,14 @@ internal class BackupRestoreCoordinator(
         }
         var committed = false
         val completed = if (changedSettings != null || changedSearches.isNotEmpty()) {
+            val guard = basis.copy(
+                verifySettings = settings,
+                verifySearchSites = basis.sites.keys.filterTo(mutableSetOf()) {
+                    attempt.pending(RestoreCategory.SAVED_SEARCHES, it)
+                },
+            )
             try {
-                store.restorePreferences(changedSettings, changedSearches, includedSites, basis) { committed = true }
+                store.restorePreferences(changedSettings, changedSearches, includedSites, guard) { committed = true }
                 committed
             } catch (conflict: RestoreConflict) {
                 throw conflict
@@ -211,18 +222,20 @@ internal class BackupRestoreCoordinator(
             }
         } else true
 
-        // A conflict invalidates the basis even for entries that appeared to match.
-        if (settings != null && changedSettings == null) {
-            attempt.record(settingsTarget, RestoreOutcome(RestoreStatus.MATCHING))
-        }
-        for ((site, local) in basis.sites) {
-            if (site !in changedSearches && attempt.pending(RestoreCategory.SAVED_SEARCHES, site)) {
-                val count = checkNotNull(local.desiredSavedSearches).size
-                attempt.record(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site), RestoreOutcome(RestoreStatus.MATCHING, count))
-            }
-        }
         if (!completed) {
             var verifiedCommittedSettings: BackupSettings? = null
+            if (settings != null && changedSettings == null) {
+                val actual = try {
+                    store.readSettings().normalized()
+                } catch (_: Exception) {
+                    null
+                }
+                if (actual != null && settings.sameBasis(actual, basis.settings, includedSites)) {
+                    attempt.record(settingsTarget, RestoreOutcome(RestoreStatus.MATCHING))
+                } else {
+                    attempt.stop(settingsTarget, RestoreOutcome(RestoreStatus.UNKNOWN))
+                }
+            }
             if (changedSettings != null) {
                 val actual = try {
                     store.readSettings().normalized()
@@ -239,6 +252,21 @@ internal class BackupRestoreCoordinator(
                     else -> RestoreOutcome(RestoreStatus.UNKNOWN)
                 }
                 attempt.stop(settingsTarget, outcome)
+            }
+            for ((site, local) in basis.sites) {
+                if (site !in changedSearches && attempt.pending(RestoreCategory.SAVED_SEARCHES, site)) {
+                    val actual = try {
+                        store.readSavedSearches(site, local.targetScope)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val target = RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)
+                    if (actual != null && actual == local.targetSavedSearches) {
+                        attempt.record(target, RestoreOutcome(RestoreStatus.MATCHING, actual.size))
+                    } else {
+                        attempt.stop(target, RestoreOutcome(RestoreStatus.UNKNOWN))
+                    }
+                }
             }
             for ((site, saved) in changedSearches) {
                 val actual = try {
@@ -257,6 +285,16 @@ internal class BackupRestoreCoordinator(
             }
             if (verifiedCommittedSettings != null) syncDownloadSettings(attempt, verifiedCommittedSettings.download)
             return
+        }
+        // A conflict invalidates the basis even for entries that appeared to match.
+        if (settings != null && changedSettings == null) {
+            attempt.record(settingsTarget, RestoreOutcome(RestoreStatus.MATCHING))
+        }
+        for ((site, local) in basis.sites) {
+            if (site !in changedSearches && attempt.pending(RestoreCategory.SAVED_SEARCHES, site)) {
+                val count = checkNotNull(local.desiredSavedSearches).size
+                attempt.record(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site), RestoreOutcome(RestoreStatus.MATCHING, count))
+            }
         }
         if (changedSettings != null) attempt.record(settingsTarget, RestoreOutcome(RestoreStatus.RESTORED))
         for ((site, saved) in changedSearches) {
@@ -321,7 +359,7 @@ internal class BackupRestoreCoordinator(
     }
 
     private suspend fun recover(sites: Set<Site>, attempt: RestoreAttempt, readSettings: Boolean = false): BackupRestoreResult {
-        val settings = sessionSettings()
+        val settings = if (readSettings) sessionSettings() else null
         if (readSettings && settings == null) attempt.stop(RestoreTarget(RestoreCategory.SESSION))
         val actualSites = sites.associateWith { site ->
             val current = readSession(site, settings)
@@ -330,22 +368,29 @@ internal class BackupRestoreCoordinator(
             }
             current
         }
-        return BackupRestoreResult(actualSites, settings.takeIf { readSettings })
+        return BackupRestoreResult(actualSites, settings)
     }
 
     /** Recheck only device storage. The session may outlive the restore result and decrypted Backup. */
     suspend fun recheckSession(site: Site): RestoredBackupSite = withContext(Dispatchers.IO) {
-        readSession(site, sessionSettings())
+        readSession(site, settings = null)
     }
 
     private suspend fun sessionSettings(): BackupSettings? = try {
-        store.readSettings()
+        store.readSessionSettings()
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun readSafeOnly(site: Site): Boolean? = try {
+        store.readSafeOnly(site)
     } catch (_: Exception) {
         null
     }
 
     private suspend fun readSession(site: Site, settings: BackupSettings?): RestoredBackupSite {
         val safeOnly = settings?.let { it.siteContent[site]?.safeOnly ?: SiteContentSettings().safeOnly }
+            ?: readSafeOnly(site)
         val account = try {
             store.readCredentials(site)
         } catch (_: Exception) {

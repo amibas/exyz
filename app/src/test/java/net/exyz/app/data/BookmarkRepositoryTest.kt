@@ -17,7 +17,7 @@ import org.junit.Test
 class BookmarkRepositoryTest {
     private object TestCodec : BookmarkCodec {
         override fun encode(post: Post): String = post.id.toString()
-        override fun decode(payload: String, site: Site): Post? =
+        override fun decode(payload: String, site: Site, forRestore: Boolean): Post? =
             payload.toLongOrNull()?.let { testPost(it, site) }
     }
 
@@ -289,6 +289,28 @@ class BookmarkRepositoryTest {
         assertNull(snapshot.bookmarks.first { it.post.id == 1L }.folderId)
         assertNull(snapshot.bookmarks.first { it.post.id == 3L }.folderId)
         assertEquals(listOf(alpha), snapshot.folders)
+    }
+
+    @Test
+    fun restoreRejectsDroppedPostsAndBrokenFoldersEvenWhenTheOrdinaryListLooksUnchanged() = runBlocking {
+        val store = FakeBookmarkStore()
+        val repo = repository(store)
+        val site = Site.E621
+        val empty = repo.readSnapshot()
+        for (bad in listOf(BookmarkEntity(site.id, 1, 0, "bad"), BookmarkEntity(site.id, 1, 0, "2"))) {
+            store.replaceBookmarks(site.id, listOf(bad))
+            assertEquals(empty, repo.readSnapshot())
+            assertTrue(runCatching { repo.readSnapshot(forRestore = true) }.isFailure)
+            val incoming = BookmarkLibrarySnapshot(site, bookmarks = listOf(PostBookmark(testPost(3))))
+            assertTrue(runCatching { repo.replaceSnapshot(incoming, expected = empty) }.isFailure)
+            assertEquals(listOf(bad), store.loadBookmarks(site.id))
+        }
+        val dangling = BookmarkEntity(site.id, 1, 0, "1", folderId = "missing")
+        store.replaceBookmarks(site.id, listOf(dangling))
+        val unassigned = repo.readSnapshot()
+        assertNull(unassigned.bookmarks.single().folderId)
+        assertTrue(runCatching { repo.replaceSnapshot(empty, expected = unassigned) }.isFailure)
+        assertEquals(listOf(dangling), store.loadBookmarks(site.id))
     }
 
     @Test

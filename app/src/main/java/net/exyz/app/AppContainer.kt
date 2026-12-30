@@ -213,7 +213,7 @@ internal fun SiteSession.blockUnverifiedStorage(settings: SettingsRepository, lo
                 return@withContext RestoredBackupSite(null, null, null, credentialsReadable = false)
             }
             val safeOnly = try {
-                settings.readBackupSettings().siteContent.getValue(site).safeOnly
+                settings.readSafeOnly(site)
             } catch (_: Exception) {
                 null
             }

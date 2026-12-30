@@ -19,7 +19,7 @@ import org.json.JSONObject
 
 internal interface BrowsingHistoryStore {
     /** Returns the site's entries ordered by descending view time and Post ID. */
-    suspend fun loadAll(site: String): List<BrowsingHistoryEntry>
+    suspend fun loadAll(site: String, forRestore: Boolean = false): List<BrowsingHistoryEntry>
     suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int)
     suspend fun delete(site: String, postId: Long)
     suspend fun clear(site: String)
@@ -29,11 +29,13 @@ internal interface BrowsingHistoryStore {
 internal class RoomBrowsingHistoryStore(
     private val dao: BrowsingHistoryDao,
 ) : BrowsingHistoryStore {
-    override suspend fun loadAll(site: String): List<BrowsingHistoryEntry> {
+    override suspend fun loadAll(site: String, forRestore: Boolean): List<BrowsingHistoryEntry> {
         val resolvedSite = requireNotNull(Site.fromId(site))
-        return dao.loadAll(site).mapNotNull { entity ->
+        val rows = dao.loadAll(site)
+        val entries = rows.mapNotNull { entity ->
             try {
-                val post = PostJson.fromJson(JSONObject(entity.payload), resolvedSite)
+                val payload = JSONObject(entity.payload)
+                val post = if (forRestore) PostJson.fromRestoreRow(payload, resolvedSite) else PostJson.fromJson(payload, resolvedSite)
                 if (post.id == entity.postId) {
                     BrowsingHistoryEntry(resolvedSite, post.withoutFavorite(), entity.viewedAt)
                 } else null
@@ -41,6 +43,8 @@ internal class RoomBrowsingHistoryStore(
                 null
             }
         }
+        if (forRestore) check(entries.size == rows.size)
+        return entries
     }
 
     override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {
@@ -68,9 +72,7 @@ internal class BrowsingHistoryRepository(
     private val _history = MutableStateFlow<List<BrowsingHistoryEntry>>(emptyList())
     val history: StateFlow<List<BrowsingHistoryEntry>> = _history.asStateFlow()
 
-    suspend fun load(): List<BrowsingHistoryEntry> = withContext(Dispatchers.IO) {
-        mutex.withLock { reloadLocked() }
-    }
+    suspend fun load(): List<BrowsingHistoryEntry> = readSnapshot()
 
     suspend fun record(post: Post) = withContext(Dispatchers.IO) {
         require(post.site == site)
@@ -105,12 +107,14 @@ internal class BrowsingHistoryRepository(
         }
     }
 
-    suspend fun readSnapshot(): List<BrowsingHistoryEntry> = load()
+    suspend fun readSnapshot(forRestore: Boolean = false): List<BrowsingHistoryEntry> = withContext(Dispatchers.IO) {
+        mutex.withLock { reloadLocked(forRestore) }
+    }
 
     suspend fun replaceSnapshot(items: List<BrowsingHistoryEntry>, expected: List<BrowsingHistoryEntry>? = null) = withContext(Dispatchers.IO) {
         require(items.all { it.site == site })
         mutex.withLock {
-            if (expected != null && reloadLocked() != expected) throw RestoreConflict()
+            if (expected != null && reloadLocked(forRestore = true) != expected) throw RestoreConflict()
             val next = boundedBrowsingHistory(items.asSequence())
             store.replaceAll(site.id, next)
             _history.value = next
@@ -122,8 +126,9 @@ internal class BrowsingHistoryRepository(
         if (!loaded) reloadLocked()
     }
 
-    private suspend fun reloadLocked(): List<BrowsingHistoryEntry> {
-        val stored = store.loadAll(site.id)
+    private suspend fun reloadLocked(forRestore: Boolean = false): List<BrowsingHistoryEntry> {
+        val stored = store.loadAll(site.id, forRestore)
+        if (forRestore) check(stored.size <= BROWSING_HISTORY_LIMIT)
         val bounded = if (stored.size > BROWSING_HISTORY_LIMIT) stored.take(BROWSING_HISTORY_LIMIT) else stored
         _history.value = bounded
         loaded = true

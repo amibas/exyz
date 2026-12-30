@@ -21,9 +21,23 @@ internal class LiveBackupStore(
         )
     }
 
+    override suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot {
+        val repositories = siteLibraries(site)
+        return when (category) {
+            RestoreCategory.POST_BOOKMARKS -> BackupSiteSnapshot(site, bookmarks = repositories.bookmarks.readSnapshot(forRestore = true))
+            RestoreCategory.POOL_BOOKMARKS -> BackupSiteSnapshot(site, poolBookmarks = repositories.poolBookmarks.readSnapshot())
+            RestoreCategory.READING_PROGRESS -> BackupSiteSnapshot(site, readingProgress = repositories.readingProgress.readSnapshot())
+            RestoreCategory.ARTIST_SUBSCRIPTIONS -> BackupSiteSnapshot(site, artistSubscriptions = repositories.artistSubscriptions.readSnapshot(forRestore = true))
+            RestoreCategory.BROWSING_HISTORY -> BackupSiteSnapshot(site, browsingHistory = repositories.browsingHistory.readSnapshot(forRestore = true))
+            else -> error("Expected library category")
+        }
+    }
+
     override suspend fun readAllSavedSearches(site: Site): List<String> = settingsRepository.allBackupSavedSearches(site)
     override suspend fun readSavedSearches(site: Site, scope: String?): List<String> = settingsRepository.savedSearches(site, scope)
     override suspend fun readSettings(): BackupSettings = settingsRepository.readBackupSettings()
+    override suspend fun readSafeOnly(site: Site): Boolean = settingsRepository.readSafeOnly(site)
+    override suspend fun readSessionSettings(): BackupSettings = settingsRepository.readSessionSettings()
     override suspend fun readCredentials(site: Site): Credentials? = CredentialStore(context, site).loadForBackup()
 
     override suspend fun replaceLibrary(
@@ -55,10 +69,11 @@ internal class LiveBackupStore(
     ) {
         // Keep each destination account stable until DataStore has committed the scoped searches.
         CredentialStore.Writer.withLock {
-            for ((site, searches) in savedSearches) {
+            for (site in savedSearches.keys + expected.verifySearchSites) {
                 val basis = expected.sites.getValue(site)
+                val scope = savedSearches[site]?.scope ?: basis.targetScope
                 val current = readCredentials(site)?.let { BackupAccount.fromCredentials(site, it) }
-                if (!basis.credentialsReadable || current != basis.targetAccount || searches.scope != basis.targetScope) {
+                if (!basis.credentialsReadable || current != basis.targetAccount || scope != basis.targetScope) {
                     throw RestoreConflict()
                 }
             }

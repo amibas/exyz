@@ -20,7 +20,7 @@
     <string name="backup_preview_category_saved_searches">Saved searches</string>
     <string name="backup_preview_category_account">Signed-in account</string>
     <string name="backup_preview_impact_change">%1$s: %2$d → %3$d (backup: %4$d)</string>
-    <string name="backup_preview_impact_update_same_count">%1$s: %2$d will be updated (backup: %3$d)</string>
+    <string name="backup_preview_impact_update_same_count">%1$s: contents will change; total remains %2$d (backup: %3$d)</string>
     <string name="backup_preview_impact_clear">%1$s: clear %2$d local (backup is empty)</string>
     <string name="backup_preview_impact_unchanged">%1$s: no changes (%2$d)</string>
     <string name="backup_preview_impact_omitted">%1$s: omitted, preserved</string>

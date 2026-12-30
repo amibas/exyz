@@ -2,6 +2,7 @@ package net.exyz.app.data
 
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -38,6 +39,30 @@ import org.junit.Test
 import java.io.IOException
 
 class SettingsRepositoryTest {
+    @Test
+    fun corruptGuestPreferencesOnOtherSiteDoNotBlockSafeOnlyOrSessionSettings() = runBlocking {
+        val fakeStore = InMemoryPreferencesDataStore(
+            emptyPreferences().toMutablePreferences().apply {
+                this[stringPreferencesKey("active_site")] = Site.BLEP.id
+                this[booleanPreferencesKey("safe_only:${Site.E621.id}")] = false
+                this[stringPreferencesKey("local_preferences:${Site.BLEP.id}:")] = "{not-json"
+            },
+        )
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = SettingsRepository(fakeStore, scope)
+            assertTrue(runCatching { repo.readBackupSettings() }.isFailure)
+            assertFalse(repo.readSafeOnly(Site.E621))
+            assertTrue(repo.readSafeOnly(Site.BLEP))
+            val session = repo.readSessionSettings()
+            assertEquals(Site.BLEP, session.activeSite)
+            assertFalse(session.siteContent.getValue(Site.E621).safeOnly)
+            assertTrue(session.guestPreferences.isEmpty())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     fun updateStateSurvivesRepositoryRecreationAndPortableSettingsRestore() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -237,7 +262,7 @@ class SettingsRepositoryTest {
             repo.setSavedSearches(site, "id:42", listOf("acct-1"))
             val siteBasis = BackupSiteRestoreBasis(
                 site = site,
-                libraryReadable = true,
+                unreadableLibrary = emptySet(),
                 library = BackupSiteSnapshot(site),
                 desiredLibrary = BackupSiteSnapshot(site),
                 credentialsReadable = true,
@@ -318,6 +343,80 @@ class SettingsRepositoryTest {
                 )
             }.exceptionOrNull()
             assertTrue(malformed != null && malformed !is RestoreConflict)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun restoreBackupPreferencesGuardReverifiesUnwrittenSettingsAndMatchingSites() = runBlocking {
+        val fakeStore = InMemoryPreferencesDataStore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = SettingsRepository(fakeStore, scope)
+            val site = Site.E621
+            val other = Site.BLEP
+            val omitted = Site.FLOOFGENS
+            val initial = repo.readBackupSettings().normalized()
+            repo.setSavedSearches(site, null, listOf("local"))
+            repo.setSavedSearches(other, null, listOf("matching"))
+            fakeStore.updateData { prefs ->
+                prefs.toMutablePreferences().apply {
+                    this[stringPreferencesKey("local_preferences:${omitted.id}:")] = "{bad-json"
+                }
+            }
+            fun siteBasis(target: Site, queries: List<String>) = BackupSiteRestoreBasis(
+                site = target,
+                unreadableLibrary = emptySet(),
+                library = BackupSiteSnapshot(target),
+                desiredLibrary = BackupSiteSnapshot(target),
+                credentialsReadable = true,
+                localAccount = null,
+                localScope = null,
+                targetAccount = null,
+                targetScope = null,
+                localSavedSearchesReadable = true,
+                localSavedSearches = queries,
+                targetSavedSearchesReadable = true,
+                targetSavedSearches = queries,
+                desiredSavedSearches = queries,
+            )
+            val basis = BackupRestoreBasis(
+                mode = RestoreMode.REPLACE,
+                sites = mapOf(
+                    site to siteBasis(site, listOf("local")),
+                    other to siteBasis(other, listOf("matching")),
+                ),
+                settingsReadable = true,
+                settings = initial,
+                verifySettings = initial,
+                verifySearchSites = setOf(site, other),
+            )
+            val writeOnlySite = mapOf(site to BackupSavedSearches(null, listOf("incoming")))
+
+            // Same-count edit on an unwritten matching site must stop the transaction.
+            repo.setSavedSearches(other, null, listOf("edited"))
+            assertThrows(RestoreConflict::class.java) {
+                runBlocking { repo.restoreBackupPreferences(null, writeOnlySite, setOf(site, other), basis) }
+            }
+            assertEquals(listOf("local"), repo.savedSearches(site, null))
+
+            val afterOther = basis.copy(sites = basis.sites + (other to siteBasis(other, listOf("edited"))))
+            // Concurrent edit on unwritten matching settings must stop the transaction.
+            repo.saveDownloadPreferences(initial.download.copy(wifiOnly = !initial.download.wifiOnly))
+            assertThrows(RestoreConflict::class.java) {
+                runBlocking { repo.restoreBackupPreferences(null, writeOnlySite, setOf(site, other), afterOther) }
+            }
+            assertEquals(listOf("local"), repo.savedSearches(site, null))
+
+            // Once basis matches, only the written site commits; unwritten settings/other stay untouched,
+            // and corrupt guest preferences on an omitted site do not block the guard.
+            val currentDownload = repo.readDownloadPreferences()
+            val afterSettings = afterOther.copy(settings = initial.copy(download = currentDownload))
+            repo.restoreBackupPreferences(null, writeOnlySite, setOf(site, other), afterSettings)
+            assertEquals(listOf("incoming"), repo.savedSearches(site, null))
+            assertEquals(listOf("edited"), repo.savedSearches(other, null))
+            assertEquals(currentDownload, repo.readDownloadPreferences())
         } finally {
             scope.cancel()
         }

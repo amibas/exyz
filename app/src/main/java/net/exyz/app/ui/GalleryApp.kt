@@ -982,10 +982,10 @@ internal fun GalleryApp(
                             }
                         },
                         logout = {
+                            val logoutEpoch = siteSession.epoch.get()
                             scope.launch {
                                 try {
-                                    session.credentialStore.clear()
-                                    siteSession.switchAccount(net.exyz.app.data.Credentials.ANONYMOUS)
+                                    siteSession.signOut(logoutEpoch) { clear(session.credentialStore) }
                                 } catch (_: UnconfirmedCredentialCommit) {
                                     siteSession.blockUnverifiedStorage(settingsStore, session.credentialStore::loadForBackup)
                                 }

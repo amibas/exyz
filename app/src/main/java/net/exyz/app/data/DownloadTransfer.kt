@@ -398,13 +398,13 @@ internal class AndroidLegacyDownloadCleanup(
 
 /** Wakes or reschedules the single unique background download drain worker. */
 internal interface DownloadScheduler {
-    fun schedule(wifiOnly: Boolean)
-    fun reschedule(wifiOnly: Boolean)
+    suspend fun schedule(wifiOnly: Boolean)
+    suspend fun reschedule(wifiOnly: Boolean)
 }
 
 internal object NoOpDownloadScheduler : DownloadScheduler {
-    override fun schedule(wifiOnly: Boolean) = Unit
-    override fun reschedule(wifiOnly: Boolean) = Unit
+    override suspend fun schedule(wifiOnly: Boolean) = Unit
+    override suspend fun reschedule(wifiOnly: Boolean) = Unit
 }
 
 internal object NoOpLegacyDownloadCleanup : LegacyDownloadCleanup {

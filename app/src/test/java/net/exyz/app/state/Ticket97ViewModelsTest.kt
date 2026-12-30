@@ -111,7 +111,7 @@ private class FakeBookmarkStore : BookmarkStore {
 private class FakeHistoryStore : BrowsingHistoryStore {
     val entries = mutableListOf<BrowsingHistoryEntry>()
 
-    override suspend fun loadAll(site: String) = entries.filter { it.site == Site.E621 }
+    override suspend fun loadAll(site: String, forRestore: Boolean) = entries.filter { it.site == Site.E621 }
     override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {
         entries.removeAll { it.postId == entry.postId }
         entries.add(0, entry)
@@ -952,7 +952,7 @@ class Ticket97ViewModelsTest {
             codec = object : BookmarkCodec {
                 private val byId = mutableMapOf<String, Post>()
                 override fun encode(post: Post): String = post.id.toString().also { byId[it] = post }
-                override fun decode(payload: String, site: Site): Post? = byId[payload]
+                override fun decode(payload: String, site: Site, forRestore: Boolean): Post? = byId[payload]
             },
         )
         val historyRepo = BrowsingHistoryRepository(FakeHistoryStore(), Site.E621)
@@ -1120,7 +1120,7 @@ class Ticket97ViewModelsTest {
         }
         val postRepo = BookmarkRepository(postStore, site, codec = object : BookmarkCodec {
             override fun encode(post: Post) = "saved"
-            override fun decode(payload: String, site: Site) = post
+            override fun decode(payload: String, site: Site, forRestore: Boolean) = post
         })
         val poolStore = FakePoolBookmarkStore().apply {
             items += PoolBookmarkEntity(site.id, 7L, "Saved pool", "Description", "series", 3L, null, 1L, 1L)

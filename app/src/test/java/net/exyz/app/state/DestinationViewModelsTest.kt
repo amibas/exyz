@@ -587,7 +587,7 @@ class DestinationViewModelsTest {
         var now = 1_000L
         val historyStore = object : BrowsingHistoryStore {
             val entries = mutableListOf<BrowsingHistoryEntry>()
-            override suspend fun loadAll(site: String) = entries.toList()
+            override suspend fun loadAll(site: String, forRestore: Boolean) = entries.toList()
             override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {
                 entries.removeAll { it.postId == entry.postId }
                 entries.add(0, entry)

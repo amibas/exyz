@@ -3,6 +3,7 @@ package net.exyz.app.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import net.exyz.app.model.BookmarkLibrarySnapshot
 import net.exyz.app.model.Site
 
 internal enum class BackupImpactStatus {
@@ -27,7 +28,7 @@ internal data class BackupCategoryImpact(
 /** Captured in-memory local state used to detect intervening edits before commit. */
 internal data class BackupSiteRestoreBasis(
     val site: Site,
-    val libraryReadable: Boolean,
+    val unreadableLibrary: Set<RestoreCategory>,
     val library: BackupSiteSnapshot?,
     val desiredLibrary: BackupSiteSnapshot?,
     val credentialsReadable: Boolean,
@@ -43,7 +44,7 @@ internal data class BackupSiteRestoreBasis(
     val guestMergeDestination: String? = null,
 ) {
     override fun toString(): String =
-        "BackupSiteRestoreBasis(site=$site, libraryReadable=$libraryReadable, credentialsReadable=$credentialsReadable, " +
+        "BackupSiteRestoreBasis(site=$site, unreadableLibrary=$unreadableLibrary, credentialsReadable=$credentialsReadable, " +
             "localSavedSearchesReadable=$localSavedSearchesReadable, targetSavedSearchesReadable=$targetSavedSearchesReadable)"
 }
 
@@ -52,6 +53,8 @@ internal data class BackupRestoreBasis(
     val sites: Map<Site, BackupSiteRestoreBasis>,
     val settingsReadable: Boolean,
     val settings: BackupSettings?,
+    val verifySettings: BackupSettings? = null,
+    val verifySearchSites: Set<Site> = emptySet(),
 ) {
     override fun toString(): String =
         "BackupRestoreBasis(sites=${sites.keys}, settingsReadable=$settingsReadable)"
@@ -239,9 +242,23 @@ internal suspend fun BackupRestoreCoordinator.plan(
 
     for ((site, incomingSite) in payload.snapshot.sites) {
         fun pending(category: RestoreCategory) = attempt.pending(category, site)
-        val (libraryReadable, localLibrary) = if (libraryCategories.any(::pending)) {
-            readOptional { store.readLibrary(site, pending(RestoreCategory.BROWSING_HISTORY)) }
-        } else false to null
+        val unreadableLibrary = mutableSetOf<RestoreCategory>()
+        suspend fun read(category: RestoreCategory): BackupSiteSnapshot? {
+            if (!pending(category)) return null
+            val snapshot = readOptional { store.readLibraryForRestore(site, category) }.second
+            if (snapshot == null || category == RestoreCategory.BROWSING_HISTORY && snapshot.browsingHistory == null) {
+                unreadableLibrary += category
+            }
+            return snapshot
+        }
+        val localLibrary = if (libraryCategories.any(::pending)) BackupSiteSnapshot(
+            site = site,
+            bookmarks = read(RestoreCategory.POST_BOOKMARKS)?.bookmarks ?: BookmarkLibrarySnapshot(site),
+            poolBookmarks = read(RestoreCategory.POOL_BOOKMARKS)?.poolBookmarks.orEmpty(),
+            readingProgress = read(RestoreCategory.READING_PROGRESS)?.readingProgress.orEmpty(),
+            artistSubscriptions = read(RestoreCategory.ARTIST_SUBSCRIPTIONS)?.artistSubscriptions.orEmpty(),
+            browsingHistory = read(RestoreCategory.BROWSING_HISTORY)?.browsingHistory,
+        ) else null
         val includeSearches = pending(RestoreCategory.SAVED_SEARCHES)
         val (credentialsReadable, rawCredentials) = if (includeSearches || pending(RestoreCategory.ACCOUNT)) {
             readOptional { store.readCredentials(site) }
@@ -285,34 +302,34 @@ internal suspend fun BackupRestoreCoordinator.plan(
 
         val excluded = BackupCategoryImpact(BackupImpactStatus.NOT_SELECTED)
         val postBookmarks = if (!pending(RestoreCategory.POST_BOOKMARKS)) excluded
-        else if (libraryReadable && localLibrary != null && desiredSite != null) {
+        else if (RestoreCategory.POST_BOOKMARKS !in unreadableLibrary && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.bookmarks.bookmarks, incomingSite.bookmarks.bookmarks, desiredSite.bookmarks.bookmarks, replace)
         } else unknownImpact(incomingSite.bookmarks.bookmarks.size)
 
         val bookmarkFolders = if (!pending(RestoreCategory.POST_BOOKMARKS)) excluded
-        else if (libraryReadable && localLibrary != null && desiredSite != null) {
+        else if (RestoreCategory.POST_BOOKMARKS !in unreadableLibrary && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.bookmarks.folders, incomingSite.bookmarks.folders, desiredSite.bookmarks.folders, replace)
         } else unknownImpact(incomingSite.bookmarks.folders.size)
 
         val poolBookmarks = if (!pending(RestoreCategory.POOL_BOOKMARKS)) excluded
-        else if (libraryReadable && localLibrary != null && desiredSite != null) {
-            compareListImpact(localLibrary.poolBookmarks, incomingSite.poolBookmarks, desiredSite.poolBookmarks, replace)
+        else if (RestoreCategory.POOL_BOOKMARKS !in unreadableLibrary && localLibrary != null && desiredSite != null) {
+            compareListImpact(localLibrary.poolBookmarks, incomingSite.poolBookmarks, desiredSite.poolBookmarks, replace) { a, b -> a.sameRows(b) }
         } else unknownImpact(incomingSite.poolBookmarks.size)
 
         val readingProgress = if (!pending(RestoreCategory.READING_PROGRESS)) excluded
-        else if (libraryReadable && localLibrary != null && desiredSite != null) {
-            compareListImpact(localLibrary.readingProgress, incomingSite.readingProgress, desiredSite.readingProgress, replace)
+        else if (RestoreCategory.READING_PROGRESS !in unreadableLibrary && localLibrary != null && desiredSite != null) {
+            compareListImpact(localLibrary.readingProgress, incomingSite.readingProgress, desiredSite.readingProgress, replace) { a, b -> a.sameRows(b) }
         } else unknownImpact(incomingSite.readingProgress.size)
 
         val artistSubscriptions = if (!pending(RestoreCategory.ARTIST_SUBSCRIPTIONS)) excluded
-        else if (libraryReadable && localLibrary != null && desiredSite != null) {
+        else if (RestoreCategory.ARTIST_SUBSCRIPTIONS !in unreadableLibrary && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.artistSubscriptions, incomingSite.artistSubscriptions, desiredSite.artistSubscriptions, replace)
         } else unknownImpact(incomingSite.artistSubscriptions.size)
 
         val browsingHistory = when {
             incomingSite.browsingHistory == null -> BackupCategoryImpact(BackupImpactStatus.OMITTED)
             !pending(RestoreCategory.BROWSING_HISTORY) -> excluded
-            libraryReadable && localLibrary != null && desiredSite != null -> compareListImpact(
+            RestoreCategory.BROWSING_HISTORY !in unreadableLibrary && localLibrary != null && desiredSite != null -> compareListImpact(
                 local = localLibrary.browsingHistory.orEmpty(),
                 incoming = incomingSite.browsingHistory,
                 desired = desiredSite.browsingHistory.orEmpty(),
@@ -398,7 +415,7 @@ internal suspend fun BackupRestoreCoordinator.plan(
 
         siteBases[site] = BackupSiteRestoreBasis(
             site = site,
-            libraryReadable = libraryReadable,
+            unreadableLibrary = unreadableLibrary,
             library = localLibrary,
             desiredLibrary = desiredSite,
             credentialsReadable = credentialsReadable,
@@ -452,9 +469,10 @@ private fun <T> compareListImpact(
     incoming: List<T>,
     desired: List<T>,
     replace: Boolean,
+    matches: (List<T>, List<T>) -> Boolean = { a, b -> a == b },
 ): BackupCategoryImpact {
     val status = when {
-        local == desired -> BackupImpactStatus.UNCHANGED
+        matches(local, desired) -> BackupImpactStatus.UNCHANGED
         replace && incoming.isEmpty() && local.isNotEmpty() -> BackupImpactStatus.CLEAR
         else -> BackupImpactStatus.CHANGE
     }

@@ -28,6 +28,7 @@ import net.exyz.app.bootstrapSiteSession
 import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.BackupPayload
 import net.exyz.app.data.BackupSnapshot
+import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
@@ -216,6 +217,130 @@ class SiteSessionTest {
             assertEquals(0, session.activeFavoriteMutationCount())
             assertTrue(session.favoriteOverrides.value.isEmpty())
             assertEquals("bob", session.account.value.username)
+        } finally {
+            workerScope.cancel()
+        }
+    }
+
+    @Test
+    fun signOutRunsInsideCredentialLockAndAbortsWhenSessionChanged() = runBlocking {
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                """{"ok":{"id":1,"name":"$username","safe":false,"blocked":""}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.switchAccount(Credentials("alice", "key", "1"))
+        val logoutEpoch = session.epoch.get()
+        val lockHeld = CompletableDeferred<Unit>()
+        val releaseLock = CompletableDeferred<Unit>()
+        val holder = async {
+            CredentialStore.Writer.withLock {
+                lockHeld.complete(Unit)
+                withTimeout(5_000) { releaseLock.await() }
+            }
+        }
+        withTimeout(2_000) { lockHeld.await() }
+        var clearedStale = false
+        val staleSignOut = async {
+            runCatching {
+                session.signOut(logoutEpoch) {
+                    clearedStale = true
+                }
+            }
+        }
+        session.switchAccount(Credentials("bob", "bob-key", "2"))
+        releaseLock.complete(Unit)
+        holder.await()
+        val result = withTimeout(2_000) { staleSignOut.await() }
+        assertTrue(result.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+        assertFalse(clearedStale)
+        assertEquals("bob", session.account.value.username)
+
+        var clearedWhileLocked = false
+        session.signOut(session.epoch.get()) {
+            clearedWhileLocked = Thread.holdsLock(session)
+        }
+        assertTrue(clearedWhileLocked)
+        assertFalse(session.account.value.signedIn)
+    }
+
+    @Test
+    fun reconcileAfterBackupReverifiesWhenAccountOrSafeOnlyChangesBeforePublish() = runBlocking {
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                """{"ok":{"id":3,"name":"$username","safe":false,"blocked":""}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        val staleAlice = RestoredBackupSite(listOf("old"), Credentials("alice", "ak", "1"), true)
+        val carol = RestoredBackupSite(listOf("carol-q"), Credentials("carol", "ck", "3"), false)
+
+        // Account switched between coordinator read and reconcileAfterBackup entry.
+        session.switchAccount(Credentials("carol", "ck", "3"))
+        session.safeOnly.value = false
+        session.reconcileAfterBackup(staleAlice) { carol }
+        assertEquals("carol", session.account.value.username)
+        assertFalse(session.safeOnly.value)
+
+        // Account and safeOnly change while check(site) is suspended.
+        session.switchAccount(Credentials("alice", "ak", "1"))
+        session.safeOnly.value = true
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var calls = 0
+        val reconcile = async {
+            session.reconcileAfterBackup(staleAlice) {
+                calls++
+                if (calls == 1) {
+                    entered.complete(Unit)
+                    withTimeout(5_000) { release.await() }
+                    staleAlice
+                } else {
+                    carol
+                }
+            }
+        }
+        withTimeout(2_000) { entered.await() }
+        session.switchAccount(Credentials("carol", "ck", "3"))
+        session.safeOnly.value = false
+        release.complete(Unit)
+        withTimeout(2_000) { reconcile.await() }
+        assertEquals(2, calls)
+        assertEquals("carol", session.account.value.username)
+        assertFalse(session.safeOnly.value)
+    }
+
+    @Test
+    fun recheckSessionRetriesWhenSafeOnlyChangesDuringStorageRead() = runBlocking {
+        val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val session = createSession(object : NativeBridgeTransport {
+                override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                    """{"ok":{"id":3,"name":"$username","safe":false,"blocked":""}}"""
+                override fun cancel(requestId: Long) = Unit
+            }, customScope = workerScope)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var calls = 0
+            session.blockStorage {
+                calls++
+                if (calls == 1) {
+                    entered.complete(Unit)
+                    withTimeout(5_000) { release.await() }
+                    RestoredBackupSite(emptyList(), Credentials("carol", "ck", "3"), safeOnly = true)
+                } else {
+                    RestoredBackupSite(emptyList(), Credentials("carol", "ck", "3"), safeOnly = false)
+                }
+            }
+            session.safeOnly.value = true
+            session.recheckSession()
+            withTimeout(2_000) { entered.await() }
+            session.safeOnly.value = false
+            release.complete(Unit)
+            val ready = withTimeout(2_000) { session.preferences.state.first { it.filterReady } }
+            assertEquals(2, calls)
+            assertFalse(ready.storageBlocked)
+            assertFalse(session.safeOnly.value)
+            assertEquals("carol", session.account.value.username)
         } finally {
             workerScope.cancel()
         }

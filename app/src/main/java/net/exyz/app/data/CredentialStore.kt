@@ -80,6 +80,10 @@ class CredentialStore(context: Context, private val site: Site) {
             store.saveLocked(credentials)
         }
 
+        fun clear(store: CredentialStore) = synchronized(store.prefs) {
+            store.clearLocked()
+        }
+
         companion object {
             private val lock = Mutex()
             private val writer = Writer()

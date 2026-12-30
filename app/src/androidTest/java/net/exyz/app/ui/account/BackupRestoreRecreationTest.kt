@@ -25,8 +25,14 @@ import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import net.exyz.app.R
 import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.BackupPayload
@@ -40,12 +46,15 @@ import net.exyz.app.data.BackupSnapshot
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.DownloadSettingsReload
 import net.exyz.app.data.RestoreCategory
+import net.exyz.app.data.RestoreMode
+import net.exyz.app.data.RestoreOptions
 import net.exyz.app.data.encodeBackup
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Site
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -68,24 +77,7 @@ class BackupRestoreRecreationTest {
     fun activityRecreationRetainsUnlockedPreviewWorkPartialResultAndRetry() {
         val store = RecreationBackupStore()
         val uri = Uri.parse("content://net.exyz.app.test/recreate.json")
-        val passphrase = "recreate-password".toCharArray()
-        val encrypted = try {
-            encodeBackup(
-                BackupPayload(
-                    exportedAt = 1_800_000_000_000L,
-                    snapshot = BackupSnapshot(
-                        sites = Site.entries.associateWith { site ->
-                            BackupSiteSnapshot(site, savedSearches = if (site == Site.E621) listOf("tag") else emptyList())
-                        },
-                        accounts = mapOf(Site.E621 to BackupAccount(Site.E621, "reader", "secret-key", "9")),
-                        settings = BackupSettings.fromAppSettings(AppSettings(showNotes = false)),
-                    ),
-                ),
-                passphrase,
-            )
-        } finally {
-            passphrase.fill('\u0000')
-        }
+        val encrypted = encryptedRecreationBackup()
         val reads = AtomicInteger()
         val documents = object : BackupDocuments {
             override suspend fun read(uri: Uri): String {
@@ -195,6 +187,104 @@ class BackupRestoreRecreationTest {
     }
 }
 
+private fun encryptedRecreationBackup(): String {
+    val passphrase = "recreate-password".toCharArray()
+    return try {
+        encodeBackup(
+            BackupPayload(
+                exportedAt = 1_800_000_000_000L,
+                snapshot = BackupSnapshot(
+                    sites = Site.entries.associateWith { site ->
+                        BackupSiteSnapshot(site, savedSearches = if (site == Site.E621) listOf("tag") else emptyList())
+                    },
+                    accounts = mapOf(Site.E621 to BackupAccount(Site.E621, "reader", "secret-key", "9")),
+                    settings = BackupSettings.fromAppSettings(AppSettings(showNotes = false)),
+                ),
+            ),
+            passphrase,
+        )
+    } finally {
+        passphrase.fill('\u0000')
+    }
+}
+
+class BackupRestoreLifetimeTest {
+    @Test
+    fun newActivitiesSharePreviewPendingCommitAndRetryUntilClosed() = runBlocking<Unit> {
+        val store = RecreationBackupStore()
+        val coordinator = BackupRestoreCoordinator(store)
+        val session = BackupRestoreSession()
+        val encrypted = encryptedRecreationBackup()
+        val documents = object : BackupDocuments {
+            override suspend fun read(uri: Uri) = encrypted
+            override suspend fun write(uri: Uri, backup: String) = error("Unexpected export")
+        }
+        val refreshed = mutableListOf<Int>()
+        var previous: BackupRestoreViewModel? = null
+        suspend fun visit(id: Int, use: suspend (BackupRestoreViewModel) -> Unit) {
+            ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+                lateinit var model: BackupRestoreViewModel
+                scenario.onActivity { activity ->
+                    val factory = viewModelFactory {
+                        initializer {
+                            BackupRestoreViewModel(coordinator, documents, session) { refreshed += id }
+                        }
+                    }
+                    model = ViewModelProvider(activity, factory)[BackupRestoreViewModel::class.java]
+                    assertNotSame(previous, model)
+                    previous = model
+                }
+                withTimeout(10_000) {
+                    withContext(Dispatchers.Main) { use(model) }
+                }
+            }
+        }
+        val approved = RestoreOptions(RestoreMode.REPLACE, applySettings = false)
+        visit(1) { flow ->
+            flow.showImportPicker()
+            flow.pickerLaunched()
+            flow.importDocument(Uri.parse("content://net.exyz.app.test/restore.json"))
+            flow.screen.first { it is BackupScreen.Unlock }
+            flow.unlock("recreate-password".toCharArray())
+            flow.screen.first { it is BackupScreen.Preview }
+            flow.selectRestoreMode(RestoreMode.REPLACE)
+            flow.setApplySettings(false)
+            flow.screen.first { it is BackupScreen.Preview && it.plan != null }
+        }
+        try {
+            visit(2) { flow ->
+                assertEquals(approved, (flow.screen.value as BackupScreen.Preview).options)
+                flow.confirmPreview()
+                store.entered.await()
+            }
+            visit(3) { flow ->
+                assertEquals(BackupScreen.Working(R.string.backup_restoring), flow.screen.value)
+                flow.confirmPreview()
+                store.release.complete(Unit)
+                flow.screen.first { it is BackupScreen.Result }
+                assertEquals(listOf(3), refreshed)
+            }
+        } finally {
+            store.release.complete(Unit)
+        }
+        visit(4) { flow ->
+            val result = flow.screen.value as BackupScreen.Result
+            assertEquals(approved, checkNotNull(result.retryPlan).options)
+            flow.retry()
+            val retried = flow.screen.first { it is BackupScreen.Result } as BackupScreen.Result
+            assertTrue(retried.report.complete)
+            assertEquals(listOf(3, 4), refreshed)
+            assertEquals(listOf("account:e621", "preferences", "preferences"), store.writes)
+            assertEquals(listOf("tag"), store.searches[Site.E621]?.queries)
+        }
+        visit(5) { flow ->
+            assertTrue((flow.screen.value as BackupScreen.Result).report.complete)
+            flow.dismiss()
+        }
+        visit(6) { flow -> assertEquals(BackupScreen.Idle, flow.screen.value) }
+    }
+}
+
 private class RecreationBackupStore : BackupRestoreStore {
     val writes = mutableListOf<String>()
     val entered = CompletableDeferred<Unit>()
@@ -205,6 +295,9 @@ private class RecreationBackupStore : BackupRestoreStore {
 
     override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot =
         BackupSiteSnapshot(site, browsingHistory = if (includeHistory) emptyList() else null)
+
+    override suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot =
+        readLibrary(site, category == RestoreCategory.BROWSING_HISTORY)
 
     override suspend fun readAllSavedSearches(site: Site): List<String> = emptyList()
     override suspend fun readSavedSearches(site: Site, scope: String?): List<String> =

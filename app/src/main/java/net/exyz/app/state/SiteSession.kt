@@ -122,6 +122,19 @@ internal class SiteSession(
         }
     }
 
+    suspend fun signOut(
+        requestEpoch: Long = epoch.get(),
+        clear: CredentialStore.Writer.() -> Unit,
+    ) {
+        CredentialStore.Writer.withLock {
+            synchronized(this@SiteSession) {
+                if (epoch.get() != requestEpoch) throw CancellationException()
+                clear.invoke(this)
+                activate(Credentials.ANONYMOUS, null) {}
+            }
+        }
+    }
+
     private val _savedSearchesEpoch = MutableStateFlow(0L)
     val savedSearchesEpoch: StateFlow<Long> = _savedSearchesEpoch.asStateFlow()
 
@@ -361,17 +374,53 @@ internal class SiteSession(
         if (!preferences.beginStorageCheck()) return
         val current = epoch.get()
         scope.launch {
-            val result = check(site)
-            synchronized(this@SiteSession) {
-                if (current == epoch.get() && storageCheck === check) applySession(result, check)
+            while (true) {
+                val expectedSafe = synchronized(this@SiteSession) {
+                    if (current != epoch.get() || storageCheck !== check) return@launch
+                    safeOnly.value
+                }
+                val result = check(site)
+                val retry = synchronized(this@SiteSession) {
+                    if (current != epoch.get() || storageCheck !== check) return@launch
+                    if (safeOnly.value != expectedSafe) {
+                        true
+                    } else {
+                        applySession(result, check)
+                        false
+                    }
+                }
+                if (!retry) return@launch
             }
         }
     }
 
     suspend fun reconcileAfterBackup(restored: RestoredBackupSite, check: suspend (Site) -> RestoredBackupSite) {
-        if (!applySession(restored, check)) return
+        val appliedEpoch: Long
+        while (true) {
+            val expectedEpoch: Long
+            val expectedSafe: Boolean
+            val expectedCheck: (suspend (Site) -> RestoredBackupSite)?
+            synchronized(this) {
+                expectedEpoch = epoch.get()
+                expectedSafe = safeOnly.value
+                expectedCheck = storageCheck
+            }
+            val verified = check(site)
+            val outcome = synchronized(this) {
+                if (epoch.get() != expectedEpoch || safeOnly.value != expectedSafe || storageCheck !== expectedCheck) {
+                    null
+                } else {
+                    applySession(verified, check) to epoch.get()
+                }
+            }
+            if (outcome != null) {
+                if (!outcome.first) return
+                appliedEpoch = outcome.second
+                break
+            }
+        }
         preferences.awaitLoad()
-        if (!isFilterPolicyReady()) throw IOException("Session refresh failed")
+        if (epoch.get() == appliedEpoch && !isFilterPolicyReady()) throw IOException("Session refresh failed")
     }
 
     @Synchronized

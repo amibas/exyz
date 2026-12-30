@@ -38,6 +38,7 @@ import net.exyz.app.NativeBridgeTransport
 import net.exyz.app.NativeClient
 import net.exyz.app.R
 import net.exyz.app.SiteSessionContainer
+import net.exyz.app.blockUnverifiedStorage
 import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.BackupPayload
 import net.exyz.app.data.BackupRestoreBasis
@@ -184,6 +185,44 @@ class BackupSessionRecoveryTest {
             compose.onNodeWithText(context.getString(R.string.retry)).performClick()
             waitForText(R.string.empty_saved_searches)
             assertEquals(emptyList<String>(), vm.savedSearches.value)
+        } finally {
+            compose.runOnIdle { container.release() }
+            scope.cancel()
+            ioScope.cancel()
+            dataStoreFile.delete()
+            if (previousCreds == null) credStore.clear() else credStore.save(previousCreds)
+        }
+    }
+
+    @Test
+    fun corruptOtherSiteGuestPreferencesDoNotGateActiveSiteRecovery() = runBlocking {
+        val site = Site.E621
+        val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val dataStoreFile = File(context.cacheDir, "backup_session_guest_iso_${System.nanoTime()}.preferences_pb")
+        val dataStore = PreferenceDataStoreFactory.create(scope = ioScope) { dataStoreFile }
+        val settings = SettingsRepository(dataStore, ioScope)
+        val credStore = CredentialStore(context, site)
+        val previousCreds = credStore.loadForBackup()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val container = createContainer(site, credStore, settings, fakePreferencesNative(), scope)
+        val live = LiveBackupStore(context, settings, appContainer::siteLibraries, appContainer.downloadCoordinator)
+        val coordinator = BackupRestoreCoordinator(live)
+        try {
+            credStore.save(Credentials("alice", "alice-key", "1"))
+            settings.setLocalPreferences(Site.BLEP, null, "{corrupt-json")
+            settings.setSavedSearches(site, "id:1", listOf("kept"))
+
+            val rechecked = coordinator.recheckSession(site)
+            assertTrue(rechecked.credentialsReadable)
+            assertEquals("alice", rechecked.credentials?.username)
+            assertEquals(true, rechecked.safeOnly)
+            assertEquals(listOf("kept"), rechecked.savedSearches)
+
+            container.session.blockUnverifiedStorage(settings, credStore::loadForBackup)
+            container.session.recheckSession()
+            val ready = withTimeout(5_000) { container.session.preferences.state.first { it.filterReady } }
+            assertFalse(ready.storageBlocked)
+            assertEquals("alice", container.session.account.value.username)
         } finally {
             compose.runOnIdle { container.release() }
             scope.cancel()

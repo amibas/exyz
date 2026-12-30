@@ -6,10 +6,14 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
@@ -92,18 +96,26 @@ internal sealed interface BackupScreen {
 
 internal class BackupNotice(@get:StringRes val message: Int)
 
-/** Owns transient backup data during picker launches and configuration changes. */
+/** The picker and document access belong to this Activity. Only prepared restores survive its removal. */
 internal class BackupRestoreViewModel(
     private val coordinator: BackupRestoreCoordinator,
     private val documents: BackupDocuments,
-    private val refresh: suspend (BackupRestoreResult) -> Unit,
+    private val session: BackupRestoreSession = BackupRestoreSession(),
+    refresh: suspend (BackupRestoreResult) -> Unit,
 ) : ViewModel() {
-    private val _screen = MutableStateFlow<BackupScreen>(BackupScreen.Idle)
+    private val _screen = session.screen
     val screen = _screen.asStateFlow()
-    private val _notice = MutableStateFlow<BackupNotice?>(null)
-    val notice = _notice.asStateFlow()
+    val notice = session.notice.asStateFlow()
     private var pendingExport: String? = null
-    private var planJob: Job? = null
+    private val hostScope = viewModelScope
+
+    init {
+        session.attach(hostScope, refresh)
+    }
+
+    override fun onCleared() {
+        session.detach(hostScope)
+    }
 
     fun showExportOptions() {
         if (screen.value == BackupScreen.Idle) _screen.value = BackupScreen.ExportOptions
@@ -115,7 +127,7 @@ internal class BackupRestoreViewModel(
 
     fun dismiss() {
         when (val current = screen.value) {
-            BackupScreen.ExportOptions, is BackupScreen.Preview, is BackupScreen.Result -> _screen.value = BackupScreen.Idle
+            BackupScreen.ExportOptions, is BackupScreen.Preview, is BackupScreen.Result -> session.close()
             is BackupScreen.Unlock -> if (!current.checking) _screen.value = BackupScreen.Idle
             else -> Unit
         }
@@ -127,7 +139,7 @@ internal class BackupRestoreViewModel(
             return
         }
         _screen.value = BackupScreen.Working(R.string.backup_preparing)
-        runOperation(R.string.backup_export_failed) {
+        session.runOperation(viewModelScope, R.string.backup_export_failed) {
             try {
                 pendingExport = coordinator.export(options, passphrase)
             } finally {
@@ -147,7 +159,7 @@ internal class BackupRestoreViewModel(
 
     fun pickerUnavailable() {
         pendingExport = null
-        finish(R.string.backup_picker_unavailable)
+        session.finish(R.string.backup_picker_unavailable)
     }
 
     fun exportDocument(uri: Uri?) {
@@ -159,9 +171,9 @@ internal class BackupRestoreViewModel(
             return
         }
         _screen.value = BackupScreen.Working(R.string.backup_writing)
-        runOperation(R.string.backup_export_failed) {
+        session.runOperation(viewModelScope, R.string.backup_export_failed) {
             documents.write(uri, backup)
-            finish(R.string.backup_export_complete)
+            session.finish(R.string.backup_export_complete)
         }
     }
 
@@ -172,7 +184,7 @@ internal class BackupRestoreViewModel(
             return
         }
         _screen.value = BackupScreen.Working(R.string.backup_reading)
-        runOperation(R.string.backup_read_failed) {
+        session.runOperation(viewModelScope, R.string.backup_read_failed) {
             val file = coordinator.inspect(documents.read(uri))
             if (file.info.encrypted) {
                 _screen.value = BackupScreen.Unlock(file)
@@ -192,7 +204,7 @@ internal class BackupRestoreViewModel(
             return
         }
         _screen.value = current.copy(checking = true, incorrect = false)
-        runOperation(R.string.backup_read_failed) {
+        session.runOperation(viewModelScope, R.string.backup_read_failed) {
             val prepared = try {
                 coordinator.preview(current.file, passphrase)
             } catch (_: BackupException.WrongPassphraseOrTampered) {
@@ -214,7 +226,7 @@ internal class BackupRestoreViewModel(
             mode = mode,
             applySettings = current.backup.summary.includesSettings && mode == RestoreMode.REPLACE,
         )
-        refreshPreviewPlan(current, next)
+        session.refreshPreviewPlan(coordinator, current, next)
     }
 
     fun setApplySettings(enabled: Boolean) {
@@ -222,25 +234,72 @@ internal class BackupRestoreViewModel(
         if (current.progress != null || !current.backup.summary.includesSettings) return
         val next = current.options.copy(applySettings = enabled)
         if (next == current.options) return
-        refreshPreviewPlan(current, next)
+        session.refreshPreviewPlan(coordinator, current, next)
     }
 
     fun confirmPreview() {
         val current = screen.value as? BackupScreen.Preview ?: return
-        restore(current.plan ?: return, current.progress)
+        session.restore(coordinator, current.plan ?: return, current.progress)
     }
 
     fun retry() {
         val current = screen.value as? BackupScreen.Result ?: return
-        restore(current.retryPlan ?: return, current.report)
+        session.restore(coordinator, current.retryPlan ?: return, current.report)
     }
 
-    private fun restore(approved: BackupRestorePlan, previous: RestoreReport?) {
+    fun acknowledge(notice: BackupNotice) {
+        session.notice.compareAndSet(notice, null)
+    }
+}
+
+/** Main-thread, in-memory state. Publication targets only hosts still open after persistence. */
+internal class BackupRestoreSession {
+    val screen = MutableStateFlow<BackupScreen>(BackupScreen.Idle)
+    val notice = MutableStateFlow<BackupNotice?>(null)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val hosts = mutableMapOf<CoroutineScope, suspend (BackupRestoreResult) -> Unit>()
+    private var planJob: Job? = null
+    private var restoreJob: Job? = null
+
+    fun attach(host: CoroutineScope, refresh: suspend (BackupRestoreResult) -> Unit) {
+        hosts[host] = refresh
+    }
+
+    fun detach(host: CoroutineScope) {
+        hosts.remove(host)
+        if (hosts.isNotEmpty() || restoreJob?.isActive == true) return
+        when (screen.value) {
+            is BackupScreen.Preview, is BackupScreen.Result -> Unit
+            else -> close()
+        }
+    }
+
+    fun close() {
         planJob?.cancel()
-        _screen.value = BackupScreen.Working(R.string.backup_restoring)
-        runOperation(R.string.backup_restore_failed) {
-            val run = coordinator.restore(approved, previous, refresh)
-            _screen.value = if (run.needsConfirmation) {
+        planJob = null
+        restoreJob = null
+        screen.value = BackupScreen.Idle
+    }
+
+    private suspend fun refresh(result: BackupRestoreResult) {
+        // A host created after persistence bootstraps from storage. Clearing an old one cancels only its refresh.
+        var failure: Exception? = null
+        for ((host, publish) in hosts.toMap()) {
+            try {
+                host.async { publish(result) }.await()
+            } catch (e: Exception) {
+                if (host.isActive) failure = e
+            }
+        }
+        failure?.let { throw it }
+    }
+
+    fun restore(coordinator: BackupRestoreCoordinator, approved: BackupRestorePlan, previous: RestoreReport?) {
+        planJob?.cancel()
+        screen.value = BackupScreen.Working(R.string.backup_restoring)
+        restoreJob = runOperation(scope, R.string.backup_restore_failed) {
+            val run = coordinator.restore(approved, previous, ::refresh)
+            screen.value = if (run.needsConfirmation) {
                 BackupScreen.Preview(
                     backup = run.plan.backup,
                     options = run.plan.options,
@@ -252,16 +311,16 @@ internal class BackupRestoreViewModel(
         }
     }
 
-    private fun refreshPreviewPlan(current: BackupScreen.Preview, nextOptions: RestoreOptions) {
+    fun refreshPreviewPlan(coordinator: BackupRestoreCoordinator, current: BackupScreen.Preview, nextOptions: RestoreOptions) {
         val backup = current.backup
         planJob?.cancel()
-        _screen.value = current.copy(
+        screen.value = current.copy(
             options = nextOptions,
             plan = null,
             loadingPlan = true,
             confirmationRequired = false,
         )
-        planJob = viewModelScope.launch {
+        planJob = scope.launch {
             val computed = try {
                 coordinator.plan(backup, nextOptions)
             } catch (e: CancellationException) {
@@ -269,24 +328,20 @@ internal class BackupRestoreViewModel(
             } catch (_: Exception) {
                 val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
                 if (stillCurrent.backup === backup && stillCurrent.options == nextOptions) {
-                    _screen.value = stillCurrent.copy(loadingPlan = false)
-                    _notice.value = BackupNotice(R.string.backup_read_failed)
+                    screen.value = stillCurrent.copy(loadingPlan = false)
+                    notice.value = BackupNotice(R.string.backup_read_failed)
                 }
                 return@launch
             }
             val stillCurrent = screen.value as? BackupScreen.Preview ?: return@launch
             if (stillCurrent.backup === backup && stillCurrent.options == nextOptions) {
-                _screen.value = stillCurrent.copy(plan = computed, loadingPlan = false)
+                screen.value = stillCurrent.copy(plan = computed, loadingPlan = false)
             }
         }
     }
 
-    fun acknowledge(notice: BackupNotice) {
-        _notice.compareAndSet(notice, null)
-    }
-
-    private fun runOperation(@StringRes failure: Int, action: suspend () -> Unit) {
-        viewModelScope.launch {
+    fun runOperation(scope: CoroutineScope, @StringRes failure: Int, action: suspend () -> Unit): Job =
+        scope.launch {
             try {
                 action()
             } catch (e: CancellationException) {
@@ -303,10 +358,9 @@ internal class BackupRestoreViewModel(
                 finish(failure)
             }
         }
-    }
 
-    private fun finish(@StringRes message: Int) {
-        _screen.value = BackupScreen.Idle
-        _notice.value = BackupNotice(message)
+    fun finish(@StringRes message: Int) {
+        screen.value = BackupScreen.Idle
+        notice.value = BackupNotice(message)
     }
 }

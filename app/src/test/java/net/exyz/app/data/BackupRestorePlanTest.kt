@@ -79,6 +79,46 @@ class BackupRestorePlanTest {
     }
 
     @Test
+    fun poolAndProgressPreviewDetectsOneChangedRowButIgnoresOrder() = runBlocking {
+        val site = Site.E621
+        val rows = (1L..100L).map { planLibrary(site, it) }
+        val local = BackupSiteSnapshot(
+            site = site,
+            poolBookmarks = rows.map { it.poolBookmarks.single() },
+            readingProgress = rows.map { it.readingProgress.single() },
+        )
+        val store = FakePlanStore().apply { libraries[site] = local }
+        val coordinator = BackupRestoreCoordinator(store)
+
+        suspend fun plan(incoming: BackupSiteSnapshot, mode: RestoreMode): BackupSiteRestorePlan {
+            val backup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
+                sites = planSites(incoming),
+            )))))
+            return coordinator.plan(backup, RestoreOptions(mode)).sites.getValue(site)
+        }
+
+        val reordered = local.copy(
+            poolBookmarks = local.poolBookmarks.reversed(),
+            readingProgress = local.readingProgress.reversed(),
+        )
+        for (mode in RestoreMode.entries) {
+            val impact = plan(reordered, mode)
+            assertEquals(BackupCategoryImpact(BackupImpactStatus.UNCHANGED, 100, 100, 100), impact.poolBookmarks)
+            assertEquals(BackupCategoryImpact(BackupImpactStatus.UNCHANGED, 100, 100, 100), impact.readingProgress)
+        }
+
+        val changed = reordered.copy(
+            poolBookmarks = reordered.poolBookmarks.map { if (it.poolId == 50L) it.copy(name = "Changed", updatedAt = 200L) else it },
+            readingProgress = reordered.readingProgress.map { if (it.poolId == 50L) it.copy(lastPostId = 500L, updatedAt = 200L) else it },
+        )
+        for (mode in RestoreMode.entries) {
+            val impact = plan(changed, mode)
+            assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 100, 100, 100), impact.poolBookmarks)
+            assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 100, 100, 100), impact.readingProgress)
+        }
+    }
+
+    @Test
     fun emptyIncludedCategoriesClearInReplacePreserveInMergeAndOmissionsPreserveInBoth() = runBlocking {
         val local = planLibrary(Site.E621, 10L)
         val store = FakePlanStore().apply {
@@ -389,6 +429,9 @@ private class FakePlanStore : BackupRestoreStore {
         val library = libraries.getValue(site)
         return if (includeHistory) library else library.copy(browsingHistory = null)
     }
+
+    override suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot =
+        readLibrary(site, category == RestoreCategory.BROWSING_HISTORY)
 
     override suspend fun readAllSavedSearches(site: Site): List<String> = emptyList()
 
