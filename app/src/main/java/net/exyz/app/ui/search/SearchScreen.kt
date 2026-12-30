@@ -134,6 +134,7 @@ internal fun SearchScreen(
         val inPlace = onSearchSubmit(submitted, filters)
         focus.clearFocus()
         if (inPlace) {
+            onSidePaneVisibleChange(submitted.isEmpty() && filters.isEmpty())
             input = SearchInput.Submitted
             lastObservedText = submitted
             if (textFieldState.text.toString() != submitted) {
@@ -144,7 +145,6 @@ internal fun SearchScreen(
             input = SearchInput.RetainedDraft
             lastObservedText = textFieldState.text.toString()
         }
-        onSidePaneVisibleChange(submitted.isEmpty() && filters.isEmpty())
     }
 
     fun complete(tag: String) {

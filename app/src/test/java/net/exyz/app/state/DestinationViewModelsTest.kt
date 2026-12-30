@@ -205,6 +205,33 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun restoredSearchWaitsForPolicyAndFallsBackOnlyWhenItsPageDisappears() = runBlocking {
+        val pages = CopyOnWriteArrayList<Int>()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                val page = opJson.substringAfter("\"page\":").takeWhile(Char::isDigit).toInt()
+                pages += page
+                return if (page == 3) """{"ok":[]}""" else """{"ok":[${postJson(page.toLong())}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(paginated = true)) }
+        settings.setRecentSearches(Site.E621, queries = listOf("bear", "fox"))
+        session.preferences.clear()
+        val search = FeedViewModel(session, settings, page = GalleryPage.SEARCH, coroutineScope = scope)
+        search.restoreSearch("fox", emptyMap(), SortMode.NEWEST, RankingPeriod.DAY, 2)
+        assertTrue(pages.isEmpty())
+        session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = ""))
+        withTimeout(2_000) { search.state.first { it.page == 2 } }
+        assertEquals(listOf(2), pages)
+        search.restoreSearch("fox", emptyMap(), SortMode.NEWEST, RankingPeriod.DAY, 3)
+        val first = withTimeout(2_000) { search.state.first { it.page == 1 } }
+        assertEquals(1L, first.posts.single().id)
+        assertEquals(listOf(2, 3, 1), pages)
+        assertEquals(listOf("bear", "fox"), settings.recentSearches(Site.E621))
+    }
+
+    @Test
     fun popularWaitsForPolicyAndOnlyLoadsTheLatestSelectedPeriod() = runBlocking {
         val requests = CopyOnWriteArrayList<String>()
         val (session, _) = newSession(object : NativeBridgeTransport {

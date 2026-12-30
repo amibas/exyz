@@ -151,7 +151,6 @@ import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.state.SortMode
 import net.exyz.app.state.adjacentPosts
-import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.StartupUpdateSheet
 import net.exyz.app.ui.about.isActiveUpdateTransfer
@@ -218,6 +217,7 @@ import net.exyz.app.ui.post.rememberPoolDownloadAction
 import net.exyz.app.ui.search.DownloadSearch
 import net.exyz.app.ui.search.FavoriteSearch
 import net.exyz.app.ui.search.SearchScreen
+import net.exyz.app.ui.search.SearchViewport
 import net.exyz.app.ui.subscriptions.ManageSubscriptionsSheet
 import net.exyz.app.ui.subscriptions.SubscriptionsScreen
 import net.exyz.app.ui.theme.ExyzMotion
@@ -506,7 +506,6 @@ internal fun GalleryApp(
         subscriptionsVm.unreadState()
     }
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)
-    val searchDisplay = displays.forPage(GalleryPage.SEARCH)
     val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
     val subscriptionsDisplay = displays.forPage(GalleryPage.SUBSCRIPTIONS)
     var bookmarksPools by rememberSaveable(site.id) { mutableStateOf(false) }
@@ -516,7 +515,6 @@ internal fun GalleryApp(
     }
     val activePage = activeDestination.galleryPage
     val activeDisplay = activePage?.let(displays::forPage) ?: displays.global
-    var searchSidePaneVisible by rememberSaveable { mutableStateOf(true) }
 
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
@@ -564,7 +562,6 @@ internal fun GalleryApp(
     )
 
     val feedGrid = rememberPostGridScrollStates()
-    val searchGrid = rememberPostGridScrollStates()
     val popularGrid = rememberPostGridScrollStates()
     val bookmarksGrid = rememberPostGridScrollStates()
     val historyGrid = rememberPostGridScrollStates()
@@ -628,9 +625,6 @@ internal fun GalleryApp(
 
 
     fun navigate(target: Destination) {
-        if (target == Destination.Search) {
-            searchSidePaneVisible = true
-        }
         quickReadBookmark = null
         manageSubscriptions = false
         if (AppRoute.Subscriptions in backStack &&
@@ -643,9 +637,7 @@ internal fun GalleryApp(
     }
 
     fun submitSearch(rawQuery: String) {
-        val query = normalizeSearchQuery(rawQuery)
-        searchSidePaneVisible = query.isEmpty()
-        navigator.openSearch(query)
+        navigator.openSearch(rawQuery)
     }
 
     fun openDetail(pool: PoolSummary, fromBookmark: Boolean = false) {
@@ -739,7 +731,7 @@ internal fun GalleryApp(
     var bottomBarHidden by remember { mutableStateOf(false) }
     val activeGridState = when (activeDestination) {
         Destination.Browse -> feedGrid
-        Destination.Search -> searchGrid
+        Destination.Search -> null
         Destination.Popular -> popularGrid
         Destination.Bookmarks -> bookmarksGrid.takeUnless { bookmarksPools }
         Destination.History -> historyGrid
@@ -747,8 +739,7 @@ internal fun GalleryApp(
         Destination.Subscriptions -> subscriptionsGrid
         Destination.Pools, Destination.Downloads, Destination.Account, Destination.Login -> null
     }
-    LaunchedEffect(activeGridState, activeDisplay.layoutMode) {
-        val grid = activeGridState ?: return@LaunchedEffect
+    suspend fun trackBottomBar(grid: PostGridScrollStates) {
         var (previousIndex, previousOffset) = grid.position(activeDisplay.layoutMode)
         snapshotFlow { grid.position(activeDisplay.layoutMode) }
             .collect { (index, offset) ->
@@ -760,6 +751,9 @@ internal fun GalleryApp(
                 previousIndex = index
                 previousOffset = offset
             }
+    }
+    LaunchedEffect(activeGridState, activeDisplay.layoutMode) {
+        if (activeGridState != null) trackBottomBar(activeGridState)
     }
     LaunchedEffect(currentRoute, activeDisplay.layoutMode, activeDisplay.autoHideHeader, bookmarksPools) {
         bottomBarHidden = false
@@ -781,7 +775,7 @@ internal fun GalleryApp(
         ReaderPreferenceGate(prefState, siteSession.preferences::refresh, login = navigator::openLogin) {}
     }
 
-    val shell: @Composable (Destination, SettingsSection?, GalleryPage?, FeedViewModel?) -> Unit = { target, section, settingsPage, entrySearchVm ->
+    val shell: @Composable (Destination, SettingsSection?, GalleryPage?, AppRoute.Search?) -> Unit = { target, section, settingsPage, searchRoute ->
         val targetDisplay = target.galleryPage?.let(displays::forPage) ?: displays.global
         val targetUseGlobal = target.galleryPage?.let(displays::usesGlobal) ?: true
         val targetUpdateDisplay: (GalleryDisplaySettings) -> Unit = { updated ->
@@ -815,6 +809,20 @@ internal fun GalleryApp(
         val remotePage = target == Destination.Favorites
         val loginPage = target == Destination.Login
         val accountPage = loginPage || target == Destination.Account || (remotePage && !account.signedIn)
+        val viewport = if (searchRoute != null) rememberSaveable(saver = SearchViewport.Saver) { SearchViewport() } else null
+        val entrySearchVm = if (searchRoute != null && viewport != null) viewModel {
+            FeedViewModel(
+                siteSession, settingsStore, page = GalleryPage.SEARCH,
+                initialActive = navigator.isSearchEntryActive(searchRoute.entryId),
+            ).also { vm ->
+                if (!searchRoute.isBlank) with(searchRoute) {
+                    val page = viewport.restoredPage
+                    if (page == null) vm.submit(query, filters, sort, rankingPeriod)
+                    else vm.restoreSearch(query, filters, sort, rankingPeriod, page)
+                }
+                activeSearch.track(searchRoute.entryId, vm)
+            }
+        } else null
         val searchStateValue = entrySearchVm?.state?.collectAsStateWithLifecycle()?.value ?: GalleryUiState()
         val gallery = if (searchPage && entrySearchVm != null) entrySearchVm else browseVm
         val galleryState = if (searchPage) searchStateValue else feed
@@ -1108,7 +1116,7 @@ internal fun GalleryApp(
                 } else {
                     val grid = when (target) {
                         Destination.Browse -> feedGrid
-                        Destination.Search -> searchGrid
+                        Destination.Search -> checkNotNull(viewport).grid
                         Destination.Popular -> popularGrid
                         else -> favoritesGrid
                     }
@@ -1165,6 +1173,7 @@ internal fun GalleryApp(
                             else -> null
                         },
                         pageChanging = if (hasGallery) galleryState.loadingMore else remotePage && favoritesState.loadingMore,
+                        deferLoadMore = viewport?.restoredPage != null && galleryState.page == 1,
                         refresh = refresh,
                         open = {
                             siteSession.postCache.put(it)
@@ -1195,11 +1204,17 @@ internal fun GalleryApp(
         }
 
         val snackbar: @Composable () -> Unit = { key(pageSnacks) { SnackbarHost(pageSnacks) } }
-        if (searchPage && entrySearchVm != null) {
-            LaunchedEffect(searchStateValue.loading, searchStateValue.query, searchStateValue.filters, searchStateValue.page) {
-                if (searchStateValue.loading) searchGrid.reset()
-                else if (searchDisplay.paginated && searchStateValue.page > 0) {
-                    searchGrid.animateScrollToTop(searchDisplay.layoutMode)
+        if (searchRoute != null && entrySearchVm != null && viewport != null) {
+            var searchSidePaneVisible by rememberSaveable { mutableStateOf(searchRoute.isBlank) }
+            SideEffect { viewport.present(targetDisplay, searchStateValue.page, visiblePosts) }
+            if (currentRoute == searchRoute) {
+                LaunchedEffect(viewport, targetDisplay.layoutMode) {
+                    trackBottomBar(viewport.grid)
+                }
+                LaunchedEffect(viewport, targetDisplay.layoutMode) {
+                    snapshotFlow { viewport.grid.position(targetDisplay.layoutMode) }.collect {
+                        viewport.record()
+                    }
                 }
             }
             DisposableEffect(entrySearchVm) {
@@ -1220,7 +1235,10 @@ internal fun GalleryApp(
                     val previous = navigator.current as? AppRoute.Search
                     val next = navigator.openSearch(terms, filters)
                     val inPlace = next.entryId == previous?.entryId
-                    if (inPlace) entrySearchVm.submit(next.query, next.filters, next.sort, next.rankingPeriod)
+                    if (inPlace) {
+                        viewport.reset()
+                        entrySearchVm.submit(next.query, next.filters, next.sort, next.rankingPeriod)
+                    }
                     inPlace
                 },
                 sidePaneVisible = searchSidePaneVisible,
@@ -1413,24 +1431,7 @@ internal fun GalleryApp(
                                 shell(Destination.Browse, null, null, null)
                             }
                             entry<AppRoute.Search>(clazzContentKey = { it.entryId }, metadata = destinationMetadata(Destination.Search)) { route ->
-                                val entrySearchVm: FeedViewModel = viewModel(
-                                    factory = viewModelFactory {
-                                        initializer {
-                                            FeedViewModel(
-                                                siteSession,
-                                                settingsStore,
-                                                page = GalleryPage.SEARCH,
-                                                initialActive = navigator.isSearchEntryActive(route.entryId),
-                                            ).also { vm ->
-                                                if (!route.isBlank) {
-                                                    vm.submit(route.query, route.filters, route.sort, route.rankingPeriod)
-                                                }
-                                                activeSearch.track(route.entryId, vm)
-                                            }
-                                        }
-                                    },
-                                )
-                                shell(Destination.Search, null, null, entrySearchVm)
+                                shell(Destination.Search, null, null, route)
                             }
                             entry<AppRoute.Popular>(metadata = destinationMetadata(Destination.Popular)) {
                                 shell(Destination.Popular, null, null, null)

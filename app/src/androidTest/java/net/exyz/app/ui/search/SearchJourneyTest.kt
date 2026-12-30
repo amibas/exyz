@@ -207,6 +207,27 @@ class SearchJourneyTest {
         }
     }
 
+    @Test fun activityRecreationRetainsPageAndViewportWithoutWritingRecents() {
+        PoolGalleryFixture().use { gallery ->
+            show(gallery)
+            field().performTextReplacement("fox")
+            applyScore(10)
+            expectPage("fox score:>=10 rating:s", 101)
+            text(R.string.gallery_next_page).performClick()
+            expectPage("fox score:>=10 rating:s", 141, page = 2)
+            scrollFrom(141, 12)
+            assertEquals(153, visibleAnchor())
+            compose.activityRule.scenario.recreate()
+            compose.waitUntil(8_000) { visibleAnchor() == 153 }
+            compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, 2)).assertIsDisplayed()
+            field().assertTextContains("fox")
+            field().performTextReplacement("draft")
+            text(R.string.recent).assertIsDisplayed()
+            compose.onNodeWithText("fox").assertIsDisplayed()
+            assertTrue(requests.toString(), requests.isEmpty())
+        }
+    }
+
     @Test fun phoneTagSearchAndBack() = journey(startWide = false)
     @Test fun wideTagSearchAndBack() = journey(startWide = true)
 
@@ -232,9 +253,9 @@ class SearchJourneyTest {
             followTag(409, "fox")
             expectPage("fox rating:s", 501)
             if (startWide) icon(R.string.show_search_pane).performClick()
-            applyScore(20)
-            expectPage("fox score:>=20 rating:s", 201)
-            scrollFrom(201, 4)
+            applyScore(10)
+            expectPage("fox score:>=10 rating:s", 101)
+            scrollFrom(101, 4)
             if (startWide) icon(R.string.show_search_pane).performClick()
             field().performTextReplacement("last draft")
             icon(R.string.open_saved_searches).performClick()
@@ -260,10 +281,12 @@ class SearchJourneyTest {
                 trace("last fox after drawer Back")
             }
             backToDetail(409)
-            backToSearch("bear", page = 1, results = 401..440)
+            backToSearch("bear", page = 1, anchor = 409)
+            if (startWide) icon(R.string.show_search_pane).assertIsDisplayed()
+            else field().assertTextContains("bear")
             backToDetail(153)
-            backToSearch("first fox", page = 2, results = 141..180)
-            if (icon(R.string.show_search_pane).isDisplayed()) icon(R.string.show_search_pane).performClick()
+            backToSearch("first fox", page = 2, anchor = 153)
+            field().assertIsDisplayed().assertTextContains(if (startWide) "first draft" else "fox")
             trace("first fox reopened pane")
             compose.onNodeWithText(compose.activity.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
             assertTrue(requests.toString(), requests.isEmpty())
@@ -298,12 +321,13 @@ class SearchJourneyTest {
         record("Back to Post #$id")
     }
 
-    private fun backToSearch(name: String, page: Int, results: IntRange) {
+    private fun backToSearch(name: String, page: Int, anchor: Int) {
         back()
         val number = compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, page))
         compose.waitUntil(8_000) { icon(R.string.open_saved_searches).isDisplayed() && number.isDisplayed() }
-        compose.waitUntil(8_000) { visibleAnchor() in results }
+        compose.waitForIdle()
         trace("$name after pop")
+        assertEquals(name, anchor, visibleAnchor())
     }
 
     private fun selectSearch() {
@@ -350,7 +374,6 @@ class SearchJourneyTest {
             id?.takeIf { compose.onNodeWithText("#$it").isDisplayed() }
         }
 
-    // Record the pre-extraction differences without requiring shared panes or scroll resets.
     private fun trace(step: String) {
         val anchor = visibleAnchor()
         val draft = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().singleOrNull()

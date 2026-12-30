@@ -3,14 +3,17 @@ package net.exyz.app
 import android.app.Application
 import android.graphics.Bitmap
 import android.os.Bundle
+import android.os.Parcel
 import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavBackStack
@@ -41,6 +44,8 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
     }.toURI().toString()
     private lateinit var tag: String
     private var pending = false
+    private var scenario = ""
+    private var restored = false
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
             val op = Json.parseToJsonElement(opJson).jsonObject
@@ -62,6 +67,15 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
                 "post" -> """{"ok":${post(requireNotNull(id))}}"""
                 "search" -> {
                     val ids = when {
+                        scenario in setOf("searchpage", "missingpage", "missinganchor", "continuous") && tags.startsWith("fixture") -> when (page) {
+                            1 -> (103L..143L).filterNot { it == 105L }
+                            2 -> when {
+                                restored && scenario == "missingpage" -> emptyList()
+                                restored && scenario == "missinganchor" -> (223L..242L).toList()
+                                else -> (203L..242L).toList()
+                            }
+                            else -> emptyList()
+                        }
                         page > 1 -> emptyList()
                         tags.startsWith("fixture") -> (103L..142L).filterNot { it == 105L }
                         tags.startsWith("alpha") -> listOf(103L, 102L)
@@ -93,8 +107,14 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
 
     suspend fun prepare(probe: String, scenario: String, restored: Boolean) {
         tag = probe
+        this.scenario = scenario
+        this.restored = restored
         pending = !restored && scenario == "pending"
         if (restored) return
+        if (scenario in setOf("searchpage", "missingpage", "missinganchor", "continuous")) {
+            val paginated = scenario != "continuous"
+            settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(paginated = paginated)) }
+        }
         if (scenario.endsWith("artist")) {
             libraries.artistSubscriptions.replaceSnapshot(listOf(
                 ArtistSubscription(site, "alpha", 2, 100), ArtistSubscription(site, "beta", 1, 100),
@@ -117,6 +137,11 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
             else -> return
         }
         Log.i(tag, "expired before composition room=${room()}")
+    }
+
+    suspend fun seedRecent() {
+        settings.setRecentSearches(site, queries = listOf("sentinel", "fixture"))
+        Log.i(tag, "seeded recent=${settings.recentSearches(site)}")
     }
 
     suspend fun room(): String {
@@ -151,6 +176,11 @@ class SessionRestoreActivity : ComponentActivity() {
             if (restored) graph.expireOrigin(scenario)
         }
         setContent {
+            val loaded by graph.settings.settingsState.collectAsStateWithLifecycle()
+            val display by graph.settings.settings.collectAsStateWithLifecycle()
+            val ready = loaded as? SettingsLoadState.Ready
+            val pageScenario = scenario in setOf("searchpage", "missingpage", "missinganchor")
+            if (ready == null || (pageScenario && (!ready.settings.galleryDisplay.paginated || !display.galleryDisplay.paginated))) return@setContent
             val stack = rememberSaveable(saver = AppRouteBackStackSaver) {
                 val origin = when {
                     scenario.endsWith("artist") -> AppRoute.Subscriptions
@@ -171,7 +201,10 @@ class SessionRestoreActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
+        val parcel = Parcel.obtain()
+        val bytes = try { parcel.writeBundle(outState); parcel.dataSize() } finally { parcel.recycle() }
         Log.i(tag, "saved task=$taskId room=${runBlocking { graph.room() }}")
+        Log.i(tag, "savedStateBytes=$bytes")
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
@@ -180,6 +213,7 @@ class SessionRestoreActivity : ComponentActivity() {
             KeyEvent.KEYCODE_F2 -> recreate()
             // A grid tap always primes the Post cache. Use a cold navigation request to isolate a pending opening.
             KeyEvent.KEYCODE_F3 -> navigator.openPost(999)
+            KeyEvent.KEYCODE_F4 -> graph.scope.launch { graph.seedRecent() }
             else -> return super.onKeyUp(keyCode, event)
         }
         return true

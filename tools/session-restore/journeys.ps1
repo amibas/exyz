@@ -56,7 +56,7 @@ function Visible-Posts([xml]$Frame) {
 }
 
 $cases = if ($GalleryScenario -eq 'All') {
-    'Completed','Pending','Search','Draft','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog'
+    'Completed','Pending','Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog'
 } else { $GalleryScenario }
 $failed = @()
 foreach ($case in $cases) {
@@ -97,12 +97,22 @@ foreach ($case in $cases) {
                 [void](Wait-Log $pidA "create task=$taskId saved=true room=")
                 [void](Wait-Frame recreated $detail)
             }
-            'Search' {
+            { $_ -in 'Search','Continuous' } {
                 Swipe-Frame $frame
                 $afterSelector = "//node[starts-with(@content-desc,'Post #')]"
                 $scrolled = Wait-Frame scrolled $afterSelector
                 $result.anchorBefore = @(Visible-Posts $scrolled)
                 if (!$result.anchorBefore.Count -or $result.anchorBefore[0] -eq @(Visible-Posts $frame)[0]) { throw 'No change of anchor after scroll.' }
+            }
+            { $_ -in 'SearchPage','MissingPage','MissingAnchor' } {
+                Click-Label 'Next'
+                $page = Wait-Frame page2 "//node[@content-desc='Post #203']"
+                Swipe-Frame $page
+                $scrolled = Wait-Frame scrolled "//node[starts-with(@content-desc,'Post #')]"
+                $result.anchorBefore = @(Visible-Posts $scrolled)
+                if (!$result.anchorBefore.Count -or $result.anchorBefore[0] -eq @(Visible-Posts $page)[0]) { throw 'No change of page-two anchor after scroll.' }
+                if ($case -eq 'MissingAnchor' -and $result.anchorBefore[0] -notmatch 'Post #20[3-9]|Post #21[0-9]|Post #22[0-2]') { throw 'Fixture did not remove the saved anchor.' }
+                $afterSelector = "//node[starts-with(@content-desc,'Post #')]"
             }
             'Draft' {
                 $afterSelector = "//node[@class='android.widget.EditText']"
@@ -136,6 +146,10 @@ foreach ($case in $cases) {
                 $afterSelector = $grid
             }
         }
+        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous') {
+            [void](Invoke-Shell 'input keyevent KEYCODE_F4')
+            [void](Wait-Log $pidA 'seeded recent=[sentinel, fixture]')
+        }
         # Modal windows receive hardware keys. onSaveInstanceState also samples Room for them.
         if (!$dialog) { $result.preKillRoom = Sample-Room $pidA 1 }
         Start-Stage "$case.background"
@@ -144,6 +158,10 @@ foreach ($case in $cases) {
         [void](Invoke-Shell 'input keyevent KEYCODE_HOME')
         [void](Wait-Until -What 'background task' -Condition { !(Test-TaskResumed $taskId) })
         $result.savedRoom = (Wait-Log $pidA $prefix $alreadySaved).Message.Substring($prefix.Length)
+        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous') {
+            $result.savedStateBytes = [int](Wait-Log $pidA 'savedStateBytes=').Message.Substring('savedStateBytes='.Length)
+            if ($result.savedStateBytes -le 0) { throw 'Missing saved-state size.' }
+        }
         if ($dialog) { $result.preKillRoom = $result.savedRoom }
         if ((Get-AppPid) -ne $pidA) { throw 'Process died before explicit kill.' }
         Start-Stage "$case.kill"
@@ -177,11 +195,30 @@ foreach ($case in $cases) {
         $afterFrame = Wait-Frame restored $afterSelector
         $result.afterRoom = Sample-Room $pidB 1
         $result.sameAfterRedisplay = ($result['afterDeletion'] ?? $result.preCompositionRoom) -eq $result.afterRoom
-        if ($case -in 'Search','Draft') {
-            $result.coldRequest = (Wait-Log $pidB 'request kind=search tags=fixture').Message
+        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous') {
+            $expectedPage = if ($case -in 'SearchPage','MissingPage','MissingAnchor') { 2 } else { 1 }
+            $result.coldRequest = (Wait-Log $pidB "request kind=search tags=fixture rating:s page=$expectedPage ").Message
+            if (!$result.sameAfterRedisplay -or $result.afterRoom -notmatch 'recent=\[sentinel, fixture\]') { throw 'Restoration changed recent searches or Room.' }
+            $requests = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message.StartsWith('request kind=search tags=fixture') })
+            if ($case -eq 'MissingPage') {
+                [void](Wait-Log $pidB 'request kind=search tags=fixture rating:s page=1 ')
+                $afterFrame = Wait-Frame fallback "//node[@content-desc='Post #103']"
+            } elseif ($case -eq 'MissingAnchor') {
+                $afterFrame = Wait-Frame fallback "//node[@content-desc='Post #223']"
+            } elseif ($case -ne 'Draft') {
+                $before = ($result.anchorBefore[0] -split ' \[')[0]
+                $afterFrame = Wait-Frame anchored "//node[@content-desc='$before']"
+            }
+            if ($case -eq 'Continuous' -and $requests.Count -ne 1) { throw 'Continuous restoration chased another page.' }
+            if ($case -ne 'Draft') {
+                $result.anchorAfter = @(Visible-Posts $afterFrame)
+                $expected = if ($case -eq 'MissingPage') { 'Post #103' } elseif ($case -eq 'MissingAnchor') { 'Post #223' } else { ($result.anchorBefore[0] -split ' \[')[0] }
+                if (!$result.anchorAfter.Count -or !$result.anchorAfter[0].StartsWith("$expected ")) { throw "Expected anchor $expected; found $($result.anchorAfter[0])." }
+            } else {
+                $result.draftAfter = $afterFrame.SelectSingleNode($afterSelector).GetAttribute('text')
+                if ($result.draftAfter -ne $result.draftBefore) { throw 'Draft changed on process recovery.' }
+            }
         }
-        if ($case -eq 'Search') { $result.anchorAfter = @(Visible-Posts $afterFrame) }
-        if ($case -eq 'Draft') { $result.draftAfter = $afterFrame.SelectSingleNode($afterSelector).GetAttribute('text') }
         if ($case -in 'Temporary','DeleteDialog') {
             $result.temporaryActions = @($afterFrame.SelectNodes("//node[@text='Select all' or @text='Move to folder' or @text='Delete Bookmark Folder']") | ForEach-Object { $_.GetAttribute('text') })
         }

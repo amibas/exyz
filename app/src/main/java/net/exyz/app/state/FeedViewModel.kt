@@ -142,6 +142,11 @@ internal class FeedViewModel(
         refresh()
     }
 
+    fun restoreSearch(query: String, filters: Map<String, String>, sort: SortMode, period: RankingPeriod, page: Int) {
+        feed.setQuery(query, filters, sort, period, restoredPage = page)
+        refresh()
+    }
+
     fun refresh() {
         if (active && siteSession.isFilterPolicyReady()) {
             dirty = false
