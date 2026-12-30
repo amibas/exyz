@@ -63,6 +63,8 @@ import net.exyz.app.ui.navigation.rememberEndDrawerState
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
+private enum class SearchInput { Submitted, Editing, RetainedDraft }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SearchScreen(
@@ -94,8 +96,10 @@ internal fun SearchScreen(
     var quickSettings by remember { mutableStateOf(false) }
     var twoPane by remember { mutableStateOf(false) }
     val textFieldState = rememberTextFieldState(query)
-    var editing by rememberSaveable { mutableStateOf(false) }
-    var lastObservedText by remember { mutableStateOf(query) }
+    var input by rememberSaveable { mutableStateOf(SearchInput.Submitted) }
+    var lastObservedText by remember {
+        mutableStateOf(if (input == SearchInput.RetainedDraft) textFieldState.text.toString() else query)
+    }
     val focus = LocalFocusManager.current
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -106,7 +110,7 @@ internal fun SearchScreen(
     val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }
 
     LaunchedEffect(query) {
-        if (!editing && textFieldState.text.toString() != query) {
+        if (input == SearchInput.Submitted && textFieldState.text.toString() != query) {
             lastObservedText = query
             textFieldState.setTextAndPlaceCursorAtEnd(query)
         }
@@ -115,7 +119,7 @@ internal fun SearchScreen(
         snapshotFlow { textFieldState.text.toString() }.collect { text ->
             if (text != lastObservedText) {
                 lastObservedText = text
-                editing = true
+                input = SearchInput.Editing
                 model.onQueryChange(text)
             }
         }
@@ -125,19 +129,21 @@ internal fun SearchScreen(
         drawer.close(scope)
     }
 
-    fun finishEditing(text: String) {
-        focus.clearFocus()
-        lastObservedText = text
-        if (textFieldState.text.toString() != text) {
-            textFieldState.setTextAndPlaceCursorAtEnd(text)
-        }
-        editing = false
-    }
-
     fun search(text: String, filters: Map<String, String> = searchState.filters) {
         val submitted = normalizeSearchQuery(text)
         val inPlace = onSearchSubmit(submitted, filters)
-        if (inPlace) finishEditing(submitted) else focus.clearFocus()
+        focus.clearFocus()
+        if (inPlace) {
+            input = SearchInput.Submitted
+            lastObservedText = submitted
+            if (textFieldState.text.toString() != submitted) {
+                textFieldState.setTextAndPlaceCursorAtEnd(submitted)
+            }
+        } else {
+            // Back should show this entry's results alongside the draft left in its field.
+            input = SearchInput.RetainedDraft
+            lastObservedText = textFieldState.text.toString()
+        }
         onSidePaneVisibleChange(submitted.isEmpty() && filters.isEmpty())
     }
 
@@ -149,7 +155,7 @@ internal fun SearchScreen(
         if (isMetatagPrefix(tag, site)) {
             lastObservedText = completed
             textFieldState.setTextAndPlaceCursorAtEnd(completed)
-            editing = true
+            input = SearchInput.Editing
             model.onQueryChange(completed)
             inputFocus.requestFocus()
             keyboard?.show()
@@ -324,7 +330,7 @@ internal fun SearchScreen(
                                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                                 )
                                 advancedButton()
-                                if (editing || !searchState.hasSearch) {
+                                if (input == SearchInput.Editing || !searchState.hasSearch) {
                                     Box(Modifier.weight(1f).fillMaxWidth()) { suggestions() }
                                 } else {
                                     Box(Modifier.weight(1f).fillMaxWidth()) { results() }

@@ -141,6 +141,7 @@ class SearchJourneyTest {
             expectPage("bear order:score date:week score:>=10 rating:s", 701)
             back()
             field().assertTextContains("bear")
+            compose.onNodeWithText("#601").assertIsDisplayed()
             icon(R.string.clear_search).assertIsDisplayed()
             assertTrue(requests.toString(), requests.isEmpty())
         }
@@ -156,7 +157,14 @@ class SearchJourneyTest {
             expectPage("fox score:>=10 rating:s", 101)
             back()
             compose.onNodeWithText("#301").assertIsDisplayed()
+            field().assertTextContains("fox")
             compose.onNodeWithText(compose.activity.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
+            assertTrue(requests.toString(), requests.isEmpty())
+            field().performTextReplacement("new draft")
+            compose.onNodeWithText("#301").assertDoesNotExist()
+            assertTrue(requests.toString(), requests.isEmpty())
+            back()
+            expectPage("rating:s", 901)
         }
     }
 
