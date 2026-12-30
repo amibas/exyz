@@ -29,6 +29,7 @@ import net.exyz.app.ui.theme.ExyzTheme
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicLong
 
 /** A production host with real Room and controllable responses; no production state is replaced. */
 internal class SubscriptionSessionFixture(
@@ -78,7 +79,8 @@ internal class SubscriptionSessionFixture(
             requests += "$siteId:$username:$generation:$kind:$tags"
             fun post(id: Long): String {
                 val artists = when (id) {
-                    103L, 104L -> listOf(primaryArtist, "beta")
+                    103L -> listOf(primaryArtist, "beta")
+                    104L -> listOf(primaryArtist, "beta", "gamma")
                     102L -> if (gapScenario) listOf(primaryArtist) else listOf("beta")
                     else -> listOf(primaryArtist)
                 }
@@ -147,7 +149,9 @@ internal class SubscriptionSessionFixture(
         }
         override fun cancel(requestId: Long) = Unit // intentionally permits late responses
     })
-    private val libraries = Site.entries.associateWith { SiteLibraryRepositories(context, db, it) }
+    private val libraries = Site.entries.associateWith {
+        SiteLibraryRepositories(context, db, it, historyNow = AtomicLong(1_000L)::incrementAndGet)
+    }
     private val host = SiteSessionHost(
         createSession = { site: Site ->
             val container = SiteSessionContainer(

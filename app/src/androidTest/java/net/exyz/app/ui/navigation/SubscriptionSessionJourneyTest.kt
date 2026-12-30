@@ -6,10 +6,15 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.navigationevent.DirectNavigationEventInput
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventTransitionState
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.model.Site
+import net.exyz.app.ui.PostNavigationFixture
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -53,10 +58,24 @@ class SubscriptionSessionJourneyTest {
         observe(f, "alpha presented 103,101 and offscreen 65; hidden 107; page-two buffer 62..60; continuation failure=${f.failAlphaContinuation}")
     }
     private val alphaPage = (63L..99L).toSet() + setOf(101L, 103L)
-    private fun awaitReads(f: SubscriptionSessionFixture, alpha: Set<Long>, beta: Set<Long>) {
-        val expected = mapOf("alpha" to alpha, "beta" to beta)
+    private fun awaitReads(f: SubscriptionSessionFixture, alpha: Set<Long>, beta: Set<Long>, gamma: Set<Long>? = null) {
+        val expected = mutableMapOf("alpha" to alpha, "beta" to beta)
+        if (gamma != null) expected["gamma"] = gamma
         compose.waitUntil(10_000) { f.records().first.associate { it.artistTag to it.readPostIds } == expected }
         assertTrue(f.records().first.all { it.lastSeenPostId == 50L })
+    }
+    private fun assertUnread(filter: String, count: Int) {
+        val description = compose.activity.resources.getQuantityString(R.plurals.subscriptions_unread_count, count, count)
+        compose.onNodeWithTag("subscriptions_unread_$filter", useUnmergedTree = true)
+            .assertIsDisplayed().assertContentDescriptionEquals(description)
+    }
+    private fun related(id: Int, parent: Boolean = false) {
+        detailList().performScrollToNode(hasText(text(R.string.artwork_related)))
+        val label = if (parent) "${text(R.string.artwork_parent)} #$id" else "#$id"
+        val card = hasContentDescription(label) and hasClickAction()
+        await(card)
+        compose.onNode(card).performScrollTo().assertIsDisplayed().performClick()
+        awaitDetail(id)
     }
     private fun observe(f: SubscriptionSessionFixture, stage: String) {
         val badges = compose.onAllNodes(SemanticsMatcher("unread badges") {
@@ -128,28 +147,201 @@ class SubscriptionSessionJourneyTest {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)
             open()
-            detailList().performScrollToNode(hasText(text(R.string.artwork_related)))
-            val child = hasContentDescription("#104") and hasClickAction()
-            await(child)
-            compose.onNode(child).performScrollTo().assertIsDisplayed().performClick()
-            awaitDetail(104)
+            awaitReads(f, setOf(103L), setOf(103L))
+            related(104)
             compose.waitUntil(10_000) { f.records().second.any { it.post.id == 104L } }
             observe(f, "unloaded collaboration")
+            awaitReads(f, setOf(103L, 104L), setOf(103L, 104L))
+            val beforeBack = f.records()
+            assertEquals(listOf(104L to 1_002L, 103L to 1_001L), beforeBack.second.map { it.postId to it.viewedAt })
             back()
             awaitDetail(103)
             back()
             await(post(101))
             observe(f, "badges after related")
+            assertEquals(beforeBack, f.records())
+            assertUnread("all", 39)
+            assertUnread("alpha", 38)
+            assertUnread("beta", 1)
+            compose.onNodeWithTag("post_new_badge_103", useUnmergedTree = true).assertDoesNotExist()
         }
     }
 
-    @Test fun ordinarySearchDoesNotConsumeSubscriptions() {
+    @Test fun restoredDetailStaysUnreadUntilExplicitRelatedUnwind() {
         SubscriptionSessionFixture().use { f ->
-            val before = f.records().first
-            compose.setContent { f.Show(AppRoute.Search("fixture")) }
+            val repository = f.session.libraries.artistSubscriptions
+            runBlocking {
+                check(repository.subscribe("gamma")) // Only credited on 104, outside the feed.
+                repository.updateLastSeen(mapOf("gamma" to 50L))
+            }
+            val before = f.records()
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent { f.Show(AppRoute.PostDetail(103, PostDetailSource.SUBSCRIPTIONS)) }
+            awaitDetail(103)
+            restoration.emulateSavedInstanceStateRestore()
+            awaitDetail(103)
+            compose.runOnIdle { f.revealHidden() }
+            awaitDetail(103)
+            assertEquals(before, f.records())
+            related(104)
+            awaitReads(f, setOf(104L), setOf(104L), setOf(104L))
+            compose.waitUntil(10_000) { f.records().second.singleOrNull()?.postId == 104L }
+            val beforePreview = f.records()
+            val dispatcher = compose.runOnIdle { compose.activity.navigationEventDispatcher }
+            val input = DirectNavigationEventInput()
+            compose.runOnIdle { dispatcher.addInput(input) }
+            try {
+                compose.runOnIdle { input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT)) }
+                compose.runOnIdle { input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f)) }
+                compose.waitUntil(10_000) { dispatcher.transitionState.value is NavigationEventTransitionState.InProgress }
+                compose.runOnIdle { input.backCancelled() }
+                awaitDetail(104)
+                assertEquals(beforePreview, f.records())
+            } finally {
+                compose.runOnIdle { dispatcher.removeInput(input) }
+            }
+            related(103, parent = true)
+            awaitReads(f, setOf(103L, 104L), setOf(103L, 104L), setOf(104L))
+            compose.waitUntil(10_000) { f.records().second.firstOrNull()?.postId == 103L }
+            assertEquals(listOf(103L to 1_002L, 104L to 1_001L), f.records().second.map { it.postId to it.viewedAt })
+            back()
+            await(post(101))
+            compose.onNodeWithText(text(R.string.hint_post)).assertDoesNotExist()
+        }
+    }
+
+    @Test fun tagSearchOverArtistStartsAnIndependentVisit() {
+        SubscriptionSessionFixture().use { f ->
+            selectAlpha(f)
             open()
-            compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
-            assertEquals(before, f.records().first)
+            awaitReads(f, setOf(103L), setOf(103L))
+            f.heldQuery = "fixture_tag"
+            f.releaseSearch.complete(Unit)
+            followTag()
+            awaitTagResult(901)
+            open(901)
+            compose.waitUntil(10_000) { f.records().second.firstOrNull()?.postId == 901L }
+            back()
+            awaitTagResult(901)
+            back()
+            awaitDetail(103)
+            back()
+            await(post(101))
+            compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
+            compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(listOf(901L to 1_002L, 103L to 1_001L), f.records().second.map { it.postId to it.viewedAt })
+            awaitReads(f, setOf(103L), setOf(103L))
+        }
+    }
+
+    private fun startSubscribed(g: PostNavigationFixture, route: AppRoute = AppRoute.Subscriptions) {
+        g.pageMode(false)
+        g.subscribe()
+        runBlocking { g.libraries.artistSubscriptions.updateLastSeen(mapOf("artist" to 10L)) }
+        if (route == AppRoute.History) g.seedHistory()
+        if (route == AppRoute.Bookmarks) g.seedFolder()
+        g.start(route)
+        compose.setContent { g.Show() }
+        await(card(11))
+    }
+
+    private fun card(id: Int) = hasText("#$id") and hasClickAction() and isEnabled()
+    private fun openCard(id: Int) {
+        compose.onNode(card(id)).performSemanticsAction(SemanticsActions.OnClick)
+        awaitDetail(id)
+    }
+
+    private fun independentOrigin(route: AppRoute) {
+        PostNavigationFixture().use { g ->
+            startSubscribed(g, route)
+            val before = g.subscriptions()
+            openCard(11)
+            compose.waitUntil(10_000) { g.history().any { it.postId == 11L && it.viewedAt == 1_001L } }
+            back()
+            await(card(11))
+            assertEquals(before, g.subscriptions())
+        }
+    }
+
+    @Test fun ordinarySearchDoesNotConsumeSubscriptions() = independentOrigin(AppRoute.Search("fox"))
+    @Test fun historyDoesNotConsumeSubscriptions() = independentOrigin(AppRoute.History)
+    @Test fun bookmarksDoNotConsumeSubscriptions() = independentOrigin(AppRoute.Bookmarks)
+    @Test fun browseDoesNotConsumeSubscriptions() = independentOrigin(AppRoute.Browse)
+
+    private fun neighbor(action: Int): SemanticsNodeInteraction {
+        val button = hasText(text(action)) and isEnabled()
+        detailList().performScrollToNode(button)
+        return compose.onNode(button).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun directAndNeighborVisitsMarkOnlyTheirPostsWithHistoryDisabled() {
+        PostNavigationFixture().use { g ->
+            g.recordHistory(false)
+            startSubscribed(g)
+            openCard(12)
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(12L) }
+            neighbor(R.string.next_artwork).performClick()
+            awaitDetail(11)
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(11L, 12L) }
+            neighbor(R.string.previous_artwork).performClick()
+            awaitDetail(12)
+            neighbor(R.string.previous_artwork).performClick()
+            awaitDetail(13)
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(11L, 12L, 13L) }
+            back()
+            await(card(11))
+            compose.onNodeWithTag("subscriptions_unread_all", useUnmergedTree = true).assertDoesNotExist()
+            assertTrue(g.history().isEmpty())
+        }
+    }
+
+    @Test fun directAndNeighborClicksHiddenBeforeFirstDisplayStayUnread() {
+        PostNavigationFixture().use { g ->
+            startSubscribed(g)
+            fun hideBeforeDisplay(node: SemanticsNodeInteraction, id: Int) {
+                val click = node.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+                compose.runOnIdle {
+                    click()
+                    g.filter("tag_$id")
+                }
+                await(hasText(text(R.string.filtered_post)))
+                compose.onNodeWithText("#$id").assertDoesNotExist()
+            }
+            hideBeforeDisplay(compose.onNode(card(13)), 13)
+            assertTrue(g.subscriptions().single().readPostIds.isEmpty())
+            assertTrue(g.history().isEmpty())
+            back()
+            await(card(12))
+            openCard(12)
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(12L) }
+            hideBeforeDisplay(neighbor(R.string.next_artwork), 11)
+            assertEquals(setOf(12L), g.subscriptions().single().readPostIds)
+            assertEquals(listOf(12L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        }
+    }
+
+    @Test fun failedAndAbandonedSubscriptionOpeningsStayUnread() {
+        PostNavigationFixture().use { g ->
+            startSubscribed(g)
+            val before = g.subscriptions()
+            g.missingId = 90
+            compose.runOnIdle { g.navigator.openPost(90, PostDetailSource.SUBSCRIPTIONS) }
+            await(hasText(text(R.string.not_found)))
+            back()
+            await(card(11))
+            g.delayedId = 91
+            compose.runOnIdle { g.navigator.openPost(91, PostDetailSource.SUBSCRIPTIONS) }
+            compose.waitUntil(10_000) { g.requestStarted.count == 0L }
+            back()
+            await(card(11))
+            g.releaseRequest.countDown()
+            compose.waitForIdle()
+            assertEquals(before, g.subscriptions())
+            assertTrue(g.history().isEmpty())
+            openCard(11)
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(11L) }
+            compose.waitUntil(10_000) { g.history().singleOrNull()?.postId == 11L }
+            assertEquals(1_001L, g.history().single().viewedAt)
         }
     }
 
@@ -280,11 +472,6 @@ class SubscriptionSessionJourneyTest {
             compose.waitUntil(10_000) { compose.onNodeWithTag("post_new_badge_901", useUnmergedTree = true).isDisplayed() }
             awaitReads(f, alphaPage, emptySet())
             // All now has 901. Alpha still supplies the collaboration 103, but only the old All page had 102.
-            fun assertUnread(filter: String, count: Int) {
-                val description = compose.activity.resources.getQuantityString(R.plurals.subscriptions_unread_count, count, count)
-                compose.onNodeWithTag("subscriptions_unread_$filter", useUnmergedTree = true)
-                    .assertIsDisplayed().assertContentDescriptionEquals(description)
-            }
             assertUnread("all", 2)
             assertUnread("alpha", 1)
             assertUnread("beta", 1)
@@ -426,6 +613,7 @@ class SubscriptionSessionJourneyTest {
             selectAlpha(f)
             open()
             compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
+            awaitReads(f, setOf(103L), setOf(103L))
             val previous = f.session
             assertNotNull(previous.postCache.get(103))
             f.heldQuery = "fixture_tag"
@@ -441,10 +629,17 @@ class SubscriptionSessionJourneyTest {
             assertNull(previous.postCache.get(103))
             assertNull(previous.postCache.get(901))
             assertTrue(f.records().second.isEmpty())
+            val other = f.session.libraries.artistSubscriptions
+            runBlocking {
+                check(other.subscribe("alpha"))
+                other.updateLastSeen(mapOf("alpha" to 50L))
+            }
             open()
             compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
             assertEquals(Site.BLEP, f.records().second.single().site)
             assertEquals(Site.E621, f.records(Site.E621).second.single().site)
+            assertTrue(f.records().first.single().readPostIds.isEmpty())
+            assertEquals(setOf(103L), f.records(Site.E621).first.single { it.artistTag == "alpha" }.readPostIds)
             observe(f, "Blep same Post ID")
         }
     }
