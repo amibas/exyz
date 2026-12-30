@@ -2,7 +2,7 @@
 
 [Before and baseline](gallery-before.md) · [Verification guide](verification.md)
 
-The source map follows `ea122be2adc9d085c564d11c8d31cea6b25aec83` and the #203 Visit checks. The base contains #139 at `c5bb353`. Paths refer to `app/src/main/java/net/exyz/app`. The tables describe source behavior. The run ledger identifies the separate revisions that produced the measurements.
+The source map includes the route extraction after #203. The base contains #139 at `c5bb353`. Paths refer to `app/src/main/java/net/exyz/app`. The tables describe source behavior. The run ledger identifies the separate revisions that produced the measurements.
 
 ## Dependencies
 
@@ -17,13 +17,15 @@ flowchart TD
     C --> L[SiteLibraryRepositories]
     A --> G[GalleryApp]
     G --> B
-    G --> N[AppNavigator and NavDisplay]
-    G --> X[Adaptive chrome and shared actions]
+    G --> N[AppNavigator and route registrations]
+    G --> X[NavigationFrame and NavDisplay]
+    X --> D
     G --> V[Site list ViewModels]
-    N --> D[Saveable and ViewModel entry decorators]
-    D --> E[Search, Profile, Post and Pool entries]
-    V --> F[GalleryResults and feature screens]
-    E --> F
+    G --> D[Saveable and ViewModel entry decorators]
+    D --> E[Feature routes]
+    N --> E
+    V --> E
+    E --> F[GalleryPageScaffold, GalleryResults and feature screens]
     E --> T[PostLists and PostBrowsingSequences]
     T --> V
     T --> P
@@ -40,7 +42,7 @@ flowchart TD
     B --> R
 ```
 
-Arrows include event delivery through the host. The journal holds one pending route. It has no repository dependency. GalleryApp constructs the navigation graph, chooses the adaptive surface and coordinates actions spanning entries. It still selects result presenters, acquires shared models and connects actions to the stack. The shell still captures dependencies from its parent. Changes to policy, paging or a durable record should start at the owner below.
+GalleryApp owns the navigation table, Site-scoped models and actions that span entries. NavigationFrame hosts the drawer, rail, bottom bar and transition handling. GalleryPageScaffold supplies the shared header and insets. Each feature route observes its own data and connects its screen to the appropriate actions. PostDetailRoute consumes a successful opening from the journal and dispatches it to the independent History and subscription writers. The journal holds one pending route and has no repository dependency.
 
 ## Owners and lifetimes
 
@@ -58,14 +60,14 @@ Arrows include event delivery through the host. The journal holds one pending ro
 | Profile and Post | Profile entry owns its tab, both grids and upload models. PostDetailViewModel owns hydration, comments, Notes and vote attachment. The entry key combines entry ID with Post ID. | Profile registrations are scoped to account generation and live entry. Identity changes remove affected entries. Detail revalidates access and local media. Hidden content closes affected overlays. An eligible detail can survive loss of its sequence. |
 | PostVisitJournal | Site ViewModel holds the latest deliberate opening. A matching first permitted presentation consumes it. The entry saves whether it has presented for Retry handling. | Abandonment, a different top route or a settled failure clears pending intent. Activity recreation can finish it. Process death drops it. Explicit Retry can arm an unseen failed detail once. |
 | Pool detail and reader | PoolDetailViewModel belongs to its entry. The reader owns a composition scope, cache and pager keyed by route and epoch. The coordinator supplies verified order and batches. | Local fallback requires eligible downloads. Reader disposal cancels transient work. A guarded page settlement changes durable per-Pool progress. Back to detail leaves History alone. |
-| Composition and chrome | GalleryApp owns shared snackbar, shell drawer, bottom bar visibility, media scope and cross-entry actions. Search, bookmark, subscription and Post content manage their own transient controls. | Width and display changes select the surface. Epoch changes recreate sensitive UI. Disposal cancels composition effects. The Site-keyed Pool tab and epoch-keyed download filter use saveable state. |
+| Composition and chrome | NavigationFrame owns the drawer, bottom bar visibility and media scope. GalleryApp supplies the shared snackbar and cross-entry actions. Search, bookmark, subscription and Post routes manage their own transient controls. | Width and display changes select the surface. Epoch changes recreate sensitive UI. Disposal cancels composition effects. The Site-keyed Pool tab and epoch-keyed download filter use saveable state. |
 
 ## Events and effects
 
 | Trigger | Effect and boundary |
 | --- | --- |
 | Composition commit and current route | GalleryApp publishes the active Search ID and retains pending intent only for the current detail. ActiveSearch tracks activation in each feed's VM scope. A covered Search can remain the reading origin. Equal IDs conflate. |
-| Lifecycle collection and policy change | Root observes settings, account, library, feeds, downloads, preferences and revocations. GalleryResults derives loading, filtered, empty, error and paging actions. SiteSession supplies access. FeedViewModel cancels obsolete requests, resets account results, refreshes active work and defers covered work. Collection alone does not commit a Visit. |
+| Lifecycle collection and policy change | The host observes Site preferences, settings and epoch. Feature routes observe their own lists and policy. GalleryGrids follows page changes across destinations. GalleryResults derives loading, filtered, empty, error and paging actions. FeedViewModel cancels obsolete requests, resets account results, refreshes active work and defers covered work. Collection alone does not commit a Visit. |
 | Stack, epoch and generation | Sequence pruning follows the stack and epoch. AccountTransition handles each current epoch once, dismisses stale controls and delegates stack changes to AppNavigator. A switch retains Search keys and removes covered detail and reader entries. Login return revalidates the target, rejects forbidden detail and never replays Favorite. |
 | Search input, submission and restoration | SearchScreen synchronizes submitted text only in submitted mode. Text observation drives editing and suggestions. Same normalized terms update in place, changed terms push from a valid Search, and the first submission replaces a blank entry. Terms and advanced filters travel together. Entry creation submits new criteria or restores a saved page. Only submission adds nonblank recents. |
 | Search presentation, scroll and disposal | SearchViewport presents the loaded page and maps an anchor to visible rows. Position observation tracks the current grid. Search disposal dismisses suggestions. Drawer openness clears focus and signals chrome, disposal clears that signal, and layout reports dual panes. Back can close the drawer before it pops a route. |

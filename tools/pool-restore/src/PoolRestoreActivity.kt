@@ -92,7 +92,7 @@ class PoolRestoreActivity : ComponentActivity() {
             val stack = rememberSaveable(saver = AppRouteBackStackSaver) {
                 NavBackStack<AppRoute>(AppRoute.Browse, AppRoute.PoolReader(42, 11))
             }
-            ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, stack) {} }
+            ExyzTheme { GalleryApp(session, settings, downloads, updates, {}, stack) {} }
         }
     }
 

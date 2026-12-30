@@ -71,7 +71,6 @@ internal class PostLists(
     fun traversal(
         route: AppRoute.PostDetail,
         profile: ProfileUploadsViewModel?,
-        history: List<Post>,
         hasOrigin: Boolean,
     ): PostTraversal {
         val session = library.siteSession
@@ -81,8 +80,14 @@ internal class PostLists(
         val id = route.postId
         if (!hasOrigin || !preferences.filterReady || id in revoked) return PostTraversal { null to null }
         return when (route.source) {
-            PostDetailSource.SEARCH, PostDetailSource.HISTORY -> remember(route, history, preferences, safe, revoked) {
-                PostTraversal { sequences.neighbors(route, library.browsingHistory.value.map { it.post }) }
+            PostDetailSource.SEARCH -> remember(route, preferences, safe, revoked) {
+                PostTraversal { sequences.neighbors(route, emptyList()) }
+            }
+            PostDetailSource.HISTORY -> {
+                val history by library.browsingHistory.collectAsStateWithLifecycle()
+                remember(route, history, preferences, safe, revoked) {
+                    PostTraversal { sequences.neighbors(route, library.browsingHistory.value.map { it.post }) }
+                }
             }
             PostDetailSource.BOOKMARKS -> {
                 val bookmarks by library.bookmarks.collectAsStateWithLifecycle()

@@ -202,7 +202,7 @@ class SessionRestoreActivity : ComponentActivity() {
                 val visits: PostVisitJournal = viewModel()
                 navigator = AppNavigator(stack, visits)
                 ExyzTheme {
-                    GalleryApp(site, graph.host.sessionFor(site), graph.settings, graph.db, graph.downloads, graph.updates, {}, stack, visits) {}
+                    GalleryApp(graph.host.sessionFor(site), graph.settings, graph.downloads, graph.updates, {}, stack, visits) {}
                 }
             }
         }

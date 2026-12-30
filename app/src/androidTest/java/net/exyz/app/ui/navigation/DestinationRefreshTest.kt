@@ -272,7 +272,7 @@ class DestinationRefreshTest {
         Harness().use { h ->
             val stack = NavBackStack<AppRoute>(AppRoute.Browse)
             compose.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#11")
             val initialSearches = h.searchTags.size
@@ -320,7 +320,7 @@ class DestinationRefreshTest {
             val progress = h.libraries.readingProgress
             val prefs = h.container.session.preferences
             compose.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#11")
             compose.runOnIdle { nav.openPoolReader(42, 11) }
@@ -350,7 +350,7 @@ class DestinationRefreshTest {
             val nav = AppNavigator(stack)
             val restoration = StateRestorationTester(compose)
             restoration.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
             compose.waitForIdle()
             restoration.emulateSavedInstanceStateRestore()
@@ -386,7 +386,7 @@ class DestinationRefreshTest {
             val searches = h.searchTags
             safe(false)
             compose.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#12")
             assertEquals(listOf("blue fox"), searches)
@@ -434,7 +434,7 @@ class DestinationRefreshTest {
         Harness().use { h ->
             val stack = NavBackStack<AppRoute>(AppRoute.Browse, AppRoute.Popular)
             compose.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#31")
             assertEquals(1, h.popularCount())
@@ -476,7 +476,7 @@ class DestinationRefreshTest {
             fun badge(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
             val stack = NavBackStack<AppRoute>(AppRoute.Browse, AppRoute.Subscriptions)
             compose.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#11")
             compose.onNodeWithText("#12").assertDoesNotExist()
@@ -568,7 +568,7 @@ class DestinationRefreshTest {
             }
 
             compose.setContent {
-                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
             }
 
             // 1. Cached-filter initial load: 1 request for this destination only, Room unchanged.

@@ -229,7 +229,7 @@ internal class PoolGalleryFixture : AutoCloseable {
     @Composable fun Show(route: AppRoute) {
         val stack = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse, route) }
         ExyzTheme {
-            GalleryApp(site, session, settings, db, downloads, updates, {}, stack) {}
+            GalleryApp(session, settings, downloads, updates, {}, stack) {}
         }
     }
 

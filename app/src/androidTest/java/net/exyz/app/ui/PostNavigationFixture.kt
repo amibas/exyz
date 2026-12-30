@@ -179,16 +179,16 @@ internal class PostNavigationFixture : AutoCloseable {
     fun deleteFolder(id: String) = runBlocking { libraries.bookmarks.deleteFolder(id) }
     fun subscribe() = runBlocking { libraries.artistSubscriptions.subscribe("artist") }
     fun start(route: AppRoute) { if (route != AppRoute.Browse) stack.add(route) }
-    @Composable fun Show() { ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, stack, visits) {} } }
+    @Composable fun Show() { ExyzTheme { GalleryApp(session, settings, downloads, updates, {}, stack, visits) {} } }
     @Composable fun ShowRestorable(route: AppRoute) {
         val saved = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse, route) }
-        ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, saved) {} }
+        ExyzTheme { GalleryApp(session, settings, downloads, updates, {}, saved) {} }
     }
     @Composable fun ShowActivity() {
         val saved = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse) }
         val visits: PostVisitJournal = viewModel()
         activityNavigator = AppNavigator(saved, visits)
-        ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, saved, visits) {} }
+        ExyzTheme { GalleryApp(session, settings, downloads, updates, {}, saved, visits) {} }
     }
     override fun close() {
         releaseRequest.countDown()

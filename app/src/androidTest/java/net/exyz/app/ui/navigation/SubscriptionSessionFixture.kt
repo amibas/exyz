@@ -216,7 +216,7 @@ internal class SubscriptionSessionFixture(
                     if (active == Site.E621) NavBackStack<AppRoute>(AppRoute.Browse, initial)
                     else NavBackStack<AppRoute>(AppRoute.Browse)
                 }
-                ExyzTheme { GalleryApp(active, host.sessionFor(active), settings, db, downloads, updates, {}, stack) { switchSite(it) } }
+                ExyzTheme { GalleryApp(host.sessionFor(active), settings, downloads, updates, {}, stack) { switchSite(it) } }
             }
         }
     }

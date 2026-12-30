@@ -1,0 +1,281 @@
+package net.exyz.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.DrawerState
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDecorator
+import androidx.navigation3.runtime.NavBackStack
+import androidx.navigation3.runtime.NavEntry
+import androidx.navigation3.runtime.NavEntryDecorator
+import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.ui.NavDisplay
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
+import net.exyz.app.data.DownloadCoordinator
+import net.exyz.app.data.DownloadState
+import net.exyz.app.model.AppSettings
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryLayoutMode
+import net.exyz.app.model.Site
+import net.exyz.app.state.LibraryViewModel
+import net.exyz.app.state.SiteSession
+import net.exyz.app.ui.gallery.PostGridScrollStates
+import net.exyz.app.ui.media.LocalMediaCacheScope
+import net.exyz.app.ui.media.MediaCacheScope
+import net.exyz.app.ui.navigation.AppNavigationBar
+import net.exyz.app.ui.navigation.AppNavigationRail
+import net.exyz.app.ui.navigation.AppNavigator
+import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.navigation.BackdropBlurBox
+import net.exyz.app.ui.navigation.Destination
+import net.exyz.app.ui.navigation.FloatingBottomBarVisibility
+import net.exyz.app.ui.navigation.ImmersiveUiState
+import net.exyz.app.ui.navigation.LibraryDrawer
+import net.exyz.app.ui.navigation.LocalImmersiveUiState
+import net.exyz.app.ui.navigation.appBottomBarHeight
+import net.exyz.app.ui.navigation.backdropBlurSupported
+import net.exyz.app.ui.navigation.isTopLevel
+import net.exyz.app.ui.navigation.mainDestinations
+import net.exyz.app.ui.theme.ExyzMotion
+
+private const val DestinationMetadataKey = "exyz.destination"
+
+internal fun destinationMetadata(destination: Destination): Map<String, Any> =
+    mapOf(DestinationMetadataKey to destination)
+
+private val NavJson = Json { encodeDefaults = true }
+
+internal val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>> = Saver(
+    save = { stack ->
+        stack.map { route -> NavJson.encodeToString(AppRoute.serializer(), route) }
+    },
+    restore = { encoded ->
+        val decoded = encoded.mapNotNull { raw ->
+            runCatching { NavJson.decodeFromString(AppRoute.serializer(), raw) }.getOrNull()
+        }
+        NavBackStack<AppRoute>().apply {
+            addAll(decoded.ifEmpty { listOf(AppRoute.Browse) })
+        }
+    },
+)
+
+internal class GalleryChrome(
+    val drawer: DrawerState,
+    val layout: AdaptiveLayout,
+    val snacks: SnackbarHostState,
+    val bottomBarHeight: Dp,
+    val reserveBottomBar: Boolean,
+    private val barVisible: Boolean,
+    val openMenu: () -> Unit,
+    val bottomBarHidden: Boolean,
+    private val hideBar: (Boolean) -> Unit,
+    val savedDrawerChanged: (Boolean) -> Unit,
+) {
+    val showBottomBar get() = barVisible && !bottomBarHidden
+
+    @Composable
+    fun TrackScroll(active: Boolean, grid: PostGridScrollStates?, display: GalleryDisplaySettings) {
+        if (!active) return
+        LaunchedEffect(grid, display.layoutMode, display.autoHideHeader) {
+            hideBar(false)
+            if (grid != null) track(grid, display.layoutMode)
+        }
+    }
+
+    private suspend fun track(grid: PostGridScrollStates, mode: GalleryLayoutMode) {
+        var (previousIndex, previousOffset) = grid.position(mode)
+        snapshotFlow { grid.position(mode) }.collect { (index, offset) ->
+            if (index != previousIndex) hideBar(index > previousIndex)
+            else if (offset != previousOffset) hideBar(offset > previousOffset)
+            previousIndex = index
+            previousOffset = offset
+        }
+    }
+}
+
+@Composable
+internal fun rememberGalleryEntryDecorators(): List<NavEntryDecorator<AppRoute>> {
+    val siteViewModelStoreOwner = checkNotNull(LocalViewModelStoreOwner.current) {
+        "GalleryApp requires a per-Site ViewModelStoreOwner"
+    }
+    val saveableDecorator = rememberSaveableStateHolderNavEntryDecorator<AppRoute>()
+    val viewModelDecorator = rememberViewModelStoreNavEntryDecorator<AppRoute>(siteViewModelStoreOwner)
+    return remember(saveableDecorator, viewModelDecorator) {
+        listOf(saveableDecorator, viewModelDecorator)
+    }
+}
+
+@Composable
+internal fun NavigationFrame(
+    session: SiteSession,
+    navigator: AppNavigator,
+    backStack: NavBackStack<AppRoute>,
+    entryDecorators: List<NavEntryDecorator<AppRoute>>,
+    library: LibraryViewModel,
+    downloads: DownloadCoordinator,
+    settings: AppSettings,
+    snacks: SnackbarHostState,
+    selectSite: (Site) -> Unit,
+    onNavigate: (Destination) -> Unit,
+    onBack: () -> Unit,
+    routes: (GalleryChrome) -> (AppRoute) -> NavEntry<AppRoute>,
+) {
+    val site = session.site
+    val currentRoute = navigator.current
+    val activeDestination = navigator.activeDestination()
+    val account by session.account.collectAsStateWithLifecycle()
+    val sessionEpoch by session.sessionEpoch.collectAsStateWithLifecycle()
+    val drawer = key(sessionEpoch) { rememberDrawerState(DrawerValue.Closed) }
+    val scope = rememberCoroutineScope()
+    val windowSize = LocalWindowInfo.current.containerDpSize
+    val layout = remember(windowSize) { AdaptiveLayout(windowSize) }
+    val useRail = layout.useNavigationRail
+    val isTopLevel = currentRoute.isTopLevel
+    var searchDrawerOpen by remember { mutableStateOf(false) }
+    var bottomBarHidden by remember { mutableStateOf(false) }
+    LaunchedEffect(currentRoute) { bottomBarHidden = false }
+    val reserve = !useRail && settings.showBottomBar
+    val barVisible = reserve && isTopLevel && !searchDrawerOpen &&
+        activeDestination != Destination.Account && activeDestination != Destination.Downloads &&
+        activeDestination != Destination.Login
+    val openMenu: () -> Unit = { scope.launch { drawer.open() } }
+    fun closeMenu() {
+        if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
+    }
+    fun navigate(target: Destination) {
+        onNavigate(target)
+        closeMenu()
+    }
+    val chrome = GalleryChrome(
+        drawer, layout, snacks, appBottomBarHeight(settings.bottomBarShowLabels), reserve,
+        barVisible, openMenu, bottomBarHidden, { bottomBarHidden = it }, { searchDrawerOpen = it },
+    )
+    val bottomBarBlur = settings.bottomBarBlur && backdropBlurSupported
+    val immersiveUi = remember { ImmersiveUiState() }
+    val mediaScope = remember(session, sessionEpoch) { MediaCacheScope(site, session.credentials.get()) }
+
+    CompositionLocalProvider(LocalImmersiveUiState provides immersiveUi, LocalMediaCacheScope provides mediaScope) {
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = isTopLevel && !searchDrawerOpen,
+            drawerContent = {
+                val saved by library.bookmarks.collectAsStateWithLifecycle()
+                val poolBookmarks by library.poolBookmarks.collectAsStateWithLifecycle()
+                val downloadRecords by downloads.records.collectAsStateWithLifecycle()
+                LibraryDrawer(
+                    drawer = drawer,
+                    site = site,
+                    selectSite = selectSite,
+                    selected = activeDestination,
+                    account = account,
+                    bookmarks = saved.size + poolBookmarks.size,
+                    downloading = downloadRecords.values.count { it.site == site.id && it.state == DownloadState.DOWNLOADING },
+                    about = {
+                        scope.launch {
+                            drawer.close()
+                            navigator.openAbout()
+                        }
+                    },
+                    navigate = ::navigate,
+                )
+            },
+        ) {
+            Row(Modifier.fillMaxSize()) {
+                if (useRail && !immersiveUi.active) {
+                    AppNavigationRail(
+                        selected = activeDestination,
+                        navigate = ::navigate,
+                        openMenu = openMenu,
+                        modifier = Modifier.fillMaxHeight(),
+                    )
+                }
+                BackdropBlurBox(
+                    blurEnabled = bottomBarBlur && chrome.showBottomBar && !useRail,
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    overlay = { state ->
+                        if (barVisible) FloatingBottomBarVisibility(
+                            visible = !bottomBarHidden,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                            enter = slideInVertically(tween(220, easing = ExyzMotion.EmphasizedDecelerate)) { it } +
+                                fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
+                            exit = slideOutVertically(tween(180, easing = ExyzMotion.EmphasizedAccelerate)) { it } +
+                                fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)),
+                        ) {
+                            AppNavigationBar(
+                                selected = activeDestination,
+                                navigate = ::navigate,
+                                blurEnabled = bottomBarBlur && !bottomBarHidden,
+                                backdrop = state,
+                                showLabels = settings.bottomBarShowLabels,
+                            )
+                        }
+                    },
+                ) {
+                    NavDisplay(
+                        backStack = backStack,
+                        onBack = onBack,
+                        entryDecorators = entryDecorators,
+                        transitionSpec = {
+                            val fromDest = initialState.entries.lastOrNull()?.metadata?.get(DestinationMetadataKey) as? Destination
+                            val toDest = targetState.entries.lastOrNull()?.metadata?.get(DestinationMetadataKey) as? Destination
+                            val mainSwitch = fromDest != null && toDest != null && fromDest != toDest &&
+                                fromDest in mainDestinations && toDest in mainDestinations
+                            if (useRail && mainSwitch) {
+                                val forward = toDest.ordinal > fromDest.ordinal
+                                slideInVertically(tween(320, easing = ExyzMotion.Emphasized)) {
+                                    if (forward) it else -it
+                                } togetherWith slideOutVertically(tween(320, easing = ExyzMotion.Emphasized)) {
+                                    if (forward) -it else it
+                                }
+                            } else {
+                                slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it } togetherWith
+                                    slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it }
+                            }
+                        },
+                        popTransitionSpec = {
+                            slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it } togetherWith
+                                slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it }
+                        },
+                        predictivePopTransitionSpec = { _ ->
+                            slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it } togetherWith
+                                slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it }
+                        },
+                        entryProvider = routes(chrome),
+                    )
+                }
+            }
+        }
+    }
+    BackHandler(enabled = drawer.isOpen || drawer.targetValue == DrawerValue.Open) { closeMenu() }
+}
