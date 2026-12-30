@@ -2,9 +2,11 @@ package net.exyz.app.ui.search
 
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -22,6 +24,9 @@ import androidx.compose.ui.unit.dp
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEvent
 import androidx.navigationevent.NavigationEventTransitionState
+import androidx.test.runner.lifecycle.ActivityLifecycleCallback
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import net.exyz.app.R
 import net.exyz.app.state.RankingPeriod
 import net.exyz.app.state.SortMode
@@ -42,7 +47,7 @@ class SearchJourneyTest {
     private fun icon(id: Int) = compose.onNodeWithContentDescription(label(id))
     private fun field() = compose.onNode(hasSetTextAction())
 
-    private fun show(gallery: PoolGalleryFixture, initial: AppRoute.Search = AppRoute.Search()) {
+    private fun show(gallery: PoolGalleryFixture, initial: AppRoute.Search = AppRoute.Search()): @Composable () -> Unit {
         gallery.usePaginatedSearch()
         gallery.searchPage = { tags, page ->
             requests.add(tags to page)
@@ -60,7 +65,7 @@ class SearchJourneyTest {
             } + (page - 1) * 40
             first until first + 40
         }
-        compose.setContent {
+        val content: @Composable () -> Unit = {
             // Supply both the window size used by the rail and the actual constraints used by Search.
             BoxWithConstraints {
                 val size = if (wide.value) DpSize(1080.dp, 720.dp) else DpSize(390.dp, 800.dp)
@@ -74,7 +79,27 @@ class SearchJourneyTest {
                 }
             }
         }
+        compose.setContent(content)
         field().assertIsDisplayed()
+        return content
+    }
+
+    private fun recreate(content: @Composable () -> Unit) {
+        // The rule installs content only on the initial Activity. Reattach after onCreate, before onStart.
+        val host = compose.activity.javaClass
+        val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+        val callback = ActivityLifecycleCallback { activity, stage ->
+            if (stage == Stage.CREATED && activity.javaClass == host && activity is ComponentActivity) {
+                activity.setContent(content = content)
+            }
+        }
+        monitor.addLifecycleCallback(callback)
+        try {
+            compose.activityRule.scenario.recreate()
+        } finally {
+            monitor.removeLifecycleCallback(callback)
+        }
+        compose.waitForIdle()
     }
 
     private fun applyScore(score: Int) {
@@ -209,7 +234,7 @@ class SearchJourneyTest {
 
     @Test fun activityRecreationRetainsPageAndViewportWithoutWritingRecents() {
         PoolGalleryFixture().use { gallery ->
-            show(gallery)
+            val content = show(gallery)
             field().performTextReplacement("fox")
             applyScore(10)
             expectPage("fox score:>=10 rating:s", 101)
@@ -217,13 +242,24 @@ class SearchJourneyTest {
             expectPage("fox score:>=10 rating:s", 141, page = 2)
             scrollFrom(141, 12)
             assertEquals(153, visibleAnchor())
-            compose.activityRule.scenario.recreate()
+            recreate(content)
             compose.waitUntil(8_000) { visibleAnchor() == 153 }
             compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, 2)).assertIsDisplayed()
+            compose.onNodeWithText(compose.activity.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
             field().assertTextContains("fox")
             field().performTextReplacement("draft")
             text(R.string.recent).assertIsDisplayed()
             compose.onNodeWithText("fox").assertIsDisplayed()
+            assertTrue(requests.toString(), requests.isEmpty())
+
+            // A repeated write of the same query is invisible until the reader clears history.
+            text(R.string.clear_history).performClick()
+            text(R.string.recent).assertDoesNotExist()
+            recreate(content)
+            field().assertIsDisplayed().assertTextContains("draft")
+            text(R.string.hint).assertIsDisplayed()
+            text(R.string.recent).assertDoesNotExist()
+            compose.onNodeWithText("fox").assertDoesNotExist()
             assertTrue(requests.toString(), requests.isEmpty())
         }
     }
