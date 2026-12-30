@@ -105,6 +105,22 @@ Use `-Android SearchJourneyTest` with the [isolated device procedure](verificati
 
 The test checks outgoing page and exact safe tags, and identifies actual results by visible Post ID. `fox` with minimum score 10 starts at 101, page two at 141, score 20 at 201, score alone at 301, `bear` at 401 and unfiltered `fox` at 501. The tag journey opens 153, follows `bear`, opens 409 and follows `fox`. On wide screens the first draft is edited beside results. On phones editing replaces results with suggestions. Both edit the last draft, close the saved drawer with Back, resize, cancel a predictive Back dispatch and return through both details. Compare logged anchors, panes, drafts, recent chips and blank reselection. An observation of reset scroll, lost drafts or missing recent terms is not an expected defect assertion.
 
+### Search observations before extraction
+
+On `864cb58`, the isolated Android run `20261230-123248-3466286-29092-Android` passed three cases and stopped both tag journeys at the first committed Back. `summary.json`, `instrumentation.txt` and `search-observations.json` distinguish the following observations from the remaining #195 work.
+
+| Action | Observed Site request and visible result |
+| --- | --- |
+| Submit padded `fox` and score 10, change score to 20, resubmit padded `fox`, then Back | `fox score:>=10 rating:s` → 101, `fox score:>=20 rating:s` → 201 twice, then Browse `rating:s` → 901. One Back covered both same-term submissions. |
+| Submit only score 10, add `fox`, then Back | `score:>=10 rating:s` → 301, `fox score:>=10 rating:s` → 101. Back displayed 301 and one advanced filter. |
+| Submit with guest policy pending | No result or request before release. First permitted request `fox score:>=10 rating:s` displayed 101. |
+| Follow tags from page two on both layouts | First `fox` showed 101 then 141. Opening 153 and following `bear` showed 401. Opening 409 and following `fox` showed 501, then 201 after score 20. Both layouts retained `last draft` across drawer Back, resize and cancellation. |
+
+The first `fox` anchor was 153 on both layouts. Wide displayed `first draft` beside results and phone displayed `fox`. The `bear` anchor was 409 with the wide pane closed. After cancellation, wide showed 205 and phone showed the editing suggestions instead of a grid. A missing grid while editing does not establish a lost anchor. The half-progress title check did not see `#409`. The immediate title assertion after Back also failed. Neither check identified the destination reached, so these failures alone cannot establish a lost entry.
+
+The revised trace waits for the detail Back action to enter and leave the preview before committing Back. It identifies returned details by their artwork, returned Searches by page and result range, and main navigation by its final return to Browse. Compare the returned anchors against 409 and 153, the wide panes against closed and open respectively, the first draft against `first draft` on wide, and the reselected blank root against `blank draft`. Differences belong to #195. Shared grid resets, shared pane visibility and replacement of a blank root remain source risks until the corresponding return is measured.
+
+### Cold restoration
 For a separate cold trace, #191 supplies a launchable controlled host and driver. After its integration, run `pwsh -NoLogo -NoProfile -NonInteractive -File tools/session-restore/verify.ps1 -Serial $serial -Scenario Search -ResultsDirectory $out`. `SessionRestoreActivity` (`net.exyz.app.sessionrestore`) launches Browse plus Search `fixture`, appends `draft` in the visible field, scrolls one screen, backgrounds, kills the process and taps Recents. Compare its before and after UI hierarchies and request logs with its task and PID evidence. The instrumentation fixture above and its in-memory data do not survive process death. `StateRestorationTester` or Activity recreation alone does not prove this trace.
 
 The driver exercises one submitted query and draft. The multi-entry tag chain, page-two fallback, absent anchor and continuous-mode process traces require additional controlled driver scenarios. Capture requests before interacting, and record their outcomes separately from warm Back, resize and Activity recreation.
