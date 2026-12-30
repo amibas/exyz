@@ -1,0 +1,28 @@
+<resources>
+    <string name="backup_result_partial">Backup partially restored</string>
+    <string name="backup_result_stopped">Restore stopped</string>
+    <string name="backup_result_unchanged">Data already matches</string>
+    <string name="backup_result_error">Restore stopped at %1$s. Closing keeps any changes already saved.</string>
+    <string name="backup_result_error_after_commit">An error stopped the restore after %1$s was saved. Closing keeps those changes.</string>
+    <string name="backup_result_restored">Restored</string>
+    <string name="backup_result_matching">Already matching</string>
+    <string name="backup_result_omitted">Omitted, kept local data</string>
+    <string name="backup_result_unselected">Not selected, kept local data</string>
+    <string name="backup_result_failed">Failed</string>
+    <string name="backup_result_pending">Not attempted</string>
+    <string name="backup_result_unknown">Result and count unknown</string>
+    <string name="backup_result_site_category">%1$s · %2$s</string>
+    <string name="backup_result_row">%1$s · %2$s</string>
+    <string name="backup_result_bookmark_counts">%1$s and %2$s</string>
+    <string name="backup_result_posts">Post Bookmarks and folders</string>
+    <string name="backup_result_pools">Pool Bookmarks</string>
+    <string name="backup_result_progress">Reading Progress</string>
+    <string name="backup_result_artists">Artist Subscriptions</string>
+    <string name="backup_result_history">Browsing History</string>
+    <string name="backup_result_downloads">Download settings</string>
+    <string name="backup_result_session">Session refresh</string>
+    <plurals name="backup_result_skipped">
+        <item quantity="one">Skipped %d unsupported Site.</item>
+        <item quantity="other">Skipped %d unsupported Sites.</item>
+    </plurals>
+</resources>

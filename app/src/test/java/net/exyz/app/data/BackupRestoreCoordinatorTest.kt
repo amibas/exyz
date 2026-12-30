@@ -118,6 +118,72 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
+    fun unchangedRestoreDistinguishesMatchingFromUnselectedAndOmitted() = runBlocking {
+        val store = FakeBackupStore().apply {
+            for (site in Site.entries) {
+                libraries[site] = library(site, 20)
+                savedSearches[site to site.id] = listOf("search-20")
+            }
+        }
+        val coordinator = BackupRestoreCoordinator(store)
+        val prepared = prepare(coordinator, emptySet())
+        val report = coordinator.restore(prepared, RestoreOptions()) {}
+        assertTrue(report.complete)
+        assertFalse(report.changed)
+        assertTrue(store.writes.isEmpty())
+        assertEquals(RestoreOutcome(RestoreStatus.MATCHING, 1, 1), report.outcomes[RestoreTarget(RestoreCategory.POST_BOOKMARKS, Site.E621)])
+        assertEquals(RestoreOutcome(RestoreStatus.MATCHING, 1), report.outcomes[RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.E621)])
+        assertEquals(RestoreStatus.OMITTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.BROWSING_HISTORY, Site.BLEP)).status)
+        assertEquals(RestoreStatus.OMITTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.ACCOUNT, Site.E621)).status)
+        assertEquals(RestoreStatus.UNSELECTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+    }
+
+    @Test
+    fun emptyIncludedBookmarksClearBothListsAndAnOmittedHistoryStaysIntact() = runBlocking {
+        val store = FakeBackupStore().apply { libraries[Site.E621] = library(Site.E621, 10) }
+        val coordinator = BackupRestoreCoordinator(store)
+        val backup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot()))))
+        val options = RestoreOptions(RestoreMode.REPLACE)
+        val result = coordinator.restore(backup, options) {}
+        assertTrue(result.complete)
+        assertEquals(BookmarkLibrarySnapshot(Site.E621), store.libraries.getValue(Site.E621).bookmarks)
+        assertEquals(listOf(10L), store.libraries.getValue(Site.E621).browsingHistory?.map { it.postId })
+        val posts = RestoreTarget(RestoreCategory.POST_BOOKMARKS, Site.E621)
+        assertEquals(RestoreOutcome(RestoreStatus.RESTORED, 0, 0), result.outcomes[posts])
+        assertEquals(RestoreStatus.OMITTED, result.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        val repeat = coordinator.restore(backup, options) {}
+        assertEquals(RestoreOutcome(RestoreStatus.MATCHING, 0, 0), repeat.outcomes[posts])
+        assertFalse(repeat.changed)
+    }
+
+    @Test
+    fun unreadableInitialLibraryCannotBeReportedAsEmptyOrRestored() = runBlocking {
+        val store = FakeBackupStore().apply { unreadable = Site.E621 }
+        val coordinator = BackupRestoreCoordinator(store)
+        val prepared = prepare(coordinator, emptySet())
+        val result = coordinator.restore(prepared, RestoreOptions(RestoreMode.REPLACE)) {}
+        assertFalse(result.complete)
+        assertFalse(result.changed)
+        assertEquals(RestoreOutcome(RestoreStatus.UNKNOWN), result.outcomes[RestoreTarget(RestoreCategory.POST_BOOKMARKS, Site.E621)])
+        assertEquals(RestoreOutcome(RestoreStatus.NOT_ATTEMPTED), result.outcomes[RestoreTarget(RestoreCategory.POST_BOOKMARKS, Site.BLEP)])
+        assertTrue(store.writes.isEmpty())
+    }
+
+    @Test
+    fun failedRefreshDoesNotInvalidateVerifiedCommitCounts() = runBlocking {
+        val store = FakeBackupStore()
+        val coordinator = BackupRestoreCoordinator(store)
+        val prepared = prepare(coordinator, emptySet())
+        val report = coordinator.restore(prepared, RestoreOptions()) { throw IOException("private message") }
+        assertFalse(report.complete)
+        assertEquals(RestoreTarget(RestoreCategory.SESSION), report.stoppedAt)
+        assertEquals(RestoreOutcome(RestoreStatus.FAILED), report.outcomes[RestoreTarget(RestoreCategory.SESSION)])
+        assertEquals(RestoreOutcome(RestoreStatus.RESTORED, 2), report.outcomes[RestoreTarget(RestoreCategory.BROWSING_HISTORY, Site.E621)])
+        assertEquals(setOf(2L, 20L), store.libraries.getValue(Site.E621).browsingHistory?.map { it.postId }?.toSet())
+        assertFalse(report.toString().contains("private message"))
+    }
+
+    @Test
     fun mergeRestoresAllSitesAndResealsOnlyAccountsThatWereSignedOut() = runBlocking {
         val store = FakeBackupStore().apply {
             accounts.remove(Site.BLEP)
@@ -174,7 +240,7 @@ class BackupRestoreCoordinatorTest {
         }
 
         for (site in Site.entries) {
-            val expected = library(site, 20, includeHistory = site != Site.BLEP)
+            val expected = library(site, 20, includeHistory = site != Site.BLEP).copy(savedSearches = listOf("search-10"))
             val actual = store.libraries.getValue(site)
             if (site == Site.BLEP) {
                 assertEquals(listOf(10L), actual.browsingHistory?.map { it.postId })
@@ -192,6 +258,70 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
+    fun libraryWriteErrorsStopAtTheAffectedCategoryAndReportOnlyVerifiedCommits() = runBlocking {
+        val sites = listOf(Site.E621, Site.BLEP)
+        val categories = listOf(
+            RestoreCategory.POST_BOOKMARKS, RestoreCategory.POOL_BOOKMARKS, RestoreCategory.READING_PROGRESS,
+            RestoreCategory.ARTIST_SUBSCRIPTIONS, RestoreCategory.BROWSING_HISTORY,
+        )
+        val order = sites.flatMap { site -> categories.map { RestoreTarget(it, site) } }
+        val prepared = prepare(BackupRestoreCoordinator(FakeBackupStore()), setOf(Site.E621), includeAllHistory = true)
+        for ((stop, failed) in order.withIndex()) for (fault in LibraryFault.entries) {
+            val store = FakeBackupStore().apply {
+                failLibrary = failed
+                libraryFault = fault
+                Site.entries.forEach { libraries[it] = library(it, 10) }
+            }
+            val report = BackupRestoreCoordinator(store).restore(prepared, RestoreOptions(RestoreMode.REPLACE)) {}
+            val label = "$failed $fault"
+            assertEquals(label, failed, report.stoppedAt)
+            assertFalse(label, report.complete)
+            for ((index, target) in order.withIndex()) {
+                val site = checkNotNull(target.site)
+                val status = when {
+                    index < stop -> RestoreStatus.RESTORED
+                    index > stop -> RestoreStatus.NOT_ATTEMPTED
+                    fault == LibraryFault.BEFORE -> RestoreStatus.FAILED
+                    fault == LibraryFault.AFTER -> RestoreStatus.RESTORED
+                    else -> RestoreStatus.UNKNOWN
+                }
+                val result = report.outcomes.getValue(target)
+                assertEquals("$label $target", status, result.status)
+                val count = if (status == RestoreStatus.RESTORED || status == RestoreStatus.FAILED) 1 else null
+                assertEquals(label, count, result.count)
+                if (target.category == RestoreCategory.POST_BOOKMARKS) assertEquals(label, count, result.folderCount)
+                val persisted = store.libraries.getValue(site)
+                val id = when {
+                    index < stop -> 20L
+                    index > stop || fault == LibraryFault.BEFORE -> 10L
+                    fault == LibraryFault.OTHER_VALUE -> 30L
+                    else -> 20L
+                }
+                val expected = library(site, id)
+                when (target.category) {
+                    RestoreCategory.POST_BOOKMARKS -> assertEquals(label, expected.bookmarks, persisted.bookmarks)
+                    RestoreCategory.POOL_BOOKMARKS -> assertEquals(label, expected.poolBookmarks, persisted.poolBookmarks)
+                    RestoreCategory.READING_PROGRESS -> assertEquals(label, expected.readingProgress, persisted.readingProgress)
+                    RestoreCategory.ARTIST_SUBSCRIPTIONS -> assertEquals(label, expected.artistSubscriptions, persisted.artistSubscriptions)
+                    RestoreCategory.BROWSING_HISTORY -> assertEquals(label, expected.browsingHistory, persisted.browsingHistory)
+                    else -> error("Unexpected library category")
+                }
+            }
+            assertEquals(library(Site.FLOOFGENS, 10), store.libraries[Site.FLOOFGENS])
+            assertEquals("e621", store.accounts[Site.E621]?.username)
+            assertTrue(store.savedSearches.isEmpty())
+            assertEquals(Site.E621, store.settings.activeSite)
+            for (category in listOf(RestoreCategory.ACCOUNT, RestoreCategory.SAVED_SEARCHES)) {
+                assertEquals(RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(RestoreTarget(category, Site.E621)).status)
+            }
+            assertEquals(RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+            for (secret in listOf("restore phrase", "import-e621", "test-e621-key", "search-20", "folder-20", "artist_20", "Post(", "payload", "storage error")) {
+                assertFalse(label, report.toString().contains(secret))
+            }
+        }
+    }
+
+    @Test
     fun interruptedRestoreRefreshesTheCommittedAccountAndItsActualSavedSearchesBeforeRetry() = runBlocking {
         val store = FakeBackupStore().apply {
             failPreferences = true
@@ -201,9 +331,9 @@ class BackupRestoreCoordinatorTest {
         val backup = prepare(coordinator, importedAccounts = setOf(Site.E621))
         val options = RestoreOptions(RestoreMode.REPLACE)
         var failedRestore: BackupRestoreResult? = null
-        assertThrows(IOException::class.java) {
-            runBlocking { coordinator.restore(backup, options) { failedRestore = it } }
-        }
+        val report = coordinator.restore(backup, options) { failedRestore = it }
+        assertFalse(report.complete)
+        assertEquals(RestoreStatus.RESTORED, report.outcomes.getValue(RestoreTarget(RestoreCategory.ACCOUNT, Site.E621)).status)
         val partial = checkNotNull(failedRestore)
         val active = partial.sites.getValue(Site.E621)
         assertEquals("import-e621", active.credentials?.username)
@@ -213,12 +343,13 @@ class BackupRestoreCoordinatorTest {
         assertEquals(listOf(20L to "folder-20"), library.bookmarks.map { it.post.id to it.folderId })
 
         store.failPreferences = false
-        coordinator.restore(backup, options) { result ->
+        val retry = coordinator.restore(backup, options) { result ->
             val active = result.sites.getValue(Site.E621)
             assertEquals("import-e621", active.credentials?.username)
             assertEquals(listOf("search-20"), active.savedSearches)
             assertEquals(Site.BLEP, result.settings?.activeSite)
         }
+        assertTrue(retry.complete)
     }
 
     @Test
@@ -259,9 +390,10 @@ class BackupRestoreCoordinatorTest {
                 assertEquals(setOf(archived, Site.BLEP), prepared.summary.perSite.keys)
                 assertEquals(0, prepared.summary.totals.accounts)
 
-                coordinator.restore(prepared, RestoreOptions(mode, applySettings = true)) { result ->
+                val report = coordinator.restore(prepared, RestoreOptions(mode, applySettings = true)) { result ->
                     assertEquals(listOf("search-20"), result.sites.getValue(archived).savedSearches)
                 }
+                assertEquals(setOf(omitted), report.omittedSites)
 
                 assertEquals(keptLibrary, store.libraries[omitted])
                 assertEquals(listOf("keep searches"), store.savedSearches[omitted to "floofgens"])
@@ -271,18 +403,22 @@ class BackupRestoreCoordinatorTest {
                 assertEquals(restoredContent, store.settings.siteContent[archived])
                 assertEquals(restoredGuest, store.settings.guestPreferences[archived])
                 assertFalse(store.settings.showNotes)
-                assertEquals(listOf("library:e621", "library:blep", "preferences"), store.writes)
+                assertFalse(store.writes.contains("library:floofgens"))
             }
         } finally {
             passphrase.fill('\u0000')
         }
     }
 
-    private suspend fun prepare(coordinator: BackupRestoreCoordinator, importedAccounts: Set<Site>): PreparedBackup {
+    private suspend fun prepare(
+        coordinator: BackupRestoreCoordinator,
+        importedAccounts: Set<Site>,
+        includeAllHistory: Boolean = false,
+    ): PreparedBackup {
         val passphrase = "restore phrase".toCharArray()
         try {
             val snapshot = BackupSnapshot(
-                sites = Site.entries.associateWith { library(it, 20, includeHistory = it != Site.BLEP) },
+                sites = Site.entries.associateWith { library(it, 20, includeHistory = includeAllHistory || it != Site.BLEP) },
                 accounts = importedAccounts.associateWith { BackupAccount(it, "import-${it.id}", "import-${it.id}-key", "42") },
                 settings = BackupSettings.fromAppSettings(
                     AppSettings(activeSite = Site.BLEP, showNotes = false),
@@ -316,6 +452,8 @@ private fun library(site: Site, id: Long, includeHistory: Boolean = true): Backu
     )
 }
 
+private enum class LibraryFault { BEFORE, AFTER, UNATTRIBUTED_MATCH, UNACKNOWLEDGED, OTHER_VALUE, UNREADABLE }
+
 private class FakeBackupStore : BackupRestoreStore {
     val reads = mutableListOf<String>()
     val writes = mutableListOf<String>()
@@ -326,9 +464,13 @@ private class FakeBackupStore : BackupRestoreStore {
     val savedSearches = mutableMapOf<Pair<Site, String?>, List<String>>()
     var settings = BackupSettings.fromAppSettings(AppSettings())
     var failPreferences = false
+    var failLibrary: RestoreTarget? = null
+    var libraryFault = LibraryFault.BEFORE
+    var unreadable: Site? = null
 
     override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot {
         reads += "library:${site.id}:$includeHistory"
+        if (site == unreadable) throw IOException("storage error")
         val library = libraries.getValue(site)
         return if (includeHistory) library else library.copy(browsingHistory = null)
     }
@@ -353,10 +495,30 @@ private class FakeBackupStore : BackupRestoreStore {
         return accounts[site]
     }
 
-    override suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot) {
-        writes += "library:${after.site.id}"
-        val current = libraries.getValue(after.site)
-        libraries[after.site] = after.copy(browsingHistory = after.browsingHistory ?: current.browsingHistory)
+    override suspend fun replaceLibrary(
+        category: RestoreCategory,
+        before: BackupSiteSnapshot,
+        after: BackupSiteSnapshot,
+        onCommitted: () -> Unit,
+    ) {
+        val site = after.site
+        val fault = libraryFault.takeIf { failLibrary == RestoreTarget(category, site) }
+        writes += "library:${site.id}"
+        if (fault == LibraryFault.BEFORE) throw IOException("storage error")
+        val current = libraries.getValue(site)
+        val value = if (fault == LibraryFault.OTHER_VALUE) library(site, 30) else after
+        libraries[site] = when (category) {
+            RestoreCategory.POST_BOOKMARKS -> current.copy(bookmarks = value.bookmarks)
+            RestoreCategory.POOL_BOOKMARKS -> current.copy(poolBookmarks = value.poolBookmarks)
+            RestoreCategory.READING_PROGRESS -> current.copy(readingProgress = value.readingProgress)
+            RestoreCategory.ARTIST_SUBSCRIPTIONS -> current.copy(artistSubscriptions = value.artistSubscriptions)
+            RestoreCategory.BROWSING_HISTORY -> current.copy(browsingHistory = value.browsingHistory)
+            else -> error("Unexpected library category")
+        }
+        if (fault == LibraryFault.UNACKNOWLEDGED) return
+        if (fault != LibraryFault.UNATTRIBUTED_MATCH) onCommitted()
+        if (fault == LibraryFault.UNREADABLE) unreadable = site
+        if (fault != null) throw IOException("storage error")
     }
 
     override suspend fun restorePreferences(

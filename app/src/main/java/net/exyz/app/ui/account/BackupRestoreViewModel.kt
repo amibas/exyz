@@ -19,6 +19,7 @@ import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreResult
 import net.exyz.app.data.PreparedBackup
 import net.exyz.app.data.RestoreOptions
+import net.exyz.app.data.RestoreReport
 import java.io.FilterInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -73,6 +74,7 @@ internal sealed interface BackupScreen {
     data object AwaitExport : BackupScreen
     data object AwaitImport : BackupScreen
     data class Working(@get:StringRes val message: Int) : BackupScreen
+    data class Result(val report: RestoreReport) : BackupScreen
     data class Unlock(val file: BackupImportFile, val checking: Boolean = false, val incorrect: Boolean = false) : BackupScreen
     data class Preview(val backup: PreparedBackup) : BackupScreen
 }
@@ -101,7 +103,7 @@ internal class BackupRestoreViewModel(
 
     fun dismiss() {
         when (val current = screen.value) {
-            BackupScreen.ExportOptions, is BackupScreen.Preview -> _screen.value = BackupScreen.Idle
+            BackupScreen.ExportOptions, is BackupScreen.Preview, is BackupScreen.Result -> _screen.value = BackupScreen.Idle
             is BackupScreen.Unlock -> if (!current.checking) _screen.value = BackupScreen.Idle
             else -> Unit
         }
@@ -187,8 +189,7 @@ internal class BackupRestoreViewModel(
         val current = screen.value as? BackupScreen.Preview ?: return
         _screen.value = BackupScreen.Working(R.string.backup_restoring)
         runOperation(R.string.backup_restore_failed) {
-            coordinator.restore(current.backup, options, refresh)
-            finish(R.string.backup_restore_complete)
+            _screen.value = BackupScreen.Result(coordinator.restore(current.backup, options, refresh))
         }
     }
 

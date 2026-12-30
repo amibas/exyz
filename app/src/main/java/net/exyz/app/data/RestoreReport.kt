@@ -1,0 +1,123 @@
+package net.exyz.app.data
+
+import net.exyz.app.model.Site
+
+internal enum class RestoreCategory {
+    POST_BOOKMARKS, POOL_BOOKMARKS, READING_PROGRESS, ARTIST_SUBSCRIPTIONS, BROWSING_HISTORY,
+    ACCOUNT, SAVED_SEARCHES, SETTINGS, DOWNLOAD_SETTINGS, SESSION,
+}
+
+internal enum class RestoreStatus { RESTORED, MATCHING, OMITTED, UNSELECTED, FAILED, NOT_ATTEMPTED, UNKNOWN }
+
+internal data class RestoreTarget(val category: RestoreCategory, val site: Site? = null)
+
+/** Counts describe the verified contents after this step, not the number of edits. */
+internal data class RestoreOutcome(val status: RestoreStatus, val count: Int? = null, val folderCount: Int? = null)
+
+/** Never retain the payload, session data, unknown input strings or storage exceptions in this report. */
+internal data class RestoreReport(
+    val outcomes: Map<RestoreTarget, RestoreOutcome>,
+    val stoppedAt: RestoreTarget?,
+    val omittedSites: Set<Site>,
+    val skippedSiteCount: Int,
+) {
+    val complete = stoppedAt == null && outcomes.values.none {
+        it.status == RestoreStatus.FAILED || it.status == RestoreStatus.UNKNOWN || it.status == RestoreStatus.NOT_ATTEMPTED
+    }
+    val changed = outcomes.values.any { it.status == RestoreStatus.RESTORED }
+}
+
+internal val libraryCategories = listOf(
+    RestoreCategory.POST_BOOKMARKS, RestoreCategory.POOL_BOOKMARKS, RestoreCategory.READING_PROGRESS,
+    RestoreCategory.ARTIST_SUBSCRIPTIONS, RestoreCategory.BROWSING_HISTORY,
+)
+
+internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
+    private val outcomes = mutableMapOf<RestoreTarget, RestoreOutcome>()
+    private var stoppedAt: RestoreTarget? = null
+
+    init {
+        for ((site, incoming) in backup.sites) {
+            for (category in libraryCategories) {
+                val omitted = category == RestoreCategory.BROWSING_HISTORY && incoming.browsingHistory == null
+                outcomes[RestoreTarget(category, site)] = pending(omitted)
+            }
+            outcomes[RestoreTarget(RestoreCategory.ACCOUNT, site)] = pending(backup.accounts?.get(site) == null)
+            outcomes[RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)] = pending(false)
+        }
+        outcomes[RestoreTarget(RestoreCategory.SETTINGS)] = RestoreOutcome(when {
+            backup.settings == null -> RestoreStatus.OMITTED
+            !options.applySettings -> RestoreStatus.UNSELECTED
+            else -> RestoreStatus.NOT_ATTEMPTED
+        })
+    }
+
+    private fun pending(omitted: Boolean) = RestoreOutcome(if (omitted) RestoreStatus.OMITTED else RestoreStatus.NOT_ATTEMPTED)
+
+    fun record(target: RestoreTarget, outcome: RestoreOutcome) {
+        outcomes[target] = outcome
+    }
+
+    fun stop(target: RestoreTarget, outcome: RestoreOutcome = RestoreOutcome(RestoreStatus.UNKNOWN)) {
+        if (stoppedAt == null) stoppedAt = target
+        record(target, outcome)
+    }
+
+    fun report(summary: BackupPreviewSummary) = RestoreReport(outcomes, stoppedAt, summary.omittedSites, summary.skippedSiteIds.size)
+
+    suspend fun restoreLibrary(store: BackupRestoreStore, before: BackupSiteSnapshot, after: BackupSiteSnapshot): Boolean {
+        for (category in libraryCategories) {
+            val target = RestoreTarget(category, before.site)
+            if (outcomes.getValue(target).status != RestoreStatus.NOT_ATTEMPTED) continue
+            if (before.matches(category, after)) {
+                record(target, before.outcome(category, RestoreStatus.MATCHING))
+                continue
+            }
+            var committed = false
+            val returned = try {
+                store.replaceLibrary(category, before, after) { committed = true }
+                true
+            } catch (_: Exception) {
+                false
+            }
+            if (!returned || !committed) {
+                // A matching value alone could be another writer's. Reading also republishes Room state.
+                val actual = try {
+                    store.readLibrary(before.site, includeHistory = category == RestoreCategory.BROWSING_HISTORY)
+                } catch (_: Exception) {
+                    null
+                }
+                stop(target, when {
+                    actual == null -> RestoreOutcome(RestoreStatus.UNKNOWN)
+                    committed && actual.matches(category, after) -> actual.outcome(category, RestoreStatus.RESTORED)
+                    !committed && actual.matches(category, before) -> actual.outcome(category, RestoreStatus.FAILED)
+                    else -> RestoreOutcome(RestoreStatus.UNKNOWN)
+                })
+                return false
+            }
+            record(target, after.outcome(category, RestoreStatus.RESTORED))
+        }
+        return true
+    }
+}
+
+private fun BackupSiteSnapshot.matches(category: RestoreCategory, other: BackupSiteSnapshot): Boolean = when (category) {
+    RestoreCategory.POST_BOOKMARKS -> bookmarks == other.bookmarks
+    RestoreCategory.POOL_BOOKMARKS -> poolBookmarks.sameRows(other.poolBookmarks)
+    RestoreCategory.READING_PROGRESS -> readingProgress.sameRows(other.readingProgress)
+    RestoreCategory.ARTIST_SUBSCRIPTIONS -> artistSubscriptions == other.artistSubscriptions
+    RestoreCategory.BROWSING_HISTORY -> browsingHistory == other.browsingHistory
+    else -> error("Expected library category")
+}
+
+// These repositories sort rows by timestamp on publication. The list order is not persisted.
+private fun <T> List<T>.sameRows(other: List<T>): Boolean = this == other || size == other.size && toSet().containsAll(other)
+
+private fun BackupSiteSnapshot.outcome(category: RestoreCategory, status: RestoreStatus) = when (category) {
+    RestoreCategory.POST_BOOKMARKS -> RestoreOutcome(status, bookmarks.bookmarks.size, bookmarks.folders.size)
+    RestoreCategory.POOL_BOOKMARKS -> RestoreOutcome(status, poolBookmarks.size)
+    RestoreCategory.READING_PROGRESS -> RestoreOutcome(status, readingProgress.size)
+    RestoreCategory.ARTIST_SUBSCRIPTIONS -> RestoreOutcome(status, artistSubscriptions.size)
+    RestoreCategory.BROWSING_HISTORY -> RestoreOutcome(status, checkNotNull(browsingHistory).size)
+    else -> error("Expected library category")
+}

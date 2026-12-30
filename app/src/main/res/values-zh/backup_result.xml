@@ -1,0 +1,27 @@
+<resources>
+    <string name="backup_result_partial">备份已部分恢复</string>
+    <string name="backup_result_stopped">恢复已停止</string>
+    <string name="backup_result_unchanged">数据已一致，无需更改</string>
+    <string name="backup_result_error">恢复在“%1$s”处停止。关闭后会保留已保存的更改。</string>
+    <string name="backup_result_error_after_commit">“%1$s”已保存，随后发生错误，恢复已停止。关闭后会保留已保存的更改。</string>
+    <string name="backup_result_restored">已恢复</string>
+    <string name="backup_result_matching">数据已一致</string>
+    <string name="backup_result_omitted">备份未包含，已保留本地数据</string>
+    <string name="backup_result_unselected">未选择，已保留本地数据</string>
+    <string name="backup_result_failed">失败</string>
+    <string name="backup_result_pending">尚未尝试</string>
+    <string name="backup_result_unknown">结果和数量未知</string>
+    <string name="backup_result_site_category">%1$s · %2$s</string>
+    <string name="backup_result_row">%1$s · %2$s</string>
+    <string name="backup_result_bookmark_counts">%1$s和%2$s</string>
+    <string name="backup_result_posts">作品书签和书签夹</string>
+    <string name="backup_result_pools">作品集书签</string>
+    <string name="backup_result_progress">阅读进度</string>
+    <string name="backup_result_artists">画师订阅</string>
+    <string name="backup_result_history">浏览历史</string>
+    <string name="backup_result_downloads">下载设置</string>
+    <string name="backup_result_session">刷新当前会话</string>
+    <plurals name="backup_result_skipped">
+        <item quantity="other">已跳过 %d 个不受支持的站点。</item>
+    </plurals>
+</resources>

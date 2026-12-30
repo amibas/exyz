@@ -26,16 +26,22 @@ internal class LiveBackupStore(
     override suspend fun readSettings(): BackupSettings = settingsRepository.readBackupSettings()
     override suspend fun readCredentials(site: Site): Credentials? = CredentialStore(context, site).load()
 
-    override suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot) {
+    override suspend fun replaceLibrary(
+        category: RestoreCategory,
+        before: BackupSiteSnapshot,
+        after: BackupSiteSnapshot,
+        onCommitted: () -> Unit,
+    ) {
         val repositories = siteLibraries(after.site)
-        if (before.bookmarks != after.bookmarks) repositories.bookmarks.replaceSnapshot(after.bookmarks)
-        if (before.poolBookmarks != after.poolBookmarks) repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks)
-        if (before.readingProgress != after.readingProgress) repositories.readingProgress.replaceSnapshot(after.readingProgress)
-        if (before.artistSubscriptions != after.artistSubscriptions) {
-            repositories.artistSubscriptions.replaceSnapshot(after.artistSubscriptions)
+        when (category) {
+            RestoreCategory.POST_BOOKMARKS -> repositories.bookmarks.replaceSnapshot(after.bookmarks)
+            RestoreCategory.POOL_BOOKMARKS -> repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks)
+            RestoreCategory.READING_PROGRESS -> repositories.readingProgress.replaceSnapshot(after.readingProgress)
+            RestoreCategory.ARTIST_SUBSCRIPTIONS -> repositories.artistSubscriptions.replaceSnapshot(after.artistSubscriptions)
+            RestoreCategory.BROWSING_HISTORY -> repositories.browsingHistory.replaceSnapshot(checkNotNull(after.browsingHistory))
+            else -> error("Expected library category")
         }
-        val history = after.browsingHistory
-        if (history != null && history != before.browsingHistory) repositories.browsingHistory.replaceSnapshot(history)
+        onCommitted()
     }
 
     override suspend fun restorePreferences(

@@ -46,6 +46,8 @@ import net.exyz.app.data.BackupSettings
 import net.exyz.app.data.BackupSiteSnapshot
 import net.exyz.app.data.BackupSnapshot
 import net.exyz.app.data.LiveBackupStore
+import net.exyz.app.data.RestoreCategory
+import net.exyz.app.data.libraryCategories
 import net.exyz.app.data.accountScope
 import net.exyz.app.data.backupObject
 import net.exyz.app.data.encodeBackup
@@ -146,7 +148,7 @@ class BackupRestoreSettingsTest {
         val restoredDownload = DownloadPreferences(1, DownloadLocation.PRIVATE, wifiOnly = true, showNotification = false, saveNotes = false)
         val downloads = (context.applicationContext as net.exyz.app.ExyzApp).appContainer.downloadCoordinator
         runBlocking {
-            store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(720L))
+            store.seedLibrary(library(720L))
             store.restorePreferences(BackupSettings.fromAppSettings(AppSettings(
                 downloadPreferences = DownloadPreferences(location = DownloadLocation.PICTURES),
             )), emptyMap(), Site.entries.toSet())
@@ -268,7 +270,7 @@ class BackupRestoreSettingsTest {
                 throw IOException("preference write failed")
             }
         }
-        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(730L)) }
+        runBlocking { store.seedLibrary(library(730L)) }
         val imported = BackupSnapshot(sites = Site.entries.associateWith { BackupSiteSnapshot(it) } + (Site.E621 to library(731L)))
         openGeneral(TestDocuments(encodeBackup(BackupPayload(123, imported))), failingStore, observeLibrary = true)
         waitForLibrary("730|folder-730|folder-730|pool-730|730|730|artist_730|")
@@ -276,8 +278,59 @@ class BackupRestoreSettingsTest {
         waitForText(R.string.backup_restore_preview)
         node(R.string.backup_replace).performClick()
         node(R.string.backup_restore_action).performClick()
-        waitForText(R.string.backup_restore_failed)
+        waitForText(R.string.backup_result_partial)
         waitForLibrary("731|folder-731|folder-731|pool-731|731|731|artist_731|")
+        node(R.string.close).performClick()
+        node(R.string.backup_import).assertIsEnabled()
+    }
+
+    @Test
+    fun failedReadingProgressShowsCommittedBookmarksAndCloseKeepsThePartialLibrary() = withLiveStore { store ->
+        runBlocking { store.seedLibrary(library(740L)) }
+        val failingStore = object : BackupRestoreStore by store {
+            override suspend fun replaceLibrary(
+                category: RestoreCategory,
+                before: BackupSiteSnapshot,
+                after: BackupSiteSnapshot,
+                onCommitted: () -> Unit,
+            ) {
+                if (category == RestoreCategory.READING_PROGRESS && after.site == Site.E621) throw IOException("private failure")
+                store.replaceLibrary(category, before, after, onCommitted)
+            }
+        }
+        val sites = Site.entries.associateWith { BackupSiteSnapshot(it) } + (Site.E621 to library(741L))
+        openGeneral(TestDocuments(encodeBackup(BackupPayload(123, BackupSnapshot(sites)))), failingStore, observeLibrary = true)
+        waitForLibrary("740|folder-740|folder-740|pool-740|740|740|artist_740|")
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_replace).performScrollTo().performClick()
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_result_partial)
+        val partial = "741|folder-741|folder-741|pool-741|740|740|artist_740|"
+        waitForLibrary(partial)
+        val posts = context.resources.getQuantityString(R.plurals.backup_post_bookmark_count, 1, 1)
+        val folders = context.resources.getQuantityString(R.plurals.backup_bookmark_folder_count, 1, 1)
+        val bookmarks = context.getString(R.string.backup_result_bookmark_counts, posts, folders)
+        val progress = context.resources.getQuantityString(R.plurals.backup_reading_progress_count, 1, 1)
+        compose.onNodeWithText(context.getString(R.string.backup_result_row, bookmarks, context.getString(R.string.backup_result_restored)))
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.backup_result_row, progress, context.getString(R.string.backup_result_failed)))
+            .performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(context.getString(R.string.backup_result_row, context.getString(R.string.backup_result_artists),
+            context.getString(R.string.backup_result_pending)))[0].performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("private failure", substring = true).assertDoesNotExist()
+        node(R.string.close).performClick()
+        node(R.string.backup_result_partial).assertDoesNotExist()
+        node(R.string.backup_import).assertIsEnabled()
+        waitForLibrary(partial)
+        val actual = runBlocking { store.readLibrary(Site.E621, includeHistory = true) }
+        assertEquals(library(741L).bookmarks, actual.bookmarks)
+        assertEquals(library(740L).readingProgress, actual.readingProgress)
+    }
+
+    private suspend fun LiveBackupStore.seedLibrary(snapshot: BackupSiteSnapshot) {
+        val before = readLibrary(snapshot.site, includeHistory = true)
+        for (category in libraryCategories) replaceLibrary(category, before, snapshot) {}
     }
 
     private fun liveStore(): LiveBackupStore = LiveBackupStore(
@@ -418,7 +471,7 @@ class BackupRestoreSettingsTest {
         } finally {
             clearSession()
             runBlocking {
-                libraries.forEach { (site, original) -> store.replaceLibrary(store.readLibrary(site, includeHistory = true), original) }
+                libraries.values.forEach { store.seedLibrary(it) }
                 store.restorePreferences(settings, searches, searches.keys)
             }
         }
