@@ -235,6 +235,8 @@ internal class AppUpdateViewModel(
             bytesRead = 0L,
             totalBytes = release.asset.sizeBytes,
         )
+        val initialHostGeneration = handoff.captureHostGeneration()
+        var verifyingHostGeneration: Long? = null
         val job = scope.launch(start = CoroutineStart.LAZY) {
             previousJob?.join()
             val result = try {
@@ -247,6 +249,9 @@ internal class AppUpdateViewModel(
                     },
                     {
                         if (generation == activeDownloadGeneration) {
+                            if (verifyingHostGeneration == null) {
+                                verifyingHostGeneration = handoff.captureHostGeneration()
+                            }
                             _status.value = UpdateStatus.Verifying(release)
                         }
                     },
@@ -265,7 +270,7 @@ internal class AppUpdateViewModel(
             }
             actionMutex.withLock {
                 if (generation == activeDownloadGeneration) {
-                    handleDownloadResult(release, result)
+                    handleDownloadResult(release, result, verifyingHostGeneration ?: initialHostGeneration)
                 }
             }
         }
@@ -446,9 +451,13 @@ internal class AppUpdateViewModel(
         _startupNotice.value = if (keepNotice && !suppressedBySkip) release else null
     }
 
-    private suspend fun handleDownloadResult(release: AppRelease, result: UpdateDownloadResult) {
+    private suspend fun handleDownloadResult(
+        release: AppRelease,
+        result: UpdateDownloadResult,
+        expectedHostGeneration: Long,
+    ) {
         when (result) {
-            is UpdateDownloadResult.Ready -> handoff.downloadReady(release, result.file)
+            is UpdateDownloadResult.Ready -> handoff.downloadReady(release, result.file, expectedHostGeneration)
             UpdateDownloadResult.AlreadyRunning -> Unit
             UpdateDownloadResult.Cancelled -> {
                 _status.value = UpdateStatus.Available(release)

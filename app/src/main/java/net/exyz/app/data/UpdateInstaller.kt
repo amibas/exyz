@@ -40,6 +40,7 @@ internal class AndroidUpdateInstaller(
     }
 
     override fun launchInstaller(activity: Activity, apkFile: File): UpdateLaunchResult {
+        if (activity.isFinishing || activity.isDestroyed) return UpdateLaunchResult.Unavailable
         val uri = try {
             FileProvider.getUriForFile(app, authority, apkFile)
         } catch (_: IllegalArgumentException) {
