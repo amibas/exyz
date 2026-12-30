@@ -26,6 +26,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import net.exyz.app.R
 import net.exyz.app.data.BackupAccount
 import net.exyz.app.data.BackupPayload
@@ -64,7 +65,7 @@ class BackupRestoreRecreationTest {
     }
 
     @Test
-    fun activityRecreationRetainsUnlockedPreviewModeAndApplySettingsWithoutWriting() {
+    fun activityRecreationRetainsUnlockedPreviewWorkPartialResultAndRetry() {
         val store = RecreationBackupStore()
         val uri = Uri.parse("content://net.exyz.app.test/recreate.json")
         val passphrase = "recreate-password".toCharArray()
@@ -85,8 +86,12 @@ class BackupRestoreRecreationTest {
         } finally {
             passphrase.fill('\u0000')
         }
+        val reads = AtomicInteger()
         val documents = object : BackupDocuments {
-            override suspend fun read(uri: Uri): String = encrypted
+            override suspend fun read(uri: Uri): String {
+                reads.incrementAndGet()
+                return encrypted
+            }
             override suspend fun write(uri: Uri, backup: String) = Unit
         }
         val factoryCalls = AtomicInteger()
@@ -152,6 +157,31 @@ class BackupRestoreRecreationTest {
         compose.onNodeWithText(context.getString(R.string.backup_apply_settings)).assertIsOff()
         compose.onNodeWithText(context.getString(R.string.backup_preview_settings_preserved)).performScrollTo().assertIsDisplayed()
         assertTrue(store.writes.isEmpty())
+
+        compose.onNodeWithText(context.getString(R.string.backup_restore_action)).performClick()
+        try {
+            compose.waitUntil(10_000) { store.entered.isCompleted }
+            compose.activityRule.scenario.recreate()
+            waitForText(R.string.backup_restoring)
+            assertEquals(listOf("account:e621"), store.writes)
+        } finally {
+            store.release.complete(Unit)
+        }
+        waitForText(R.string.backup_result_partial)
+        compose.activityRule.scenario.recreate()
+        waitForText(R.string.backup_result_partial)
+        assertEquals(listOf("account:e621", "preferences"), store.writes)
+        compose.onNodeWithText(context.getString(R.string.retry)).performClick()
+        waitForText(R.string.backup_result_finished)
+        compose.activityRule.scenario.recreate()
+        waitForText(R.string.backup_result_finished)
+        assertEquals(1, factoryCalls.get())
+        assertEquals(1, reads.get())
+        assertEquals(listOf("account:e621", "preferences", "preferences"), store.writes)
+        assertEquals(listOf("tag"), store.searches[Site.E621]?.queries)
+        assertEquals("id:9", store.searches[Site.E621]?.scope)
+        compose.onNodeWithText(context.getString(R.string.close)).performClick()
+        waitForText(R.string.backup_import)
     }
 
     private fun waitForText(id: Int) {
@@ -167,14 +197,20 @@ class BackupRestoreRecreationTest {
 
 private class RecreationBackupStore : BackupRestoreStore {
     val writes = mutableListOf<String>()
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    var searches = emptyMap<Site, BackupSavedSearches>()
+    private var account: Credentials? = null
+    private var fail = true
 
     override suspend fun readLibrary(site: Site, includeHistory: Boolean): BackupSiteSnapshot =
         BackupSiteSnapshot(site, browsingHistory = if (includeHistory) emptyList() else null)
 
     override suspend fun readAllSavedSearches(site: Site): List<String> = emptyList()
-    override suspend fun readSavedSearches(site: Site, scope: String?): List<String> = emptyList()
+    override suspend fun readSavedSearches(site: Site, scope: String?): List<String> =
+        searches[site]?.takeIf { it.scope == scope }?.queries.orEmpty()
     override suspend fun readSettings(): BackupSettings = BackupSettings.fromAppSettings(AppSettings())
-    override suspend fun readCredentials(site: Site): Credentials? = null
+    override suspend fun readCredentials(site: Site): Credentials? = account.takeIf { site == Site.E621 }
 
     override suspend fun replaceLibrary(
         category: RestoreCategory,
@@ -194,6 +230,12 @@ private class RecreationBackupStore : BackupRestoreStore {
         onCommitted: () -> Unit,
     ) {
         writes += "preferences"
+        check(settings == null)
+        if (fail) {
+            fail = false
+            throw java.io.IOException("unavailable")
+        }
+        searches = savedSearches
         onCommitted()
     }
 
@@ -202,6 +244,9 @@ private class RecreationBackupStore : BackupRestoreStore {
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
+        entered.complete(Unit)
+        release.await()
+        account = credentials
         onCommitted()
     }
 }

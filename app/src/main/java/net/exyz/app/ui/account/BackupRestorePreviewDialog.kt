@@ -153,6 +153,7 @@ internal fun RestoreBackupPreviewDialog(
                     for ((site, sitePlan) in plan.sites) {
                         SiteImpactSection(
                             sitePlan = sitePlan,
+                            targetsGuest = plan.basis.sites.getValue(site).targetScope == null,
                             includesAccounts = summary.includesAccounts,
                             showSettingsPerSite = showSettingsPerSite && completedSettings == null,
                             progress = progress,
@@ -211,6 +212,7 @@ private fun SettingsImpactLines(settings: BackupSettingsRestorePlan) {
 @Composable
 private fun SiteImpactSection(
     sitePlan: BackupSiteRestorePlan,
+    targetsGuest: Boolean,
     includesAccounts: Boolean,
     showSettingsPerSite: Boolean,
     progress: RestoreReport?,
@@ -239,7 +241,7 @@ private fun SiteImpactSection(
         if (pending(RestoreCategory.SAVED_SEARCHES)) CategoryImpactLine(R.string.backup_preview_category_saved_searches, sitePlan.savedSearches)
         if (sitePlan.accountScopeChanges && pending(RestoreCategory.SAVED_SEARCHES)) {
             Text(
-                stringResource(R.string.backup_preview_account_scope_searches),
+                stringResource(if (targetsGuest) R.string.backup_preview_guest_scope_searches else R.string.backup_preview_account_scope_searches),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )

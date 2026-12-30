@@ -40,6 +40,7 @@ internal data class BackupSiteRestoreBasis(
     val targetSavedSearchesReadable: Boolean,
     val targetSavedSearches: List<String>?,
     val desiredSavedSearches: List<String>?,
+    val guestMergeDestination: String? = null,
 ) {
     override fun toString(): String =
         "BackupSiteRestoreBasis(site=$site, libraryReadable=$libraryReadable, credentialsReadable=$credentialsReadable, " +
@@ -196,19 +197,20 @@ internal suspend fun BackupRestoreCoordinator.plan(
     val replace = options.mode == RestoreMode.REPLACE
     val incomingSettings = payload.snapshot.settings
 
-    val (settingsReadable, localSettings) = if (incomingSettings != null && options.applySettings) {
+    val applySettings = attempt.pending(RestoreCategory.SETTINGS)
+    val (settingsReadable, localSettings) = if (applySettings || attempt.pending(RestoreCategory.DOWNLOAD_SETTINGS)) {
         readOptional { store.readSettings() }
     } else {
         false to null
     }
 
-    val desiredSettings = if (incomingSettings != null && options.applySettings && settingsReadable && localSettings != null) {
+    val desiredSettings = if (incomingSettings != null && applySettings && settingsReadable && localSettings != null) {
         desiredBackupSettings(localSettings, incomingSettings, includedSites)
     } else null
 
     val settingsPlan = when {
         incomingSettings == null -> BackupSettingsRestorePlan(BackupImpactStatus.OMITTED, BackupImpactStatus.OMITTED)
-        !options.applySettings -> BackupSettingsRestorePlan(BackupImpactStatus.NOT_SELECTED, BackupImpactStatus.NOT_SELECTED)
+        !applySettings -> BackupSettingsRestorePlan(BackupImpactStatus.NOT_SELECTED, BackupImpactStatus.NOT_SELECTED)
         !settingsReadable || localSettings == null || desiredSettings == null ->
             BackupSettingsRestorePlan(BackupImpactStatus.UNKNOWN, BackupImpactStatus.UNKNOWN)
         else -> {
@@ -236,15 +238,18 @@ internal suspend fun BackupRestoreCoordinator.plan(
     val siteBases = linkedMapOf<Site, BackupSiteRestoreBasis>()
 
     for ((site, incomingSite) in payload.snapshot.sites) {
-        val includesHistory = incomingSite.browsingHistory != null
-        val (libraryReadable, localLibrary) = readOptional { store.readLibrary(site, includesHistory) }
-        val (credentialsReadable, rawCredentials) = readOptional { store.readCredentials(site) }
+        fun pending(category: RestoreCategory) = attempt.pending(category, site)
+        val (libraryReadable, localLibrary) = if (libraryCategories.any(::pending)) {
+            readOptional { store.readLibrary(site, pending(RestoreCategory.BROWSING_HISTORY)) }
+        } else false to null
+        val includeSearches = pending(RestoreCategory.SAVED_SEARCHES)
+        val (credentialsReadable, rawCredentials) = if (includeSearches || pending(RestoreCategory.ACCOUNT)) {
+            readOptional { store.readCredentials(site) }
+        } else false to null
         val localAccount = rawCredentials?.takeIf { it.isSignedIn }?.let { BackupAccount.fromCredentials(site, it) }
         val currentScope = localAccount?.toCredentials()?.accountScope()
         val incomingAccount = payload.snapshot.accounts?.get(site)?.takeIf { attempt.pending(RestoreCategory.ACCOUNT, site) }
-        // Merge can sign a guest in before the atomic searches edit. Keep reading that guest source on resume.
         val prior = approved?.basis?.sites?.get(site)
-        val localScope = if (!replace && prior != null && prior.targetScope == currentScope && prior.localScope == null) null else currentScope
 
         val targetAccountKnown = credentialsReadable || (replace && incomingAccount != null)
         val targetAccount = when {
@@ -254,43 +259,59 @@ internal suspend fun BackupRestoreCoordinator.plan(
             else -> localAccount
         }
         val targetScope = if (targetAccountKnown) targetAccount?.toCredentials()?.accountScope() else null
+        // The guest source survives a committed sign-in and unreadable retries, but never follows a different account.
+        val guestMergeDestination = when {
+            replace -> null
+            !credentialsReadable -> prior?.guestMergeDestination
+            currentScope == null -> targetScope
+            currentScope == prior?.guestMergeDestination -> currentScope
+            else -> null
+        }
+        val localScope = if (guestMergeDestination != null) null else currentScope
 
-        val (localSearchesReadable, localSearches) = if (credentialsReadable) {
+        val (localSearchesReadable, localSearches) = if (includeSearches && credentialsReadable) {
             readOptional { store.readSavedSearches(site, localScope) }
         } else {
             false to null
         }
 
         val (targetSearchesReadable, targetSearches) = when {
-            !targetAccountKnown -> false to null
+            !includeSearches || !targetAccountKnown -> false to null
             credentialsReadable && targetScope == localScope -> localSearchesReadable to localSearches
             else -> readOptional { store.readSavedSearches(site, targetScope) }
         }
 
         val desiredSite = localLibrary?.let { reconcileSite(it, incomingSite, replace) }
 
-        val postBookmarks = if (libraryReadable && localLibrary != null && desiredSite != null) {
+        val excluded = BackupCategoryImpact(BackupImpactStatus.NOT_SELECTED)
+        val postBookmarks = if (!pending(RestoreCategory.POST_BOOKMARKS)) excluded
+        else if (libraryReadable && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.bookmarks.bookmarks, incomingSite.bookmarks.bookmarks, desiredSite.bookmarks.bookmarks, replace)
         } else unknownImpact(incomingSite.bookmarks.bookmarks.size)
 
-        val bookmarkFolders = if (libraryReadable && localLibrary != null && desiredSite != null) {
+        val bookmarkFolders = if (!pending(RestoreCategory.POST_BOOKMARKS)) excluded
+        else if (libraryReadable && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.bookmarks.folders, incomingSite.bookmarks.folders, desiredSite.bookmarks.folders, replace)
         } else unknownImpact(incomingSite.bookmarks.folders.size)
 
-        val poolBookmarks = if (libraryReadable && localLibrary != null && desiredSite != null) {
+        val poolBookmarks = if (!pending(RestoreCategory.POOL_BOOKMARKS)) excluded
+        else if (libraryReadable && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.poolBookmarks, incomingSite.poolBookmarks, desiredSite.poolBookmarks, replace)
         } else unknownImpact(incomingSite.poolBookmarks.size)
 
-        val readingProgress = if (libraryReadable && localLibrary != null && desiredSite != null) {
+        val readingProgress = if (!pending(RestoreCategory.READING_PROGRESS)) excluded
+        else if (libraryReadable && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.readingProgress, incomingSite.readingProgress, desiredSite.readingProgress, replace)
         } else unknownImpact(incomingSite.readingProgress.size)
 
-        val artistSubscriptions = if (libraryReadable && localLibrary != null && desiredSite != null) {
+        val artistSubscriptions = if (!pending(RestoreCategory.ARTIST_SUBSCRIPTIONS)) excluded
+        else if (libraryReadable && localLibrary != null && desiredSite != null) {
             compareListImpact(localLibrary.artistSubscriptions, incomingSite.artistSubscriptions, desiredSite.artistSubscriptions, replace)
         } else unknownImpact(incomingSite.artistSubscriptions.size)
 
         val browsingHistory = when {
             incomingSite.browsingHistory == null -> BackupCategoryImpact(BackupImpactStatus.OMITTED)
+            !pending(RestoreCategory.BROWSING_HISTORY) -> excluded
             libraryReadable && localLibrary != null && desiredSite != null -> compareListImpact(
                 local = localLibrary.browsingHistory.orEmpty(),
                 incoming = incomingSite.browsingHistory,
@@ -307,13 +328,16 @@ internal suspend fun BackupRestoreCoordinator.plan(
             localScope == targetScope -> (targetSearches + incomingSite.savedSearches).distinct()
             else -> (localSearches + targetSearches + incomingSite.savedSearches).distinct()
         }
-        val savedSearches = if (targetSearches == null || desiredQueries == null) {
+        val savedSearches = if (!includeSearches) excluded
+        else if (targetSearches == null || desiredQueries == null) {
             unknownImpact(incomingSite.savedSearches.size)
         } else compareListImpact(targetSearches, incomingSite.savedSearches, desiredQueries, replace)
 
         val preservesLocalAccount = credentialsReadable && incomingAccount != null && !replace && localAccount != null && localAccount != incomingAccount
-        val accountScopeChanges = credentialsReadable && currentScope != targetScope
+        val accountScopeChanges = credentialsReadable && (currentScope != targetScope ||
+            incomingAccount == null && prior != null && prior.targetScope != targetScope)
         val accountImpact = when {
+            incomingAccount == null && payload.snapshot.accounts?.get(site) != null -> excluded
             incomingAccount == null -> {
                 val localCount = if (credentialsReadable) (if (localAccount != null) 1 else 0) else null
                 BackupCategoryImpact(
@@ -334,7 +358,7 @@ internal suspend fun BackupRestoreCoordinator.plan(
 
         val siteContentImpact = when {
             incomingSettings == null -> BackupImpactStatus.OMITTED
-            !options.applySettings -> BackupImpactStatus.NOT_SELECTED
+            !applySettings -> BackupImpactStatus.NOT_SELECTED
             !settingsReadable || localSettings == null || desiredSettings == null -> BackupImpactStatus.UNKNOWN
             site !in incomingSettings.siteContent -> BackupImpactStatus.OMITTED
             localSettings.siteContent[site] != desiredSettings.siteContent[site] -> BackupImpactStatus.CHANGE
@@ -343,7 +367,7 @@ internal suspend fun BackupRestoreCoordinator.plan(
 
         val guestPreferencesImpact = when {
             incomingSettings == null -> BackupImpactStatus.OMITTED
-            !options.applySettings -> BackupImpactStatus.NOT_SELECTED
+            !applySettings -> BackupImpactStatus.NOT_SELECTED
             !settingsReadable || localSettings == null || desiredSettings == null -> BackupImpactStatus.UNKNOWN
             else -> {
                 val localGuest = localSettings.guestPreferences[site]
@@ -387,6 +411,7 @@ internal suspend fun BackupRestoreCoordinator.plan(
             targetSavedSearchesReadable = targetSearchesReadable,
             targetSavedSearches = targetSearches,
             desiredSavedSearches = desiredQueries,
+            guestMergeDestination = guestMergeDestination,
         )
     }
 

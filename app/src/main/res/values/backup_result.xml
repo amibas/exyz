@@ -2,6 +2,10 @@
     <string name="backup_result_partial">Backup partially restored</string>
     <string name="backup_result_stopped">Restore stopped</string>
     <string name="backup_result_unchanged">Data already matches</string>
+    <string name="backup_result_finished">Remaining work complete</string>
+    <string name="backup_result_retry_notice">Retry checks the remaining items and keeps later edits to completed items. Unreadable items stay on hold.</string>
+    <string name="backup_result_previously_restored">Restored earlier, skipped this time</string>
+    <string name="backup_result_previously_matching">Matched earlier, skipped this time</string>
     <string name="backup_result_error">Restore stopped at %1$s. Closing keeps any changes already saved.</string>
     <string name="backup_result_error_after_commit">An error stopped the restore after %1$s was saved. Closing keeps those changes.</string>
     <string name="backup_result_restored">Restored</string>

@@ -23,10 +23,11 @@ import net.exyz.app.data.RestoreStatus
 import net.exyz.app.model.Site
 
 @Composable
-internal fun RestoreResultDialog(report: RestoreReport, dismiss: () -> Unit) {
+internal fun RestoreResultDialog(report: RestoreReport, retry: () -> Unit, dismiss: () -> Unit) {
     val title = when {
         !report.complete && report.changed -> R.string.backup_result_partial
         !report.complete -> R.string.backup_result_stopped
+        report.outcomes.values.any { it.skipped } -> R.string.backup_result_finished
         report.changed -> R.string.backup_restore_complete
         else -> R.string.backup_result_unchanged
     }
@@ -43,6 +44,7 @@ internal fun RestoreResultDialog(report: RestoreReport, dismiss: () -> Unit) {
                     } else R.string.backup_result_error
                     Text(stringResource(message, name), color = MaterialTheme.colorScheme.error)
                 }
+                if (!report.complete) Text(stringResource(R.string.backup_result_retry_notice))
                 for (site in Site.entries) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(site.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall,
@@ -64,15 +66,21 @@ internal fun RestoreResultDialog(report: RestoreReport, dismiss: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.close)) } },
+        confirmButton = {
+            if (report.complete) TextButton(onClick = dismiss) { Text(stringResource(R.string.close)) }
+            else TextButton(onClick = retry) { Text(stringResource(R.string.retry)) }
+        },
+        dismissButton = {
+            if (!report.complete) TextButton(onClick = dismiss) { Text(stringResource(R.string.close)) }
+        },
     )
 }
 
 @Composable
 internal fun OutcomeRow(category: RestoreCategory, outcome: RestoreOutcome) {
     val status = when (outcome.status) {
-        RestoreStatus.RESTORED -> R.string.backup_result_restored
-        RestoreStatus.MATCHING -> R.string.backup_result_matching
+        RestoreStatus.RESTORED -> if (outcome.skipped) R.string.backup_result_previously_restored else R.string.backup_result_restored
+        RestoreStatus.MATCHING -> if (outcome.skipped) R.string.backup_result_previously_matching else R.string.backup_result_matching
         RestoreStatus.OMITTED -> R.string.backup_result_omitted
         RestoreStatus.UNSELECTED -> R.string.backup_result_unselected
         RestoreStatus.FAILED -> R.string.backup_result_failed

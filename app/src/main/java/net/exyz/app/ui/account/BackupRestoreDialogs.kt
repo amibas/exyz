@@ -84,7 +84,7 @@ internal fun BackupRestoreHost(flow: BackupRestoreViewModel) {
 internal fun BackupRestoreDialogs(flow: BackupRestoreViewModel, chooseDocument: () -> Unit, openDocument: () -> Unit) {
     val screen by flow.screen.collectAsStateWithLifecycle()
     when (val current = screen) {
-        is BackupScreen.Result -> RestoreResultDialog(current.report, flow::dismiss)
+        is BackupScreen.Result -> RestoreResultDialog(current.report, flow::retry, flow::dismiss)
         BackupScreen.ExportOptions -> ExportBackupDialog(flow::dismiss, flow::prepareExport)
         is BackupScreen.Unlock -> UnlockBackupDialog(current, flow::dismiss, flow::unlock)
         is BackupScreen.Preview -> RestoreBackupPreviewDialog(

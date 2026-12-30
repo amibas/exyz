@@ -101,19 +101,34 @@ internal class BackupRestoreCoordinator(
         withContext(NonCancellable) {
             val backup = approved.backup
             val attempt = RestoreAttempt(backup.payload.snapshot, approved.options, previous)
-            var latest = plan(backup, approved.options, attempt, approved)
-            var review = latest.differsFrom(approved, attempt)
+            suspend fun currentPlan() = plan(backup, approved.options, attempt, approved).also {
+                if (previous != null) attempt.classifyRetry(it)
+            }
+            var latest = approved
+            var review = false
             val result = withContext(Dispatchers.IO) persistence@{
+                val sites = approved.sites.keys
+                val readSettings = approved.options.applySettings && backup.summary.includesSettings
+                if (!attempt.hasPendingPersistence) {
+                    val actual = recover(sites, attempt, readSettings)
+                    if (attempt.pending(RestoreCategory.DOWNLOAD_SETTINGS)) {
+                        syncDownloadSettings(attempt, actual.settings?.download?.normalized())
+                    }
+                    return@persistence actual
+                }
+                latest = currentPlan()
+                review = latest.differsFrom(approved, attempt)
                 while (!review) {
                     try {
-                        return@persistence persist(latest, attempt) ?: recover(latest.sites.keys, attempt)
+                        persist(latest, attempt)
+                        break
                     } catch (_: RestoreConflict) {
                         // No commit occurred. Merge may continue only with a new basis and the same impact.
-                        latest = plan(backup, approved.options, attempt, approved)
+                        latest = currentPlan()
                         review = approved.options.mode == RestoreMode.REPLACE || latest.differsFrom(approved, attempt)
                     }
                 }
-                recover(latest.sites.keys, attempt)
+                recover(sites, attempt, readSettings)
             }
             try {
                 refresh(result)
@@ -124,7 +139,7 @@ internal class BackupRestoreCoordinator(
         }
     }
 
-    private suspend fun persist(plan: BackupRestorePlan, attempt: RestoreAttempt): BackupRestoreResult? {
+    private suspend fun persist(plan: BackupRestorePlan, attempt: RestoreAttempt) {
         val payload = plan.backup.payload
         val options = plan.options
         val includedSites = payload.snapshot.sites.keys
@@ -135,24 +150,24 @@ internal class BackupRestoreCoordinator(
                 for (category in libraryCategories) {
                     if (attempt.pending(category, site)) attempt.stop(RestoreTarget(category, site))
                 }
-                return null
+                return
             }
             if (!local.credentialsReadable && attempt.pending(RestoreCategory.ACCOUNT, site)) {
                 attempt.stop(RestoreTarget(RestoreCategory.ACCOUNT, site))
-                return null
+                return
             }
             if (attempt.pending(RestoreCategory.SAVED_SEARCHES, site) && (!local.credentialsReadable || local.desiredSavedSearches == null)) {
                 attempt.stop(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site))
-                return null
+                return
             }
         }
         if (attempt.pending(RestoreCategory.SETTINGS) && !basis.settingsReadable) {
             attempt.stop(settingsTarget)
-            return null
+            return
         }
         for (local in basis.sites.values) {
             val before = local.library ?: continue
-            if (!attempt.restoreLibrary(store, before, checkNotNull(local.desiredLibrary))) return null
+            if (!attempt.restoreLibrary(store, before, checkNotNull(local.desiredLibrary))) return
         }
         for (site in includedSites) {
             if (!attempt.pending(RestoreCategory.ACCOUNT, site)) continue
@@ -162,12 +177,11 @@ internal class BackupRestoreCoordinator(
             when {
                 local == account -> attempt.record(target, RestoreOutcome(RestoreStatus.MATCHING, 1))
                 local != null && options.mode == RestoreMode.MERGE -> attempt.record(target, RestoreOutcome(RestoreStatus.UNSELECTED))
-                else -> if (!restoreAccount(site, local, account, attempt)) return null
+                else -> if (!restoreAccount(site, local, account, attempt)) return
             }
         }
         val settings = payload.snapshot.settings.takeIf { attempt.pending(RestoreCategory.SETTINGS) }
         restorePreferencesAndDownloads(plan, attempt, settings)
-        return recover(includedSites, attempt, readSettings = settings != null)
     }
 
     private suspend fun restorePreferencesAndDownloads(
@@ -248,14 +262,20 @@ internal class BackupRestoreCoordinator(
         for ((site, saved) in changedSearches) {
             attempt.record(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site), RestoreOutcome(RestoreStatus.RESTORED, saved.queries.size))
         }
-        if (settings != null) syncDownloadSettings(attempt, settings.download.normalized())
+        if (attempt.settingsConfirmed && attempt.pending(RestoreCategory.DOWNLOAD_SETTINGS)) {
+            syncDownloadSettings(attempt, settings?.download?.normalized() ?: basis.settings?.download)
+        }
     }
 
     private suspend fun syncDownloadSettings(
         attempt: RestoreAttempt,
-        expected: net.exyz.app.model.DownloadPreferences,
+        expected: net.exyz.app.model.DownloadPreferences?,
     ) {
         val target = RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)
+        if (expected == null) {
+            attempt.stop(target)
+            return
+        }
         val reload = try {
             store.reloadDownloadSettings()
         } catch (_: Exception) {
