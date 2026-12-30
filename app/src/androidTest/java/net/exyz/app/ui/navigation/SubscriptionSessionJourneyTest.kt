@@ -276,8 +276,29 @@ class SubscriptionSessionJourneyTest {
             compose.waitUntil(10_000) { f.searchStarted.isCompleted }
             f.releaseSearch.complete(Unit)
             await(post(901))
+            compose.onNodeWithTag("subscriptions_filter_all").assertIsSelected()
+            compose.waitUntil(10_000) { compose.onNodeWithTag("post_new_badge_901", useUnmergedTree = true).isDisplayed() }
             awaitReads(f, alphaPage, emptySet())
+            // All now has 901. Alpha still supplies the collaboration 103, but only the old All page had 102.
+            fun assertUnread(filter: String, count: Int) {
+                val description = compose.activity.resources.getQuantityString(R.plurals.subscriptions_unread_count, count, count)
+                compose.onNodeWithTag("subscriptions_unread_$filter", useUnmergedTree = true)
+                    .assertIsDisplayed().assertContentDescriptionEquals(description)
+            }
+            assertUnread("all", 2)
+            assertUnread("alpha", 1)
+            assertUnread("beta", 1)
             val action = hasContentDescription(text(R.string.subscriptions_mark_all_read))
+            compose.onNode(action).performClick()
+            compose.waitUntil(10_000) { !present(action) }
+            observe(f, "mark all after replacing All with 901")
+            awaitReads(f, alphaPage + 901L, setOf(103L))
+
+            compose.onNodeWithTag("subscriptions_filter_beta").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithTag("post_new_badge_102", useUnmergedTree = true).isDisplayed() }
+            compose.onNode(post(103)).assertIsDisplayed()
+            compose.onNodeWithTag("post_new_badge_103", useUnmergedTree = true).assertDoesNotExist()
+            assertUnread("beta", 1)
             compose.onNode(action).performClick()
             compose.waitUntil(10_000) { !present(action) }
             awaitReads(f, alphaPage + 901L, setOf(102L, 103L))
