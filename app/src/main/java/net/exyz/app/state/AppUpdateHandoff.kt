@@ -113,8 +113,7 @@ internal class AppUpdateHandoff(
         val matchingPending = latest.pendingInstallApkPath?.takeIf {
             installed != null && release.version > installed && latest.pendingInstallTag == release.tag
         }?.let(::File)?.takeIf { file ->
-            (findCandidateApk == null || findCandidateApk.invoke(release.tag) == file) &&
-                verifyCachedApk(file, release.asset.sizeBytes, release.asset.sha256, release.tag)
+            verifyCachedApk(file, release.asset.sizeBytes, release.asset.sha256, release.tag)
         }
         if (!isCurrentRelease(release)) return
         val saved = persistSnapshot(
@@ -710,11 +709,9 @@ internal class AppUpdateHandoff(
             return
         }
 
-        val candidate = if (findCandidateApk != null) {
-            findCandidateApk(cachedRelease.tag)
-        } else {
-            pendingFile?.takeIf { pendingTag == cachedRelease.tag }
-        }
+        val candidate = pendingFile?.takeIf {
+            pendingTag == cachedRelease.tag && it.isFile && (apkCache?.isCandidateApk(it, cachedRelease.tag) ?: true)
+        } ?: findCandidateApk?.invoke(cachedRelease.tag)
         if (candidate == null) {
             cleanupStaleFiles(cachedRelease.tag)
             if (hasPending && isCurrentRelease(cachedRelease)) clearObservedPending(local)

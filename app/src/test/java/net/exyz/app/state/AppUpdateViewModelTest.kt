@@ -680,7 +680,7 @@ class AppUpdateViewModelTest {
             vm.checkNow()
             withTimeout(5_000L) { vm.status.first { it == UpdateStatus.Available(altSizeRelease) } }
             assertEquals(UpdateStatus.Available(altSizeRelease), vm.status.value)
-            assertFalse(apk.exists())
+            assertTrue(apk.exists())
             assertEquals(1, installerLaunchCount)
             val saved = repository.readUpdateCheckState()
             assertEquals(altSizeJson, saved.cachedUpdateReleaseJson)
@@ -1636,10 +1636,10 @@ class AppUpdateViewModelTest {
             )
             vm.checkNow()
             vm.startDownload()
-            val expectedFile = File(tempDir.root, "updates/Exyz-v2.0.0.apk")
             val failedStatus = withTimeout(5_000L) {
                 vm.status.first { it is UpdateStatus.Failed }
-            }
+            } as UpdateStatus.Failed
+            val expectedFile = checkNotNull(failedStatus.apkFile)
             assertEquals(
                 UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall), realRelease, expectedFile),
                 failedStatus,
@@ -1665,8 +1665,7 @@ class AppUpdateViewModelTest {
             vm.onHostResumed()
             realDownloader.cleanupStaleFiles("v3.0.0")
             assertTrue(dispatched.isFile)
-            assertTrue(expectedFile.delete())
-            expectedFile.writeText("replacement with the same tag")
+            assertEquals(expectedFile, dispatched)
             assertTrue(payload.contentEquals(dispatched.readBytes()))
             assertEquals(1, installerLaunchCount)
         } finally {
@@ -2186,6 +2185,31 @@ class AppUpdateViewModelTest {
     }
 
     @Test
+    fun installerRetentionFailureIsVisibleAndRetryKeepsTheVerifiedApk() = kotlinx.coroutines.runBlocking {
+        updateFile.parentFile!!.mkdirs()
+        updateFile.writeText("abc")
+        val markerDir = File(tempDir.root, "update-dispatched").apply { writeText("blocked") }
+        store.editUpdateCheckState { it.copy(cachedUpdateReleaseJson = recoverySnapshot) }
+        val vm = recoveryModel()
+        withTimeout(5_000) { vm.status.first { it is UpdateStatus.ReadyToInstall } }
+
+        vm.installReady()
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.InstallerLaunchFailed, recoveryRelease, updateFile),
+            withTimeout(5_000) { vm.status.first { it is UpdateStatus.Failed } },
+        )
+        assertEquals(0, installerLaunchCount)
+        assertEquals("abc", updateFile.readText())
+        assertEquals(updateFile.absolutePath, store.readUpdateCheckState().pendingInstallApkPath)
+
+        assertTrue(markerDir.delete())
+        vm.retry()
+        assertEquals(updateFile, withTimeout(5_000) { firstLaunch.await() })
+        assertEquals(1, installerLaunchCount)
+        assertEquals("abc", updateFile.readText())
+    }
+
+    @Test
     fun deletionFailureDoesNotHideNewOfferOrRetireDispatchedBytesBeforeUpgrade() = kotlinx.coroutines.runBlocking {
         updateFile.parentFile!!.mkdirs()
         updateFile.writeText("abc")
@@ -2217,7 +2241,7 @@ class AppUpdateViewModelTest {
         assertFalse(durable.pendingInstallAwaitingPermission)
         denyDelete = false
         vm.checkNow()
-        assertFalse(updateFile.exists())
+        assertTrue(updateFile.exists())
         assertEquals("abc", dispatched.readText())
         assertEquals(UpdateStatus.Available(releaseV3), vm.status.value)
 

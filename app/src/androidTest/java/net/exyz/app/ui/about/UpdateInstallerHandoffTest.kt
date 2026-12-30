@@ -129,9 +129,9 @@ class UpdateInstallerHandoffTest {
             assertEquals(authority, uri.authority)
             assertEquals(dispatched.get().name, uri.lastPathSegment)
             assertEquals(APK_MIME_TYPE, context.contentResolver.getType(uri))
-            assertTrue(apkFile.delete())
-            apkFile.writeText("replacement")
+            val replacement = createCacheApk("intent-check-replacement.apk", "replacement".toByteArray())
             val readBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            replacement.delete()
             assertArrayEquals(payload, readBytes)
             context.contentResolver.openFileDescriptor(uri, "r").use { fd ->
                 assertNotNull(fd)

@@ -141,6 +141,7 @@ internal class DefaultAppContainer(
             httpClient = httpClient,
             cacheDir = application.cacheDir,
             inspector = apkInspector,
+            dispatchStateDir = application.filesDir,
         )
     }
 

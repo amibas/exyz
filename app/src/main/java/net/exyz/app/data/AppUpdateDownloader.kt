@@ -57,9 +57,11 @@ internal class AppUpdateDownloader(
     private val progressThrottleMs: Long = DEFAULT_PROGRESS_THROTTLE_MS,
     private val allowCleartextForTesting: Boolean = false,
     private val deleteFile: (File) -> Boolean = File::delete,
+    dispatchStateDir: File = cacheDir,
 ) {
     private val updatesDir = File(cacheDir, UPDATE_CACHE_DIR_NAME)
     private val installerDir = File(updatesDir, "installer")
+    private val dispatchDir = File(dispatchStateDir, "update-dispatched")
 
     private val client = httpClient.forUpdates()
     private val idleProgress = UpdateDownloadProgress()
@@ -90,27 +92,22 @@ internal class AppUpdateDownloader(
         finalizedFile.compareAndSet(file, null)
     }
 
-    /** ACTION_VIEW can open its URI after a same-tag replacement, even in another app process. */
+    /** Record ownership before dispatch: the installer may open this URI after process death. */
+    @Synchronized
     fun withInstallerFile(file: File, dispatch: (File) -> UpdateLaunchResult): UpdateLaunchResult {
-        val link = try {
-            synchronized(this) {
-                if (file.parentFile != updatesDir || Files.isSymbolicLink(file.toPath()) ||
-                    Files.isSymbolicLink(installerDir.toPath())
-                ) return UpdateLaunchResult.Unavailable
-                Files.createDirectories(installerDir.toPath())
-                val path = installerDir.toPath().resolve("${UUID.randomUUID()}.apk")
-                Files.createLink(path, file.toPath()).toFile()
-            }
+        if (file.parentFile != updatesDir || file.attributes() == null || Files.isSymbolicLink(dispatchDir.toPath())) {
+            return UpdateLaunchResult.Unavailable
+        }
+        val marker = File(dispatchDir, file.name)
+        try {
+            Files.createDirectories(dispatchDir.toPath())
+            if (!marker.createNewFile() && !marker.isFile) return UpdateLaunchResult.Unavailable
         } catch (_: IOException) {
             return UpdateLaunchResult.Unavailable
         } catch (_: SecurityException) {
             return UpdateLaunchResult.Unavailable
-        } catch (_: UnsupportedOperationException) {
-            return UpdateLaunchResult.Unavailable
         }
-        val result = dispatch(link)
-        if (result == UpdateLaunchResult.Unavailable) discard(link)
-        return result
+        return dispatch(file)
     }
 
     // An unremoved entry is rediscovered and evaluated against fresh metadata on the next sweep.
@@ -130,16 +127,27 @@ internal class AppUpdateDownloader(
         _progress.value = idleProgress
     }
 
-    /** A tag selects only its finalized file. Without metadata, any candidate warrants a check. */
-    @Synchronized
-    fun findCandidateApk(tag: String?): File? {
-        val entries = updatesDir.listFiles() ?: return null
-        val expected = tag?.let(::apkFileName)
-        return entries.firstOrNull { entry ->
-            entry.isFile && entry.name.endsWith(".apk") &&
-                (expected == null || entry.name == expected) && !Files.isSymbolicLink(entry.toPath())
-        }
+    private fun fileMatchesTag(file: File, tag: String): Boolean {
+        val name = apkFileName(tag)
+        return file.name == name || file.name.startsWith("${name.removeSuffix(".apk")}-") &&
+            file.name.endsWith(".apk")
     }
+
+    fun isCandidateApk(file: File, tag: String): Boolean =
+        file.parentFile == updatesDir && fileMatchesTag(file, tag) && file.attributes() != null
+
+    private fun dispatched(file: File): Boolean = File(dispatchDir, file.name).exists()
+
+    /** Prefer a fresh candidate over an older file still held for an installer. */
+    @Synchronized
+    fun findCandidateApk(tag: String?): File? = updatesDir.listFiles().orEmpty()
+        .asSequence()
+        .filter { entry ->
+            entry.isFile && entry.name.endsWith(".apk") &&
+                (tag == null || fileMatchesTag(entry, tag)) && !Files.isSymbolicLink(entry.toPath())
+        }
+        .sortedWith(compareBy<File> { dispatched(it) }.thenByDescending { it.lastModified() })
+        .firstOrNull()
 
     /** Without a trusted target, retire only APKs confirmed obsolete by the installed package. */
     @Synchronized
@@ -150,16 +158,28 @@ internal class AppUpdateDownloader(
             }
         }
         val target = targetTagName?.let(ReleaseVersion::parseStrictTag)
-        for (entry in updatesDir.listFiles() ?: return) {
+        val entries = updatesDir.listFiles() ?: return
+        for (marker in dispatchDir.listFiles().orEmpty()) {
+            if (marker.isFile && entries.none { it.name == marker.name }) discard(marker)
+        }
+        for (entry in entries) {
             if (entry == activePartFile.get() || entry == finalizedFile.get() ||
-                entry == inspecting || entry.name == retained?.asset?.name || !entry.isFile
+                entry == inspecting || retained?.let { fileMatchesTag(entry, it.tag) } == true || !entry.isFile
             ) continue
             if (!entry.name.endsWith(".apk")) {
                 discard(entry)
                 continue
             }
             if (Files.isSymbolicLink(entry.toPath())) continue
-            val version = ReleaseVersion.parseStrictTag(entry.nameWithoutExtension.removePrefix("Exyz-"))
+            val marker = File(dispatchDir, entry.name)
+            if (dispatched(entry)) {
+                if (inspector.isObsolete(entry)) {
+                    discard(entry)
+                    if (!entry.exists()) discard(marker)
+                }
+                continue
+            }
+            val version = ReleaseVersion.parseStrictTag(entry.nameWithoutExtension.removePrefix("Exyz-").substringBefore('-'))
             if (target != null && version != null) {
                 if (version < target) discard(entry)
             } else if (inspector.isObsolete(entry)) {
@@ -174,7 +194,7 @@ internal class AppUpdateDownloader(
         expectedSha256: String,
         tagName: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        if (apkFile != File(updatesDir, apkFileName(tagName))) return@withContext false
+        if (apkFile.parentFile != updatesDir || !fileMatchesTag(apkFile, tagName)) return@withContext false
         verification.withLock {
             val original = synchronized(this@AppUpdateDownloader) {
                 if (!matchesTarget(tagName, expectedBytes, expectedSha256)) return@withContext false
@@ -188,7 +208,7 @@ internal class AppUpdateDownloader(
                     if (!matchesTarget(tagName, expectedBytes, expectedSha256) || !apkFile.stillMatches(original)) {
                         return@withContext false
                     }
-                    if (!valid) discard(apkFile)
+                    if (!valid && !dispatched(apkFile)) discard(apkFile)
                     valid
                 }
             } finally {
@@ -241,7 +261,7 @@ internal class AppUpdateDownloader(
         tagName: String,
         onVerifying: () -> Unit = {},
     ): UpdateDownloadResult {
-        val target = File(updatesDir, apkFileName(tagName))
+        val target = File(updatesDir, "${apkFileName(tagName).removeSuffix(".apk")}-${UUID.randomUUID()}.apk")
         return try {
             withContext(Dispatchers.IO) {
                 transfer(downloadUrl, expectedBytes, expectedSha256, tagName, target, onVerifying)
@@ -281,7 +301,7 @@ internal class AppUpdateDownloader(
                 return UpdateDownloadResult.InsufficientStorage(requiredBytes, availableBytes)
             }
 
-            val part = File(updatesDir, "${target.name}.part")
+            val part = File(updatesDir, "${apkFileName(tagName)}.part")
             activePartFile.set(part)
             _progress.value = UpdateDownloadProgress(totalBytes = expectedBytes)
             val call = client.newCall(Request.Builder().url(url).build())
@@ -326,9 +346,9 @@ internal class AppUpdateDownloader(
 
     @Synchronized
     private fun finalizeFile(part: File, target: File): Boolean {
-        if (target == inspecting || target == finalizedFile.get()) return false
+        if (target == inspecting || target == finalizedFile.get() || target.exists()) return false
         try {
-            Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
         } catch (_: IOException) {
             return false
         }

@@ -88,7 +88,7 @@ class UpdateInstallProcessTest {
             }
 
             override fun launchInstaller(apkFile: File): UpdateLaunchResult {
-                assertNotEquals(apk, apkFile)
+                assertEquals(apk, apkFile)
                 assertEquals("abc", apkFile.readText())
                 installers++
                 return UpdateLaunchResult.Launched
