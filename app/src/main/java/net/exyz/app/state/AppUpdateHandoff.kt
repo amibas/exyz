@@ -40,7 +40,9 @@ internal class AppUpdateHandoff(
     private val onRateLimit: (Long?) -> Unit,
 ) {
     private val apkActionInFlight = AtomicBoolean(false)
+    private val hostLock = Any()
     private var attachedHost: UpdateInstallHost? = installHost
+    private var hostGeneration = 0L
     private var unsavedSnapshot: Snapshot? = null
     private var recoverySave: Pair<AppRelease, File>? = null
     val saveFailure: UpdateStatus.Failed?
@@ -48,13 +50,27 @@ internal class AppUpdateHandoff(
 
     private data class Snapshot(val json: String, val etag: String?, val checkedAt: Long)
 
+    fun captureHostGeneration(): Long = synchronized(hostLock) { hostGeneration }
+
+    private fun visibleHostFor(expectedGeneration: Long): UpdateInstallHost? = synchronized(hostLock) {
+        attachedHost?.takeIf { hostGeneration == expectedGeneration }
+    }
+
     fun attachInstallHost(host: UpdateInstallHost) {
-        attachedHost = host
+        synchronized(hostLock) {
+            if (attachedHost !== host) {
+                attachedHost = host
+                hostGeneration++
+            }
+        }
     }
 
     fun detachInstallHost(host: UpdateInstallHost) {
-        if (attachedHost === host) {
-            attachedHost = installHost
+        synchronized(hostLock) {
+            if (attachedHost === host) {
+                attachedHost = null
+                hostGeneration++
+            }
         }
     }
 
@@ -95,7 +111,11 @@ internal class AppUpdateHandoff(
         }
     }
 
-    suspend fun downloadReady(release: AppRelease, file: File) {
+    suspend fun downloadReady(
+        release: AppRelease,
+        file: File,
+        expectedHostGeneration: Long = captureHostGeneration(),
+    ) {
         if (unsavedSnapshot != null || !hasMatchingDurableSnapshot(store.readUpdateCheckState(), release)) {
             _status.value = UpdateStatus.Failed(
                 reason = UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot),
@@ -104,7 +124,7 @@ internal class AppUpdateHandoff(
             )
             return
         }
-        persistAndContinue(release, file)
+        persistAndContinue(release, file, expectedHostGeneration)
     }
 
     fun retrySave(failure: UpdateStatus.Failed) {
@@ -115,6 +135,7 @@ internal class AppUpdateHandoff(
             return
         }
         if (!apkActionInFlight.compareAndSet(false, true)) return
+        val expectedHostGeneration = captureHostGeneration()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val local = actionMutex.withLock {
@@ -131,7 +152,7 @@ internal class AppUpdateHandoff(
                 val result = fetchLatest(local.lastUpdateEtag, local.cachedUpdateReleaseJson)
                 actionMutex.withLock {
                     if (_status.value !is UpdateStatus.Verifying) return@withLock
-                    applySaveRetryResult(failure, release, file, result, clock())
+                    applySaveRetryResult(failure, release, file, result, clock(), expectedHostGeneration)
                 }
             } finally {
                 apkActionInFlight.set(false)
@@ -181,6 +202,7 @@ internal class AppUpdateHandoff(
         file: File,
         result: ReleaseCheckResult,
         checkedAtMillis: Long,
+        expectedHostGeneration: Long,
     ) {
         val (currentRelease, etag, cachedJson) = when (result) {
             is ReleaseCheckResult.Fetched -> Triple(result.release, result.etag, result.cachedReleaseJson)
@@ -241,10 +263,14 @@ internal class AppUpdateHandoff(
             return
         }
         unsavedSnapshot = null
-        persistAndContinue(currentRelease, file)
+        persistAndContinue(currentRelease, file, expectedHostGeneration)
     }
 
-    private suspend fun persistAndContinue(release: AppRelease, file: File) {
+    private suspend fun persistAndContinue(
+        release: AppRelease,
+        file: File,
+        expectedHostGeneration: Long,
+    ) {
         if (persistPendingInstall(release.tag, file.absolutePath, awaitingPermission = false) == null) {
             _status.value = UpdateStatus.Failed(
                 reason = UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall),
@@ -260,7 +286,7 @@ internal class AppUpdateHandoff(
             return
         }
         _status.value = UpdateStatus.ReadyToInstall(release, file)
-        attachedHost?.let { launchInstaller(it, release, file) }
+        visibleHostFor(expectedHostGeneration)?.let { launchInstaller(it, release, file) }
     }
 
     private suspend fun persistSnapshot(
@@ -315,33 +341,38 @@ internal class AppUpdateHandoff(
             cached.asset.sha256 == release.asset.sha256
     }
 
-    fun installReady() {
-        val current = _status.value
-        val (release, apkFile) = when (current) {
-            is UpdateStatus.ReadyToInstall -> current.release to current.apkFile
-            is UpdateStatus.PermissionRequired -> current.release to current.apkFile
-            is UpdateStatus.Failed -> {
-                val r = current.release
-                val f = current.apkFile
-                if (r != null && f != null &&
-                    (current.reason is UpdateFailureReason.InstallerLaunchFailed ||
-                        current.reason is UpdateFailureReason.InstallPermissionUnavailable)
-                ) {
-                    r to f
-                } else {
-                    return
-                }
+    private fun installableTarget(status: UpdateStatus): Pair<AppRelease, File>? = when (status) {
+        is UpdateStatus.ReadyToInstall -> status.release to status.apkFile
+        is UpdateStatus.PermissionRequired -> status.release to status.apkFile
+        is UpdateStatus.Failed -> {
+            val r = status.release
+            val f = status.apkFile
+            if (r != null && f != null &&
+                (status.reason is UpdateFailureReason.InstallerLaunchFailed ||
+                    status.reason is UpdateFailureReason.InstallPermissionUnavailable)
+            ) {
+                r to f
+            } else {
+                null
             }
-            else -> return
         }
+        else -> null
+    }
+
+    fun installReady() {
+        val (release, apkFile) = installableTarget(_status.value) ?: return
 
         if (!apkActionInFlight.compareAndSet(false, true)) return
+        val expectedHostGeneration = captureHostGeneration()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 actionMutex.withLock {
                     if (_status.value is UpdateStatus.Downloading || _status.value is UpdateStatus.Verifying) {
                         return@withLock
                     }
+                    val current = installableTarget(_status.value) ?: return@withLock
+                    if (current.first != release || current.second != apkFile) return@withLock
+                    _status.value = UpdateStatus.Verifying(release)
                     if (!verifyPendingApk(release, apkFile)) return@withLock
                     persistPendingInstall(release.tag, apkFile.absolutePath, awaitingPermission = false)
                     _permissionDenied.value = false
@@ -350,7 +381,7 @@ internal class AppUpdateHandoff(
                         return@withLock
                     }
                     _status.value = UpdateStatus.ReadyToInstall(release, apkFile)
-                    attachedHost?.let { launchInstaller(it, release, apkFile) }
+                    visibleHostFor(expectedHostGeneration)?.let { launchInstaller(it, release, apkFile) }
                 }
             } finally {
                 apkActionInFlight.set(false)

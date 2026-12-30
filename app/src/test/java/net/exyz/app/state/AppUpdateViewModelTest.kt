@@ -410,6 +410,222 @@ class AppUpdateViewModelTest {
     }
 
     @Test
+    fun reattachingDuringManualVerificationRequiresAnotherExplicitInstall() {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        val vm = model(host = null)
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        vm.attachInstallHost(fakeHost)
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.installReady()
+        vm.detachInstallHost(fakeHost)
+        vm.attachInstallHost(fakeHost)
+        vm.onHostResumed()
+        gate.complete(Unit)
+
+        assertEquals(0, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertTrue(apk.isFile)
+        vm.installReady()
+        assertEquals(1, installerLaunchCount)
+        vm.onHostResumed()
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertEquals(1, installerLaunchCount)
+        vm.installReady()
+        assertEquals(2, installerLaunchCount)
+        assertTrue(apk.isFile)
+    }
+    @Test
+    fun downloadVerificationDetachAndReattachSkipsAutoLaunchAndAllowsManualRetry() {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+
+        // Leaving during download and returning before verification still launches straight through.
+        run {
+            val vm = model(host = null)
+            vm.checkNow()
+            val verifyingGate = CompletableDeferred<Unit>()
+            val finishGate = CompletableDeferred<UpdateDownloadResult>()
+            downloader = { _, _, onVerifying ->
+                verifyingGate.await()
+                onVerifying()
+                finishGate.await()
+            }
+            vm.attachInstallHost(fakeHost)
+            vm.startDownload()
+            vm.detachInstallHost(fakeHost)
+            vm.attachInstallHost(fakeHost)
+            verifyingGate.complete(Unit)
+            assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+            finishGate.complete(UpdateDownloadResult.Ready(apk))
+            assertEquals(1, installerLaunchCount)
+            assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+            assertTrue(apk.isFile)
+        }
+
+        // Detaching and reattaching during verification requires an explicit install tap.
+        run {
+            installerLaunchCount = 0
+            val vm = model(host = null)
+            vm.checkNow()
+            val finishGate = CompletableDeferred<UpdateDownloadResult>()
+            downloader = { _, _, onVerifying ->
+                onVerifying()
+                finishGate.await()
+            }
+            vm.attachInstallHost(fakeHost)
+            vm.startDownload()
+            assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+            vm.detachInstallHost(fakeHost)
+            vm.attachInstallHost(fakeHost)
+            vm.onHostResumed()
+            finishGate.complete(UpdateDownloadResult.Ready(apk))
+            assertEquals(0, installerLaunchCount)
+            assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+            assertTrue(apk.isFile)
+            vm.installReady()
+            assertEquals(1, installerLaunchCount)
+        }
+
+        // Without onVerifying callback, generation is captured when download starts.
+        run {
+            installerLaunchCount = 0
+            val vm = model(host = null)
+            vm.checkNow()
+            val finishGate = CompletableDeferred<UpdateDownloadResult>()
+            downloader = { _, _, _ -> finishGate.await() }
+            vm.attachInstallHost(fakeHost)
+            vm.startDownload()
+            vm.detachInstallHost(fakeHost)
+            vm.attachInstallHost(fakeHost)
+            finishGate.complete(UpdateDownloadResult.Ready(apk))
+            assertEquals(0, installerLaunchCount)
+            assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+            assertTrue(apk.isFile)
+        }
+    }
+
+    @Test
+    fun saveRetryDetachAndReattachSkipsAutoLaunchAndAllowsManualRetry() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences().apply { reject = "pending_update_install_tag" }
+        val repository = SettingsRepository(preferences, scope)
+        val vm = model(host = null, storeOverride = repository)
+        vm.checkNow()
+        val apk = createApkFile("retry-detach.apk")
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall), releaseV2, apk),
+            vm.status.value,
+        )
+
+        vm.attachInstallHost(fakeHost)
+        preferences.reject = null
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.retry()
+        assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+        vm.detachInstallHost(fakeHost)
+        vm.attachInstallHost(fakeHost)
+        vm.onHostResumed()
+        gate.complete(Unit)
+
+        assertEquals(0, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertTrue(apk.isFile)
+        vm.installReady()
+        assertEquals(1, installerLaunchCount)
+    }
+
+    @Test
+    fun detachedHostDuringManualInstallSkipsLaunchAndPreservesApk() {
+        val apk = createApkFile("detached-manual.apk")
+        val vm = model()
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        assertEquals(1, installerLaunchCount)
+
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.installReady()
+        assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+        vm.detachInstallHost(fakeHost)
+        gate.complete(Unit)
+
+        assertEquals(1, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertTrue(apk.isFile)
+    }
+
+    @Test
+    fun duplicateInstallTapsStayBlockedDuringDownloadAndVerification() {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        val vm = model()
+        vm.checkNow()
+        val downloadGate = CompletableDeferred<UpdateDownloadResult>()
+        downloader = { _, _, _ -> downloadGate.await() }
+        vm.startDownload()
+        vm.installReady()
+        assertEquals(0, verifyCalls)
+        assertEquals(0, installerLaunchCount)
+
+        downloadGate.complete(UpdateDownloadResult.Ready(apk))
+        assertEquals(1, installerLaunchCount)
+
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        val checksBefore = requests.size
+        vm.installReady()
+        vm.installReady()
+        vm.startDownload()
+        vm.checkNow()
+        assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+        assertEquals(1, verifyCalls)
+        assertEquals(checksBefore, requests.size)
+        assertEquals(1, installerLaunchCount)
+
+        gate.complete(Unit)
+        assertEquals(2, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+    }
+
+    @Test
+    fun manualInstallRechecksPermissionAndRejectsMissingOrAlteredFile() = kotlinx.coroutines.runBlocking {
+        val apk = createApkFile("recheck-manual.apk")
+        val vm = model()
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        installerLaunchResult = UpdateLaunchResult.Unavailable
+        vm.startDownload()
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.InstallerLaunchFailed, releaseV2, apk),
+            vm.status.value,
+        )
+        assertEquals(1, installerLaunchCount)
+        assertTrue(apk.isFile)
+
+        // Revoked permission routes back to PermissionRequired without launching.
+        canInstall = false
+        vm.installReady()
+        assertEquals(UpdateStatus.PermissionRequired(releaseV2, apk), vm.status.value)
+        assertEquals(1, installerLaunchCount)
+        assertTrue(apk.isFile)
+
+        // Restored permission with tampered/missing APK rejects install and clears pending state.
+        canInstall = true
+        verifyResult = { _, _ -> false }
+        vm.installReady()
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, releaseV2), vm.status.value)
+        assertFalse(apk.exists())
+        assertEquals(1, installerLaunchCount)
+        val cleared = store.readUpdateCheckState()
+        assertNull(cleared.pendingInstallTag)
+        assertNull(cleared.pendingInstallApkPath)
+        assertFalse(cleared.pendingInstallAwaitingPermission)
+    }
+    @Test
     fun apkCdn429DoesNotCreateGitHubApiQuotaCooldown() {
         val vm = model()
         vm.checkNow()
