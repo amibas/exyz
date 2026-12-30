@@ -528,11 +528,15 @@ internal class AppUpdateHandoff(
         val installed = ReleaseVersion.parse(installedVersion)
         if (installed == null || cachedRelease.version <= installed) {
             cleanupStaleFiles(null)
-            if (hasIncompleteOrPending) clearPendingInstall()
+            if (hasPending) clearPendingInstall()
             return
         }
 
-        val candidate = if (findCandidateApk != null) findCandidateApk(cachedRelease.tag) else pendingFile
+        val candidate = if (findCandidateApk != null) {
+            findCandidateApk(cachedRelease.tag)
+        } else {
+            pendingFile?.takeIf { pendingTag == cachedRelease.tag }
+        }
         if (candidate == null) {
             cleanupStaleFiles(cachedRelease.tag)
             if (hasPending) clearPendingInstall()
@@ -567,7 +571,12 @@ internal class AppUpdateHandoff(
     }
 
     private suspend fun verifyRecoveredCandidate(release: AppRelease, candidate: File) {
-        if (verifyCachedApk(candidate, release.asset.sizeBytes, release.asset.sha256, release.tag)) {
+        val verifying = UpdateStatus.Verifying(release)
+        _status.value = verifying
+        val present = candidate.isFile
+        val valid = present && verifyCachedApk(candidate, release.asset.sizeBytes, release.asset.sha256, release.tag)
+        if (_status.value !== verifying) return
+        if (valid) {
             if (unsavedSnapshot != null) {
                 recoverySave = release to candidate
                 _status.value = UpdateStatus.Failed(
@@ -593,7 +602,8 @@ internal class AppUpdateHandoff(
             clearPendingInstall()
             cleanupStaleFiles(release.tag)
             _permissionDenied.value = false
-            _status.value = UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, release)
+            val failure = if (present) UpdateFailureReason.IntegrityMismatch else UpdateFailureReason.PackageMissing
+            _status.value = UpdateStatus.Failed(failure, release)
         }
     }
 

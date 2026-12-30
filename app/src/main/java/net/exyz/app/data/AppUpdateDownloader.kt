@@ -80,7 +80,7 @@ internal class AppUpdateDownloader(
         val expected = tag?.let(::apkFileName)
         return entries.firstOrNull { entry ->
             entry.isFile && entry.name.endsWith(".apk") &&
-                (expected == null || entry.name == expected) && entry.canonicalFile == entry.absoluteFile
+                (expected == null || entry.name == expected) && !java.nio.file.Files.isSymbolicLink(entry.toPath())
         }
     }
 

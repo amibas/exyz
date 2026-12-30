@@ -380,9 +380,10 @@ internal class AppUpdateViewModel(
         awaitingMetadata: Boolean,
     ) {
         val nowAfter = clock()
-        val preservePending = keepStatusAfterStartup(startup)
-        val preserveCandidate = awaitingMetadata
-        if (preserveCandidate && result !is ReleaseCheckResult.Fetched && result !is ReleaseCheckResult.NotModified) {
+        val preservePending = keepStatusAfterStartup(startup) || awaitingMetadata
+        if (awaitingMetadata && _status.value == UpdateStatus.Checking &&
+            result !is ReleaseCheckResult.Fetched && result !is ReleaseCheckResult.NotModified
+        ) {
             _status.value = UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
         }
         when (result) {
@@ -412,13 +413,13 @@ internal class AppUpdateViewModel(
                 _lastCheckedAtMillis.value = nowAfter
                 _rateLimitResetAtMillis.value = null
                 _startupNotice.value = null
-                if (!preservePending && !preserveCandidate) _status.value = UpdateStatus.NoRelease
+                if (!preservePending) _status.value = UpdateStatus.NoRelease
             }
             is ReleaseCheckResult.Failed -> when (val failure = result.failure) {
                 is ReleaseFailure.RateLimited -> {
                     handoff.updateCheckState { it.copy(updateRateLimitResetAtMillis = failure.retryAtMillis) }
                     _rateLimitResetAtMillis.value = failure.retryAtMillis
-                    if (!preservePending && !preserveCandidate) {
+                    if (!preservePending) {
                         _status.value = UpdateStatus.Failed(UpdateFailureReason.RateLimited(failure.retryAtMillis))
                     }
                 }
@@ -428,7 +429,7 @@ internal class AppUpdateViewModel(
                     }
                     _lastCheckedAtMillis.value = nowAfter
                     _rateLimitResetAtMillis.value = null
-                    if (!preservePending && !preserveCandidate) _status.value = UpdateStatus.Failed(UpdateFailureReason.InvalidRelease)
+                    if (!preservePending) _status.value = UpdateStatus.Failed(UpdateFailureReason.InvalidRelease)
                 }
                 is ReleaseFailure.Network -> {
                     if (startup) {
@@ -438,7 +439,7 @@ internal class AppUpdateViewModel(
                         _lastCheckedAtMillis.value = nowAfter
                         _rateLimitResetAtMillis.value = null
                     }
-                    if (!preservePending && !preserveCandidate) _status.value = UpdateStatus.Failed(UpdateFailureReason.Network)
+                    if (!preservePending) _status.value = UpdateStatus.Failed(UpdateFailureReason.Network)
                 }
             }
         }

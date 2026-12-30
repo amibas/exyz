@@ -1231,6 +1231,28 @@ class AppUpdateViewModelTest {
     }
 
     @Test
+    fun pendingPathCannotAuthorizeAnApkOutsideThePrivateUpdateCache() = kotlinx.coroutines.runBlocking {
+        val external = tempDir.newFile(recoveryRelease.asset.name).apply { writeText("abc") }
+        store.editUpdateCheckState {
+            it.copy(
+                cachedUpdateReleaseJson = recoverySnapshot,
+                pendingInstallTag = recoveryRelease.tag,
+                pendingInstallApkPath = external.absolutePath,
+                pendingInstallAwaitingPermission = true,
+            )
+        }
+        val vm = recoveryModel()
+        vm.onHostResumed()
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.PackageMissing, recoveryRelease), vm.status.value)
+        assertTrue(external.isFile)
+        val state = store.readUpdateCheckState()
+        assertNull(state.pendingInstallTag)
+        assertNull(state.pendingInstallApkPath)
+        assertFalse(state.pendingInstallAwaitingPermission)
+        assertEquals(0, installerLaunchCount)
+    }
+
+    @Test
     fun offlineCandidateSurvivesAbsentOrCorruptSnapshotAndRecoversOrRejectsAfterCheck() = kotlinx.coroutines.runBlocking {
         updateFile.parentFile!!.mkdirs()
         val part = File("${updateFile.path}.part").apply { writeText("partial") }
@@ -1273,6 +1295,10 @@ class AppUpdateViewModelTest {
         assertEquals(UpdateStatus.Failed(UpdateFailureReason.MetadataRequired), offline.status.value)
         assertTrue(updateFile.isFile)
         assertEquals(0, installerLaunchCount)
+        assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+        offline.retry()
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.MetadataRequired), offline.status.value)
+        assertTrue(updateFile.isFile)
 
         // Rate-limit backoff blocks manual check from MetadataRequired.
         val resetAt = now + 60_000L
@@ -1373,6 +1399,8 @@ class AppUpdateViewModelTest {
             }
             val vm = recoveryModel(identity = identity)
             val rejected = withTimeout(5_000) { vm.status.first { it is UpdateStatus.Failed } }
+            vm.installReady()
+            vm.onHostResumed()
             assertEquals(
                 "content=$content identity=$identity",
                 UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, recoveryRelease),
