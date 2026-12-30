@@ -390,5 +390,14 @@ class AppUpdateDownloaderTest {
         assertFalse(equalApk.exists())
         assertTrue(newerApk.exists())
         assertTrue(targetApk.exists())
+
+        val partial = File(directory, "Exyz-v1.3.0.apk.part").apply { writeText("partial") }
+        assertTrue(noTargetDownloader.findCandidateApk(null) in listOf(targetApk, newerApk))
+        assertNull(noTargetDownloader.findCandidateApk("v1.3.0"))
+        assertEquals(newerApk, noTargetDownloader.findCandidateApk("v1.1.0"))
+        noTargetDownloader.cleanupPartFiles()
+        assertFalse(partial.exists())
+        assertTrue(newerApk.exists())
+        assertTrue(targetApk.exists())
     }
 }

@@ -38,6 +38,9 @@
     <string name="update_error_invalid_release">This release is missing a valid APK or SHA-256 checksum, so in-app download is disabled.</string>
     <string name="update_error_storage">Not enough free storage. Need at least %1$s free (%2$s available).</string>
     <string name="update_error_integrity">Update verification failed (checksum, package, version, or signature mismatch). The downloaded file was deleted and cannot be installed.</string>
+    <string name="update_package_missing">The downloaded update file is no longer available. Download it again to continue.</string>
+    <string name="update_metadata_required">Found a downloaded update, but couldn’t verify it without release details. Connect to the internet and check for updates.</string>
+    <string name="update_download_again">Download again</string>
     <string name="update_error_save_snapshot">Could not save the update details. The downloaded file is still available. Try saving again to continue.</string>
     <string name="update_error_save_pending">Could not save the pending installation. The downloaded file is still available. Try saving again to continue.</string>
     <string name="update_retry_save">Retry saving</string>

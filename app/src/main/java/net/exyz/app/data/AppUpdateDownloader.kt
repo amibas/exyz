@@ -73,6 +73,29 @@ internal class AppUpdateDownloader(
         _progress.value = idleProgress
     }
 
+    /** A tag selects only its finalized file. Without metadata, any candidate warrants a check. */
+    @Synchronized
+    fun findCandidateApk(tag: String?): File? {
+        val entries = updatesDir.listFiles() ?: return null
+        val expected = tag?.let(::apkFileName)
+        return entries.firstOrNull { entry ->
+            entry.isFile && entry.name.endsWith(".apk") &&
+                (expected == null || entry.name == expected) && entry.canonicalFile == entry.absoluteFile
+        }
+    }
+
+    /** Removes leftover non-APK files such as `.part` downloads while preserving candidate APKs. */
+    @Synchronized
+    fun cleanupPartFiles() {
+        val entries = updatesDir.listFiles() ?: return
+        val activePart = activePartFile.get()
+        val finalized = finalizedFile.get()
+        for (entry in entries) {
+            if (entry == activePart || entry == finalized || !entry.isFile) continue
+            if (!entry.name.endsWith(".apk")) entry.delete()
+        }
+    }
+
     /** Removes leftover `.part` files and APKs that are not strictly newer or do not match [targetTagName]. */
     @Synchronized
     fun cleanupStaleFiles(targetTagName: String? = null) {

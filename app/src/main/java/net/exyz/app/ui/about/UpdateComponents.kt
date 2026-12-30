@@ -82,6 +82,8 @@ private enum class UpdatePhase {
     FailedRateLimited,
     FailedInvalidRelease,
     FailedInsufficientStorage,
+    FailedPackageMissing,
+    FailedMetadataRequired,
     FailedIntegrity,
     FailedSaveSnapshot,
     FailedSavePending,
@@ -104,6 +106,8 @@ private fun UpdateStatus.phase(): UpdatePhase = when (this) {
         is UpdateFailureReason.RateLimited -> UpdatePhase.FailedRateLimited
         is UpdateFailureReason.InvalidRelease -> UpdatePhase.FailedInvalidRelease
         is UpdateFailureReason.InsufficientStorage -> UpdatePhase.FailedInsufficientStorage
+        UpdateFailureReason.PackageMissing -> UpdatePhase.FailedPackageMissing
+        UpdateFailureReason.MetadataRequired -> UpdatePhase.FailedMetadataRequired
         UpdateFailureReason.IntegrityMismatch -> UpdatePhase.FailedIntegrity
         is UpdateFailureReason.SaveFailed -> when (reason.step) {
             UpdateSaveStep.ReleaseSnapshot -> UpdatePhase.FailedSaveSnapshot
@@ -317,6 +321,14 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.Failed -> {
+                if (status.reason is UpdateFailureReason.MetadataRequired && activeBackoffUntil != null) {
+                    Text(
+                        text = stringResource(R.string.update_error_rate_limited, formatTime(activeBackoffUntil)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 FailedActions(
                     reason = status.reason,
                     activeBackoffUntil = activeBackoffUntil,
@@ -510,6 +522,8 @@ private fun PhaseAnnouncement(
                 stringResource(R.string.update_error_network)
             }
         }
+        UpdatePhase.FailedPackageMissing -> stringResource(R.string.update_package_missing)
+        UpdatePhase.FailedMetadataRequired -> stringResource(R.string.update_metadata_required)
         UpdatePhase.FailedIntegrity -> stringResource(R.string.update_error_integrity)
         UpdatePhase.FailedSaveSnapshot -> stringResource(R.string.update_error_save_snapshot)
         UpdatePhase.FailedSavePending -> stringResource(R.string.update_error_save_pending)
@@ -621,10 +635,26 @@ private fun FailedActions(
                     Text(stringResource(R.string.update_install_now))
                 }
             }
+            is UpdateFailureReason.MetadataRequired -> {
+                CheckButton(
+                    checking = false,
+                    enabled = activeBackoffUntil == null,
+                    onClick = onCheck,
+                )
+            }
+            is UpdateFailureReason.PackageMissing,
+            is UpdateFailureReason.IntegrityMismatch -> {
+                Button(
+                    onClick = onRetry,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = appFullShape(),
+                ) {
+                    Text(stringResource(R.string.update_download_again))
+                }
+            }
             is UpdateFailureReason.SaveFailed,
             is UpdateFailureReason.Network,
-            is UpdateFailureReason.InsufficientStorage,
-            is UpdateFailureReason.IntegrityMismatch -> {
+            is UpdateFailureReason.InsufficientStorage -> {
                 Button(
                     onClick = onRetry,
                     modifier = Modifier.heightIn(min = 48.dp),
