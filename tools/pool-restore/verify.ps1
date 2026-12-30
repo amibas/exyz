@@ -9,7 +9,9 @@ param(
     [Parameter(Mandatory)][string]$Serial,
     [ValidateSet('Guest', 'Changed', 'Eligible', 'Denied')][string]$Policy = 'Guest',
     [switch]$Offline,
-    [string]$ResultsDirectory
+    [string]$ResultsDirectory,
+    [ValidateSet('All','Pending','Completed','Search','Draft','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog')]
+    [string]$GalleryScenario
 )
 
 Set-StrictMode -Version Latest
@@ -17,7 +19,9 @@ $ErrorActionPreference = 'Stop'
 
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $repo 'tools/verification.ps1')
-$runDir = New-VerificationDirectory -Root $ResultsDirectory -Name "restore-$Policy"
+if ($GalleryScenario -and $Policy -ne 'Guest') { throw 'Gallery scenarios require the guest fixture.' }
+$runMode = if ($GalleryScenario) { "session-$GalleryScenario" } else { "restore-$Policy" }
+$runDir = New-VerificationDirectory -Root $ResultsDirectory -Name $runMode
 $workspaceLock = $deviceLock = $null
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $stage = 'locks'
@@ -36,6 +40,11 @@ $activity = "$pkg/net.exyz.app.PoolRestoreActivity"
 $tag = "PoolRestore$([guid]::NewGuid().ToString('N').Substring(0, 8))"
 $gradlew = Join-Path $repo 'gradlew.bat'
 $initScript = Join-Path $PSScriptRoot 'fixture.gradle'
+if ($GalleryScenario) {
+    $pkg = 'net.exyz.app.sessionrestore'
+    $activity = "$pkg/net.exyz.app.SessionRestoreActivity"
+    $initScript = Join-Path $repo 'tools/session-restore/fixture.gradle'
+}
 $buildParent = $null
 $buildDir = $null
 $initialRotation = $null
@@ -380,7 +389,8 @@ try {
     $buildDir = Join-Path $buildParent ([guid]::NewGuid().ToString('N'))
 
     Write-Host "Building $pkg into $buildDir (SHA $($evidence.commit))..."
-    $gradleArgs = @('--console=plain', '-I', $initScript, "-PpoolRestoreBuild=$buildDir", '-PrustAbis=x86_64', '-PrustProfile=debug', ':app:assembleDebug')
+    $buildProperty = if ($GalleryScenario) { 'sessionRestoreBuild' } else { 'poolRestoreBuild' }
+    $gradleArgs = @('--console=plain', '-I', $initScript, "-P$buildProperty=$buildDir", '-PrustAbis=x86_64', '-PrustProfile=debug', ':app:assembleDebug')
     if ($Offline) { $gradleArgs = @('--offline') + $gradleArgs }
     Invoke-VerificationBuild -Task "restore-$Policy" -Repo $repo -Timings $stageMs -Action {
         & $gradlew @gradleArgs
@@ -396,6 +406,13 @@ try {
     Invoke-Diagnostic 'device log start' {
         $stamp = (Invoke-Shell 'date +%s.%N').Text
         if ($stamp -match '^\d+\.\d+$') { $script:logStart = $stamp }
+    }
+    if ($GalleryScenario) {
+        . (Join-Path $repo 'tools/session-restore/journeys.ps1')
+        Start-Stage 'revision'
+        Complete-VerificationEvidence $repo $evidence $requireClean
+        $status = 'passed'
+        return
     }
     Start-Stage 'coldStart'
 
@@ -632,7 +649,7 @@ try {
         Start-Stage 'cleanup'
         try {
             ($evidence + [ordered]@{
-                mode = "restore-$Policy"
+                mode = $runMode
                 status = $status
                 durationMs = $clock.ElapsedMilliseconds
                 device = $Serial
