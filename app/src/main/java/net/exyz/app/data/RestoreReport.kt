@@ -45,14 +45,18 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
             outcomes[RestoreTarget(RestoreCategory.ACCOUNT, site)] = pending(backup.accounts?.get(site) == null)
             outcomes[RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)] = pending(false)
         }
-        outcomes[RestoreTarget(RestoreCategory.SETTINGS)] = RestoreOutcome(when {
+        val settingsStatus = when {
             backup.settings == null -> RestoreStatus.OMITTED
             !options.applySettings -> RestoreStatus.UNSELECTED
             else -> RestoreStatus.NOT_ATTEMPTED
-        })
+        }
+        outcomes[RestoreTarget(RestoreCategory.SETTINGS)] = RestoreOutcome(settingsStatus)
+        outcomes[RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)] = RestoreOutcome(settingsStatus)
     }
 
     private fun pending(omitted: Boolean) = RestoreOutcome(if (omitted) RestoreStatus.OMITTED else RestoreStatus.NOT_ATTEMPTED)
+
+    fun statusOf(target: RestoreTarget): RestoreStatus? = outcomes[target]?.status
 
     fun record(target: RestoreTarget, outcome: RestoreOutcome) {
         outcomes[target] = outcome

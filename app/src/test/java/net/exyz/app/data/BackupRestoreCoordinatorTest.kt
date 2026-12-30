@@ -136,6 +136,8 @@ class BackupRestoreCoordinatorTest {
         assertEquals(RestoreStatus.OMITTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.BROWSING_HISTORY, Site.BLEP)).status)
         assertEquals(RestoreStatus.OMITTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.ACCOUNT, Site.E621)).status)
         assertEquals(RestoreStatus.UNSELECTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreStatus.UNSELECTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertEquals(0, store.reloadCalls)
     }
 
     @Test
@@ -353,6 +355,193 @@ class BackupRestoreCoordinatorTest {
     }
 
     @Test
+    fun matchingStoredSettingsStillReconcileTheRunningDownloads() = runBlocking {
+        val store = FakeBackupStore()
+        val coordinator = BackupRestoreCoordinator(store)
+        val snapshot = BackupSnapshot(settings = store.settings)
+        val backup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, snapshot))))
+        val options = RestoreOptions(applySettings = true)
+        store.activeDownload = store.settings.download.copy(wifiOnly = true)
+
+        val report = coordinator.restore(backup, options) {}
+        assertTrue(report.complete)
+        assertEquals(RestoreStatus.MATCHING, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreStatus.RESTORED, report.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertFalse(store.activeDownload.wifiOnly)
+        val repeat = coordinator.restore(backup, options) {}
+        assertEquals(RestoreStatus.MATCHING, repeat.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertFalse(repeat.changed)
+        assertTrue(store.writes.isEmpty())
+    }
+
+    @Test
+    fun omittedOrDeclinedSettingsPreserveStoredAndActiveDownloads() = runBlocking {
+        val initial = AppSettings(downloadPreferences = net.exyz.app.model.DownloadPreferences(wifiOnly = true))
+        val incoming = BackupSettings.fromAppSettings(
+            AppSettings(downloadPreferences = net.exyz.app.model.DownloadPreferences(wifiOnly = false)),
+        )
+        val store = FakeBackupStore().apply {
+            settings = BackupSettings.fromAppSettings(initial)
+            activeDownload = initial.downloadPreferences
+        }
+        val coordinator = BackupRestoreCoordinator(store)
+
+        val omittedBackup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot()))))
+        val omittedReport = coordinator.restore(omittedBackup, RestoreOptions(RestoreMode.REPLACE, applySettings = true)) {}
+        assertTrue(omittedReport.complete)
+        assertEquals(RestoreStatus.OMITTED, omittedReport.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreStatus.OMITTED, omittedReport.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertEquals(0, store.reloadCalls)
+        assertTrue(store.settings.download.wifiOnly)
+        assertTrue(store.activeDownload.wifiOnly)
+
+        val includedBackup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(settings = incoming)))))
+        val declinedReport = coordinator.restore(includedBackup, RestoreOptions(RestoreMode.MERGE, applySettings = false)) {}
+        assertTrue(declinedReport.complete)
+        assertEquals(RestoreStatus.UNSELECTED, declinedReport.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreStatus.UNSELECTED, declinedReport.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertEquals(0, store.reloadCalls)
+        assertTrue(store.settings.download.wifiOnly)
+        assertTrue(store.activeDownload.wifiOnly)
+    }
+
+    @Test
+    fun preferencesTransactionFaultsAttributeSettingsAndSearchesViaReadback() = runBlocking {
+        val changedDownload = net.exyz.app.model.DownloadPreferences(
+            maxConcurrent = 1,
+            location = net.exyz.app.model.DownloadLocation.PICTURES,
+            wifiOnly = true,
+            showNotification = false,
+            saveNotes = false,
+        )
+        val incomingSettings = BackupSettings.fromAppSettings(AppSettings(showNotes = false, downloadPreferences = changedDownload))
+        val snapshot = BackupSnapshot(
+            sites = Site.entries.associateWith { site ->
+                BackupSiteSnapshot(site, savedSearches = if (site == Site.E621) listOf("saved-e621") else emptyList())
+            },
+            settings = incomingSettings,
+        )
+        val coordinator0 = BackupRestoreCoordinator(FakeBackupStore())
+        val backup = coordinator0.preview(coordinator0.inspect(encodeBackup(BackupPayload(123L, snapshot))))
+        val settingsTarget = RestoreTarget(RestoreCategory.SETTINGS)
+        val searchesTarget = RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.E621)
+        val downloadsTarget = RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)
+
+        for (fault in PreferenceFault.entries) {
+            val store = FakeBackupStore().apply { preferencesFault = fault }
+            val report = BackupRestoreCoordinator(store).restore(backup, RestoreOptions(RestoreMode.REPLACE, applySettings = true)) {}
+            val label = fault.name
+            assertFalse(label, report.complete)
+            assertEquals(label, settingsTarget, report.stoppedAt)
+            when (fault) {
+                PreferenceFault.BEFORE -> {
+                    assertEquals(label, RestoreStatus.FAILED, report.outcomes.getValue(settingsTarget).status)
+                    assertEquals(label, RestoreOutcome(RestoreStatus.FAILED, 0), report.outcomes.getValue(searchesTarget))
+                    assertEquals(label, RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(downloadsTarget).status)
+                    assertEquals(label, 0, store.reloadCalls)
+                    assertEquals(label, AppSettings().downloadPreferences, store.activeDownload)
+                }
+                PreferenceFault.AFTER -> {
+                    assertEquals(label, RestoreStatus.RESTORED, report.outcomes.getValue(settingsTarget).status)
+                    assertEquals(label, RestoreOutcome(RestoreStatus.RESTORED, 1), report.outcomes.getValue(searchesTarget))
+                    assertEquals(label, RestoreStatus.RESTORED, report.outcomes.getValue(downloadsTarget).status)
+                    assertEquals(label, 1, store.reloadCalls)
+                    assertEquals(label, changedDownload, store.activeDownload)
+                }
+                PreferenceFault.UNACKNOWLEDGED, PreferenceFault.OTHER_VALUE -> {
+                    assertEquals(label, RestoreStatus.UNKNOWN, report.outcomes.getValue(settingsTarget).status)
+                    assertEquals(label, RestoreOutcome(RestoreStatus.UNKNOWN), report.outcomes.getValue(searchesTarget))
+                    assertEquals(label, RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(downloadsTarget).status)
+                    assertEquals(label, 0, store.reloadCalls)
+                    assertEquals(label, AppSettings().downloadPreferences, store.activeDownload)
+                }
+                PreferenceFault.UNREADABLE_SETTINGS_BEFORE -> {
+                    assertEquals(label, RestoreStatus.UNKNOWN, report.outcomes.getValue(settingsTarget).status)
+                    assertEquals(label, RestoreOutcome(RestoreStatus.FAILED, 0), report.outcomes.getValue(searchesTarget))
+                    assertEquals(label, RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(downloadsTarget).status)
+                    assertEquals(label, 0, store.reloadCalls)
+                    assertEquals(label, AppSettings().downloadPreferences, store.activeDownload)
+                }
+                PreferenceFault.UNREADABLE_SEARCHES_AFTER -> {
+                    assertEquals(label, RestoreStatus.RESTORED, report.outcomes.getValue(settingsTarget).status)
+                    assertEquals(label, RestoreOutcome(RestoreStatus.UNKNOWN), report.outcomes.getValue(searchesTarget))
+                    assertEquals(label, RestoreStatus.RESTORED, report.outcomes.getValue(downloadsTarget).status)
+                    assertEquals(label, 1, store.reloadCalls)
+                    assertEquals(label, changedDownload, store.activeDownload)
+                }
+            }
+            assertFalse(label, report.toString().contains("storage error"))
+            assertFalse(label, report.toString().contains("saved-e621"))
+        }
+    }
+
+    @Test
+    fun failedOrMismatchedDownloadReloadRetainsConfirmedSettingsOutcome() = runBlocking {
+        val changedDownload = net.exyz.app.model.DownloadPreferences(wifiOnly = true)
+        val settingsTarget = RestoreTarget(RestoreCategory.SETTINGS)
+        val downloadsTarget = RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)
+        val incomingSettings = BackupSettings.fromAppSettings(AppSettings(downloadPreferences = changedDownload))
+        val backup = BackupRestoreCoordinator(FakeBackupStore())
+            .let { it.preview(it.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(settings = incomingSettings))))) }
+
+        for (fault in ReloadFault.entries) {
+            val store = FakeBackupStore().apply { reloadFault = fault }
+            val report = BackupRestoreCoordinator(store).restore(backup, RestoreOptions(applySettings = true)) {}
+            assertFalse(report.complete)
+            assertTrue(report.changed)
+            assertEquals(downloadsTarget, report.stoppedAt)
+            assertEquals(RestoreStatus.RESTORED, report.outcomes.getValue(settingsTarget).status)
+            assertEquals(RestoreStatus.UNKNOWN, report.outcomes.getValue(downloadsTarget).status)
+            assertEquals(changedDownload, store.settings.download)
+            assertFalse(report.toString().contains("reload error"))
+        }
+
+        // If settings are unreadable during recovery after reload fails, keep the confirmed SETTINGS outcome.
+        val unreadableRecoverStore = FakeBackupStore().apply {
+            reloadFault = ReloadFault.ERROR
+            failSettingsReadAfterReload = true
+        }
+        val unreadableRecover = BackupRestoreCoordinator(unreadableRecoverStore).restore(backup, RestoreOptions(applySettings = true)) {}
+        assertEquals(RestoreStatus.RESTORED, unreadableRecover.outcomes.getValue(settingsTarget).status)
+        assertEquals(RestoreStatus.UNKNOWN, unreadableRecover.outcomes.getValue(downloadsTarget).status)
+        assertEquals(RestoreStatus.UNKNOWN, unreadableRecover.outcomes.getValue(RestoreTarget(RestoreCategory.SESSION)).status)
+
+        // Matching stored settings still report MATCHING while surfacing reload uncertainty distinctly.
+        val matchingStore = FakeBackupStore().apply {
+            settings = incomingSettings
+            activeDownload = changedDownload
+            reloadFault = ReloadFault.ERROR
+        }
+        val matchingReport = BackupRestoreCoordinator(matchingStore).restore(backup, RestoreOptions(applySettings = true)) {}
+        assertFalse(matchingReport.complete)
+        assertFalse(matchingReport.changed)
+        assertEquals(downloadsTarget, matchingReport.stoppedAt)
+        assertEquals(RestoreStatus.MATCHING, matchingReport.outcomes.getValue(settingsTarget).status)
+        assertEquals(RestoreStatus.UNKNOWN, matchingReport.outcomes.getValue(downloadsTarget).status)
+    }
+
+    @Test
+    fun savedSearchesOnlyFailureLeavesMatchingSettingsAndDownloadsUnattempted() = runBlocking {
+        val store = FakeBackupStore().apply { preferencesFault = PreferenceFault.BEFORE }
+        val snapshot = BackupSnapshot(
+            sites = Site.entries.associateWith { site ->
+                BackupSiteSnapshot(site, savedSearches = if (site == Site.E621) listOf("saved-e621") else emptyList())
+            },
+            settings = store.settings,
+        )
+        val backup = BackupRestoreCoordinator(store)
+            .let { it.preview(it.inspect(encodeBackup(BackupPayload(123L, snapshot)))) }
+
+        val report = BackupRestoreCoordinator(store).restore(backup, RestoreOptions(RestoreMode.REPLACE, applySettings = true)) {}
+        assertFalse(report.complete)
+        assertEquals(RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.E621), report.stoppedAt)
+        assertEquals(RestoreStatus.MATCHING, report.outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).status)
+        assertEquals(RestoreOutcome(RestoreStatus.FAILED, 0), report.outcomes.getValue(RestoreTarget(RestoreCategory.SAVED_SEARCHES, Site.E621)))
+        assertEquals(RestoreStatus.NOT_ATTEMPTED, report.outcomes.getValue(RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)).status)
+        assertEquals(0, store.reloadCalls)
+    }
+
+    @Test
     fun partialEncryptedBackupLeavesOmittedSiteUntouchedEvenWhenApplyingSettings() = runBlocking {
         val archived = Site.E621
         val omitted = Site.FLOOFGENS
@@ -453,6 +642,15 @@ private fun library(site: Site, id: Long, includeHistory: Boolean = true): Backu
 }
 
 private enum class LibraryFault { BEFORE, AFTER, UNATTRIBUTED_MATCH, UNACKNOWLEDGED, OTHER_VALUE, UNREADABLE }
+private enum class PreferenceFault {
+    BEFORE,
+    AFTER,
+    UNACKNOWLEDGED,
+    OTHER_VALUE,
+    UNREADABLE_SETTINGS_BEFORE,
+    UNREADABLE_SEARCHES_AFTER,
+}
+private enum class ReloadFault { ERROR, MISMATCH }
 
 private class FakeBackupStore : BackupRestoreStore {
     val reads = mutableListOf<String>()
@@ -463,7 +661,14 @@ private class FakeBackupStore : BackupRestoreStore {
     val accounts = Site.entries.associateWith { Credentials(it.id, "test-${it.id}-key") }.toMutableMap()
     val savedSearches = mutableMapOf<Pair<Site, String?>, List<String>>()
     var settings = BackupSettings.fromAppSettings(AppSettings())
+    var activeDownload = settings.download
     var failPreferences = false
+    var preferencesFault: PreferenceFault? = null
+    var reloadFault: ReloadFault? = null
+    var reloadCalls = 0
+    var unreadableSettings = false
+    var unreadableSearches = false
+    var failSettingsReadAfterReload = false
     var failLibrary: RestoreTarget? = null
     var libraryFault = LibraryFault.BEFORE
     var unreadable: Site? = null
@@ -482,11 +687,13 @@ private class FakeBackupStore : BackupRestoreStore {
 
     override suspend fun readSavedSearches(site: Site, scope: String?): List<String> {
         reads += "search:${site.id}:$scope"
+        if (unreadableSearches) throw IOException("storage error")
         return savedSearches[site to scope].orEmpty()
     }
 
     override suspend fun readSettings(): BackupSettings {
         reads += "settings"
+        if (unreadableSettings) throw IOException("storage error")
         return settings
     }
 
@@ -525,17 +732,52 @@ private class FakeBackupStore : BackupRestoreStore {
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        onCommitted: () -> Unit,
     ) {
         writes += "preferences"
-        if (failPreferences) throw IOException("storage")
+        val fault = preferencesFault ?: if (failPreferences) PreferenceFault.BEFORE else null
+        if (fault == PreferenceFault.BEFORE) throw IOException("storage error")
+        if (fault == PreferenceFault.UNREADABLE_SETTINGS_BEFORE) {
+            unreadableSettings = true
+            throw IOException("storage error")
+        }
         if (settings != null) {
             val current = this.settings
             val guests = current.guestPreferences.filterKeys { it !in includedSites } + settings.guestPreferences.filterKeys { it in includedSites }
-            this.settings = BackupSettings.fromAppSettings(settings.applyTo(current.applyTo(AppSettings()), includedSites), guests)
+            this.settings = if (fault == PreferenceFault.OTHER_VALUE) {
+                BackupSettings.fromAppSettings(AppSettings(cornerRadiusScale = 1.25f))
+            } else {
+                BackupSettings.fromAppSettings(settings.applyTo(current.applyTo(AppSettings()), includedSites), guests)
+            }
         }
-        for ((site, searches) in savedSearches) this.savedSearches[site to searches.scope] = searches.queries
+        for ((site, searches) in savedSearches) {
+            this.savedSearches[site to searches.scope] = if (fault == PreferenceFault.OTHER_VALUE) listOf("other") else searches.queries
+        }
+        if (fault == PreferenceFault.UNACKNOWLEDGED) return
+        if (fault != null && fault != PreferenceFault.AFTER && fault != PreferenceFault.UNREADABLE_SEARCHES_AFTER) {
+            throw IOException("storage error")
+        }
+        onCommitted()
+        if (fault == PreferenceFault.UNREADABLE_SEARCHES_AFTER) {
+            unreadableSearches = true
+            throw IOException("storage error")
+        }
+        if (fault == PreferenceFault.AFTER) throw IOException("storage error")
     }
 
+    override suspend fun reloadDownloadSettings(): DownloadSettingsReload {
+        reloadCalls++
+        if (failSettingsReadAfterReload) unreadableSettings = true
+        val previous = activeDownload
+        return when (reloadFault) {
+            ReloadFault.ERROR -> throw IOException("reload error")
+            ReloadFault.MISMATCH -> DownloadSettingsReload(previous, previous)
+            null -> {
+                activeDownload = settings.download
+                DownloadSettingsReload(previous, activeDownload)
+            }
+        }
+    }
     override suspend fun saveCredentials(site: Site, credentials: Credentials) {
         writes += "account:${site.id}"
         accounts[site] = credentials

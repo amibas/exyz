@@ -707,7 +707,7 @@ internal class SettingsRepository internal constructor(
 
     // The UI StateFlow can lag a completed backup transaction.
     suspend fun readDownloadPreferences(): DownloadPreferences =
-        readablePreferences.first().toAppSettings().downloadPreferences
+        dataStore.data.first().toAppSettings().downloadPreferences
 
     suspend fun saveDownloadPreferences(download: DownloadPreferences) {
         dataStore.edit { preferences ->

@@ -16,6 +16,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -697,6 +698,28 @@ class DownloadEngineTest {
 
         engine.updateSettings(DownloadPreferences(wifiOnly = true, maxConcurrent = 2))
         assertEquals(listOf(true), scheduler.scheduled)
+    }
+
+    @Test
+    fun reloadSettingsReportsPreviousAndCurrentAndPropagatesReadError() = runBlocking {
+        val initial = DownloadPreferences(location = DownloadLocation.PRIVATE, wifiOnly = false)
+        val updated = DownloadPreferences(location = DownloadLocation.PICTURES, wifiOnly = true)
+        val store = MemoryStore(emptyList(), initial)
+        val scheduler = RecordingScheduler()
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
+        assertTrue(engine.start(post(119)))
+        scheduler.scheduled.clear()
+
+        assertEquals(DownloadSettingsReload(initial, initial), engine.reloadSettings())
+        store.savePreferences(updated)
+        assertEquals(DownloadSettingsReload(initial, updated), engine.reloadSettings())
+        assertEquals(listOf(true), scheduler.rescheduled)
+        assertEquals(DownloadSettingsReload(updated, updated), engine.reloadSettings())
+
+        store.failLoadPreferences = true
+        assertThrows(IOException::class.java) {
+            runBlocking { engine.reloadSettings() }
+        }
     }
 
     @Test
@@ -1707,6 +1730,7 @@ class DownloadEngineTest {
         private var preferences = initialPreferences
         val offlineNotes = linkedMapOf<Pair<String, Long>, String>()
         var rejectSave = false
+        var failLoadPreferences = false
 
         override suspend fun load(): List<DownloadRecord> = records.values.toList()
 
@@ -1718,7 +1742,10 @@ class DownloadEngineTest {
             return true
         }
 
-        override suspend fun loadPreferences(): DownloadPreferences = preferences
+        override suspend fun loadPreferences(): DownloadPreferences {
+            if (failLoadPreferences) throw IOException("preferences unreadable")
+            return preferences
+        }
 
         override suspend fun savePreferences(preferences: DownloadPreferences) {
             this.preferences = preferences

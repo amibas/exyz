@@ -424,9 +424,14 @@ private class FakePlanStore : BackupRestoreStore {
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        onCommitted: () -> Unit,
     ) {
         writes += "preferences"
+        onCommitted()
     }
+
+    override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
+        DownloadSettingsReload(this.settings.download, this.settings.download)
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials) {
         writes += "account:${site.id}"

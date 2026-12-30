@@ -48,6 +48,12 @@ internal sealed interface DownloadDrainResult {
     data class Paused(val reason: DownloadPauseReason, val wifiOnly: Boolean) : DownloadDrainResult
 }
 
+/** Active download preferences confirmed before and after a runtime reload. */
+internal data class DownloadSettingsReload(
+    val previous: DownloadPreferences,
+    val current: DownloadPreferences,
+)
+
 internal interface DownloadStore {
     suspend fun load(): List<DownloadRecord>
     suspend fun save(records: List<DownloadRecord>, removedNotes: Collection<DownloadKey> = emptyList()): Boolean
@@ -208,21 +214,24 @@ internal class DownloadEngine(
         shouldScheduleWifi?.let(scheduler::schedule)
     }
 
-    suspend fun updateSettings(preferences: DownloadPreferences) = applySettings {
-        val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
-        store.savePreferences(normalized)
-        normalized
+    suspend fun updateSettings(preferences: DownloadPreferences) {
+        applySettings {
+            val normalized = preferences.copy(maxConcurrent = preferences.maxConcurrent.coerceAtLeast(1))
+            store.savePreferences(normalized)
+            normalized
+        }
     }
 
-    suspend fun reloadSettings() = applySettings { store.loadPreferences() }
+    suspend fun reloadSettings(): DownloadSettingsReload = applySettings { store.loadPreferences() }
 
-    private suspend fun applySettings(load: suspend () -> DownloadPreferences) {
+    private suspend fun applySettings(load: suspend () -> DownloadPreferences): DownloadSettingsReload {
         var scheduleWifi: Boolean? = null
         var reschedule = false
-        mutex.withLock {
+        val reload = mutex.withLock {
             ensureLoaded()
+            val previous = preferences
             val normalized = load()
-            val wifiChanged = preferences.wifiOnly != normalized.wifiOnly
+            val wifiChanged = previous.wifiOnly != normalized.wifiOnly
             preferences = normalized
             val hasWork = _records.value.values.any {
                 it.state == DownloadState.QUEUED || it.state == DownloadState.DOWNLOADING
@@ -231,9 +240,11 @@ internal class DownloadEngine(
                 scheduleWifi = normalized.wifiOnly
                 reschedule = wifiChanged
             }
+            DownloadSettingsReload(previous, normalized)
         }
-        val wifiOnly = scheduleWifi ?: return
+        val wifiOnly = scheduleWifi ?: return reload
         if (reschedule) scheduler.reschedule(wifiOnly) else scheduler.schedule(wifiOnly)
+        return reload
     }
 
     /** Backfills or refreshes Post projection metadata without recreating a deleted record. */

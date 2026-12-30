@@ -44,8 +44,11 @@ import net.exyz.app.data.BackupSavedSearches
 import net.exyz.app.data.BackupSettings
 import net.exyz.app.data.BackupSiteSnapshot
 import net.exyz.app.data.BackupSnapshot
+import net.exyz.app.data.DownloadSelection
+import net.exyz.app.data.DownloadSettingsReload
 import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.RestoreCategory
+import net.exyz.app.data.downloadKey
 import net.exyz.app.data.libraryCategories
 import net.exyz.app.data.accountScope
 import net.exyz.app.data.backupObject
@@ -196,6 +199,18 @@ class BackupRestoreSettingsTest {
         waitForText(R.string.backup_restore_complete)
         waitForLibrary("721|folder-721|folder-721|pool-721|721|721|artist_721|search-721")
         compose.onNodeWithTag("backup_live_display").assertTextEquals("0|70|1.5")
+        val settingsRow = context.getString(
+            R.string.backup_result_row,
+            context.getString(R.string.settings),
+            context.getString(R.string.backup_result_restored),
+        )
+        val downloadsRow = context.getString(
+            R.string.backup_result_row,
+            context.getString(R.string.backup_result_downloads),
+            context.getString(R.string.backup_result_restored),
+        )
+        compose.onNodeWithText(settingsRow).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(downloadsRow).performScrollTo().assertIsDisplayed()
         val downloadPost = restored.bookmarks.bookmarks.single().post.copy(id = 722L, original = "https://localhost:1/722.jpg")
         runBlocking {
             assertEquals(Site.BLEP, store.readSettings().activeSite)
@@ -204,8 +219,145 @@ class BackupRestoreSettingsTest {
                 downloads.start(downloadPost)
                 assertEquals(DownloadLocation.PRIVATE, downloads.record(downloadPost)?.location)
             } finally {
-                downloads.cancel(net.exyz.app.data.DownloadSelection.Single(net.exyz.app.data.downloadKey(downloadPost)))
+                downloads.cancel(DownloadSelection.Single(downloadKey(downloadPost)))
             }
+        }
+    }
+
+    @Test
+    fun downloadReloadFailureAfterSettingsCommitKeepsSavedSettingsAndReportsRuntimeUnknown() = withLiveStore { store ->
+        val initial = DownloadPreferences(location = DownloadLocation.PICTURES)
+        val restoredDownload = DownloadPreferences(1, DownloadLocation.PRIVATE, wifiOnly = true, showNotification = false, saveNotes = false)
+        val downloads = appContainer.downloadCoordinator
+        runBlocking { downloads.updateSettings(initial) }
+        val failingReloadStore = object : BackupRestoreStore by store {
+            override suspend fun reloadDownloadSettings(): DownloadSettingsReload {
+                throw IOException("reload failed")
+            }
+        }
+        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
+            settings = BackupSettings.fromAppSettings(AppSettings(downloadPreferences = restoredDownload)),
+        )))
+        try {
+            openGeneral(TestDocuments(backup), failingReloadStore)
+            node(R.string.backup_import).performScrollTo().performClick()
+            waitForText(R.string.backup_restore_preview)
+            node(R.string.backup_replace).performScrollTo().performClick()
+            waitForEnabled(R.string.backup_restore_action)
+            node(R.string.backup_restore_action).performClick()
+            waitForText(R.string.backup_result_partial)
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.settings),
+                context.getString(R.string.backup_result_restored),
+            )).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.backup_result_downloads),
+                context.getString(R.string.backup_result_unknown),
+            )).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("reload failed", substring = true).assertDoesNotExist()
+            node(R.string.close).performClick()
+
+            val probe = library(725L).bookmarks.bookmarks.single().post.copy(id = 725L, original = "https://localhost:1/725.jpg")
+            runBlocking {
+                assertEquals(restoredDownload, store.readSettings().download)
+                try {
+                    downloads.start(probe)
+                    assertEquals(DownloadLocation.PICTURES, downloads.record(probe)?.location)
+                } finally {
+                    downloads.cancel(DownloadSelection.Single(downloadKey(probe)))
+                }
+            }
+        } finally {
+            runBlocking { downloads.updateSettings(initial) }
+        }
+    }
+
+    @Test
+    fun declinedSettingsPreserveStoredAndActiveDownloadBehavior() = withLiveStore { store ->
+        val initial = DownloadPreferences(location = DownloadLocation.PICTURES)
+        val incoming = DownloadPreferences(1, DownloadLocation.PRIVATE, wifiOnly = true, showNotification = false, saveNotes = false)
+        val downloads = appContainer.downloadCoordinator
+        runBlocking { downloads.updateSettings(initial) }
+        val currentLibraries = runBlocking { Site.entries.associateWith { store.readLibrary(it, includeHistory = false) } }
+        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
+            sites = currentLibraries,
+            settings = BackupSettings.fromAppSettings(AppSettings(downloadPreferences = incoming)),
+        )))
+        try {
+            openGeneral(TestDocuments(backup), store)
+            node(R.string.backup_import).performScrollTo().performClick()
+            waitForText(R.string.backup_restore_preview)
+            node(R.string.backup_apply_settings).assertIsOff()
+            waitForEnabled(R.string.backup_restore_action)
+            node(R.string.backup_restore_action).performClick()
+            waitForText(R.string.backup_result_unchanged)
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.settings),
+                context.getString(R.string.backup_result_unselected),
+            )).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.backup_result_downloads),
+                context.getString(R.string.backup_result_unselected),
+            )).performScrollTo().assertIsDisplayed()
+
+            val probe = library(726L).bookmarks.bookmarks.single().post.copy(id = 726L, original = "https://localhost:1/726.jpg")
+            runBlocking {
+                assertEquals(initial, store.readSettings().download)
+                try {
+                    downloads.start(probe)
+                    assertEquals(DownloadLocation.PICTURES, downloads.record(probe)?.location)
+                } finally {
+                    downloads.cancel(DownloadSelection.Single(downloadKey(probe)))
+                }
+            }
+        } finally {
+            runBlocking { downloads.updateSettings(initial) }
+        }
+    }
+
+    @Test
+    fun omittedSettingsPreserveStoredAndActiveDownloadBehavior() = withLiveStore { store ->
+        val initial = DownloadPreferences(location = DownloadLocation.PICTURES)
+        val downloads = appContainer.downloadCoordinator
+        runBlocking { downloads.updateSettings(initial) }
+        val currentLibraries = runBlocking { Site.entries.associateWith { store.readLibrary(it, includeHistory = false) } }
+        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(sites = currentLibraries)))
+        try {
+            openGeneral(TestDocuments(backup), store)
+            node(R.string.backup_import).performScrollTo().performClick()
+            waitForText(R.string.backup_restore_preview)
+            node(R.string.backup_replace).performScrollTo().performClick()
+            node(R.string.backup_apply_settings).assertIsNotEnabled().assertIsOff()
+            waitForEnabled(R.string.backup_restore_action)
+            node(R.string.backup_restore_action).performClick()
+            waitForText(R.string.backup_result_unchanged)
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.settings),
+                context.getString(R.string.backup_result_omitted),
+            )).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.backup_result_downloads),
+                context.getString(R.string.backup_result_omitted),
+            )).performScrollTo().assertIsDisplayed()
+
+            val probe = library(727L).bookmarks.bookmarks.single().post.copy(id = 727L, original = "https://localhost:1/727.jpg")
+            runBlocking {
+                assertEquals(initial, store.readSettings().download)
+                try {
+                    downloads.start(probe)
+                    assertEquals(DownloadLocation.PICTURES, downloads.record(probe)?.location)
+                } finally {
+                    downloads.cancel(DownloadSelection.Single(downloadKey(probe)))
+                }
+            }
+        } finally {
+            runBlocking { downloads.updateSettings(initial) }
         }
     }
 
@@ -267,6 +419,7 @@ class BackupRestoreSettingsTest {
                 settings: BackupSettings?,
                 savedSearches: Map<Site, BackupSavedSearches>,
                 includedSites: Set<Site>,
+                onCommitted: () -> Unit,
             ) {
                 throw IOException("preference write failed")
             }
@@ -554,6 +707,7 @@ class BackupRestoreSettingsTest {
             runBlocking {
                 libraries.values.forEach { store.seedLibrary(it) }
                 store.restorePreferences(settings, searches, searches.keys)
+                appContainer.downloadCoordinator.reloadSettings()
             }
         }
     }

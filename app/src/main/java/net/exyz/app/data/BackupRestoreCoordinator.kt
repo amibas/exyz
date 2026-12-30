@@ -50,7 +50,13 @@ internal interface BackupRestoreStore {
         after: BackupSiteSnapshot,
         onCommitted: () -> Unit,
     )
-    suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>, includedSites: Set<Site>)
+    suspend fun restorePreferences(
+        settings: BackupSettings?,
+        savedSearches: Map<Site, BackupSavedSearches>,
+        includedSites: Set<Site>,
+        onCommitted: () -> Unit = {},
+    )
+    suspend fun reloadDownloadSettings(): DownloadSettingsReload
     suspend fun saveCredentials(site: Site, credentials: Credentials)
 }
 
@@ -133,6 +139,7 @@ internal class BackupRestoreCoordinator(
         }
         val restored = reconcileBackup(LocalBackupState(BackupSnapshot(localSites, localAccounts)), payload, options).snapshot
         val credentials = restored.accounts.orEmpty().mapValues { (_, account) -> account.toCredentials() }
+        val targetSearches = mutableMapOf<Site, List<String>>()
         val changedSearches = mutableMapOf<Site, BackupSavedSearches>()
         val searches = includedSites.associateWith { site ->
             val localScope = localAccounts[site]?.toCredentials()?.accountScope()
@@ -144,6 +151,7 @@ internal class BackupRestoreCoordinator(
                 attempt.stop(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site))
                 return null
             }
+            targetSearches[site] = target
             val incoming = restored.sites.getValue(site).savedSearches
             val queries = if (options.mode == RestoreMode.MERGE && targetScope != localScope) {
                 (local + target + incoming).distinct()
@@ -152,14 +160,16 @@ internal class BackupRestoreCoordinator(
             queries
         }
         val settingsTarget = RestoreTarget(RestoreCategory.SETTINGS)
-        val changedSettings = restored.settings?.takeUnless { settings ->
-            val current = try {
+        val localSettings = if (restored.settings != null) {
+            try {
                 store.readSettings()
             } catch (_: Exception) {
                 attempt.stop(settingsTarget)
                 return null
             }
-            settings.matches(current, includedSites)
+        } else null
+        val changedSettings = restored.settings?.takeUnless { settings ->
+            settings.matches(checkNotNull(localSettings), includedSites)
         }
         for ((site, before) in localSites) {
             if (!attempt.restoreLibrary(store, before, restored.sites.getValue(site))) return null
@@ -182,7 +192,37 @@ internal class BackupRestoreCoordinator(
                 }
             }
         }
-        if (restored.settings != null && changedSettings == null) {
+        if (!restorePreferencesAndDownloads(
+                attempt = attempt,
+                includedSites = includedSites,
+                restoredSettings = restored.settings,
+                localSettings = localSettings,
+                changedSettings = changedSettings,
+                targetSearches = targetSearches,
+                searches = searches,
+                changedSearches = changedSearches,
+            )
+        ) {
+            return recover(includedSites, attempt, readSettings = restored.settings != null)
+        }
+        return BackupRestoreResult(
+            sites = searches.mapValues { (site, queries) -> RestoredBackupSite(queries, credentials[site]) },
+            settings = restored.settings,
+        )
+    }
+
+    private suspend fun restorePreferencesAndDownloads(
+        attempt: RestoreAttempt,
+        includedSites: Set<Site>,
+        restoredSettings: BackupSettings?,
+        localSettings: BackupSettings?,
+        changedSettings: BackupSettings?,
+        targetSearches: Map<Site, List<String>>,
+        searches: Map<Site, List<String>>,
+        changedSearches: Map<Site, BackupSavedSearches>,
+    ): Boolean {
+        val settingsTarget = RestoreTarget(RestoreCategory.SETTINGS)
+        if (restoredSettings != null && changedSettings == null) {
             attempt.record(settingsTarget, RestoreOutcome(RestoreStatus.MATCHING))
         }
         for ((site, queries) in searches) {
@@ -191,22 +231,80 @@ internal class BackupRestoreCoordinator(
             }
         }
         if (changedSettings != null || changedSearches.isNotEmpty()) {
-            try {
-                store.restorePreferences(changedSettings, changedSearches, includedSites)
+            var committed = false
+            val returned = try {
+                store.restorePreferences(changedSettings, changedSearches, includedSites) { committed = true }
+                true
             } catch (_: Exception) {
-                if (changedSettings != null) attempt.stop(settingsTarget)
-                for (site in changedSearches.keys) attempt.stop(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site))
-                return recover(includedSites, attempt, readSettings = changedSettings != null)
+                false
+            }
+            if (!returned || !committed) {
+                var verifiedCommittedSettings: BackupSettings? = null
+                if (changedSettings != null) {
+                    val actualSettings = try {
+                        store.readSettings()
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val before = checkNotNull(localSettings)
+                    val outcome = when {
+                        actualSettings == null -> RestoreOutcome(RestoreStatus.UNKNOWN)
+                        committed && changedSettings.matches(actualSettings, includedSites) -> {
+                            verifiedCommittedSettings = actualSettings
+                            RestoreOutcome(RestoreStatus.RESTORED)
+                        }
+                        !committed && before.normalized() == actualSettings.normalized() -> RestoreOutcome(RestoreStatus.FAILED)
+                        else -> RestoreOutcome(RestoreStatus.UNKNOWN)
+                    }
+                    attempt.stop(settingsTarget, outcome)
+                }
+                for ((site, saved) in changedSearches) {
+                    val actualQueries = try {
+                        store.readSavedSearches(site, saved.scope)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val beforeQueries = targetSearches.getValue(site)
+                    val outcome = when {
+                        actualQueries == null -> RestoreOutcome(RestoreStatus.UNKNOWN)
+                        committed && actualQueries == saved.queries -> RestoreOutcome(RestoreStatus.RESTORED, actualQueries.size)
+                        !committed && actualQueries == beforeQueries -> RestoreOutcome(RestoreStatus.FAILED, actualQueries.size)
+                        else -> RestoreOutcome(RestoreStatus.UNKNOWN)
+                    }
+                    attempt.stop(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site), outcome)
+                }
+                // Reconcile the active download engine only against a verified committed settings readback.
+                if (verifiedCommittedSettings != null) {
+                    syncDownloadSettings(attempt, verifiedCommittedSettings.normalized().download)
+                }
+                return false
             }
             if (changedSettings != null) attempt.record(settingsTarget, RestoreOutcome(RestoreStatus.RESTORED))
             for ((site, saved) in changedSearches) {
                 attempt.record(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site), RestoreOutcome(RestoreStatus.RESTORED, saved.queries.size))
             }
         }
-        return BackupRestoreResult(
-            sites = searches.mapValues { (site, queries) -> RestoredBackupSite(queries, credentials[site]) },
-            settings = restored.settings,
-        )
+        return restoredSettings == null || syncDownloadSettings(attempt, restoredSettings.normalized().download)
+    }
+
+    private suspend fun syncDownloadSettings(
+        attempt: RestoreAttempt,
+        expected: net.exyz.app.model.DownloadPreferences,
+    ): Boolean {
+        val target = RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)
+        val reload = try {
+            store.reloadDownloadSettings()
+        } catch (_: Exception) {
+            attempt.stop(target, RestoreOutcome(RestoreStatus.UNKNOWN))
+            return false
+        }
+        if (reload.current != expected) {
+            attempt.stop(target, RestoreOutcome(RestoreStatus.UNKNOWN))
+            return false
+        }
+        val status = if (reload.previous == reload.current) RestoreStatus.MATCHING else RestoreStatus.RESTORED
+        attempt.record(target, RestoreOutcome(status))
+        return true
     }
 
     private suspend fun recover(sites: Set<Site>, attempt: RestoreAttempt, readSettings: Boolean = false): BackupRestoreResult {
@@ -223,7 +321,12 @@ internal class BackupRestoreCoordinator(
         val settings = if (!readSettings) null else try {
             store.readSettings()
         } catch (_: Exception) {
-            attempt.stop(RestoreTarget(RestoreCategory.SETTINGS))
+            val settingsTarget = RestoreTarget(RestoreCategory.SETTINGS)
+            if (attempt.statusOf(settingsTarget) == RestoreStatus.NOT_ATTEMPTED) {
+                attempt.stop(settingsTarget)
+            } else {
+                attempt.stop(RestoreTarget(RestoreCategory.SESSION))
+            }
             null
         }
         return BackupRestoreResult(actualSites, settings)
@@ -241,4 +344,4 @@ private fun BackupSettings.matches(local: BackupSettings, sites: Set<Site>): Boo
     activeSite = activeSite ?: local.activeSite,
     siteContent = local.siteContent + siteContent.filterKeys { it in sites },
     guestPreferences = local.guestPreferences.filterKeys { it !in sites } + guestPreferences.filterKeys { it in sites },
-) == local
+) == local.normalized()

@@ -48,12 +48,14 @@ internal class LiveBackupStore(
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        onCommitted: () -> Unit,
     ) {
         settingsRepository.restoreBackupPreferences(settings, savedSearches, includedSites)
-        if (settings != null) {
-            downloadCoordinator.reloadSettings()
-        }
+        onCommitted()
     }
+
+    override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
+        downloadCoordinator.reloadSettings()
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials) =
         CredentialStore(context, site).save(credentials)

@@ -29,6 +29,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.state.changedGalleryDisplayPages
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -91,6 +92,28 @@ class SettingsRepositoryTest {
             val resolved = withTimeout(2_000) { pendingCurrent.await() }
             assertEquals(Site.BLEP, resolved.activeSite)
             assertEquals(SettingsLoadState.Ready(resolved), repo.settingsState.value)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun readDownloadPreferencesPropagatesIoExceptionOnUnreadableDataStore() {
+        val failingStore = object : DataStore<Preferences> {
+            override val data: Flow<Preferences> = flow {
+                throw IOException("disk unreadable")
+            }
+
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                throw IOException("disk unreadable")
+            }
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val repo = SettingsRepository(dataStore = failingStore, scope = scope)
+            assertThrows(IOException::class.java) {
+                runBlocking { repo.readDownloadPreferences() }
+            }
         } finally {
             scope.cancel()
         }

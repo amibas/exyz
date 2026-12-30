@@ -296,7 +296,7 @@ internal class DownloadCoordinator(
 
     suspend fun updateSettings(preferences: DownloadPreferences) = engine.updateSettings(preferences)
 
-    suspend fun reloadSettings() = engine.reloadSettings()
+    suspend fun reloadSettings(): DownloadSettingsReload = engine.reloadSettings()
 
     suspend fun updatePostMetadata(key: DownloadKey, metadata: PostNoteMetadata): Boolean =
         engine.updatePostMetadata(key, metadata)

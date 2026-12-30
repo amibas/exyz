@@ -36,9 +36,11 @@ import net.exyz.app.data.BackupSettings
 import net.exyz.app.data.BackupSiteSnapshot
 import net.exyz.app.data.BackupSnapshot
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.DownloadSettingsReload
 import net.exyz.app.data.RestoreCategory
 import net.exyz.app.data.encodeBackup
 import net.exyz.app.model.AppSettings
+import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.Site
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -187,9 +189,14 @@ private class RecreationBackupStore : BackupRestoreStore {
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        onCommitted: () -> Unit,
     ) {
         writes += "preferences"
+        onCommitted()
     }
+
+    override suspend fun reloadDownloadSettings(): DownloadSettingsReload =
+        DownloadSettingsReload(DownloadPreferences(), DownloadPreferences())
 
     override suspend fun saveCredentials(site: Site, credentials: Credentials) {
         writes += "account:${site.id}"
