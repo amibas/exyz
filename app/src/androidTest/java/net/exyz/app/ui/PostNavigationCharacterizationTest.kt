@@ -79,8 +79,13 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         open(11)
         waitVisit(g, 11)
-        evidence("search.$paginated.neighbors", neighborState())
-        evidence("search.$paginated.records", "history=${g.history().map { it.postId to it.viewedAt }} subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        assertEquals("previous=false,next=true", neighborState())
+        assertEquals(listOf(11L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        assertTrue(g.subscriptions().single().readPostIds.isEmpty())
+        assertTrue(g.progress().isEmpty())
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(12)
+        waitVisit(g, 12)
         back()
         waitText("#11")
         val firstVisit = g.history().first { it.postId == 11L }.viewedAt
@@ -92,8 +97,10 @@ class PostNavigationCharacterizationTest {
         waitText("#14")
         open(11)
         waitVisit(g, 11, after = firstVisit)
-        evidence("search.$paginated.refreshed", neighborState())
-        evidence("search.$paginated.reopen", g.history().map { it.postId to it.viewedAt })
+        detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
+        waitDetail(13)
+        waitVisit(g, 13)
+        assertEquals(listOf(13L to 1_004L, 11L to 1_003L, 12L to 1_002L), g.history().map { it.postId to it.viewedAt })
     }
     @Test fun searchContinuous() = search(false)
     @Test fun searchPaginated() = search(true)
@@ -108,7 +115,7 @@ class PostNavigationCharacterizationTest {
         awaitOne(verticalList).performScrollToIndex(19)
         open(30)
         waitVisit(g, 30)
-        evidence("searchBoundary.$paginated.lastFirstPage", neighborState())
+        assertEquals("previous=true,next=false", neighborState())
         back()
         if (paginated) {
             waitText(context.getString(R.string.gallery_page_number, 1)).assertIsDisplayed()
@@ -121,10 +128,79 @@ class PostNavigationCharacterizationTest {
         }
         open(31)
         waitVisit(g, 31)
-        evidence("searchBoundary.$paginated.firstSecondPage", "neighbors=${neighborState()} requests=${g.requests.filter { "\"search\"" in it }} history=${g.history().map { it.postId to it.viewedAt }}")
+        assertEquals(if (paginated) "previous=false,next=true" else "previous=true,next=true", neighborState())
+        val pages = g.requests.count { "\"search\"" in it && "fox" in it }
+        detailControl(label(R.string.previous_artwork)).let { if (paginated) it.assertIsNotEnabled() else it.performClick() }
+        if (!paginated) waitDetail(30)
+        assertEquals(pages, g.requests.count { "\"search\"" in it && "fox" in it })
     }
     @Test fun paginatedSearchAtPageBoundary() = searchPageBoundary(true)
     @Test fun continuousSearchAtPageBoundary() = searchPageBoundary(false)
+
+    @Test fun searchRefreshWhileCoveredKeepsOriginalOrderAndRechecksPolicy() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.start(AppRoute.Search("fox"))
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        assertEquals("previous=false,next=true", neighborState())
+        g.delaySearchLimit = 21
+        g.order = listOf(11, 13, 12, 14)
+        g.setPageSize(21)
+        compose.waitUntil(10_000) { g.searchStarted.count == 0L }
+        compose.runOnIdle { g.filter("tag_12") }
+        detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
+        waitDetail(13)
+        assertEquals("previous=true,next=false", neighborState())
+        g.releaseSearch.countDown()
+        compose.waitUntil(10_000) { g.searchReturned.count == 0L }
+        assertEquals("previous=true,next=false", neighborState())
+        compose.runOnIdle { g.filter("tag_13") }
+        waitText(label(R.string.filtered_post))
+        compose.runOnIdle { g.filter("") }
+        waitDetail(13)
+        detailControl(label(R.string.previous_artwork)).performClick()
+        waitDetail(12)
+        assertEquals("previous=true,next=true", neighborState())
+    }
+
+    @Test fun searchRelatedOutsideRangeAndBackRestoresItsOwnSequence() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.order = listOf(11, 12)
+        g.start(AppRoute.Search("fox"))
+        compose.setContent { g.Show() }
+        open(11)
+        related(13)
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        waitDetail(11)
+        assertEquals("previous=false,next=true", neighborState())
+        related(12)
+        assertEquals("previous=true,next=false", neighborState())
+        back()
+        waitDetail(11)
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(12)
+    }
+
+    @Test fun independentSearchEntriesKeepTheirOpeningOrders() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.start(AppRoute.Search("fox"))
+        compose.setContent { g.Show() }
+        open(11)
+        g.order = listOf(11, 13, 12)
+        detailControl("tag_11").performClick()
+        awaitOne(hasText("#11") and hasClickAction())
+        open(11)
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(13)
+        back()
+        waitText("#11")
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        waitDetail(11)
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(12)
+    }
 
     @Test fun historyTraversalKeepsItsOpeningOrder() = PostNavigationFixture().use { g ->
         g.pageMode(false)
@@ -133,12 +209,71 @@ class PostNavigationCharacterizationTest {
         compose.setContent { g.Show() }
         open(11)
         waitVisit(g, 11)
-        evidence("history.before", "${neighborState()} rows=${g.history().map { it.postId to it.viewedAt }}")
+        assertEquals("previous=false,next=true", neighborState())
         detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
         waitDetail(12)
         waitVisit(g, 12)
-        evidence("history.after", "${neighborState()} rows=${g.history().map { it.postId to it.viewedAt }}")
-        assertEquals(12L, g.history().first().postId)
+        assertEquals(listOf(12L, 11L, 13L), g.history().map { it.postId })
+        assertEquals("previous=true,next=true", neighborState())
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(13)
+        waitVisit(g, 13)
+        assertEquals("previous=true,next=false", neighborState())
+        detailControl(label(R.string.previous_artwork)).performClick()
+        waitDetail(12)
+        waitVisit(g, 12, after = 1_002L)
+        assertEquals(listOf(12L to 1_004L, 13L to 1_003L, 11L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        back()
+        open(12)
+        assertEquals("previous=false,next=true", neighborState())
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(13)
+    }
+
+    @Test fun historyRelatedAndPolicyUseTheOpeningSequence() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.seedHistory()
+        g.start(AppRoute.History)
+        compose.setContent { g.Show() }
+        open(11)
+        related(13)
+        assertEquals("previous=true,next=false", neighborState())
+        back()
+        waitDetail(11)
+        compose.runOnIdle { g.filter("tag_12") }
+        detailControl(label(R.string.next_artwork)).performClick()
+        waitDetail(13)
+        compose.runOnIdle { g.filter("") }
+        detailControl(label(R.string.previous_artwork)).performClick()
+        waitDetail(12)
+        assertEquals("previous=true,next=true", neighborState())
+    }
+
+    @Test fun unrelatedHistoryPostHasNoNeighbors() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.seedHistory()
+        g.moveHistoryOutOfRange()
+        g.start(AppRoute.History)
+        compose.setContent { g.Show() }
+        open(11)
+        related(13)
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        waitDetail(11)
+        assertEquals("previous=false,next=true", neighborState())
+    }
+
+    @Test fun coldHistoryDetailCannotBorrowTheLatestRecencyOrder() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.seedHistory()
+        g.start(AppRoute.History)
+        g.start(AppRoute.PostDetail(12, PostDetailSource.HISTORY, sequenceId = "expired"))
+        compose.setContent { g.Show() }
+        waitDetail(12)
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        open(12)
+        assertEquals("previous=true,next=true", neighborState())
     }
 
     @Test fun bookmarkFolderMembershipAndDeletionAreObservable() = PostNavigationFixture().use { g ->

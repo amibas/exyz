@@ -143,6 +143,7 @@ import net.exyz.app.model.passesContentFilter
 import net.exyz.app.state.withFavoriteOverrides
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
+import net.exyz.app.state.PostBrowsingSequences
 import net.exyz.app.state.PostDetailViewModel
 import net.exyz.app.state.PostVisitJournal
 import net.exyz.app.state.PreferenceState
@@ -471,7 +472,9 @@ internal fun GalleryApp(
     val artistSuggestions by subscriptionsVm.artistSuggestions.collectAsStateWithLifecycle()
     val artistSuggestionsLoading by subscriptionsVm.artistSuggestionsLoading.collectAsStateWithLifecycle()
     val account by siteSession.account.collectAsStateWithLifecycle()
-    val sessionEpoch by siteSession.sessionEpoch.collectAsStateWithLifecycle()
+    val sessionEpoch = siteSession.sessionEpoch.collectAsStateWithLifecycle().value
+    val sequences = viewModel { PostBrowsingSequences(siteSession) }
+    LaunchedEffect(backStack.toList(), sessionEpoch) { sequences.retain(backStack) }
     val downloadRecords by downloads.records.collectAsStateWithLifecycle()
     var downloadFilter by rememberSaveable(account.username) { mutableStateOf(DownloadFilter()) }
     val favoritesState by favoritesVm.state.collectAsStateWithLifecycle()
@@ -553,7 +556,6 @@ internal fun GalleryApp(
     LaunchedEffect(site.id, account.username) {
         subscriptionsVm.clearArtistSuggestions()
     }
-    var historyDetailOrder by remember(site.id, account.username) { mutableStateOf<List<Long>?>(null) }
     val poolDownloadAction = rememberPoolDownloadAction(
         loadPool = ::artworkPool,
         loadRelated = ::poolPosts,
@@ -839,6 +841,20 @@ internal fun GalleryApp(
         val visiblePosts = remember(target, rawPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
             visiblePostsFor(target, rawPosts)
         }
+        fun openFromGrid(selected: Post) {
+            synchronized(siteSession) {
+                if (target == Destination.History || searchPage) {
+                    if (navigator.current != (searchRoute ?: AppRoute.History) || sessionEpoch != siteSession.epoch.get()) return
+                    val post = sequences.permitted(selected) ?: return
+                    val sequenceId = if (searchPage) sequences.search(visiblePosts, sessionEpoch) else sequences.history(visiblePosts)
+                    siteSession.postCache.put(post)
+                    navigator.openPost(post.id, PostDetailSource.from(target), sequenceId = sequenceId)
+                } else {
+                    siteSession.postCache.put(selected)
+                    navigator.openPost(selected.id, PostDetailSource.from(target))
+                }
+            }
+        }
         val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
         val barOnPage = !useRail && appSettings.showBottomBar &&
             target != Destination.Account && target != Destination.Downloads && !loginPage
@@ -1072,11 +1088,7 @@ internal fun GalleryApp(
                         onRemove = libraryVm::removeBrowsingHistory,
                         onClear = libraryVm::clearBrowsingHistory,
                         preferenceStatus = preferenceStatus.takeIf { waiting },
-                        onOpen = {
-                            siteSession.postCache.put(it)
-                            historyDetailOrder = visiblePosts.map { post -> post.id }
-                            navigator.openPost(it.id, PostDetailSource.HISTORY)
-                        },
+                        onOpen = ::openFromGrid,
                         onBookmark = libraryVm::toggleBookmark,
                         chooseBookmarkFolder = { bookmarkPickerPost = it },
                         onFavorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
@@ -1175,10 +1187,7 @@ internal fun GalleryApp(
                         pageChanging = if (hasGallery) galleryState.loadingMore else remotePage && favoritesState.loadingMore,
                         deferLoadMore = viewport?.restoredPage != null && galleryState.page == 1,
                         refresh = refresh,
-                        open = {
-                            siteSession.postCache.put(it)
-                            navigator.openPost(it.id, PostDetailSource.from(target))
-                        },
+                        open = ::openFromGrid,
                         bookmark = libraryVm::toggleBookmark,
                         chooseBookmarkFolder = { bookmarkPickerPost = it },
                         pendingFavorites = account.pendingFavoriteIds,
@@ -1589,17 +1598,16 @@ internal fun GalleryApp(
                                 }
                                 val commentsThread = detailVm.comments
                                 if (targetPost != null && commentsThread != null) {
-                                    val navigationPosts = when (originDest) {
-                                        Destination.History -> remember(originPosts, historyDetailOrder) {
-                                            val byId = originPosts.associateBy { it.id }
-                                            historyDetailOrder?.mapNotNull(byId::get) ?: originPosts
+                                    val (previousPost, nextPost) = when {
+                                        route.source == PostDetailSource.SEARCH || route.source == PostDetailSource.HISTORY -> sequences.neighbors(route, historyPosts)
+                                        route.source == PostDetailSource.BOOKMARKS -> {
+                                            val inFolder = remember(originPosts, bookmarkAssignments, route.bookmarkFilter, bookmarkFolders) {
+                                                originPosts.filterByBookmarkFolder(bookmarkAssignments, route.bookmarkFilter, bookmarkFolders)
+                                            }
+                                            adjacentPosts(inFolder, targetPost.id)
                                         }
-                                        Destination.Bookmarks -> remember(originPosts, bookmarkAssignments, route.bookmarkFilter, bookmarkFolders) {
-                                            originPosts.filterByBookmarkFolder(bookmarkAssignments, route.bookmarkFilter, bookmarkFolders)
-                                        }
-                                        else -> originPosts
+                                        else -> adjacentPosts(originPosts, targetPost.id)
                                     }
-                                    val (previousPost, nextPost) = adjacentPosts(navigationPosts, targetPost.id)
                                     PostDetailScreen(
                                         post = targetPost,
                                         openProfile = { id, name -> navigator.openUserProfile(id, name) },
@@ -1652,9 +1660,16 @@ internal fun GalleryApp(
                                         previousPost = previousPost,
                                         nextPost = nextPost,
                                         openPost = open@{ neighbor ->
-                                            if (route.source == PostDetailSource.PROFILE && neighbor.id in siteSession.postCache.revokedIds.value) return@open
-                                            siteSession.postCache.put(neighbor)
-                                            navigator.replaceTopPost(neighbor.id)
+                                            synchronized(siteSession) {
+                                                if (navigator.current != route || sessionEpoch != siteSession.epoch.get() ||
+                                                    !detailVm.isPostPermitted(targetPost) || targetPost.id in siteSession.postCache.revokedIds.value ||
+                                                    neighbor.id in siteSession.postCache.revokedIds.value) return@open
+                                                val post = if (route.source == PostDetailSource.SEARCH || route.source == PostDetailSource.HISTORY) {
+                                                    sequences.permitted(neighbor) ?: return@open
+                                                } else neighbor
+                                                siteSession.postCache.put(post)
+                                                navigator.replaceTopPost(post.id)
+                                            }
                                         },
                                         subscribedArtists = subscribedArtists,
                                         onToggleArtistSubscription = { tag ->

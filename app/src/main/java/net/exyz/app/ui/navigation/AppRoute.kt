@@ -84,6 +84,7 @@ internal sealed interface AppRoute : NavKey {
         val profileTab: ProfileTab = ProfileTab.UPLOADS,
         val entryId: String = java.util.UUID.randomUUID().toString(),
         val bookmarkFilter: BookmarkFilter? = null,
+        val sequenceId: String? = null,
     ) : AppRoute
 
     @Serializable data class UserProfile(

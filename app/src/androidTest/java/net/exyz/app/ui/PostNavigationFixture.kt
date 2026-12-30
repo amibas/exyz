@@ -56,6 +56,10 @@ internal class PostNavigationFixture : AutoCloseable {
     @Volatile var missingId: Long? = null
     @Volatile var delayedId: Long? = null
     @Volatile var brokenMedia = false
+    @Volatile var delaySearchLimit: Int? = null
+    val searchStarted = CountDownLatch(1)
+    val releaseSearch = CountDownLatch(1)
+    val searchReturned = CountDownLatch(1)
     val requestStarted = CountDownLatch(1)
     val releaseRequest = CountDownLatch(1)
     private fun wire(id: Long): String {
@@ -71,6 +75,10 @@ internal class PostNavigationFixture : AutoCloseable {
             return when (op.getValue("op").jsonPrimitive.content) {
                 "search" -> {
                     val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
+                    if (tags.contains("fox") && op["limit"]?.jsonPrimitive?.content?.toIntOrNull() == delaySearchLimit) {
+                        searchStarted.countDown()
+                        releaseSearch.await(10, TimeUnit.SECONDS)
+                    }
                     val ids = when {
                         tags.startsWith("id:") -> tags.substringAfter("id:").substringBefore(' ').split(',').mapNotNull(String::toLongOrNull)
                         pagedSearch && tags.contains("fox") -> when (op["page"]?.jsonPrimitive?.content) {
@@ -80,7 +88,9 @@ internal class PostNavigationFixture : AutoCloseable {
                         }
                         else -> order
                     }
-                    """{"ok":[${rows(ids)}]}"""
+                    """{"ok":[${rows(ids)}]}""".also {
+                        if (tags.contains("fox") && op["limit"]?.jsonPrimitive?.content?.toIntOrNull() == delaySearchLimit) searchReturned.countDown()
+                    }
                 }
                 "post" -> {
                     val id = op.getValue("id").jsonPrimitive.content.toLong()
@@ -138,6 +148,7 @@ internal class PostNavigationFixture : AutoCloseable {
             BrowsingHistoryEntry(site, post(id), 1_000L - i)
         })
     }
+    fun moveHistoryOutOfRange() = runBlocking { libraries.browsingHistory.remove(13) }
     fun history() = runBlocking { libraries.browsingHistory.readSnapshot() }
     fun subscriptions() = runBlocking { libraries.artistSubscriptions.readSnapshot() }
     fun progress() = runBlocking { libraries.readingProgress.readSnapshot() }
@@ -170,6 +181,7 @@ internal class PostNavigationFixture : AutoCloseable {
     }
     override fun close() {
         releaseRequest.countDown()
+        releaseSearch.countDown()
         session.release()
         db.close()
         context.filesDir.deleteRecursively()

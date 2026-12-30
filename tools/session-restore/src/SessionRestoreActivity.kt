@@ -77,7 +77,8 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
                             else -> emptyList()
                         }
                         page > 1 -> emptyList()
-                        tags.startsWith("fixture") -> (103L..142L).filterNot { it == 105L }
+                        tags.startsWith("fixture") -> if (restored && scenario == "searchdetail") (202L..242L).toList()
+                            else (103L..142L).filterNot { it == 105L }
                         tags.startsWith("alpha") -> listOf(103L, 102L)
                         tags.startsWith("beta") -> listOf(105L)
                         else -> listOf(105L, 103L, 102L)

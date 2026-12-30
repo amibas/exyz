@@ -85,10 +85,11 @@ internal class AppNavigator(
         source: PostDetailSource = PostDetailSource.from(activeDestination()),
         profileTab: ProfileTab = ProfileTab.UPLOADS,
         bookmarkFilter: BookmarkFilter? = null,
+        sequenceId: String? = null,
     ) {
         if (current.visiblePostId() == postId) return
         val profileEntryId = if (source == PostDetailSource.PROFILE) (current as? AppRoute.UserProfile)?.entryId else null
-        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab, bookmarkFilter = bookmarkFilter)
+        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab, bookmarkFilter = bookmarkFilter, sequenceId = sequenceId)
         visits?.open(next)
         backStack.add(next)
     }
