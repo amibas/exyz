@@ -1,7 +1,6 @@
 package net.exyz.app.ui.search
 
 import android.util.Log
-import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -20,6 +19,9 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.navigationevent.DirectNavigationEventInput
+import androidx.navigationevent.NavigationEvent
+import androidx.navigationevent.NavigationEventTransitionState
 import net.exyz.app.R
 import net.exyz.app.ui.PoolGalleryFixture
 import net.exyz.app.ui.navigation.AppRoute
@@ -84,8 +86,16 @@ class SearchJourneyTest {
     }
 
     private fun back() {
-        val dispatcher = compose.activity.onBackPressedDispatcher
-        compose.runOnIdle { dispatcher.onBackPressed() }
+        val dispatcher = compose.activity.navigationEventDispatcher
+        val input = DirectNavigationEventInput()
+        compose.runOnIdle {
+            dispatcher.addInput(input)
+            try {
+                input.backCompleted()
+            } finally {
+                dispatcher.removeInput(input)
+            }
+        }
         compose.waitForIdle()
     }
 
@@ -244,16 +254,26 @@ class SearchJourneyTest {
     }
 
     private fun cancelBack() {
-        val dispatcher = compose.activity.onBackPressedDispatcher
-        val detail = compose.onAllNodesWithContentDescription(label(R.string.back))
-        detail.assertCountEquals(0)
-        compose.runOnIdle { dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT)) }
-        compose.runOnIdle { dispatcher.dispatchOnBackProgressed(BackEventCompat(140f, 300f, .5f, BackEventCompat.EDGE_LEFT)) }
-        // The detail toolbar starts offscreen during the slide. Wait for its entry and disposal.
-        compose.waitUntil(8_000) { detail.fetchSemanticsNodes().isNotEmpty() }
-        Log.i("SearchJourney", "Back preview detail=true")
-        compose.runOnIdle { dispatcher.dispatchOnBackCancelled() }
-        compose.waitUntil(8_000) { detail.fetchSemanticsNodes().isEmpty() }
+        val dispatcher = compose.activity.navigationEventDispatcher
+        val input = DirectNavigationEventInput()
+        val originalLeft = field().fetchSemanticsNode().boundsInRoot.left
+        compose.runOnIdle {
+            dispatcher.addInput(input)
+            input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, touchY = 300f))
+            input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f, touchX = 140f, touchY = 300f))
+        }
+        try {
+            compose.waitUntil(8_000) {
+                dispatcher.transitionState.value is NavigationEventTransitionState.InProgress &&
+                    field().fetchSemanticsNode().boundsInRoot.left > originalLeft
+            }
+            Log.i("SearchJourney", "Back preview moved Search")
+            compose.runOnIdle { input.backCancelled() }
+            compose.waitUntil(8_000) { dispatcher.transitionState.value is NavigationEventTransitionState.Idle }
+            compose.waitUntil(8_000) { field().fetchSemanticsNode().boundsInRoot.left == originalLeft }
+        } finally {
+            compose.runOnIdle { dispatcher.removeInput(input) }
+        }
     }
 
     private fun visibleAnchor(): Int? = compose.onAllNodes(hasText("#", substring = true))
