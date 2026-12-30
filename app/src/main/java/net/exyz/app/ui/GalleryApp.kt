@@ -849,7 +849,11 @@ internal fun GalleryApp(
         fun openFromGrid(selected: Post) {
             synchronized(siteSession) {
                 if (target == Destination.History || searchPage) {
-                    if (navigator.current != (searchRoute ?: AppRoute.History) || sessionEpoch != siteSession.epoch.get()) return
+                    val current = navigator.current
+                    if ((if (searchRoute != null) (current as? AppRoute.Search)?.entryId != searchRoute.entryId
+                        else current != AppRoute.History) || sessionEpoch != siteSession.epoch.get() ||
+                        visiblePosts.none { it.id == selected.id }
+                    ) return
                     val post = sequences.permitted(selected) ?: return
                     val sequenceId = if (searchPage) sequences.search(visiblePosts, sessionEpoch) else sequences.history(visiblePosts)
                     siteSession.postCache.put(post)

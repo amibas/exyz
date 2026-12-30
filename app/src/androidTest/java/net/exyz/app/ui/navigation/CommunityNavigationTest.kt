@@ -249,6 +249,8 @@ class CommunityNavigationTest {
         assertEquals(listOf("user_id:17 score:>=5", "blue fox score:>=5"), secondSearches.toList())
         assertEquals(history, runBlocking { container.libraries.browsingHistory.readSnapshot() })
         assertEquals(listOf("blue fox", "second recent"), runBlocking { settings.recentSearches(site, "second") })
+        text(context.getString(R.string.advanced_search_count, 1)).performClick()
+        text(context.getString(R.string.advanced_min_score)).performScrollTo().assertTextContains("5")
     }
 
     @Test fun sameNameSwitchRefreshesCoveredSearchesOnlyOnBackAndKeepsEachDraft() {
