@@ -19,8 +19,9 @@
     <string name="update_download_progress">%1$s / %2$s (%3$d%%)</string>
     <string name="update_verifying">Verifying update…</string>
     <string name="update_permission_required_title">Allow app installs</string>
-    <string name="update_permission_required_body">To install this verified update, allow Exyz to install unknown apps in system settings. Exyz will continue installation when you return.</string>
-    <string name="update_open_settings">Open settings</string>
+    <string name="update_permission_required_body">To install this update, allow Exyz to install unknown apps in Settings, then return to Exyz.</string>
+    <string name="update_permission_denied">Exyz still needs permission to install unknown apps. Open Settings to allow installs, or choose Later to keep the update for another time.</string>
+    <string name="update_open_settings">Open Settings</string>
     <string name="update_ready_to_install">Update verified and ready to install.</string>
     <string name="update_install_now">Install now</string>
     <string name="update_skip_version">Skip this version</string>
@@ -40,8 +41,9 @@
     <string name="update_error_integrity">Update verification failed (checksum, package, version, or signature mismatch). The downloaded file was deleted and cannot be installed.</string>
     <string name="update_error_save_snapshot">Could not save the update details. The downloaded file is still available. Try saving again to continue.</string>
     <string name="update_error_save_pending">Could not save the pending installation. The downloaded file is still available. Try saving again to continue.</string>
+    <string name="update_error_save_permission">Couldn’t save the install permission request. The update file is still available. Retry saving to continue.</string>
     <string name="update_retry_save">Retry saving</string>
-    <string name="update_error_permission">Install permission was denied or system settings couldn’t be opened. Allow Exyz to install unknown apps, or open the release in your browser.</string>
+    <string name="update_error_permission">Couldn’t open install permission settings. The update file is still available. Try again or allow Exyz to install unknown apps in Settings.</string>
     <string name="update_error_installer">Couldn’t launch the system installer. The verified update file is kept ready so you can try again or open it in your browser.</string>
     <string name="site_policies">Site agreements</string>
     <string name="visit_site">Visit %1$s</string>

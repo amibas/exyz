@@ -77,6 +77,7 @@ private enum class UpdatePhase {
     Downloading,
     Verifying,
     PermissionRequired,
+    PermissionDenied,
     ReadyToInstall,
     FailedNetwork,
     FailedRateLimited,
@@ -85,6 +86,7 @@ private enum class UpdatePhase {
     FailedIntegrity,
     FailedSaveSnapshot,
     FailedSavePending,
+    FailedSavePermission,
     FailedPermission,
     FailedInstaller,
 }
@@ -108,6 +110,7 @@ private fun UpdateStatus.phase(): UpdatePhase = when (this) {
         is UpdateFailureReason.SaveFailed -> when (reason.step) {
             UpdateSaveStep.ReleaseSnapshot -> UpdatePhase.FailedSaveSnapshot
             UpdateSaveStep.PendingInstall -> UpdatePhase.FailedSavePending
+            UpdateSaveStep.PermissionMarker -> UpdatePhase.FailedSavePermission
         }
         UpdateFailureReason.InstallPermissionUnavailable -> UpdatePhase.FailedPermission
         UpdateFailureReason.InstallerLaunchFailed -> UpdatePhase.FailedInstaller
@@ -160,7 +163,7 @@ internal fun UpdateStatusSection(
         }
     }
 
-    val phase = status.phase()
+    val phase = if (status is UpdateStatus.PermissionRequired && permissionDenied) UpdatePhase.PermissionDenied else status.phase()
     val browserUrl = status.fallbackBrowserUrl()
     val release = status.releaseOrNull()
 
@@ -259,16 +262,17 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.PermissionRequired -> {
-                Text(
-                    text = stringResource(R.string.update_permission_required_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
+                if (!permissionDenied) {
+                    Text(
+                        text = stringResource(R.string.update_permission_required_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 UpdateActionRow {
                     Button(
                         onClick = onOpenPermissionSettings,
-                        enabled = activeBackoffUntil == null,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
@@ -287,14 +291,6 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.ReadyToInstall -> {
-                if (permissionDenied) {
-                    Text(
-                        text = stringResource(R.string.update_error_permission),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                    )
-                }
                 UpdateActionRow {
                     Button(
                         onClick = onInstallReady,
@@ -490,6 +486,7 @@ private fun PhaseAnnouncement(
         UpdatePhase.Downloading -> stringResource(R.string.update_downloading)
         UpdatePhase.Verifying -> stringResource(R.string.update_verifying)
         UpdatePhase.PermissionRequired -> stringResource(R.string.update_permission_required_title)
+        UpdatePhase.PermissionDenied -> stringResource(R.string.update_permission_denied)
         UpdatePhase.ReadyToInstall -> stringResource(R.string.update_ready_to_install)
         UpdatePhase.FailedNetwork -> stringResource(R.string.update_error_network)
         UpdatePhase.FailedRateLimited -> {
@@ -513,6 +510,7 @@ private fun PhaseAnnouncement(
         UpdatePhase.FailedIntegrity -> stringResource(R.string.update_error_integrity)
         UpdatePhase.FailedSaveSnapshot -> stringResource(R.string.update_error_save_snapshot)
         UpdatePhase.FailedSavePending -> stringResource(R.string.update_error_save_pending)
+        UpdatePhase.FailedSavePermission -> stringResource(R.string.update_error_save_permission)
         UpdatePhase.FailedPermission -> stringResource(R.string.update_error_permission)
         UpdatePhase.FailedInstaller -> stringResource(R.string.update_error_installer)
     }
