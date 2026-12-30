@@ -15,6 +15,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
@@ -34,6 +36,7 @@ import net.exyz.app.data.ReleaseCheckResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.UpdateFailureReason
+import net.exyz.app.state.UpdateSaveStep
 import net.exyz.app.state.UpdateStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -416,6 +419,78 @@ class UpdateStatusSectionTest {
             composeRule.runOnIdle { currentStatus = state }
             composeRule.onNode(hasText(announcement) and isPoliteLiveRegion).assertIsDisplayed()
         }
+    }
+
+    @Test
+    fun saveFailuresExposeAccessibleLocalizedRetryWithoutInstallOrSettingsActions() {
+        val release = sampleRelease()
+        val apkFile = File(context.cacheDir, "updates/Exyz-v2.0.0.apk")
+        var currentStatus by mutableStateOf<UpdateStatus>(
+            UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot), release, apkFile),
+        )
+        var retryCalls = 0
+        val browserUrls = mutableListOf<String>()
+
+        composeRule.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    UpdateStatusSection(
+                        status = currentStatus,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = null,
+                        permissionDenied = false,
+                        onCheck = {},
+                        onDownload = {},
+                        onCancelDownload = {},
+                        onInstallReady = {},
+                        onOpenPermissionSettings = {},
+                        onRetry = { retryCalls++ },
+                        onOpenBrowser = { browserUrls += it },
+                    )
+                }
+            }
+        }
+
+        val retrySaveText = context.getString(R.string.update_retry_save)
+        val installNowText = context.getString(R.string.update_install_now)
+        val openSettingsText = context.getString(R.string.update_open_settings)
+        val downloadText = context.getString(R.string.update_download_and_install)
+        val browserText = context.getString(R.string.update_open_in_browser)
+
+        composeRule.onNode(
+            hasText(context.getString(R.string.update_error_save_snapshot)) and isPoliteLiveRegion,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(installNowText).assertDoesNotExist()
+        composeRule.onNodeWithText(openSettingsText).assertDoesNotExist()
+        composeRule.onNodeWithText(downloadText).assertDoesNotExist()
+        composeRule.onNodeWithText(retrySaveText)
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsEnabled()
+            .performClick()
+        composeRule.onNodeWithText(browserText).assertIsEnabled().performClick()
+        composeRule.runOnIdle {
+            assertEquals(1, retryCalls)
+            assertEquals(listOf(release.pageUrl), browserUrls)
+        }
+
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Failed(
+                UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall),
+                release,
+                apkFile,
+            )
+        }
+        composeRule.onNode(
+            hasText(context.getString(R.string.update_error_save_pending)) and isPoliteLiveRegion,
+        ).assertIsDisplayed()
+        composeRule.onNodeWithText(installNowText).assertDoesNotExist()
+        composeRule.onNodeWithText(openSettingsText).assertDoesNotExist()
+        composeRule.onNodeWithText(downloadText).assertDoesNotExist()
+        composeRule.onNodeWithText(retrySaveText)
+            .assertHeightIsAtLeast(48.dp)
+            .assertIsEnabled()
+            .performClick()
+        composeRule.runOnIdle { assertEquals(2, retryCalls) }
     }
 
     private fun formatTime(epochMillis: Long): String =

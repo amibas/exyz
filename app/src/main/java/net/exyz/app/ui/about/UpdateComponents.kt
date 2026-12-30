@@ -58,6 +58,7 @@ import net.exyz.app.data.ReleaseNoteBlock
 import net.exyz.app.data.ReleaseNoteSpan
 import net.exyz.app.data.ReleaseNotesParser
 import net.exyz.app.state.UpdateFailureReason
+import net.exyz.app.state.UpdateSaveStep
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.appFullShape
@@ -82,6 +83,8 @@ private enum class UpdatePhase {
     FailedInvalidRelease,
     FailedInsufficientStorage,
     FailedIntegrity,
+    FailedSaveSnapshot,
+    FailedSavePending,
     FailedPermission,
     FailedInstaller,
 }
@@ -102,6 +105,10 @@ private fun UpdateStatus.phase(): UpdatePhase = when (this) {
         is UpdateFailureReason.InvalidRelease -> UpdatePhase.FailedInvalidRelease
         is UpdateFailureReason.InsufficientStorage -> UpdatePhase.FailedInsufficientStorage
         UpdateFailureReason.IntegrityMismatch -> UpdatePhase.FailedIntegrity
+        is UpdateFailureReason.SaveFailed -> when (reason.step) {
+            UpdateSaveStep.ReleaseSnapshot -> UpdatePhase.FailedSaveSnapshot
+            UpdateSaveStep.PendingInstall -> UpdatePhase.FailedSavePending
+        }
         UpdateFailureReason.InstallPermissionUnavailable -> UpdatePhase.FailedPermission
         UpdateFailureReason.InstallerLaunchFailed -> UpdatePhase.FailedInstaller
     }
@@ -504,17 +511,13 @@ private fun PhaseAnnouncement(
             }
         }
         UpdatePhase.FailedIntegrity -> stringResource(R.string.update_error_integrity)
+        UpdatePhase.FailedSaveSnapshot -> stringResource(R.string.update_error_save_snapshot)
+        UpdatePhase.FailedSavePending -> stringResource(R.string.update_error_save_pending)
         UpdatePhase.FailedPermission -> stringResource(R.string.update_error_permission)
         UpdatePhase.FailedInstaller -> stringResource(R.string.update_error_installer)
     }
 
-    val isError = phase == UpdatePhase.FailedNetwork ||
-        phase == UpdatePhase.FailedRateLimited ||
-        phase == UpdatePhase.FailedInvalidRelease ||
-        phase == UpdatePhase.FailedInsufficientStorage ||
-        phase == UpdatePhase.FailedIntegrity ||
-        phase == UpdatePhase.FailedPermission ||
-        phase == UpdatePhase.FailedInstaller
+    val isError = status is UpdateStatus.Failed
 
     val color = when {
         isError -> MaterialTheme.colorScheme.error
@@ -618,6 +621,7 @@ private fun FailedActions(
                     Text(stringResource(R.string.update_install_now))
                 }
             }
+            is UpdateFailureReason.SaveFailed,
             is UpdateFailureReason.Network,
             is UpdateFailureReason.InsufficientStorage,
             is UpdateFailureReason.IntegrityMismatch -> {
@@ -626,7 +630,7 @@ private fun FailedActions(
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = appFullShape(),
                 ) {
-                    Text(stringResource(R.string.retry))
+                    Text(stringResource(if (reason is UpdateFailureReason.SaveFailed) R.string.update_retry_save else R.string.retry))
                 }
             }
         }

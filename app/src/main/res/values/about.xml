@@ -38,6 +38,9 @@
     <string name="update_error_invalid_release">This release is missing a valid APK or SHA-256 checksum, so in-app download is disabled.</string>
     <string name="update_error_storage">Not enough free storage. Need at least %1$s free (%2$s available).</string>
     <string name="update_error_integrity">Update verification failed (checksum, package, version, or signature mismatch). The downloaded file was deleted and cannot be installed.</string>
+    <string name="update_error_save_snapshot">Could not save the update details. The downloaded file is still available. Try saving again to continue.</string>
+    <string name="update_error_save_pending">Could not save the pending installation. The downloaded file is still available. Try saving again to continue.</string>
+    <string name="update_retry_save">Retry saving</string>
     <string name="update_error_permission">Install permission was denied or system settings couldn’t be opened. Allow Exyz to install unknown apps, or open the release in your browser.</string>
     <string name="update_error_installer">Couldn’t launch the system installer. The verified update file is kept ready so you can try again or open it in your browser.</string>
     <string name="site_policies">Site agreements</string>

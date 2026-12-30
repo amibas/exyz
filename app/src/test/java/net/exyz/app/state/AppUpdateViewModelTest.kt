@@ -5,6 +5,8 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -13,13 +15,20 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
+import com.sun.net.httpserver.HttpServer
+import net.exyz.app.BuildConfig
+import net.exyz.app.data.ApkIdentity
+import net.exyz.app.data.ApkInspector
 import net.exyz.app.data.AppRelease
+import net.exyz.app.data.AppUpdateDownloader
 import net.exyz.app.data.ReleaseCheckResult
 import net.exyz.app.data.ReleaseFailure
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.UpdateDownloadResult
 import net.exyz.app.data.UpdateLaunchResult
 import net.exyz.app.data.decodeCachedRelease
+import okhttp3.OkHttpClient
+import java.net.InetSocketAddress
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -415,28 +424,365 @@ class AppUpdateViewModelTest {
     }
 
     @Test
-    fun datastoreWriteFailureDoesNotCrashUpdateActions() {
-        val brokenStore = SettingsRepository(FailingWritePreferencesDataStore(), scope)
-        val vm = model(storeOverride = brokenStore)
-        response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+    fun failedReleaseSnapshotNeedsExplicitSaveRetryBeforeInstallation() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences()
+        val repository = SettingsRepository(preferences, scope)
+        val vm = model(storeOverride = repository)
+        preferences.reject = "cached_update_release_json"
         vm.checkNow()
         assertEquals(UpdateStatus.Available(releaseV2), vm.status.value)
         vm.skipVersion("v2.0.0")
 
         val apk = createApkFile("Exyz-v2.0.0.apk")
-        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        var downloads = 0
+        downloader = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apk) }
         vm.startDownload()
-        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
         vm.onHostResumed()
+        vm.openInstallPermissionSettings()
+        vm.installReady()
+        assertEquals(0, installerLaunchCount)
+        assertEquals(0, settingsLaunchCount)
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot), releaseV2, apk), vm.status.value)
         assertTrue(apk.isFile)
+        val failed = repository.readUpdateCheckState()
+        assertNull(failed.cachedUpdateReleaseJson)
+        assertNull(failed.pendingInstallTag)
+
+        val requestsBeforeRetry = requests.size
+        preferences.reject = null
+        vm.retry()
+        assertEquals(requestsBeforeRetry + 1, requests.size)
+        val saved = repository.readUpdateCheckState()
+        assertEquals(snapshotV2, saved.cachedUpdateReleaseJson)
+        assertEquals("v2", saved.lastUpdateEtag)
+        assertEquals(releaseV2.tag, saved.skippedUpdateVersion)
+        assertEquals(releaseV2.tag, saved.pendingInstallTag)
+        assertEquals(apk.absolutePath, saved.pendingInstallApkPath)
+        assertFalse(saved.pendingInstallAwaitingPermission)
+        assertTrue(apk.isFile)
+        assertEquals(1, downloads)
+        assertEquals(1, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
     }
 
-    private class FailingWritePreferencesDataStore : DataStore<Preferences> {
+    @Test
+    fun pendingWriteInterruptionKeepsRetryEvenWhenTheRecordWasCommitted() = kotlinx.coroutines.runBlocking {
+        for (committed in listOf(false, true)) {
+            val preferences = FaultyPreferences().apply {
+                reject = "pending_update_install_tag"
+                afterCommit = committed
+            }
+            val repository = SettingsRepository(preferences, scope)
+            val vm = model(storeOverride = repository)
+            vm.checkNow()
+            val apk = createApkFile("pending-$committed.apk")
+            var downloads = 0
+            downloader = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apk) }
+            vm.startDownload()
+            val failed = UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall), releaseV2, apk)
+            assertEquals(failed, vm.status.value)
+            vm.startDownload()
+            vm.openInstallPermissionSettings()
+            vm.installReady()
+            vm.onHostResumed()
+            val durable = repository.readUpdateCheckState()
+            assertEquals(snapshotV2, durable.cachedUpdateReleaseJson)
+            assertEquals(if (committed) releaseV2.tag else null, durable.pendingInstallTag)
+            assertEquals(if (committed) apk.absolutePath else null, durable.pendingInstallApkPath)
+            assertTrue(apk.isFile)
+            assertEquals(0, installerLaunchCount)
+            assertEquals(0, settingsLaunchCount)
+
+            canInstall = false
+            preferences.reject = null
+            val gate = CompletableDeferred<Unit>()
+            verifyGate = gate
+            vm.retry()
+            vm.retry()
+            assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+            assertEquals(0, installerLaunchCount)
+            gate.complete(Unit)
+            assertEquals(UpdateStatus.PermissionRequired(releaseV2, apk), vm.status.value)
+            assertEquals(1, downloads)
+            assertEquals(0, settingsLaunchCount)
+            assertEquals(0, installerLaunchCount)
+            assertTrue(apk.isFile)
+            val saved = repository.readUpdateCheckState()
+            assertEquals(releaseV2.tag, saved.pendingInstallTag)
+            assertEquals(apk.absolutePath, saved.pendingInstallApkPath)
+            assertFalse(saved.pendingInstallAwaitingPermission)
+            canInstall = true
+        }
+    }
+    @Test
+    fun failedReleaseSnapshotAfterCommitStillRequiresExplicitSaveRetry() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences().apply {
+            reject = "cached_update_release_json"
+            afterCommit = true
+        }
+        val repository = SettingsRepository(preferences, scope)
+        val vm = model(storeOverride = repository)
+        vm.checkNow()
+        val apk = createApkFile("snapshot-after-commit.apk")
+        var downloads = 0
+        downloader = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot), releaseV2, apk),
+            vm.status.value,
+        )
+        assertEquals(0, installerLaunchCount)
+        assertEquals(0, settingsLaunchCount)
+        assertTrue(apk.isFile)
+        assertEquals(snapshotV2, repository.readUpdateCheckState().cachedUpdateReleaseJson)
+        assertNull(repository.readUpdateCheckState().pendingInstallTag)
+
+        val requestsBeforeRetry = requests.size
+        preferences.reject = null
+        vm.retry()
+        assertEquals(requestsBeforeRetry + 1, requests.size)
+        assertEquals(1, downloads)
+        assertEquals(1, installerLaunchCount)
+        assertEquals(releaseV2.tag, repository.readUpdateCheckState().pendingInstallTag)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+    }
+
+    @Test
+    fun saveRetryRechecksCurrentReleaseAndRejectsMissingAlteredOrSupersededApk() = kotlinx.coroutines.runBlocking {
+        // 1. Missing/altered file blocks install and clears pending state.
+        run {
+            val preferences = FaultyPreferences().apply { reject = "pending_update_install_tag" }
+            val repository = SettingsRepository(preferences, scope)
+            val vm = model(storeOverride = repository)
+            response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+            vm.checkNow()
+            val apk = createApkFile("missing-on-retry.apk")
+            var downloads = 0
+            downloader = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apk) }
+            vm.startDownload()
+            assertEquals(
+                UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall), releaseV2, apk),
+                vm.status.value,
+            )
+            apk.delete()
+            preferences.reject = null
+            vm.retry()
+            assertEquals(UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, releaseV2), vm.status.value)
+            assertEquals(1, downloads)
+            assertEquals(0, installerLaunchCount)
+            assertEquals(0, settingsLaunchCount)
+            assertNull(repository.readUpdateCheckState().pendingInstallTag)
+        }
+
+        // 2. Same tag with changed digest rejects retained APK on retry.
+        run {
+            val preferences = FaultyPreferences().apply { reject = "pending_update_install_tag" }
+            val repository = SettingsRepository(preferences, scope)
+            val vm = model(storeOverride = repository)
+            response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+            vm.checkNow()
+            val apk = createApkFile("same-tag-changed-digest.apk")
+            downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+            vm.startDownload()
+            val changedSnapshot = snapshotV2.replace(
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+                "0000000000000000000000000000000000000000000000000000000000000000",
+            )
+            val changedRelease = checkNotNull(decodeCachedRelease(changedSnapshot))
+            response = { ReleaseCheckResult.Fetched(changedRelease, "v2-changed", changedSnapshot) }
+            verifyResult = { _, _ -> false }
+            preferences.reject = null
+            vm.retry()
+            assertEquals(UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, changedRelease), vm.status.value)
+            assertFalse(apk.exists())
+            assertEquals(0, installerLaunchCount)
+            assertEquals(0, settingsLaunchCount)
+            verifyResult = { file, _ -> file.isFile }
+        }
+
+        // 3. Newer Release supersedes pending save retry without installing old APK or auto-downloading.
+        run {
+            val preferences = FaultyPreferences().apply { reject = "pending_update_install_tag" }
+            val repository = SettingsRepository(preferences, scope)
+            val vm = model(storeOverride = repository)
+            response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+            vm.checkNow()
+            val apk = createApkFile("superseded-on-retry.apk")
+            var downloads = 0
+            downloader = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apk) }
+            vm.startDownload()
+            response = { ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3) }
+            preferences.reject = null
+            vm.retry()
+            assertEquals(UpdateStatus.Available(releaseV3), vm.status.value)
+            assertEquals(snapshotV3, repository.readUpdateCheckState().cachedUpdateReleaseJson)
+            assertNull(repository.readUpdateCheckState().pendingInstallTag)
+            assertEquals(1, downloads)
+            assertEquals(0, installerLaunchCount)
+            assertEquals(0, settingsLaunchCount)
+        }
+
+        // 4. Network failure during retry keeps SaveFailed and protects APK.
+        run {
+            val preferences = FaultyPreferences().apply { reject = "pending_update_install_tag" }
+            val repository = SettingsRepository(preferences, scope)
+            val vm = model(storeOverride = repository)
+            response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+            vm.checkNow()
+            val apk = createApkFile("offline-on-retry.apk")
+            downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+            vm.startDownload()
+            val expectedFailure = UpdateStatus.Failed(
+                UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall),
+                releaseV2,
+                apk,
+            )
+            response = { ReleaseCheckResult.Failed(ReleaseFailure.Network("offline")) }
+            preferences.reject = null
+            vm.retry()
+            assertEquals(expectedFailure, vm.status.value)
+            assertTrue(apk.isFile)
+            assertEquals(0, installerLaunchCount)
+            assertEquals(0, settingsLaunchCount)
+        }
+    }
+
+    @Test
+    fun inFlightStartupCheckCannotOverrideSaveFailure() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences()
+        val repository = SettingsRepository(preferences, scope)
+        val startupGate = CompletableDeferred<ReleaseCheckResult>()
+        response = { ReleaseCheckResult.Fetched(releaseV2, "v2", snapshotV2) }
+        val setupApk = createApkFile("setup-pending.apk")
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(setupApk) }
+        val setup = model(host = null, storeOverride = repository)
+        setup.setCheckOnStartup(true)
+        setup.checkNow()
+        setup.startDownload()
+        now += 86_400_000L
+
+        response = { startupGate.await() }
+        val vm = model(storeOverride = repository)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, setupApk), vm.status.value)
+        val apk = createApkFile("protected-from-startup.apk")
+        preferences.reject = "pending_update_apk_path"
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        val expectedFailure = UpdateStatus.Failed(
+            UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall),
+            releaseV2,
+            apk,
+        )
+        assertEquals(expectedFailure, vm.status.value)
+
+        startupGate.complete(ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3))
+        assertEquals(expectedFailure, vm.status.value)
+        assertTrue(apk.isFile)
+        assertEquals(0, installerLaunchCount)
+        assertEquals(0, settingsLaunchCount)
+    }
+
+    @Test
+    fun failedPendingSaveProtectsRealDownloadedApkAcrossCleanupUntilRetry() = kotlinx.coroutines.runBlocking {
+        val payload = ByteArray(1024) { 'b'.code.toByte() }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(payload).joinToString("") { "%02x".format(it) }
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        val localUrl = "http://127.0.0.1:${server.address.port}/update.apk"
+        server.createContext("/update.apk") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        val httpClient = OkHttpClient()
+        try {
+            val installed = ApkIdentity(BuildConfig.APPLICATION_ID, "1.0.0", 1L, setOf("01"))
+            val candidate = installed.copy(versionName = "2.0.0", versionCode = 2L)
+            val inspector = ApkInspector({ installed }, { candidate })
+            val realDownloader = AppUpdateDownloader(
+                httpClient = httpClient,
+                cacheDir = tempDir.root,
+                inspector = inspector,
+                allowCleartextForTesting = true,
+            )
+            val realSnapshot =
+                """{"tag":"v2.0.0","htmlUrl":"https://example.com/v2.0.0","asset":{"name":"Exyz-v2.0.0.apk","downloadUrl":"https://example.com/v2.0.0.apk","sizeBytes":${payload.size},"sha256":"$digest","digestSource":"NATIVE_DIGEST"}}"""
+            val realRelease = checkNotNull(decodeCachedRelease(realSnapshot))
+            val preferences = FaultyPreferences().apply { reject = "pending_update_install_tag" }
+            val repository = SettingsRepository(preferences, scope)
+            var downloads = 0
+            val vm = AppUpdateViewModel(
+                store = repository,
+                gateway = { _, _ -> ReleaseCheckResult.Fetched(realRelease, "v2", realSnapshot) },
+                downloadApk = { release, _, onVerifying ->
+                    downloads++
+                    realDownloader.download(
+                        downloadUrl = localUrl,
+                        expectedBytes = release.asset.sizeBytes,
+                        expectedSha256 = release.asset.sha256,
+                        tagName = release.tag,
+                        onVerifying = onVerifying,
+                    )
+                },
+                verifyCachedApk = realDownloader::verifyCachedApk,
+                releaseFinalizedFile = realDownloader::releaseFinalizedFile,
+                cleanupStaleFiles = realDownloader::cleanupStaleFiles,
+                canRequestPackageInstalls = { true },
+                installHost = fakeHost,
+                clock = { now },
+                installedVersion = "1.0.0",
+                coroutineScope = scope,
+            )
+            vm.checkNow()
+            vm.startDownload()
+            val expectedFile = File(tempDir.root, "updates/Exyz-v2.0.0.apk")
+            val failedStatus = withTimeout(5_000L) {
+                vm.status.first { it is UpdateStatus.Failed }
+            }
+            assertEquals(
+                UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall), realRelease, expectedFile),
+                failedStatus,
+            )
+            assertTrue(expectedFile.isFile)
+            assertEquals(0, installerLaunchCount)
+
+            realDownloader.cleanupStaleFiles("v3.0.0")
+            assertTrue(expectedFile.isFile)
+
+            preferences.reject = null
+            vm.retry()
+            val readyStatus = withTimeout(5_000L) {
+                vm.status.first { it is UpdateStatus.ReadyToInstall }
+            }
+            assertEquals(UpdateStatus.ReadyToInstall(realRelease, expectedFile), readyStatus)
+            assertEquals(1, downloads)
+            assertEquals(1, installerLaunchCount)
+            assertEquals(realRelease.tag, repository.readUpdateCheckState().pendingInstallTag)
+            assertEquals(expectedFile.absolutePath, repository.readUpdateCheckState().pendingInstallApkPath)
+
+            realDownloader.cleanupStaleFiles("v3.0.0")
+            assertFalse(expectedFile.exists())
+        } finally {
+            server.stop(0)
+            httpClient.connectionPool.evictAll()
+            httpClient.dispatcher.executorService.shutdown()
+        }
+    }
+    private class FaultyPreferences : DataStore<Preferences> {
         private val state = MutableStateFlow(emptyPreferences())
         override val data: Flow<Preferences> = state
-        override suspend fun updateData(
-            transform: suspend (t: Preferences) -> Preferences,
-        ): Preferences = throw IOException("disk full")
+        var reject: String? = null
+        var afterCommit = false
+
+        override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+            val next = transform(state.value)
+            val failure = next.asMap().any { (key, value) ->
+                key.name == reject && value != state.value.asMap()[key]
+            }
+            if (!failure || afterCommit) state.value = next
+            if (failure) throw IOException("disk full")
+            return next
+        }
     }
 
     @Test

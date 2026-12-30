@@ -36,8 +36,11 @@ import net.exyz.app.R
 import net.exyz.app.data.ReleaseCheckResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.UpdateDownloadResult
+import net.exyz.app.data.UpdateLaunchResult
+import net.exyz.app.state.UpdateInstallHost
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.state.AppUpdateViewModel
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -265,6 +268,88 @@ class StartupUpdateSheetTest {
             }
         } finally {
             downloadGate.cancel()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun saveFailureInSheetShowsRetrySavingAndResumesWithoutRedownload() {
+        val release = sampleRelease(tag = "v2.5.0", name = "Save Retry Release")
+        val apkFile = File(context.cacheDir, "updates/Exyz-v2.5.0.apk").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(32) { it.toByte() })
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val dataStore = TestPreferencesDataStore()
+        val store = SettingsRepository(dataStore, scope)
+        var downloads = 0
+        var installerLaunches = 0
+        var settingsLaunches = 0
+        val host = object : UpdateInstallHost {
+            override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                settingsLaunches++
+                return UpdateLaunchResult.Launched
+            }
+            override fun launchInstaller(apkFile: File): UpdateLaunchResult {
+                installerLaunches++
+                return UpdateLaunchResult.Launched
+            }
+        }
+        val viewModel = AppUpdateViewModel(
+            store = store,
+            gateway = { _, _ -> ReleaseCheckResult.Fetched(release, "etag-25", cachedReleaseJson(release)) },
+            downloadApk = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apkFile) },
+            verifyCachedApk = { file, _, _, _ -> file.isFile },
+            canRequestPackageInstalls = { true },
+            installHost = host,
+            installedVersion = "1.0.0",
+            coroutineScope = scope,
+        )
+        try {
+            viewModel.checkNow()
+            dataStore.rejectKey = "pending_update_install_tag"
+            viewModel.startDownload()
+
+            composeRule.setContent {
+                MaterialTheme {
+                    val status by viewModel.status.collectAsState()
+                    StartupUpdateSheetContent(
+                        status = status,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = null,
+                        permissionDenied = false,
+                        onCheck = viewModel::checkNow,
+                        onDownload = viewModel::startDownload,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onInstallReady = viewModel::installReady,
+                        onOpenPermissionSettings = viewModel::openInstallPermissionSettings,
+                        onRetry = viewModel::retry,
+                        onOpenBrowser = {},
+                        onSkipVersion = viewModel::skipVersion,
+                        onLater = {},
+                    )
+                }
+            }
+
+            composeRule.onNodeWithText(context.getString(R.string.update_error_save_pending)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.update_install_now)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_open_settings)).assertDoesNotExist()
+            composeRule.runOnIdle {
+                assertEquals(0, installerLaunches)
+                assertEquals(0, settingsLaunches)
+                dataStore.rejectKey = null
+            }
+
+            composeRule.onNodeWithText(context.getString(R.string.update_retry_save)).performClick()
+            composeRule.onNodeWithText(context.getString(R.string.update_ready_to_install)).assertIsDisplayed()
+            composeRule.runOnIdle {
+                assertEquals(1, downloads)
+                assertEquals(1, installerLaunches)
+                assertEquals(0, settingsLaunches)
+                assertTrue(apkFile.isFile)
+            }
+        } finally {
+            apkFile.delete()
             scope.cancel()
         }
     }

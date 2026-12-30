@@ -13,6 +13,7 @@ import net.exyz.app.data.AppRelease
 import net.exyz.app.data.ReleaseApkAsset
 import net.exyz.app.data.ReleaseDigestSource
 import net.exyz.app.data.ReleaseVersion
+import java.io.IOException
 
 internal const val TEST_RELEASE_SHA256 =
     "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
@@ -50,6 +51,9 @@ internal fun startupUpdatesPreferences() = preferencesOf(
 internal class TestPreferencesDataStore(
     initial: Preferences = emptyPreferences(),
 ) : DataStore<Preferences> {
+    var rejectWrites = false
+    var rejectKey: String? = null
+    var rejectAfterCommit = false
     private val mutex = Mutex()
     private val state = MutableStateFlow(initial)
     override val data: Flow<Preferences> = state
@@ -57,7 +61,12 @@ internal class TestPreferencesDataStore(
     override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
         mutex.withLock {
             val next = transform(state.value)
-            state.value = next
+            val keyFailed = rejectKey != null && next.asMap().any { (key, value) ->
+                key.name == rejectKey && value != state.value.asMap()[key]
+            }
+            val failed = rejectWrites || keyFailed
+            if (!failed || rejectAfterCommit) state.value = next
+            if (failed) throw IOException("Cannot save settings")
             next
         }
 }
