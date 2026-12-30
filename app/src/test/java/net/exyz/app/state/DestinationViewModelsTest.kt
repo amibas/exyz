@@ -608,7 +608,7 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun refreshFilteringHideRevealAndReturnKeepHistoryProgressAndExistingWatermarks() = runBlocking {
+    fun refreshFilteringHideRevealAndReturnPreserveHistoryProgressAndSubscriptionReads() = runBlocking {
         var now = 1_000L
         val historyStore = object : BrowsingHistoryStore {
             val entries = mutableListOf<BrowsingHistoryEntry>()
@@ -664,12 +664,12 @@ class DestinationViewModelsTest {
         vm.ensureLoaded()
         withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
 
-        // First activation seeds ONLY the uninitialized baseline; existing watermark stays untouched.
+        // First activation seeds only the uninitialized baseline.
         withTimeout(2_000) { subRepo.subscriptions.first { rows -> rows.any { it.artistTag == "artist_uninit" && it.lastSeenPostId == 41L } } }
-        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
-        assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_uninit" }.lastSeenPostId)
-
-        // Safe tighten/relax, inactive return, and refresh never touch history, progress, or existing watermark.
+        val seeded = subRepo.readSnapshot().associateBy { it.artistTag }
+        assertEquals(10L, seeded.getValue("artist_a").lastSeenPostId)
+        assertEquals(41L, seeded.getValue("artist_uninit").lastSeenPostId)
+        assertTrue(seeded.values.all { it.readPostIds.isEmpty() })
         session.safeOnly.value = true
         withTimeout(2_000) { vm.state.first { it.posts.map { p -> p.id } == listOf(40L) } }
         vm.setActive(false)
@@ -679,15 +679,20 @@ class DestinationViewModelsTest {
 
         assertEquals(1_000L, historyRepo.load().single().viewedAt)
         assertEquals(1_000L, progressRepo.load(42L)!!.updatedAt)
-        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        assertEquals(seeded, subRepo.readSnapshot().associateBy { it.artistTag })
 
-        // Intentional leaving of a selected artist list preserves the mark-read behavior.
         vm.selectArtist("artist_a")
         withTimeout(2_000) { vm.state.first { it.selectedArtist == "artist_a" && it.hasLoaded && !it.loading } }
-        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        assertEquals(seeded, subRepo.readSnapshot().associateBy { it.artistTag })
+        val presented = setOf(40L, 41L)
+        assertEquals(presented, vm.unreadState().newPostIds)
         vm.onLeave()
-        withTimeout(2_000) { while (subRepo.readSnapshot().first { it.artistTag == "artist_a" }.readPostIds != setOf(40L, 41L)) kotlinx.coroutines.delay(5) }
-        assertEquals(10L, subRepo.readSnapshot().first { it.artistTag == "artist_a" }.lastSeenPostId)
+        withTimeout(2_000) { subRepo.subscriptions.first { rows -> rows.any { it.artistTag == "artist_a" && it.readPostIds == presented } } }
+        val read = seeded.getValue("artist_a").copy(readPostIds = presented)
+        assertEquals(seeded + ("artist_a" to read), subRepo.readSnapshot().associateBy { it.artistTag })
+        assertTrue(vm.unreadState().newPostIds.isEmpty())
+        assertEquals(1_000L, historyRepo.load().single().viewedAt)
+        assertEquals(1_000L, progressRepo.load(42L)!!.updatedAt)
     }
 
     @Test
@@ -813,7 +818,7 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun subscriptionsViewModelLoadsOverlaysFavoritesUpdatesWatermarksAndRefreshesOnPageSizeChange() = runBlocking {
+    fun subscriptionsViewModelLoadsOverlaysFavoritesMarksPostsReadAndRefreshesOnPageSizeChange() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val searchCalls = AtomicInteger(0)
@@ -859,11 +864,14 @@ class DestinationViewModelsTest {
             val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
             assertTrue(overlaid.posts.first().favorited)
 
+            val before = repo.readSnapshot().single()
+            assertEquals(0L, before.lastSeenPostId)
+            assertTrue(before.readPostIds.isEmpty())
+            val read = before.copy(readPostIds = setOf(40L))
             vm.markAllRead()
-            withTimeout(2_000) {
-                while (repo.readSnapshot().single().readPostIds != setOf(40L)) kotlinx.coroutines.delay(10)
-            }
-            assertEquals(0L, repo.readSnapshot().single().lastSeenPostId)
+            withTimeout(2_000) { repo.subscriptions.first { it.single() == read } }
+            assertEquals(read, repo.readSnapshot().single())
+            assertTrue(vm.unreadState().newPostIds.isEmpty())
 
             val callsBefore = searchCalls.get()
             settings.edit {

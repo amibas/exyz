@@ -5,14 +5,23 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.room3.Room
@@ -85,7 +94,7 @@ class DestinationRefreshTest {
         val op: String,
         val safeTags: String = "",
         val unsafeTags: String = "",
-        val advancesWatermarkOnOpen: Boolean = false,
+        val marksReadOnOpen: Boolean = false,
     ) {
         DISCOVERY(safeId = 11, explicitId = 12, op = "search", safeTags = "rating:s", unsafeTags = ""),
         SEARCH(
@@ -103,7 +112,7 @@ class DestinationRefreshTest {
             op = "search",
             safeTags = "artist_a rating:s",
             unsafeTags = "artist_a",
-            advancesWatermarkOnOpen = true,
+            marksReadOnOpen = true,
         );
 
         fun initialStack(): NavBackStack<AppRoute> = when (this) {
@@ -221,6 +230,28 @@ class DestinationRefreshTest {
         }
 
         fun popularCount() = requests.count { "\"op\":\"popular\"" in it }
+
+        suspend fun seedReadingRecords(): ReadingProgress {
+            libraries.artistSubscriptions.subscribe("artist_a")
+            libraries.artistSubscriptions.updateLastSeen(mapOf("artist_a" to 5L))
+            libraries.poolBookmarks.toggle(PoolSummary(42, "Chapter", "", "series", true, 1, listOf(11)), null, null)
+            val progress = ReadingProgress(site, 42, 11, 0, 1, false, 100L)
+            libraries.readingProgress.save(progress)
+            return progress
+        }
+
+        fun assertPersisted(
+            progress: ReadingProgress,
+            history: List<BrowsingHistoryEntry> = emptyList(),
+            readPostIds: Set<Long> = emptySet(),
+        ) = runBlocking {
+            assertEquals(history, libraries.browsingHistory.readSnapshot())
+            assertEquals(progress, libraries.readingProgress.readSnapshot().single())
+            val subscription = libraries.artistSubscriptions.readSnapshot().single()
+            assertEquals("artist_a", subscription.artistTag)
+            assertEquals(5L, subscription.lastSeenPostId)
+            assertEquals(readPostIds, subscription.readPostIds)
+        }
 
         override fun close() {
             allowSecondSettings?.complete(Unit)
@@ -439,36 +470,53 @@ class DestinationRefreshTest {
     }
 
     @Test
-    fun leavingSelectedArtistUpdatesWatermarkWhileBackgroundReloadPreservesHistoryAndProgress() {
+    fun leavingSelectedArtistMarksOnlyPresentedPostsReadWhileRefreshPreservesHistoryAndProgress() {
         Harness().use { h ->
-            runBlocking {
-                h.libraries.artistSubscriptions.subscribe("artist_a")
-                h.libraries.artistSubscriptions.updateLastSeen(mapOf("artist_a" to 5L))
-                h.libraries.poolBookmarks.toggle(PoolSummary(42, "Chapter", "", "series", true, 1, listOf(11)), null, null)
-                h.libraries.readingProgress.save(ReadingProgress(h.site, 42, 11, 0, 1, false, 100L))
-            }
+            val progress = runBlocking { h.seedReadingRecords() }
+            fun badge(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
             val stack = NavBackStack<AppRoute>(AppRoute.Browse, AppRoute.Subscriptions)
             compose.setContent {
                 ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
             }
             waitForText("#11")
-            // Background refresh on safe relax does not advance existing watermark or progress.
+            compose.onNodeWithText("#12").assertDoesNotExist()
+            h.assertPersisted(progress)
             compose.runOnIdle {
                 h.container.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = ""))
             }
             waitForText("#12")
-            runBlocking {
-                assertEquals(5L, h.libraries.artistSubscriptions.subscriptions.value.single().lastSeenPostId)
-                assertEquals(100L, h.libraries.readingProgress.load(42)!!.updatedAt)
-                assertTrue(h.libraries.browsingHistory.load().isEmpty())
-            }
-            // Select artist_a then leave Subscriptions: intentional mark-read advances watermark.
-            compose.onNodeWithTag("subscriptions_filter_artist_a").performClick()
+            h.assertPersisted(progress)
+
+            val artist = compose.onNodeWithTag("subscriptions_filter_artist_a")
+            artist.performClick()
+            artist.assertIsSelected()
+            compose.waitUntil(8_000) { badge("post_new_badge_12").isDisplayed() }
+            badge("post_new_badge_11").assertIsDisplayed()
+            badge("subscriptions_unread_artist_a").assertIsDisplayed()
+            h.assertPersisted(progress)
+
+            // GalleryApp handles departure before it changes the stack.
+            val browse = targetContext.getString(R.string.browse)
+            val browseAction = (hasText(browse) or hasContentDescription(browse)) and hasClickAction()
+            compose.onAllNodes(browseAction).onFirst().assertIsDisplayed().performClick()
+            compose.waitUntil(8_000) { compose.onNode(hasText(browse) and !hasClickAction()).isDisplayed() }
+            val readIds = setOf(11L, 12L)
+            compose.waitUntil(8_000) { h.libraries.artistSubscriptions.subscriptions.value.single().readPostIds == readIds }
+            h.assertPersisted(progress, readPostIds = readIds)
+
+            compose.onNodeWithContentDescription(targetContext.getString(R.string.open_menu)).performClick()
+            val subscriptions = hasText(targetContext.getString(R.string.subscriptions)) and hasAnyAncestor(hasScrollAction())
+            compose.onNode(subscriptions).performScrollTo().assertIsDisplayed().performClick()
+            compose.waitUntil(8_000) { compose.onNodeWithTag("subscriptions_filter_all").isDisplayed() }
+            compose.onNodeWithTag("subscriptions_filter_all").assertIsSelected()
             waitForText("#12")
-            compose.runOnIdle { AppNavigator(stack).openDestination(Destination.Browse) }
-            compose.waitUntil(8_000) {
-                runBlocking { h.libraries.artistSubscriptions.subscriptions.value.single().readPostIds == setOf(11L, 12L) }
+            for (id in listOf(11, 12)) {
+                compose.onNodeWithText("#$id").assertIsDisplayed()
+                badge("post_new_badge_$id").assertDoesNotExist()
             }
+            badge("subscriptions_unread_artist_a").assertDoesNotExist()
+            badge("subscriptions_unread_all").assertDoesNotExist()
+            h.assertPersisted(progress, readPostIds = readIds)
         }
     }
 
@@ -490,14 +538,9 @@ class DestinationRefreshTest {
     private fun verifyDestinationConsistency(case: DestinationCase) {
         Harness().use { h ->
             val initialProgress = runBlocking {
-                h.libraries.artistSubscriptions.subscribe("artist_a")
-                h.libraries.artistSubscriptions.updateLastSeen(mapOf("artist_a" to 5L))
-                h.libraries.poolBookmarks.toggle(PoolSummary(42, "Chapter", "", "series", true, 1, listOf(11)), null, null)
-                h.libraries.readingProgress.save(ReadingProgress(h.site, 42, 11, 0, 1, false, 100L))
                 h.settings.setConfirmedFilters(h.site, "id:7", """{"id":7,"safe":true,"blocked":"","blockAuthors":false}""")
-                checkNotNull(h.libraries.readingProgress.load(42))
+                h.seedReadingRecords()
             }
-            assertEquals(100L, initialProgress.updatedAt)
 
             h.settingsMode = "network"
             runBlocking {
@@ -513,14 +556,6 @@ class DestinationRefreshTest {
             val detailLabel = targetContext.getString(R.string.view_original)
             val retryLabel = targetContext.getString(R.string.retry)
             val aboutLabel = targetContext.getString(R.string.about_summary)
-
-            fun assertPersisted(expectedHistory: List<BrowsingHistoryEntry>, expectedWatermark: Long) = runBlocking {
-                assertEquals(expectedHistory, h.libraries.browsingHistory.readSnapshot())
-                assertEquals(initialProgress, h.libraries.readingProgress.load(42))
-                val subscription = h.libraries.artistSubscriptions.readSnapshot().single()
-                assertEquals(5L, subscription.lastSeenPostId)
-                assertEquals(if (expectedWatermark == 5L) emptySet<Long>() else setOf(expectedWatermark), subscription.readPostIds)
-            }
 
             fun updateRemotePolicy(safe: Boolean = h.remoteSafe, blocked: String = h.remoteBlocked) {
                 h.remoteSafe = safe
@@ -541,7 +576,7 @@ class DestinationRefreshTest {
             compose.waitForIdle()
             compose.onNodeWithText(explicitLabel).assertDoesNotExist()
             assertEquals(listOf(case.expectedCall(safe = true, username = "First")), h.listCalls.toList())
-            assertPersisted(emptyList(), expectedWatermark = 5L)
+            h.assertPersisted(initialProgress)
 
             // 2. Upgrade cached filter to full remote preferences with the same safe mode: 0 list requests.
             h.listCalls.clear()
@@ -556,33 +591,31 @@ class DestinationRefreshTest {
             compose.waitForIdle()
             compose.onNodeWithText(safeLabel).assertIsDisplayed()
             assertEquals(emptyList<ListCall>(), h.listCalls.toList())
-            assertPersisted(emptyList(), expectedWatermark = 5L)
+            h.assertPersisted(initialProgress)
 
             // 3. Blacklist hide and reveal with unchanged safe mode: 0 list requests, Room unchanged.
             updateRemotePolicy(safe = true, blocked = "comic")
             compose.waitUntil(8_000) { compose.onAllNodesWithText(safeLabel).fetchSemanticsNodes().isEmpty() }
             assertEquals(emptyList<ListCall>(), h.listCalls.toList())
-            assertPersisted(emptyList(), expectedWatermark = 5L)
+            h.assertPersisted(initialProgress)
 
             updateRemotePolicy(safe = true, blocked = "")
             waitForText(safeLabel)
             compose.waitForIdle()
             assertEquals(emptyList<ListCall>(), h.listCalls.toList())
-            assertPersisted(emptyList(), expectedWatermark = 5L)
+            h.assertPersisted(initialProgress)
 
-            // 4. Deliberate open records history (and advances watermark only on Subscriptions);
-            //    relaxing safe mode under PostDetail refreshes once immediately and returning reloads 0 times.
+            // 4. Deliberate open records history and marks the Post read only on Subscriptions.
+            //    Relaxing safe mode under PostDetail refreshes once immediately and returning reloads 0 times.
             compose.onNodeWithText(safeLabel).performSemanticsAction(SemanticsActions.OnClick)
             waitForText(detailLabel)
             compose.waitUntil(8_000) { h.libraries.browsingHistory.history.value.singleOrNull()?.postId == case.safeId }
-            val expectedWatermark = if (case.advancesWatermarkOnOpen) case.safeId else 5L
-            if (case.advancesWatermarkOnOpen) {
-                compose.waitUntil(8_000) {
-                    runBlocking { expectedWatermark in h.libraries.artistSubscriptions.readSnapshot().single().readPostIds }
-                }
+            val expectedReads = if (case.marksReadOnOpen) setOf(case.safeId) else emptySet()
+            if (case.marksReadOnOpen) {
+                compose.waitUntil(8_000) { h.libraries.artistSubscriptions.subscriptions.value.single().readPostIds == expectedReads }
             }
             val historyAfterOpen = runBlocking { h.libraries.browsingHistory.readSnapshot() }
-            assertPersisted(historyAfterOpen, expectedWatermark)
+            h.assertPersisted(initialProgress, historyAfterOpen, expectedReads)
             assertEquals(emptyList<ListCall>(), h.listCalls.toList())
 
             updateRemotePolicy(safe = false)
@@ -593,7 +626,7 @@ class DestinationRefreshTest {
             waitForText(explicitLabel)
             compose.waitForIdle()
             assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
-            assertPersisted(historyAfterOpen, expectedWatermark)
+            h.assertPersisted(initialProgress, historyAfterOpen, expectedReads)
 
             // 5. Tighten back to safe, then fail relax refresh (keep safe post + Retry) and recover on Retry.
             h.listCalls.clear()
@@ -622,7 +655,7 @@ class DestinationRefreshTest {
                 ),
                 h.listCalls.toList(),
             )
-            assertPersisted(historyAfterOpen, expectedWatermark)
+            h.assertPersisted(initialProgress, historyAfterOpen, expectedReads)
 
             // 6. Inactive destination (About): multiple policy changes issue 0 requests, return coalesces to 1.
             compose.runOnIdle {
@@ -644,7 +677,7 @@ class DestinationRefreshTest {
             compose.waitUntil(8_000) { compose.onAllNodesWithText(explicitLabel).fetchSemanticsNodes().isEmpty() }
             compose.waitForIdle()
             assertEquals(listOf(case.expectedCall(safe = true, username = "First")), h.listCalls.toList())
-            assertPersisted(historyAfterOpen, expectedWatermark)
+            h.assertPersisted(initialProgress, historyAfterOpen, expectedReads)
 
             // 7. PoolDetail reading overlay keeps destination active: relax sends 1 request, return sends 0.
             compose.runOnIdle {
@@ -662,7 +695,7 @@ class DestinationRefreshTest {
             waitForText(explicitLabel)
             compose.waitForIdle()
             assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
-            assertPersisted(historyAfterOpen, expectedWatermark)
+            h.assertPersisted(initialProgress, historyAfterOpen, expectedReads)
 
             // 8. Account switch under PoolDetail gates requests until Second's policy confirms, then loads once.
             compose.runOnIdle {
@@ -686,7 +719,7 @@ class DestinationRefreshTest {
             compose.waitForIdle()
             compose.onNodeWithText(explicitLabel).assertDoesNotExist()
             assertEquals(listOf(case.expectedCall(safe = true, username = "Second")), h.listCalls.toList())
-            assertPersisted(historyAfterOpen, expectedWatermark)
+            h.assertPersisted(initialProgress, historyAfterOpen, expectedReads)
         }
     }
 }
