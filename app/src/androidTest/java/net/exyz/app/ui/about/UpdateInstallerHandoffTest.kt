@@ -209,29 +209,33 @@ class UpdateInstallerHandoffTest {
                             }
                         },
                     )
-                }
-                viewModel.checkNow()
-                viewModel.startDownload()
-                assertEquals(1, installerLaunches)
-                assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
+                    viewModel.checkNow()
+                    viewModel.startDownload()
+                    assertEquals(1, installerLaunches)
+                    assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
 
-                blockVerification = true
-                viewModel.installReady()
-                assertEquals(UpdateStatus.Verifying(release), viewModel.status.value)
+                    blockVerification = true
+                    viewModel.installReady()
+                    assertEquals(UpdateStatus.Verifying(release), viewModel.status.value)
+                }
 
                 scenario.moveToState(Lifecycle.State.CREATED)
                 scenario.moveToState(Lifecycle.State.RESUMED)
-                blockVerification = false
-                verifyGate.complete(Unit)
+                // Finish verification on the main thread after ON_RESUME has reattached the host.
+                scenario.onActivity { activity ->
+                    assertEquals(Lifecycle.State.RESUMED, activity.lifecycle.currentState)
+                    blockVerification = false
+                    verifyGate.complete(Unit)
 
-                assertEquals(1, installerLaunches)
-                assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
-                assertTrue(apkFile.isFile)
+                    assertEquals(1, installerLaunches)
+                    assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
+                    assertTrue(apkFile.isFile)
 
-                viewModel.installReady()
-                assertEquals(2, installerLaunches)
-                assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
-                assertTrue(apkFile.isFile)
+                    viewModel.installReady()
+                    assertEquals(2, installerLaunches)
+                    assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
+                    assertTrue(apkFile.isFile)
+                }
             }
         } finally {
             apkFile.delete()
