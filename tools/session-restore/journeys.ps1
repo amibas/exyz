@@ -1,6 +1,10 @@
 # Dot-sourced by pool-restore/verify.ps1 after the isolated APK is installed.
 function Wait-Frame([string]$Name, [string]$XPath) {
     $frame = Wait-Until -What "$case $Name" -Condition {
+        $expectedPid = if ($pidB) { $pidB } else { $pidA }
+        if ($expectedPid -and (Get-AppPid -OkExit @(0,1)) -ne $expectedPid) {
+            throw "Fixture process $expectedPid exited while waiting for $case $Name."
+        }
         $doc = Get-Ui
         if ($doc -and $doc.SelectSingleNode($XPath) -and !$doc.SelectSingleNode("//node[not(@package='$pkg')]")) { $doc }
     }
