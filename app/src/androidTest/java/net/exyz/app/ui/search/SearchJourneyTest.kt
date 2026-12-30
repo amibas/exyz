@@ -1,0 +1,248 @@
+package net.exyz.app.ui.search
+
+import android.util.Log
+import androidx.activity.BackEventCompat
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.dp
+import net.exyz.app.R
+import net.exyz.app.ui.PoolGalleryFixture
+import net.exyz.app.ui.navigation.AppRoute
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+
+class SearchJourneyTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val wide = mutableStateOf(false)
+    private val requests = ConcurrentLinkedQueue<Pair<String, Int>>()
+    private fun label(id: Int) = compose.activity.getString(id)
+    private fun text(id: Int) = compose.onNodeWithText(label(id))
+    private fun icon(id: Int) = compose.onNodeWithContentDescription(label(id))
+    private fun field() = compose.onNode(hasSetTextAction())
+
+    private fun show(gallery: PoolGalleryFixture) {
+        gallery.usePaginatedSearch()
+        gallery.searchPage = { tags, page ->
+            requests.add(tags to page)
+            Log.i("SearchJourney", "Site page=$page tags=$tags")
+            val first = when (tags) {
+                "fox score:>=10 rating:s" -> 101
+                "fox score:>=20 rating:s" -> 201
+                "score:>=10 rating:s" -> 301
+                "bear rating:s" -> 401
+                "fox rating:s" -> 501
+                else -> 901
+            } + (page - 1) * 40
+            first until first + 40
+        }
+        compose.setContent {
+            // Supply both the window size used by the rail and the actual constraints used by Search.
+            BoxWithConstraints {
+                val size = if (wide.value) DpSize(1080.dp, 720.dp) else DpSize(390.dp, 800.dp)
+                val density = Density(minOf(constraints.maxWidth / size.width.value, constraints.maxHeight / size.height.value))
+                val parent = LocalWindowInfo.current
+                val window = object : WindowInfo by parent {
+                    override val containerDpSize = size
+                }
+                CompositionLocalProvider(LocalWindowInfo provides window, LocalDensity provides density) {
+                    Box(Modifier.requiredSize(size)) { gallery.Show(AppRoute.Search()) }
+                }
+            }
+        }
+        field().assertIsDisplayed()
+    }
+
+    private fun applyScore(score: Int) {
+        compose.onNodeWithText(label(R.string.advanced_search), substring = true).performClick()
+        text(R.string.advanced_min_score).performScrollTo().performTextReplacement(score.toString())
+        text(R.string.advanced_apply).performClick()
+    }
+
+    private fun expectPage(tags: String, first: Int, page: Int = 1) {
+        compose.waitUntil(8_000) { requests.isNotEmpty() }
+        assertEquals(tags to page, requests.remove())
+        compose.waitUntil(8_000) { compose.onNodeWithText("#$first").isDisplayed() }
+        Log.i("SearchJourney", "Displayed #$first")
+    }
+
+    private fun back() {
+        val dispatcher = compose.activity.onBackPressedDispatcher
+        compose.runOnIdle { dispatcher.onBackPressed() }
+        compose.waitForIdle()
+    }
+
+    @Test fun changedTermsAndFiltersTravelTogetherAndSameTermsStayOnOneEntry() {
+        PoolGalleryFixture().use { gallery ->
+            show(gallery)
+            field().performTextReplacement("  fox  ")
+            applyScore(10)
+            expectPage("fox score:>=10 rating:s", 101)
+            applyScore(20)
+            expectPage("fox score:>=20 rating:s", 201)
+            field().performTextReplacement("fox  ")
+            icon(R.string.search).performClick()
+            expectPage("fox score:>=20 rating:s", 201)
+            back()
+            icon(R.string.open_saved_searches).assertDoesNotExist()
+            expectPage("rating:s", 901)
+        }
+    }
+
+    @Test fun filtersAloneSurviveAddingTermsAndBack() {
+        PoolGalleryFixture().use { gallery ->
+            show(gallery)
+            applyScore(10)
+            expectPage("score:>=10 rating:s", 301)
+            field().performTextReplacement("fox")
+            icon(R.string.search).performClick()
+            expectPage("fox score:>=10 rating:s", 101)
+            back()
+            compose.onNodeWithText("#301").assertIsDisplayed()
+            compose.onNodeWithText(compose.activity.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
+        }
+    }
+
+    @Test fun submissionWaitsForGuestPolicy() {
+        PoolGalleryFixture().use { gallery ->
+            gallery.holdGuestPolicy()
+            show(gallery)
+            field().performTextReplacement("fox")
+            applyScore(10)
+            compose.waitForIdle()
+            assertTrue(requests.toString(), requests.isEmpty())
+            compose.onNodeWithText("#101").assertDoesNotExist()
+            compose.runOnIdle { gallery.setFilter() }
+            expectPage("fox score:>=10 rating:s", 101)
+        }
+    }
+
+    @Test fun phoneTagSearchAndBack() = journey(startWide = false)
+    @Test fun wideTagSearchAndBack() = journey(startWide = true)
+
+    private fun journey(startWide: Boolean) {
+        PoolGalleryFixture().use { gallery ->
+            wide.value = startWide
+            show(gallery)
+            field().performTextReplacement("fox")
+            applyScore(10)
+            expectPage("fox score:>=10 rating:s", 101)
+            text(R.string.gallery_next_page).performClick()
+            expectPage("fox score:>=10 rating:s", 141, page = 2)
+            scrollFrom(141, 12)
+            if (startWide) {
+                icon(R.string.show_search_pane).performClick()
+                field().performTextReplacement("first draft")
+            }
+            trace("first fox")
+            followTag(153, "bear")
+            expectPage("bear rating:s", 401)
+            scrollFrom(401, 8)
+            trace("bear")
+            followTag(409, "fox")
+            expectPage("fox rating:s", 501)
+            if (startWide) icon(R.string.show_search_pane).performClick()
+            applyScore(20)
+            expectPage("fox score:>=20 rating:s", 201)
+            scrollFrom(201, 4)
+            if (startWide) icon(R.string.show_search_pane).performClick()
+            field().performTextReplacement("last draft")
+            icon(R.string.open_saved_searches).performClick()
+            text(R.string.saved_searches).assertIsDisplayed()
+            back()
+            text(R.string.saved_searches).assertIsNotDisplayed()
+            field().assertTextContains("last draft")
+            compose.runOnIdle { wide.value = !startWide }
+            if (icon(R.string.show_search_pane).isDisplayed()) icon(R.string.show_search_pane).performClick()
+            field().assertTextContains("last draft")
+            compose.runOnIdle { wide.value = startWide }
+            cancelBack()
+            field().assertTextContains("last draft")
+            trace("last fox after cancel")
+            back()
+            compose.onNodeWithText("#409").assertIsDisplayed()
+            back()
+            trace("bear after pop")
+            assertPage(1)
+            back()
+            compose.onNodeWithText("#153").assertIsDisplayed()
+            back()
+            trace("first fox after pop")
+            assertPage(2)
+            if (icon(R.string.show_search_pane).isDisplayed()) icon(R.string.show_search_pane).performClick()
+            trace("first fox reopened pane")
+            compose.onNodeWithText(compose.activity.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
+            assertTrue(requests.toString(), requests.isEmpty())
+            selectSearch()
+            field().assertTextContains("")
+            text(R.string.advanced_search).assertIsDisplayed()
+            compose.waitUntil(8_000) { compose.onNodeWithText("fox").isDisplayed() }
+            text(R.string.recent).assertIsDisplayed()
+            Log.i("SearchJourney", "Recent fox=true bear=${compose.onNodeWithText("bear").isDisplayed()}")
+            field().performTextReplacement("blank draft")
+            selectSearch()
+            trace("blank reselection")
+            assertTrue(requests.toString(), requests.isEmpty())
+        }
+    }
+
+    private fun assertPage(page: Int) {
+        compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, page)).assertIsDisplayed()
+    }
+
+    private fun selectSearch() {
+        val title = label(R.string.search_page)
+        val entries = compose.onAllNodes((hasText(title) or hasContentDescription(title)) and isSelected())
+        val visible = entries.fetchSemanticsNodes().indices.single { entries[it].isDisplayed() }
+        entries[visible].performClick()
+    }
+
+    private fun scrollFrom(first: Int, offset: Int) {
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("#$first"))).performScrollToIndex(offset)
+        compose.onNodeWithText("#${first + offset}").assertIsDisplayed()
+    }
+
+    private fun followTag(id: Int, tag: String) {
+        compose.onNodeWithText("#$id").performSemanticsAction(SemanticsActions.OnClick)
+        val original = label(R.string.view_original)
+        compose.waitUntil(8_000) { compose.onAllNodesWithText(original).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText(original)))
+            .performScrollToNode(hasText(tag))
+        compose.onNodeWithText(tag).performClick()
+    }
+
+    private fun cancelBack() {
+        val dispatcher = compose.activity.onBackPressedDispatcher
+        compose.runOnIdle { dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT)) }
+        compose.runOnIdle { dispatcher.dispatchOnBackProgressed(BackEventCompat(140f, 300f, .5f, BackEventCompat.EDGE_LEFT)) }
+        Log.i("SearchJourney", "Back preview detail=${compose.onNodeWithText("#409").isDisplayed()}")
+        compose.runOnIdle { dispatcher.dispatchOnBackCancelled() }
+        compose.waitForIdle()
+    }
+
+    // Record the pre-extraction differences without requiring shared panes or scroll resets.
+    private fun trace(step: String) {
+        val posts = compose.onAllNodes(hasText("#", substring = true)).fetchSemanticsNodes().filter { !it.boundsInRoot.isEmpty }
+        val anchor = posts.firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)
+        val draft = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().singleOrNull()
+            ?.config?.getOrNull(SemanticsProperties.EditableText)
+        Log.i("SearchJourney", "$step wide=${wide.value} anchor=$anchor draft=$draft paneClosed=${icon(R.string.show_search_pane).isDisplayed()}")
+    }
+}
