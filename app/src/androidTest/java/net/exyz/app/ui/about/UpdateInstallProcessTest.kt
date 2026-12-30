@@ -88,7 +88,8 @@ class UpdateInstallProcessTest {
             }
 
             override fun launchInstaller(apkFile: File): UpdateLaunchResult {
-                assertEquals(apk, apkFile)
+                assertNotEquals(apk, apkFile)
+                assertEquals("abc", apkFile.readText())
                 installers++
                 return UpdateLaunchResult.Launched
             }
@@ -124,7 +125,7 @@ class UpdateInstallProcessTest {
                 },
                 findCandidateApk = cache::findCandidateApk,
                 cleanupStaleFiles = cache::cleanupStaleFiles,
-                cleanupPartFiles = cache::cleanupPartFiles,
+                apkCache = cache,
                 canRequestPackageInstalls = { granted },
                 installHost = host,
                 installedVersion = "1.0.0",

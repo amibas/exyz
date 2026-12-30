@@ -583,6 +583,7 @@ class AppUpdateViewModelTest {
             verifyCachedApk = realDownloader::verifyCachedApk,
             releaseFinalizedFile = realDownloader::releaseFinalizedFile,
             cleanupStaleFiles = realDownloader::cleanupStaleFiles,
+            apkCache = realDownloader,
             canRequestPackageInstalls = { canInstall },
             installHost = host,
             clock = { now },
@@ -1014,7 +1015,7 @@ class AppUpdateViewModelTest {
                 },
                 cleanupStaleFiles = { tag ->
                     cleanedForTag = tag
-                    if (tag != releaseV2.tag) v2Candidate.delete()
+                    if (tag != null && tag != releaseV2.tag) v2Candidate.delete()
                 },
                 canRequestPackageInstalls = { true },
                 installHost = fakeHost,
@@ -1626,6 +1627,7 @@ class AppUpdateViewModelTest {
                 verifyCachedApk = realDownloader::verifyCachedApk,
                 releaseFinalizedFile = realDownloader::releaseFinalizedFile,
                 cleanupStaleFiles = realDownloader::cleanupStaleFiles,
+                apkCache = realDownloader,
                 canRequestPackageInstalls = { true },
                 installHost = fakeHost,
                 clock = { now },
@@ -1654,13 +1656,19 @@ class AppUpdateViewModelTest {
                 vm.status.first { it is UpdateStatus.ReadyToInstall }
             }
             assertEquals(UpdateStatus.ReadyToInstall(realRelease, expectedFile), readyStatus)
+            val dispatched = withTimeout(5_000) { firstLaunch.await() }
             assertEquals(1, downloads)
             assertEquals(1, installerLaunchCount)
             assertEquals(realRelease.tag, repository.readUpdateCheckState().pendingInstallTag)
             assertEquals(expectedFile.absolutePath, repository.readUpdateCheckState().pendingInstallApkPath)
 
+            vm.onHostResumed()
             realDownloader.cleanupStaleFiles("v3.0.0")
-            assertFalse(expectedFile.exists())
+            assertTrue(dispatched.isFile)
+            assertTrue(expectedFile.delete())
+            expectedFile.writeText("replacement with the same tag")
+            assertTrue(payload.contentEquals(dispatched.readBytes()))
+            assertEquals(1, installerLaunchCount)
         } finally {
             server.stop(0)
             httpClient.connectionPool.evictAll()
@@ -2072,8 +2080,9 @@ class AppUpdateViewModelTest {
     private fun recoveryModel(
         identity: ApkIdentity = replacement,
         repository: SettingsRepository = store,
+        current: ApkIdentity = installed,
+        cache: AppUpdateDownloader = AppUpdateDownloader(OkHttpClient(), tempDir.root, ApkInspector({ current }, { identity })),
     ): AppUpdateViewModel {
-        val cache = AppUpdateDownloader(OkHttpClient(), tempDir.root, ApkInspector({ installed }, { identity }))
         return AppUpdateViewModel(
             store = repository,
             gateway = { etag, cached ->
@@ -2084,13 +2093,144 @@ class AppUpdateViewModelTest {
             verifyCachedApk = cache::verifyCachedApk,
             findCandidateApk = cache::findCandidateApk,
             cleanupStaleFiles = cache::cleanupStaleFiles,
-            cleanupPartFiles = cache::cleanupPartFiles,
+            apkCache = cache,
             canRequestPackageInstalls = { canInstall },
             installHost = fakeHost,
             clock = { now },
-            installedVersion = "1.0.0",
+            installedVersion = checkNotNull(current.versionName),
             coroutineScope = scope,
         )
+    }
+
+    @Test
+    fun installedTargetRetiresDespiteInterruptedClearAndNeverRevivesOnReconstruction() = kotlinx.coroutines.runBlocking {
+        updateFile.parentFile!!.mkdirs()
+        for (afterCommit in listOf(false, true)) {
+            updateFile.writeText("abc")
+            val prefs = FaultyPreferences()
+            val repository = SettingsRepository(prefs, scope)
+            repository.editUpdateCheckState {
+                it.copy(
+                    cachedUpdateReleaseJson = recoverySnapshot,
+                    pendingInstallTag = recoveryRelease.tag,
+                    pendingInstallApkPath = updateFile.absolutePath,
+                    pendingInstallAwaitingPermission = true,
+                )
+            }
+            prefs.reject = "pending_update_install_tag"
+            prefs.afterCommit = afterCommit
+            val upgraded = recoveryModel(repository = repository, current = replacement)
+            upgraded.onHostResumed()
+            assertEquals(UpdateStatus.Current, upgraded.status.value)
+            assertFalse(updateFile.exists())
+            assertEquals(if (afterCommit) null else recoveryRelease.tag, repository.readUpdateCheckState().pendingInstallTag)
+
+            response = { ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3) }
+            upgraded.checkNow()
+            assertEquals(UpdateStatus.Available(releaseV3), upgraded.status.value)
+            assertEquals(snapshotV3, repository.readUpdateCheckState().cachedUpdateReleaseJson)
+            prefs.reject = null
+            val rebuilt = recoveryModel(repository = repository, current = replacement)
+            rebuilt.onHostResumed()
+            if (afterCommit) rebuilt.checkNow()
+            assertEquals(UpdateStatus.Available(releaseV3), rebuilt.status.value)
+            val durable = repository.readUpdateCheckState()
+            assertNull(durable.pendingInstallTag)
+            assertNull(durable.pendingInstallApkPath)
+            assertFalse(durable.pendingInstallAwaitingPermission)
+            assertEquals(0, installerLaunchCount)
+            assertEquals(0, settingsLaunchCount)
+        }
+    }
+
+    @Test
+    fun obsoleteVerificationCannotRejectBytesFromANewerSnapshotAtTheSamePath() = kotlinx.coroutines.runBlocking {
+        updateFile.parentFile!!.mkdirs()
+        updateFile.writeText("abc")
+        val cache = AppUpdateDownloader(OkHttpClient(), tempDir.root, ApkInspector({ installed }, { replacement }))
+        store.editUpdateCheckState { it.copy(cachedUpdateReleaseJson = recoverySnapshot) }
+        val vm = recoveryModel(cache = cache)
+        withTimeout(5_000) { vm.status.first { it is UpdateStatus.ReadyToInstall } }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("xyz".toByteArray()).joinToString("") { "%02x".format(it) }
+        val newerSnapshot = recoverySnapshot.replace(recoveryRelease.asset.sha256, digest)
+        val newer = checkNotNull(decodeCachedRelease(newerSnapshot))
+        response = { ReleaseCheckResult.Fetched(newer, "changed", newerSnapshot) }
+        vm.checkNow()
+        withTimeout(5_000) { vm.status.first { it == UpdateStatus.Available(newer) } }
+        assertFalse(updateFile.exists())
+        updateFile.writeText("xyz")
+        assertFalse(cache.verifyCachedApk(updateFile, 3L, recoveryRelease.asset.sha256, recoveryRelease.tag))
+        assertEquals("xyz", updateFile.readText())
+        assertNull(store.readUpdateCheckState().pendingInstallTag)
+        vm.checkNow()
+        withTimeout(5_000) { vm.status.first { it == UpdateStatus.ReadyToInstall(newer, updateFile) } }
+        assertEquals(newer.tag, store.readUpdateCheckState().pendingInstallTag)
+        assertEquals(0, installerLaunchCount)
+    }
+
+    @Test
+    fun interruptedRetirementWithoutMetadataRemovesOnlyConfirmedObsoleteFiles() = kotlinx.coroutines.runBlocking {
+        updateFile.parentFile!!.mkdirs()
+        updateFile.writeText("abc")
+        val newer = File(updateFile.parentFile, releaseV3.asset.name).apply { writeText("unknown") }
+        val cache = AppUpdateDownloader(OkHttpClient(), tempDir.root, ApkInspector({ replacement }, {
+            if (it == updateFile) replacement else null
+        }))
+        val rebuilt = recoveryModel(current = replacement, cache = cache)
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.MetadataRequired), rebuilt.status.value)
+        assertFalse(updateFile.exists())
+        assertEquals("unknown", newer.readText())
+        assertNull(store.readUpdateCheckState().pendingInstallTag)
+        assertEquals(0, installerLaunchCount)
+    }
+
+    @Test
+    fun deletionFailureDoesNotHideNewOfferOrRetireDispatchedBytesBeforeUpgrade() = kotlinx.coroutines.runBlocking {
+        updateFile.parentFile!!.mkdirs()
+        updateFile.writeText("abc")
+        store.editUpdateCheckState { it.copy(cachedUpdateReleaseJson = recoverySnapshot) }
+        var denyDelete = false
+        val cache = AppUpdateDownloader(
+            OkHttpClient(), tempDir.root, ApkInspector({ installed }, { replacement }),
+            deleteFile = { if (denyDelete) false else it.delete() },
+        )
+        val vm = recoveryModel(cache = cache)
+        withTimeout(5_000) { vm.status.first { it is UpdateStatus.ReadyToInstall } }
+        vm.installReady()
+        val dispatched = withTimeout(5_000) { firstLaunch.await() }
+        vm.onHostResumed()
+        cache.cleanupStaleFiles(releaseV3.tag)
+        assertEquals("abc", updateFile.readText())
+        assertEquals("abc", dispatched.readText())
+        assertEquals(recoveryRelease.tag, store.readUpdateCheckState().pendingInstallTag)
+
+        denyDelete = true
+        response = { ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3) }
+        vm.checkNow()
+        assertEquals(UpdateStatus.Available(releaseV3), vm.status.value)
+        assertTrue(updateFile.isFile)
+        val durable = store.readUpdateCheckState()
+        assertEquals(snapshotV3, durable.cachedUpdateReleaseJson)
+        assertNull(durable.pendingInstallTag)
+        assertNull(durable.pendingInstallApkPath)
+        assertFalse(durable.pendingInstallAwaitingPermission)
+        denyDelete = false
+        vm.checkNow()
+        assertFalse(updateFile.exists())
+        assertEquals("abc", dispatched.readText())
+        assertEquals(UpdateStatus.Available(releaseV3), vm.status.value)
+
+        // A new cache and model simulate reconstruction. Only installed package evidence retires the grant.
+        val rebuilt = recoveryModel()
+        rebuilt.onHostResumed()
+        assertEquals("abc", dispatched.readText())
+        val upgraded = recoveryModel(current = replacement)
+        upgraded.checkNow()
+        assertEquals(UpdateStatus.Available(releaseV3), upgraded.status.value)
+        assertFalse(dispatched.exists())
+        assertEquals(1, installerLaunchCount)
+        assertEquals(0, settingsLaunchCount)
     }
 
     @Test
@@ -2126,7 +2266,7 @@ class AppUpdateViewModelTest {
         withTimeout(5_000) { restored.status.first { it is UpdateStatus.ReadyToInstall } }
         assertEquals(0, installerLaunchCount)
         restored.installReady()
-        assertEquals(updateFile, withTimeout(5_000) { firstLaunch.await() })
+        assertEquals("abc", withTimeout(5_000) { firstLaunch.await() }.readText())
         assertEquals(1, installerLaunchCount)
         assertTrue(requests.isEmpty())
     }

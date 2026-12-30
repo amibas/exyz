@@ -89,7 +89,7 @@ internal class AppUpdateViewModel(
     private val cancelActiveDownload: () -> Unit = {},
     private val releaseFinalizedFile: (File) -> Unit = {},
     cleanupStaleFiles: suspend (String?) -> Unit = {},
-    cleanupPartFiles: suspend () -> Unit = {},
+    apkCache: AppUpdateDownloader? = null,
     canRequestPackageInstalls: () -> Boolean = { false },
     installHost: UpdateInstallHost? = null,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -104,7 +104,6 @@ internal class AppUpdateViewModel(
         inspector: ApkInspector,
         installer: UpdateInstaller,
         clock: () -> Long = System::currentTimeMillis,
-        installedVersion: String = BuildConfig.VERSION_NAME,
     ) : this(
         store = store,
         gateway = { etag, cached -> releaseGateway.fetchLatest(etag, cached) },
@@ -135,10 +134,10 @@ internal class AppUpdateViewModel(
         findCandidateApk = downloader::findCandidateApk,
         releaseFinalizedFile = downloader::releaseFinalizedFile,
         cleanupStaleFiles = { tag -> withContext(Dispatchers.IO) { downloader.cleanupStaleFiles(tag) } },
-        cleanupPartFiles = { withContext(Dispatchers.IO) { downloader.cleanupPartFiles() } },
+        apkCache = downloader,
         canRequestPackageInstalls = installer::canRequestPackageInstalls,
         clock = clock,
-        installedVersion = installedVersion,
+        installedVersion = inspector.installedPackage()?.versionName.orEmpty(),
     )
 
     private val scope: CoroutineScope = coroutineScope ?: viewModelScope
@@ -162,8 +161,8 @@ internal class AppUpdateViewModel(
     @Volatile private var checkGeneration = 0L
     private val actionMutex = Mutex()
     private val handoff = AppUpdateHandoff(
-        store, scope, installedVersion, verifyCachedApk, findCandidateApk, releaseFinalizedFile,
-        cleanupStaleFiles, cleanupPartFiles,
+        store, scope, installedVersion, verifyCachedApk, findCandidateApk,
+        cleanupStaleFiles, apkCache,
         canRequestPackageInstalls, installHost, _status, _permissionDenied, actionMutex,
         fetchLatest = ::fetchLatestRelease,
         clock = clock,
@@ -275,15 +274,14 @@ internal class AppUpdateViewModel(
             } catch (_: IOException) {
                 UpdateDownloadResult.Failed("Network error")
             }
-            var handedOff = false
             try {
                 actionMutex.withLock {
                     if (generation != activeDownloadGeneration || !handoff.isCurrentRelease(release)) return@withLock
-                    handedOff = true
                     handleDownloadResult(release, result, verifyingHostGeneration ?: initialHostGeneration)
                 }
             } finally {
-                if (!handedOff && result is UpdateDownloadResult.Ready) releaseFinalizedFile(result.file)
+                // The current Release keeps retry files protected independently of this transfer.
+                if (result is UpdateDownloadResult.Ready) releaseFinalizedFile(result.file)
             }
         }
         activeDownloadJob = job

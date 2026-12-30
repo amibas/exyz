@@ -38,22 +38,35 @@ internal class ApkInspector(
         archive = { pm.getPackageArchiveInfo(it.absolutePath, signingFlags())?.identity() },
     )
 
-    /** The caller runs archive parsing off the main thread. */
-    fun verify(file: File, tagName: String? = null): Boolean {
-        var accepted = false
-        try {
-            val candidate = archive(file) ?: return false
-            val current = installed() ?: return false
-            val versionMatches = tagName == null || candidate.versionName == tagName.removePrefix("v")
-            accepted = candidate.packageName == BuildConfig.APPLICATION_ID &&
-                versionMatches &&
-                candidate.versionCode > current.versionCode && candidate.canReplace(current)
-            return accepted
-        } catch (_: SecurityException) {
-            return false
-        } finally {
-            if (!accepted) file.delete()
-        }
+    fun installedPackage(): ApkIdentity? = try {
+        installed()?.takeIf { it.packageName == BuildConfig.APPLICATION_ID }
+    } catch (_: SecurityException) {
+        null
+    }
+
+    /** Parsing has no side effects. Only the cache owner can safely unlink a rejected file. */
+    fun verify(file: File, tagName: String): Boolean {
+        val candidate = inspect(file) ?: return false
+        val current = installedPackage() ?: return false
+        return candidate.packageName == current.packageName &&
+            candidate.versionName == tagName.removePrefix("v") &&
+            candidate.versionCode > current.versionCode && candidate.canReplace(current)
+    }
+
+    fun isObsolete(file: File): Boolean {
+        val current = installedPackage() ?: return false
+        val candidate = inspect(file) ?: return false
+        if (candidate.packageName != current.packageName) return false
+        if (candidate.versionCode <= current.versionCode) return true
+        val installedVersion = current.versionName?.let(ReleaseVersion::parse) ?: return false
+        val candidateVersion = candidate.versionName?.let(ReleaseVersion::parse) ?: return false
+        return candidateVersion <= installedVersion
+    }
+
+    private fun inspect(file: File): ApkIdentity? = try {
+        archive(file)
+    } catch (_: SecurityException) {
+        null
     }
 }
 

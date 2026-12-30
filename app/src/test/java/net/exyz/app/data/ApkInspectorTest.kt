@@ -16,7 +16,7 @@ class ApkInspectorTest {
         val file = temp.newFile()
         val inspector = ApkInspector({ current }, { archive })
         assertEquals(archive.toString(), accepted, inspector.verify(file, "v1.1.0"))
-        assertEquals("Retained $archive", accepted, file.exists())
+        assertEquals("Inspection must not unlink a file in use", true, file.exists())
     }
 
     @Test
@@ -25,6 +25,7 @@ class ApkInspectorTest {
         checkArchive(update.copy(versionCode = 1L shl 32), true)
         checkArchive(null, false)
         checkArchive(update.copy(packageName = "net.other.app"), false)
+        checkArchive(update, false, installed.copy(packageName = "net.other.app"))
         checkArchive(update.copy(versionName = "1.2.0"), false)
         checkArchive(update.copy(versionName = null), false)
         checkArchive(update.copy(versionCode = 42L), false)

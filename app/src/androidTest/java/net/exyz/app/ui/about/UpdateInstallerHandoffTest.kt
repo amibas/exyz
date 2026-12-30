@@ -34,6 +34,8 @@ import kotlinx.coroutines.cancel
 import net.exyz.app.R
 import net.exyz.app.data.APK_MIME_TYPE
 import net.exyz.app.data.AndroidUpdateInstaller
+import net.exyz.app.data.ApkInspector
+import net.exyz.app.data.AppUpdateDownloader
 import net.exyz.app.data.ReleaseCheckResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.UpdateDownloadResult
@@ -43,6 +45,7 @@ import net.exyz.app.state.UpdateFailureReason
 import net.exyz.app.state.UpdateInstallHost
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.state.AppUpdateViewModel
+import okhttp3.OkHttpClient
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -96,11 +99,16 @@ class UpdateInstallerHandoffTest {
         val installer = AndroidUpdateInstaller(context)
         val recorder = AtomicReference<RecordingActivity>()
         val result = AtomicReference<UpdateLaunchResult>()
+        val cache = AppUpdateDownloader(OkHttpClient(), context.cacheDir, ApkInspector({ null }, { null }))
+        val dispatched = AtomicReference<File>()
         try {
             instrumentation.runOnMainSync {
                 val activity = RecordingActivity()
                 recorder.set(activity)
-                result.set(installer.launchInstaller(activity, apkFile))
+                result.set(cache.withInstallerFile(apkFile) { snapshot ->
+                    dispatched.set(snapshot)
+                    installer.launchInstaller(activity, snapshot)
+                })
             }
 
             assertEquals(UpdateLaunchResult.Launched, result.get())
@@ -119,8 +127,10 @@ class UpdateInstallerHandoffTest {
             val uri = checkNotNull(intent.data)
             assertEquals("content", uri.scheme)
             assertEquals(authority, uri.authority)
-            assertEquals(apkFile.name, uri.lastPathSegment)
+            assertEquals(dispatched.get().name, uri.lastPathSegment)
             assertEquals(APK_MIME_TYPE, context.contentResolver.getType(uri))
+            assertTrue(apkFile.delete())
+            apkFile.writeText("replacement")
             val readBytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
             assertArrayEquals(payload, readBytes)
             context.contentResolver.openFileDescriptor(uri, "r").use { fd ->
@@ -128,6 +138,7 @@ class UpdateInstallerHandoffTest {
             }
             assertTrue(context.contentResolver.persistedUriPermissions.none { it.uri == uri })
         } finally {
+            dispatched.get()?.delete()
             apkFile.delete()
         }
     }

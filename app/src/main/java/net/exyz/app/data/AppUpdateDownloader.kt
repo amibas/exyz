@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -7,6 +8,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
@@ -16,8 +19,13 @@ import kotlin.coroutines.resume
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -48,8 +56,10 @@ internal class AppUpdateDownloader(
     private val freeSpaceBytes: (File) -> Long = { it.usableSpace },
     private val progressThrottleMs: Long = DEFAULT_PROGRESS_THROTTLE_MS,
     private val allowCleartextForTesting: Boolean = false,
+    private val deleteFile: (File) -> Boolean = File::delete,
 ) {
     private val updatesDir = File(cacheDir, UPDATE_CACHE_DIR_NAME)
+    private val installerDir = File(updatesDir, "installer")
 
     private val client = httpClient.forUpdates()
     private val idleProgress = UpdateDownloadProgress()
@@ -61,10 +71,57 @@ internal class AppUpdateDownloader(
     private val activeCall = AtomicReference<Call?>(null)
     private val activePartFile = AtomicReference<File?>(null)
     private val finalizedFile = AtomicReference<File?>(null)
+    private val verification = Mutex()
+    private var inspecting: File? = null
+    @Volatile private var retained: AppRelease? = null
+
+    fun retainRelease(release: AppRelease?) {
+        retained = release
+    }
+
+    private fun matchesTarget(tag: String, bytes: Long, sha256: String): Boolean {
+        val release = retained ?: return true
+        return release.tag == tag && release.asset.sizeBytes == bytes &&
+            release.asset.sha256.equals(sha256, ignoreCase = true)
+    }
 
     /** Keep the renamed file out of stale cleanup until its pending record is written. */
     fun releaseFinalizedFile(file: File) {
         finalizedFile.compareAndSet(file, null)
+    }
+
+    /** ACTION_VIEW can open its URI after a same-tag replacement, even in another app process. */
+    fun withInstallerFile(file: File, dispatch: (File) -> UpdateLaunchResult): UpdateLaunchResult {
+        val link = try {
+            synchronized(this) {
+                if (file.parentFile != updatesDir || Files.isSymbolicLink(file.toPath()) ||
+                    Files.isSymbolicLink(installerDir.toPath())
+                ) return UpdateLaunchResult.Unavailable
+                Files.createDirectories(installerDir.toPath())
+                val path = installerDir.toPath().resolve("${UUID.randomUUID()}.apk")
+                Files.createLink(path, file.toPath()).toFile()
+            }
+        } catch (_: IOException) {
+            return UpdateLaunchResult.Unavailable
+        } catch (_: SecurityException) {
+            return UpdateLaunchResult.Unavailable
+        } catch (_: UnsupportedOperationException) {
+            return UpdateLaunchResult.Unavailable
+        }
+        val result = dispatch(link)
+        if (result == UpdateLaunchResult.Unavailable) discard(link)
+        return result
+    }
+
+    // An unremoved entry is rediscovered and evaluated against fresh metadata on the next sweep.
+    private fun discard(file: File) {
+        try {
+            if (!deleteFile(file)) return
+        } catch (_: SecurityException) {
+            return
+        } catch (_: IOException) {
+            return
+        }
     }
 
     fun cancel() {
@@ -80,38 +137,34 @@ internal class AppUpdateDownloader(
         val expected = tag?.let(::apkFileName)
         return entries.firstOrNull { entry ->
             entry.isFile && entry.name.endsWith(".apk") &&
-                (expected == null || entry.name == expected) && !java.nio.file.Files.isSymbolicLink(entry.toPath())
+                (expected == null || entry.name == expected) && !Files.isSymbolicLink(entry.toPath())
         }
     }
 
-    /** Removes leftover non-APK files such as `.part` downloads while preserving candidate APKs. */
-    @Synchronized
-    fun cleanupPartFiles() {
-        val entries = updatesDir.listFiles() ?: return
-        val activePart = activePartFile.get()
-        val finalized = finalizedFile.get()
-        for (entry in entries) {
-            if (entry == activePart || entry == finalized || !entry.isFile) continue
-            if (!entry.name.endsWith(".apk")) entry.delete()
-        }
-    }
-
-    /** Removes leftover `.part` files and APKs that are not strictly newer or do not match [targetTagName]. */
+    /** Without a trusted target, retire only APKs confirmed obsolete by the installed package. */
     @Synchronized
     fun cleanupStaleFiles(targetTagName: String? = null) {
-        val entries = updatesDir.listFiles() ?: return
-        val expectedName = targetTagName?.let(::apkFileName)
-        for (entry in entries) {
-            if (entry == activePartFile.get() || entry == finalizedFile.get() || !entry.isFile) continue
+        if (!Files.isSymbolicLink(installerDir.toPath())) {
+            for (link in installerDir.listFiles().orEmpty()) {
+                if (link.isFile && !Files.isSymbolicLink(link.toPath()) && inspector.isObsolete(link)) discard(link)
+            }
+        }
+        val target = targetTagName?.let(ReleaseVersion::parseStrictTag)
+        for (entry in updatesDir.listFiles() ?: return) {
+            if (entry == activePartFile.get() || entry == finalizedFile.get() ||
+                entry == inspecting || entry.name == retained?.asset?.name || !entry.isFile
+            ) continue
             if (!entry.name.endsWith(".apk")) {
-                entry.delete()
+                discard(entry)
                 continue
             }
-            if (expectedName != null && entry.name != expectedName) {
-                entry.delete()
-                continue
+            if (Files.isSymbolicLink(entry.toPath())) continue
+            val version = ReleaseVersion.parseStrictTag(entry.nameWithoutExtension.removePrefix("Exyz-"))
+            if (target != null && version != null) {
+                if (version < target) discard(entry)
+            } else if (inspector.isObsolete(entry)) {
+                discard(entry)
             }
-            inspector.verify(entry, targetTagName)
         }
     }
 
@@ -121,8 +174,45 @@ internal class AppUpdateDownloader(
         expectedSha256: String,
         tagName: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        val valid = try {
-            apkFile.isFile && expectedBytes > 0 && apkFile.length() == expectedBytes &&
+        if (apkFile != File(updatesDir, apkFileName(tagName))) return@withContext false
+        verification.withLock {
+            val original = synchronized(this@AppUpdateDownloader) {
+                if (!matchesTarget(tagName, expectedBytes, expectedSha256)) return@withContext false
+                val attributes = apkFile.attributes() ?: return@withContext false
+                inspecting = apkFile
+                attributes
+            }
+            try {
+                val valid = matchesDigest(apkFile, expectedBytes, expectedSha256) && inspector.verify(apkFile, tagName)
+                synchronized(this@AppUpdateDownloader) {
+                    if (!matchesTarget(tagName, expectedBytes, expectedSha256) || !apkFile.stillMatches(original)) {
+                        return@withContext false
+                    }
+                    if (!valid) discard(apkFile)
+                    valid
+                }
+            } finally {
+                synchronized(this@AppUpdateDownloader) { inspecting = null }
+            }
+        }
+    }
+
+    private fun File.attributes(): BasicFileAttributes? = try {
+        Files.readAttributes(toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            .takeIf { it.isRegularFile }
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun File.stillMatches(original: BasicFileAttributes): Boolean {
+        val current = attributes() ?: return false
+        return current.fileKey() == original.fileKey() && current.size() == original.size() &&
+            current.lastModifiedTime() == original.lastModifiedTime() && current.creationTime() == original.creationTime()
+    }
+
+    private suspend fun matchesDigest(apkFile: File, expectedBytes: Long, expectedSha256: String): Boolean {
+        return try {
+            expectedBytes > 0 && apkFile.length() == expectedBytes &&
                 HEX_SHA256_PATTERN.matches(expectedSha256) && apkFile.inputStream().use { input ->
                     val digest = MessageDigest.getInstance("SHA-256")
                     val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
@@ -142,12 +232,6 @@ internal class AppUpdateDownloader(
         } catch (_: SecurityException) {
             false
         }
-        if (!valid) {
-            apkFile.delete()
-            return@withContext false
-        }
-        // ApkInspector also deletes a file that fails its package or signing checks.
-        inspector.verify(apkFile, tagName)
     }
 
     suspend fun download(
@@ -156,53 +240,77 @@ internal class AppUpdateDownloader(
         expectedSha256: String,
         tagName: String,
         onVerifying: () -> Unit = {},
-    ): UpdateDownloadResult = withContext(Dispatchers.IO) {
-        if (!inFlight.compareAndSet(false, true)) {
-            return@withContext UpdateDownloadResult.AlreadyRunning
+    ): UpdateDownloadResult {
+        val target = File(updatesDir, apkFileName(tagName))
+        return try {
+            withContext(Dispatchers.IO) {
+                transfer(downloadUrl, expectedBytes, expectedSha256, tagName, target, onVerifying)
+            }
+        } catch (cancelled: CancellationException) {
+            // Cancellation can discard Ready on the dispatch back to the caller.
+            releaseFinalizedFile(target)
+            throw cancelled
         }
+    }
+
+    private suspend fun transfer(
+        downloadUrl: String,
+        expectedBytes: Long,
+        expectedSha256: String,
+        tagName: String,
+        target: File,
+        onVerifying: () -> Unit,
+    ): UpdateDownloadResult {
+        if (!inFlight.compareAndSet(false, true)) return UpdateDownloadResult.AlreadyRunning
         cancelRequested.set(false)
         _progress.value = idleProgress
-        try {
+        return try {
             val url = releaseUrl(downloadUrl.trim(), allowCleartextForTesting)
-                ?: return@withContext UpdateDownloadResult.Failed("Invalid update URL")
+                ?: return UpdateDownloadResult.Failed("Invalid update URL")
             if (ReleaseVersion.parseStrictTag(tagName) == null || !HEX_SHA256_PATTERN.matches(expectedSha256) ||
                 expectedBytes <= 0L || expectedBytes > Long.MAX_VALUE - UPDATE_STORAGE_HEADROOM_BYTES
             ) {
-                return@withContext UpdateDownloadResult.IntegrityFailed("Invalid update integrity metadata")
+                return UpdateDownloadResult.IntegrityFailed("Invalid update integrity metadata")
             }
             val requiredBytes = expectedBytes + UPDATE_STORAGE_HEADROOM_BYTES
             if (!updatesDir.isDirectory && !updatesDir.mkdirs() && !updatesDir.isDirectory) {
-                return@withContext storageFailure(requiredBytes)
+                return storageFailure(requiredBytes)
             }
             val availableBytes = freeSpaceBytes(updatesDir)
             if (availableBytes < requiredBytes) {
-                return@withContext UpdateDownloadResult.InsufficientStorage(requiredBytes, availableBytes)
+                return UpdateDownloadResult.InsufficientStorage(requiredBytes, availableBytes)
             }
 
-            val target = File(updatesDir, apkFileName(tagName))
             val part = File(updatesDir, "${target.name}.part")
             activePartFile.set(part)
             _progress.value = UpdateDownloadProgress(totalBytes = expectedBytes)
             val call = client.newCall(Request.Builder().url(url).build())
             activeCall.set(call)
-            if (cancelRequested.get()) return@withContext UpdateDownloadResult.Cancelled
+            if (cancelRequested.get()) return UpdateDownloadResult.Cancelled
 
             val digest = MessageDigest.getInstance("SHA-256")
             val failure = call.executeCancellable { response ->
                 streamApk(response, part, expectedBytes, digest, call)
             }
-            if (cancelRequested.get()) return@withContext UpdateDownloadResult.Cancelled
-            if (failure != null) return@withContext failure
+            if (cancelRequested.get()) return UpdateDownloadResult.Cancelled
+            if (failure != null) return failure
             onVerifying()
             if (!digest.matchesSha256(expectedSha256)) {
-                return@withContext UpdateDownloadResult.IntegrityFailed("SHA-256 mismatch")
+                return UpdateDownloadResult.IntegrityFailed("SHA-256 mismatch")
             }
             currentCoroutineContext().ensureActive()
-            if (!finalizeFile(part, target)) return@withContext storageFailure(requiredBytes)
+            if (!matchesTarget(tagName, expectedBytes, expectedSha256)) return UpdateDownloadResult.Cancelled
+            if (!finalizeFile(part, target)) return storageFailure(requiredBytes)
             if (!inspector.verify(target, tagName)) {
+                discard(target)
                 releaseFinalizedFile(target)
-                return@withContext UpdateDownloadResult.IntegrityFailed("Package verification failed")
+                return UpdateDownloadResult.IntegrityFailed("Package verification failed")
             }
+            if (cancelRequested.get()) {
+                releaseFinalizedFile(target)
+                return UpdateDownloadResult.Cancelled
+            }
+            currentCoroutineContext().ensureActive()
             UpdateDownloadResult.Ready(target)
         } catch (io: IOException) {
             currentCoroutineContext().ensureActive()
@@ -210,7 +318,7 @@ internal class AppUpdateDownloader(
             else UpdateDownloadResult.Failed(io.message ?: "Network error")
         } finally {
             activeCall.set(null)
-            activePartFile.getAndSet(null)?.delete()
+            activePartFile.getAndSet(null)?.let(::discard)
             _progress.value = idleProgress
             inFlight.set(false)
         }
@@ -218,8 +326,12 @@ internal class AppUpdateDownloader(
 
     @Synchronized
     private fun finalizeFile(part: File, target: File): Boolean {
-        if (target.exists() && !target.delete()) return false
-        if (!part.renameTo(target)) return false
+        if (target == inspecting || target == finalizedFile.get()) return false
+        try {
+            Files.move(part.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (_: IOException) {
+            return false
+        }
         finalizedFile.set(target)
         activePartFile.set(null)
         return true

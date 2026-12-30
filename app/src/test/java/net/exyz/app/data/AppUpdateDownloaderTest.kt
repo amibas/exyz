@@ -3,6 +3,7 @@ package net.exyz.app.data
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -166,6 +167,8 @@ class AppUpdateDownloaderTest {
                 wrotePrefix1.await()
                 downloader.progress.first { it.bytesRead > 0L }
             }
+            downloader.cleanupStaleFiles("v1.2.0")
+            assertTrue(partFile.isFile)
             withTimeout(2_000L) { job.cancelAndJoin() }
             assertEquals(UpdateDownloadProgress(), downloader.progress.value)
             release1.complete(Unit)
@@ -199,7 +202,8 @@ class AppUpdateDownloaderTest {
     @Test
     fun cachedApkRequiresExactSizeDigestAndPackageEvenWhenTheSignerStillMatches() = runBlocking {
         val downloader = downloader()
-        val apk = temp.newFile("Exyz-v1.1.0.apk")
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk")
         suspend fun verify() = downloader.verifyCachedApk(apk, payload.size.toLong(), digest, "v1.1.0")
         apk.writeBytes(payload)
         assertTrue(verify())
@@ -212,6 +216,60 @@ class AppUpdateDownloaderTest {
         apk.writeBytes(payload)
         candidate = candidate.copy(signers = setOf("other"))
         assertFalse(verify())
+        assertFalse(apk.exists())
+    }
+
+    @Test
+    fun cleanupCannotUnlinkAnApkDuringInspectionOrDeleteItsReplacementOnRejection() = runBlocking {
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk").apply { writeBytes(payload) }
+        val inspecting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val cache = AppUpdateDownloader(client, temp.root, ApkInspector({ installed }, {
+            inspecting.complete(Unit)
+            runBlocking { resume.await() }
+            null
+        }))
+        val verification = async { cache.verifyCachedApk(apk, payload.size.toLong(), digest, "v1.1.0") }
+        try {
+            withTimeout(5_000) { inspecting.await() }
+            cache.cleanupStaleFiles("v1.2.0")
+            assertTrue(apk.isFile)
+            assertTrue(apk.renameTo(File(temp.root, "old.apk")))
+            apk.writeText("replacement")
+        } finally {
+            resume.complete(Unit)
+        }
+        assertFalse(verification.await())
+        assertEquals("replacement", apk.readText())
+    }
+
+    @Test
+    fun cancellingDuringFinalInspectionReleasesOnlyTheAbandonedFile() = runBlocking {
+        val inspecting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val cache = AppUpdateDownloader(client, temp.root, ApkInspector({ installed }, {
+            inspecting.complete(Unit)
+            runBlocking { resume.await() }
+            candidate
+        }), allowCleartextForTesting = true)
+        server.createContext("/update") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        val apk = File(directory, "Exyz-v1.1.0.apk")
+        val job = launch { cache.download(url, payload.size.toLong(), digest, "v1.1.0") }
+        try {
+            withTimeout(5_000) { inspecting.await() }
+            job.cancel()
+            cache.cleanupStaleFiles("v1.2.0")
+            assertTrue(apk.isFile)
+        } finally {
+            resume.complete(Unit)
+        }
+        withTimeout(5_000) { job.join() }
+        cache.cleanupStaleFiles("v1.2.0")
         assertFalse(apk.exists())
     }
 
@@ -396,7 +454,7 @@ class AppUpdateDownloaderTest {
         assertTrue(noTargetDownloader.findCandidateApk(null) in listOf(targetApk, newerApk))
         assertNull(noTargetDownloader.findCandidateApk("v1.3.0"))
         assertEquals(newerApk, noTargetDownloader.findCandidateApk("v1.1.0"))
-        noTargetDownloader.cleanupPartFiles()
+        noTargetDownloader.cleanupStaleFiles()
         assertFalse(partial.exists())
         assertTrue(newerApk.exists())
         assertTrue(targetApk.exists())
