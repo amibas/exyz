@@ -146,6 +146,7 @@ import net.exyz.app.state.withFavoriteOverrides
 import net.exyz.app.state.PoolsViewModel
 import net.exyz.app.state.PopularViewModel
 import net.exyz.app.state.PostDetailViewModel
+import net.exyz.app.state.PostVisitJournal
 import net.exyz.app.state.PreferenceState
 import net.exyz.app.state.SubscriptionsViewModel
 import net.exyz.app.data.OfflineNotesResolver
@@ -201,7 +202,6 @@ import net.exyz.app.ui.navigation.backdropBlurSupported
 import net.exyz.app.ui.navigation.hint
 import net.exyz.app.ui.navigation.isTopLevel
 import net.exyz.app.ui.navigation.mainDestinations
-import net.exyz.app.ui.navigation.visiblePostId
 import net.exyz.app.ui.pools.BookmarksSwitcher
 import net.exyz.app.ui.pools.PoolBookmarksScreen
 import net.exyz.app.ui.pools.PoolBrowserScreen
@@ -361,10 +361,12 @@ internal fun GalleryApp(
     backStack: NavBackStack<AppRoute> = rememberSaveable(site.id, saver = AppRouteBackStackSaver) {
         NavBackStack(AppRoute.Browse)
     },
+    visits: PostVisitJournal = viewModel(),
     selectSite: (Site) -> Unit,
 ) {
-    val navigator = remember(backStack) { AppNavigator(backStack) }
+    val navigator = remember(backStack, visits) { AppNavigator(backStack, visits) }
     val currentRoute = navigator.current
+    SideEffect { visits.retain(currentRoute as? AppRoute.PostDetail) }
     val activeDestination = navigator.activeDestination()
     val readingDestination = navigator.activeReadingDestination()
     val activeSearchEntryId = navigator.activeSearchEntryId()
@@ -1528,7 +1530,7 @@ internal fun GalleryApp(
                                     favorites = { grid(ProfileTab.FAVORITES) }, uploads = { grid(ProfileTab.UPLOADS) },
                                 )
                             }
-                            entry<AppRoute.PostDetail> { route ->
+                            entry<AppRoute.PostDetail>(clazzContentKey = { "post:${it.entryId}:${it.postId}" }) { route ->
                                 val uploadOwner = navigator.uploadOwner(route)
                                 val detailVm: PostDetailViewModel = viewModel(
                                     factory = viewModelFactory {
@@ -1572,16 +1574,24 @@ internal fun GalleryApp(
                                         (route.source != PostDetailSource.DOWNLOADS || it.id !in deniedIds &&
                                             downloadRecords[downloadKey(it)]?.passesContentFilter(safe, rules, prefs.blockAuthors) == true)
                                 }
-                                // A pending open expires when the entry is covered, restored or re-filtered.
-                                var entered by rememberSaveable(route) { mutableStateOf(false) }
-                                var opening by remember(route, currentRoute, waiting, safe, rules, prefs.blockAuthors) {
-                                    mutableStateOf(!entered && !waiting && currentRoute == route)
-                                }
-                                LaunchedEffect(route) { entered = true }
-                                LaunchedEffect(targetPost?.site, targetPost?.id, currentRoute) {
-                                    if (opening && targetPost != null && currentRoute.visiblePostId() == targetPost.id) {
-                                        opening = false
-                                        libraryVm.recordBrowsingHistory(targetPost)
+                                var presented by rememberSaveable { mutableStateOf(false) }
+                                LaunchedEffect(route, targetPost, currentRoute, detailState.error, detailState.vote.checking) {
+                                    synchronized(siteSession) {
+                                        if (navigator.current != route) return@synchronized
+                                        val post = targetPost?.takeIf {
+                                            detailVm.comments != null && detailVm.isPostPermitted(it) &&
+                                                it.id !in siteSession.postCache.revokedIds.value &&
+                                                (route.source != PostDetailSource.DOWNLOADS ||
+                                                    downloads.localRecord(it.id, site)?.let(siteSession::canReadOffline) == true)
+                                        }
+                                        if (post != null) {
+                                            presented = true
+                                            visits.take(route, post)?.let { visit ->
+                                                libraryVm.recordBrowsingHistory(visit.post)
+                                            }
+                                        } else if (!waiting && !detailState.vote.checking && (detailState.error != null || targetPost != null)) {
+                                            visits.retain(null)
+                                        }
                                     }
                                 }
                                 val commentsThread = detailVm.comments
@@ -1686,8 +1696,8 @@ internal fun GalleryApp(
                                             retryAfter > 0 -> null
                                             waiting -> siteSession.preferences::refresh
                                             else -> ({
-                                                opening = true
                                                 detailVm.retry()
+                                                if (!presented) visits.open(route)
                                             })
                                         },
                                         onLogin = if ((if (waiting) prefState.error else detailState.error).isActionableAccountError())

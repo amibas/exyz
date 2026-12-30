@@ -22,6 +22,28 @@ import net.exyz.app.model.Note
 import net.exyz.app.model.Post
 import net.exyz.app.model.VoteDirection
 import net.exyz.app.model.supportsNotes
+import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.navigation.PostDetailSource
+
+internal data class PostVisit(val post: Post, val origin: PostDetailSource)
+
+/** Deliberate openings awaiting their first visible, permitted detail; never saved to disk. */
+internal class PostVisitJournal : ViewModel() {
+    private var pending: AppRoute.PostDetail? = null
+    fun open(route: AppRoute.PostDetail) {
+        pending = route
+    }
+
+    fun retain(route: AppRoute?) {
+        if (pending != null && pending != route) pending = null
+    }
+
+    fun take(route: AppRoute.PostDetail, post: Post): PostVisit? {
+        if (pending != route || post.id != route.postId) return null
+        pending = null
+        return PostVisit(post, route.source)
+    }
+}
 
 internal data class PostDetailUiState(
     val post: Post? = null,
@@ -58,6 +80,7 @@ internal class PostDetailViewModel(
     @Volatile private var opening = 0L
     private var detailJob: kotlinx.coroutines.Job? = null
     private val ownerAccount = siteSession.accountGeneration
+    fun isPostPermitted(post: Post): Boolean = ownerAccount == siteSession.accountGeneration && votes.permits(post)
 
     val comments: CommentThread? = commentGateway?.let { gw ->
         CommentThread(

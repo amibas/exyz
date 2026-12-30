@@ -12,6 +12,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavBackStack
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
@@ -158,10 +159,11 @@ class SessionRestoreActivity : ComponentActivity() {
                 }
                 NavBackStack<AppRoute>(AppRoute.Browse, origin)
             }
-            navigator = AppNavigator(stack)
             CompositionLocalProvider(LocalViewModelStoreOwner provides graph.host.viewModelStoreOwnerFor(site)) {
+                val visits: PostVisitJournal = viewModel()
+                navigator = AppNavigator(stack, visits)
                 ExyzTheme {
-                    GalleryApp(site, graph.host.sessionFor(site), graph.settings, graph.db, graph.downloads, graph.updates, {}, stack) {}
+                    GalleryApp(site, graph.host.sessionFor(site), graph.settings, graph.db, graph.downloads, graph.updates, {}, stack, visits) {}
                 }
             }
         }

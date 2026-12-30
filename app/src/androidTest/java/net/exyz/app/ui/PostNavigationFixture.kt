@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavBackStack
 import androidx.room3.Room
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,14 +21,17 @@ import net.exyz.app.data.*
 import net.exyz.app.model.*
 import net.exyz.app.state.AppUpdateViewModel
 import net.exyz.app.state.GalleryAccountSession
+import net.exyz.app.state.PostVisitJournal
 import net.exyz.app.ui.about.TestPreferencesDataStore
 import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.navigation.AppNavigator
 import net.exyz.app.ui.theme.ExyzTheme
 import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 
 /** Real GalleryApp, Site session and Room; only the Site transport and media are controlled. */
 internal class PostNavigationFixture : AutoCloseable {
@@ -51,11 +55,13 @@ internal class PostNavigationFixture : AutoCloseable {
     @Volatile var pagedSearch = false
     @Volatile var missingId: Long? = null
     @Volatile var delayedId: Long? = null
+    @Volatile var brokenMedia = false
     val requestStarted = CountDownLatch(1)
     val releaseRequest = CountDownLatch(1)
     private fun wire(id: Long): String {
         val related = when (id) { 11L -> "[12,13]"; 12L -> "[11,13]"; 13L -> "[11,12]"; else -> "[]" }
-        return """{"id":$id,"rating":"s","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":8,"height":8,"artists":["artist"],"tags":["tag_$id"],"child_ids":$related,"pool_ids":[42]}"""
+        val media = if (brokenMedia) context.filesDir.resolve("missing.png").toURI() else image.toURI()
+        return """{"id":$id,"rating":"s","original":"$media","sample":"$media","preview":"$media","ext":"png","width":8,"height":8,"artists":["artist"],"tags":["tag_$id"],"description":"Description for $id","child_ids":$related,"pool_ids":[42]}"""
     }
     private val native = NativeClient(object : NativeBridgeTransport {
         override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
@@ -92,7 +98,7 @@ internal class PostNavigationFixture : AutoCloseable {
         }
         override fun cancel(requestId: Long) = Unit
     })
-    val libraries = SiteLibraryRepositories(context, db, site)
+    val libraries = SiteLibraryRepositories(context, db, site, historyNow = AtomicLong(1_000L)::incrementAndGet)
     val session = SiteSessionContainer(
         site, CredentialStore(context, site), libraries, GalleryGateway(site, native), CommentGateway(site, native),
         PreferencesGateway(site, settings, native), OfflineNotesRepository(RoomOfflineNotesStore(db.offlineNoteDao()), site),
@@ -100,8 +106,16 @@ internal class PostNavigationFixture : AutoCloseable {
     )
     private val downloads = DownloadCoordinator(context, db, settings, OkHttpClient(), native, scope)
     val stack = NavBackStack<AppRoute>(AppRoute.Browse)
+    val visits = PostVisitJournal()
+    val navigator = AppNavigator(stack, visits)
+    lateinit var activityNavigator: AppNavigator
 
     init { session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = "")) }
+
+    fun recordHistory(enabled: Boolean) = runBlocking {
+        settings.edit { it.copy(recordBrowsingHistory = enabled) }
+        withTimeout(5_000) { settings.settings.first { it.recordBrowsingHistory == enabled } }
+    }
 
     fun pageMode(paginated: Boolean) = runBlocking {
         settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(paginated = paginated, titleMode = ThumbnailTitleMode.ID)) }
@@ -143,10 +157,16 @@ internal class PostNavigationFixture : AutoCloseable {
     fun deleteFolder(id: String) = runBlocking { libraries.bookmarks.deleteFolder(id) }
     fun subscribe() = runBlocking { libraries.artistSubscriptions.subscribe("artist") }
     fun start(route: AppRoute) { if (route != AppRoute.Browse) stack.add(route) }
-    @Composable fun Show() { ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, stack) {} } }
+    @Composable fun Show() { ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, stack, visits) {} } }
     @Composable fun ShowRestorable(route: AppRoute) {
         val saved = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse, route) }
         ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, saved) {} }
+    }
+    @Composable fun ShowActivity() {
+        val saved = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse) }
+        val visits: PostVisitJournal = viewModel()
+        activityNavigator = AppNavigator(saved, visits)
+        ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, saved, visits) {} }
     }
     override fun close() {
         releaseRequest.countDown()
