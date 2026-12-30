@@ -15,7 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
 import com.sun.net.httpserver.HttpServer
 import net.exyz.app.BuildConfig
 import net.exyz.app.data.ApkIdentity
@@ -2198,6 +2199,7 @@ class AppUpdateViewModelTest {
         repository: SettingsRepository = store,
         current: ApkIdentity = installed,
         cache: AppUpdateDownloader = AppUpdateDownloader(OkHttpClient(), tempDir.root, ApkInspector({ current }, { identity })),
+        modelScope: CoroutineScope = scope,
     ): AppUpdateViewModel {
         return AppUpdateViewModel(
             store = repository,
@@ -2214,7 +2216,7 @@ class AppUpdateViewModelTest {
             installHost = fakeHost,
             clock = { now },
             installedVersion = checkNotNull(current.versionName),
-            coroutineScope = scope,
+            coroutineScope = modelScope,
         )
     }
 
@@ -3162,50 +3164,77 @@ class AppUpdateViewModelTest {
 
     @Test
     fun hostDetachAndNewerReleaseDuringStagingGuardDispatch() = kotlinx.coroutines.runBlocking {
-        for (supersede in listOf(false, true)) {
-            val repository = SettingsRepository(InMemoryPreferencesDataStore(), scope)
+        suspend fun awaitModelActions() {
+            val actions = coroutineContext.job.children.toList()
+            withTimeout(5_000) { actions.joinAll() }
+        }
+
+        for (supersede in listOf(true, false)) {
+            val prefs = GatedPreferences()
+            val repository = SettingsRepository(prefs, scope)
             updateFile.parentFile!!.mkdirs()
             updateFile.writeText("abc")
             val cache = AppUpdateDownloader(OkHttpClient(), tempDir.root, ApkInspector({ installed }, { replacement }))
             repository.editUpdateCheckState { it.copy(cachedUpdateReleaseJson = recoverySnapshot) }
-            val vm = recoveryModel(repository = repository, cache = cache)
-            withTimeout(5_000) { vm.status.first { it is UpdateStatus.ReadyToInstall } }
-            val otherApk = File(updateFile.parentFile, "Exyz-v1.9.0.apk").apply { writeText("other") }
+            val vm = recoveryModel(repository = repository, cache = cache, modelScope = this)
+            awaitModelActions()
+            val ready = UpdateStatus.ReadyToInstall(recoveryRelease, updateFile)
+            assertEquals(ready, vm.status.value)
 
-            val stagingEntered = CompletableDeferred<Unit>()
-            val allowDispatch = CompletableDeferred<Unit>()
-            val blocker = launch {
-                cache.withInstallerFile(otherApk) {
-                    stagingEntered.complete(Unit)
-                    allowDispatch.await()
-                    UpdateLaunchResult.Launched
+            val otherApk = File(updateFile.parentFile, "Exyz-v1.9.0.apk").apply { writeText("other") }
+            val staged = cache.withInstallerFile(otherApk) {
+                // Ready is also the startup state. Wait for this install's write before observing Ready again.
+                val saving = CompletableDeferred<Unit>()
+                prefs.beforeUpdate = {
+                    prefs.beforeUpdate = null
+                    saving.complete(Unit)
                 }
+                vm.installReady()
+                withTimeout(5_000) {
+                    saving.await()
+                    vm.status.first { it == ready }
+                }
+                if (supersede) {
+                    val fetched = CompletableDeferred<Unit>()
+                    response = {
+                        fetched.complete(Unit)
+                        ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3)
+                    }
+                    vm.checkNow()
+                    assertEquals(UpdateStatus.Checking, vm.status.value)
+                    withTimeout(5_000) { fetched.await() }
+                } else {
+                    vm.detachInstallHost(fakeHost)
+                }
+                assertTrue(updateFile.isFile)
+                UpdateLaunchResult.Launched
             }
-            withTimeout(5_000) { stagingEntered.await() }
-            vm.installReady()
-            if (supersede) {
-                response = { ReleaseCheckResult.Fetched(releaseV3, "v3", snapshotV3) }
-                vm.checkNow()
-            } else {
-                vm.detachInstallHost(fakeHost)
-            }
-            allowDispatch.complete(Unit)
-            withTimeout(5_000) { blocker.join() }
+            assertEquals(UpdateLaunchResult.Launched, staged)
+            awaitModelActions()
 
             assertEquals("supersede=$supersede", 0, installerLaunchCount)
             val marker = File(tempDir.root, "update-dispatched/${updateFile.name}")
             assertFalse("supersede=$supersede marker should not exist", marker.exists())
-            val expected = if (supersede) {
-                UpdateStatus.Available(releaseV3)
+            val saved = repository.readUpdateCheckState()
+            if (supersede) {
+                assertEquals(UpdateStatus.Available(releaseV3), vm.status.value)
+                assertEquals(snapshotV3, saved.cachedUpdateReleaseJson)
+                assertNull(saved.pendingInstallApkPath)
+                assertFalse(updateFile.exists())
             } else {
-                UpdateStatus.ReadyToInstall(recoveryRelease, updateFile)
+                assertEquals(ready, vm.status.value)
+                assertEquals(updateFile.absolutePath, saved.pendingInstallApkPath)
+                assertTrue(updateFile.isFile)
+                vm.attachInstallHost(fakeHost)
+                vm.onHostResumed()
+                awaitModelActions()
+                assertEquals(0, installerLaunchCount)
+                vm.installReady()
+                awaitModelActions()
+                assertEquals(1, installerLaunchCount)
+                assertEquals(updateFile, withTimeout(5_000) { firstLaunch.await() })
+                assertTrue(marker.isFile)
             }
-            assertEquals(
-                "supersede=$supersede",
-                expected,
-                withTimeout(5_000) { vm.status.first { it == expected } },
-            )
-            assertTrue(updateFile.isFile)
         }
     }
 
