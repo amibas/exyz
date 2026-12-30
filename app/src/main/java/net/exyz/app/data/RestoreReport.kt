@@ -12,7 +12,9 @@ internal enum class RestoreStatus { RESTORED, MATCHING, OMITTED, UNSELECTED, FAI
 internal data class RestoreTarget(val category: RestoreCategory, val site: Site? = null)
 
 /** Counts describe the verified contents after this step, not the number of edits. */
-internal data class RestoreOutcome(val status: RestoreStatus, val count: Int? = null, val folderCount: Int? = null)
+internal data class RestoreOutcome(val status: RestoreStatus, val count: Int? = null, val folderCount: Int? = null) {
+    val confirmed get() = status == RestoreStatus.RESTORED || status == RestoreStatus.MATCHING
+}
 
 /** Never retain the payload, session data, unknown input strings or storage exceptions in this report. */
 internal data class RestoreReport(
@@ -32,7 +34,12 @@ internal val libraryCategories = listOf(
     RestoreCategory.ARTIST_SUBSCRIPTIONS, RestoreCategory.BROWSING_HISTORY,
 )
 
-internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
+/** A guard rejected a stale basis before making any change. */
+internal class RestoreConflict : Exception()
+
+internal class RestoreRun(val report: RestoreReport, val plan: BackupRestorePlan, val needsConfirmation: Boolean)
+
+internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, previous: RestoreReport? = null) {
     private val outcomes = mutableMapOf<RestoreTarget, RestoreOutcome>()
     private var stoppedAt: RestoreTarget? = null
 
@@ -50,7 +57,13 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
             !options.applySettings -> RestoreStatus.UNSELECTED
             else -> RestoreStatus.NOT_ATTEMPTED
         })
+        for ((target, outcome) in previous?.outcomes.orEmpty()) {
+            if (outcome.confirmed || outcome.status == RestoreStatus.UNSELECTED) record(target, outcome)
+        }
     }
+
+    fun pending(category: RestoreCategory, site: Site? = null) =
+        outcomes[RestoreTarget(category, site)]?.status == RestoreStatus.NOT_ATTEMPTED
 
     private fun pending(omitted: Boolean) = RestoreOutcome(if (omitted) RestoreStatus.OMITTED else RestoreStatus.NOT_ATTEMPTED)
 
@@ -68,7 +81,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
     suspend fun restoreLibrary(store: BackupRestoreStore, before: BackupSiteSnapshot, after: BackupSiteSnapshot): Boolean {
         for (category in libraryCategories) {
             val target = RestoreTarget(category, before.site)
-            if (outcomes.getValue(target).status != RestoreStatus.NOT_ATTEMPTED) continue
+            if (!pending(category, before.site)) continue
             if (before.matches(category, after)) {
                 record(target, before.outcome(category, RestoreStatus.MATCHING))
                 continue
@@ -77,6 +90,8 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
             val returned = try {
                 store.replaceLibrary(category, before, after) { committed = true }
                 true
+            } catch (conflict: RestoreConflict) {
+                throw conflict
             } catch (_: Exception) {
                 false
             }
@@ -101,7 +116,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions) {
     }
 }
 
-private fun BackupSiteSnapshot.matches(category: RestoreCategory, other: BackupSiteSnapshot): Boolean = when (category) {
+internal fun BackupSiteSnapshot.matches(category: RestoreCategory, other: BackupSiteSnapshot): Boolean = when (category) {
     RestoreCategory.POST_BOOKMARKS -> bookmarks == other.bookmarks
     RestoreCategory.POOL_BOOKMARKS -> poolBookmarks.sameRows(other.poolBookmarks)
     RestoreCategory.READING_PROGRESS -> readingProgress.sameRows(other.readingProgress)

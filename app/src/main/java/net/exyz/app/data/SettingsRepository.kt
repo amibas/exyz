@@ -477,6 +477,20 @@ private fun parseStringList(raw: String?): List<String> =
     if (raw.isNullOrEmpty()) emptyList()
     else runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
+private fun parseStringListStrict(raw: String?): List<String> =
+    if (raw.isNullOrEmpty()) emptyList()
+    else kotlinx.serialization.json.Json.decodeFromString(raw)
+
+private fun Preferences.readBackupSettings(): BackupSettings {
+    val guests = buildMap {
+        for (site in Site.entries) {
+            val raw = this@readBackupSettings[scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)] ?: continue
+            put(site, decodeLocalSitePreferences(raw, site))
+        }
+    }
+    return BackupSettings.fromAppSettings(toAppSettings(), guests)
+}
+
 private fun parseGalleryPageDisplays(raw: String?): Map<GalleryPage, GalleryPageDisplay> {
     if (raw.isNullOrEmpty()) return emptyMap()
     return runCatching {
@@ -715,23 +729,37 @@ internal class SettingsRepository internal constructor(
         }
     }
 
-    suspend fun readBackupSettings(): BackupSettings {
-        val preferences = dataStore.data.first()
-        val guests = buildMap {
-            for (site in Site.entries) {
-                val raw = preferences[scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)] ?: continue
-                put(site, decodeLocalSitePreferences(raw, site))
-            }
-        }
-        return BackupSettings.fromAppSettings(preferences.toAppSettings(), guests)
-    }
+    suspend fun readBackupSettings(): BackupSettings = dataStore.data.first().readBackupSettings()
 
     suspend fun restoreBackupPreferences(
         backup: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        expected: BackupRestoreBasis? = null,
     ) {
         dataStore.edit { preferences ->
+            if (expected != null) {
+                if (backup != null) {
+                    if (!expected.settingsReadable || expected.settings == null) throw RestoreConflict()
+                    val current = preferences.readBackupSettings().normalized()
+                    if (!backup.sameBasis(current, expected.settings, includedSites)) throw RestoreConflict()
+                }
+                for ((site, searches) in savedSearches) {
+                    val basis = expected.sites.getValue(site)
+                    if (!basis.targetSavedSearchesReadable || basis.targetSavedSearches == null ||
+                        searches.scope != basis.targetScope
+                    ) {
+                        throw RestoreConflict()
+                    }
+                    val currentTarget = parseStringListStrict(preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, searches.scope)])
+                    if (currentTarget != basis.targetSavedSearches) throw RestoreConflict()
+                    if (expected.mode == RestoreMode.MERGE && basis.localScope != basis.targetScope) {
+                        if (!basis.localSavedSearchesReadable || basis.localSavedSearches == null) throw RestoreConflict()
+                        val currentLocal = parseStringListStrict(preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, basis.localScope)])
+                        if (currentLocal != basis.localSavedSearches) throw RestoreConflict()
+                    }
+                }
+            }
             if (backup != null) {
                 val restored = backup.applyTo(preferences.toAppSettings(), includedSites)
                 preferences.writeRestoredBackupSettings(backup, restored, includedSites)
@@ -767,3 +795,4 @@ internal class SettingsRepository internal constructor(
         }
     }
 }
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 

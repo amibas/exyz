@@ -1,6 +1,7 @@
 <resources>
     <string name="backup_preview_loading">Checking current data…</string>
     <string name="backup_preview_changed_notice">Local data changed since this preview opened. Review the updated impact before restoring.</string>
+    <string name="backup_preview_resume_notice">Restore continues with the remaining categories. Completed categories will be skipped. Closing keeps all changes so far.</string>
     <string name="backup_preview_unknown_notice">Some current data couldn’t be read. Affected items are marked unknown below.</string>
     <string name="backup_preview_settings_preserved">Settings will stay unchanged.</string>
     <string name="backup_preview_settings_matching">Settings already match current data.</string>
@@ -21,7 +22,7 @@
     <string name="backup_preview_impact_change">%1$s: %2$d → %3$d (backup: %4$d)</string>
     <string name="backup_preview_impact_update_same_count">%1$s: %2$d will be updated (backup: %3$d)</string>
     <string name="backup_preview_impact_clear">%1$s: clear %2$d local (backup is empty)</string>
-    <string name="backup_preview_impact_unchanged">%1$s: already matching (%2$d)</string>
+    <string name="backup_preview_impact_unchanged">%1$s: no changes (%2$d)</string>
     <string name="backup_preview_impact_omitted">%1$s: omitted, preserved</string>
     <string name="backup_preview_impact_omitted_count">%1$s: omitted, %2$d local preserved</string>
     <string name="backup_preview_impact_not_selected">%1$s: not selected, preserved</string>

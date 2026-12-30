@@ -424,11 +424,12 @@ private class FakePlanStore : BackupRestoreStore {
         settings: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        expected: BackupRestoreBasis,
     ) {
         writes += "preferences"
     }
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials) {
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?) {
         writes += "account:${site.id}"
     }
 }

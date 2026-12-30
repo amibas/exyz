@@ -107,9 +107,10 @@ internal class BrowsingHistoryRepository(
 
     suspend fun readSnapshot(): List<BrowsingHistoryEntry> = load()
 
-    suspend fun replaceSnapshot(items: List<BrowsingHistoryEntry>) = withContext(Dispatchers.IO) {
+    suspend fun replaceSnapshot(items: List<BrowsingHistoryEntry>, expected: List<BrowsingHistoryEntry>? = null) = withContext(Dispatchers.IO) {
         require(items.all { it.site == site })
         mutex.withLock {
+            if (expected != null && reloadLocked() != expected) throw RestoreConflict()
             val next = boundedBrowsingHistory(items.asSequence())
             store.replaceAll(site.id, next)
             _history.value = next

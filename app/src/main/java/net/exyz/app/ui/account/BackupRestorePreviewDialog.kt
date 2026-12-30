@@ -38,7 +38,11 @@ import net.exyz.app.data.BackupCategoryImpact
 import net.exyz.app.data.BackupImpactStatus
 import net.exyz.app.data.BackupSettingsRestorePlan
 import net.exyz.app.data.BackupSiteRestorePlan
+import net.exyz.app.data.RestoreCategory
 import net.exyz.app.data.RestoreMode
+import net.exyz.app.data.RestoreReport
+import net.exyz.app.data.RestoreStatus
+import net.exyz.app.data.RestoreTarget
 import java.text.DateFormat
 import java.util.Date
 
@@ -52,12 +56,14 @@ internal fun RestoreBackupPreviewDialog(
 ) {
     val summary = screen.backup.summary
     val plan = screen.plan
+    val progress = screen.progress
+    val completedSettings = progress?.outcomes?.get(RestoreTarget(RestoreCategory.SETTINGS))?.takeIf { it.confirmed }
     val locale = LocalConfiguration.current.locales[0]
     val exportedAt = remember(summary.exportedAt, locale) {
         DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(summary.exportedAt))
     }
     AlertDialog(
-        onDismissRequest = { if (!screen.checkingBeforeRestore) dismiss() },
+        onDismissRequest = dismiss,
         title = { Text(stringResource(R.string.backup_restore_preview)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -86,6 +92,9 @@ internal fun RestoreBackupPreviewDialog(
                         style = MaterialTheme.typography.bodyMedium,
                     )
                 }
+                if (progress != null) {
+                    Text(stringResource(R.string.backup_preview_resume_notice), style = MaterialTheme.typography.bodyMedium)
+                }
                 if (plan?.hasUnknownImpact == true) {
                     Text(
                         stringResource(R.string.backup_preview_unknown_notice),
@@ -99,17 +108,17 @@ internal fun RestoreBackupPreviewDialog(
                         label = R.string.backup_merge,
                         description = R.string.backup_merge_description,
                         selected = screen.options.mode == RestoreMode.MERGE,
-                        enabled = !screen.checkingBeforeRestore,
+                        enabled = progress == null,
                     ) { selectMode(RestoreMode.MERGE) }
                     RestoreModeChoice(
                         label = R.string.backup_replace,
                         description = R.string.backup_replace_description,
                         selected = screen.options.mode == RestoreMode.REPLACE,
-                        enabled = !screen.checkingBeforeRestore,
+                        enabled = progress == null,
                     ) { selectMode(RestoreMode.REPLACE) }
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val settingsEnabled = summary.includesSettings && !screen.checkingBeforeRestore
+                    val settingsEnabled = summary.includesSettings && progress == null
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
                             value = screen.options.applySettings,
@@ -123,7 +132,9 @@ internal fun RestoreBackupPreviewDialog(
                         Checkbox(checked = screen.options.applySettings, onCheckedChange = null, enabled = settingsEnabled)
                         Text(stringResource(R.string.backup_apply_settings))
                     }
-                    if (plan != null) {
+                    if (completedSettings != null) {
+                        OutcomeRow(RestoreCategory.SETTINGS, completedSettings)
+                    } else if (plan != null) {
                         SettingsImpactLines(plan.settings)
                     }
                 }
@@ -143,7 +154,8 @@ internal fun RestoreBackupPreviewDialog(
                         SiteImpactSection(
                             sitePlan = sitePlan,
                             includesAccounts = summary.includesAccounts,
-                            showSettingsPerSite = showSettingsPerSite,
+                            showSettingsPerSite = showSettingsPerSite && completedSettings == null,
+                            progress = progress,
                         )
                     }
                 }
@@ -151,16 +163,15 @@ internal fun RestoreBackupPreviewDialog(
         },
         confirmButton = {
             TextButton(
-                enabled = !screen.loadingPlan && plan != null && !screen.checkingBeforeRestore,
+                enabled = !screen.loadingPlan && plan != null,
                 onClick = confirmRestore,
             ) {
-                if (screen.checkingBeforeRestore) CircularProgressIndicator(Modifier.size(16.dp))
-                else Text(stringResource(R.string.backup_restore_action))
+                Text(stringResource(R.string.backup_restore_action))
             }
         },
         dismissButton = {
-            TextButton(onClick = dismiss, enabled = !screen.checkingBeforeRestore) {
-                Text(stringResource(R.string.cancel))
+            TextButton(onClick = dismiss) {
+                Text(stringResource(if (progress == null) R.string.cancel else R.string.close))
             }
         },
     )
@@ -202,24 +213,38 @@ private fun SiteImpactSection(
     sitePlan: BackupSiteRestorePlan,
     includesAccounts: Boolean,
     showSettingsPerSite: Boolean,
+    progress: RestoreReport?,
 ) {
+    fun pending(category: RestoreCategory): Boolean {
+        val outcome = progress?.outcomes?.get(RestoreTarget(category, sitePlan.site)) ?: return true
+        return !outcome.confirmed && outcome.status != RestoreStatus.UNSELECTED
+    }
     Column(Modifier.testTag("backup_preview_site_${sitePlan.site.id}"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(sitePlan.site.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-        CategoryImpactLine(R.string.backup_preview_category_post_bookmarks, sitePlan.postBookmarks)
-        CategoryImpactLine(R.string.backup_preview_category_bookmark_folders, sitePlan.bookmarkFolders)
-        CategoryImpactLine(R.string.backup_preview_category_pool_bookmarks, sitePlan.poolBookmarks)
-        CategoryImpactLine(R.string.backup_preview_category_reading_progress, sitePlan.readingProgress)
-        CategoryImpactLine(R.string.backup_preview_category_artist_subscriptions, sitePlan.artistSubscriptions)
-        CategoryImpactLine(R.string.backup_preview_category_browsing_history, sitePlan.browsingHistory)
-        CategoryImpactLine(R.string.backup_preview_category_saved_searches, sitePlan.savedSearches)
-        if (sitePlan.accountScopeChanges) {
+        if (progress != null) {
+            for ((target, outcome) in progress.outcomes) {
+                if (target.site == sitePlan.site && (!pending(target.category) || target.category == RestoreCategory.SESSION)) {
+                    OutcomeRow(target.category, outcome)
+                }
+            }
+        }
+        if (pending(RestoreCategory.POST_BOOKMARKS)) {
+            CategoryImpactLine(R.string.backup_preview_category_post_bookmarks, sitePlan.postBookmarks)
+            CategoryImpactLine(R.string.backup_preview_category_bookmark_folders, sitePlan.bookmarkFolders)
+        }
+        if (pending(RestoreCategory.POOL_BOOKMARKS)) CategoryImpactLine(R.string.backup_preview_category_pool_bookmarks, sitePlan.poolBookmarks)
+        if (pending(RestoreCategory.READING_PROGRESS)) CategoryImpactLine(R.string.backup_preview_category_reading_progress, sitePlan.readingProgress)
+        if (pending(RestoreCategory.ARTIST_SUBSCRIPTIONS)) CategoryImpactLine(R.string.backup_preview_category_artist_subscriptions, sitePlan.artistSubscriptions)
+        if (pending(RestoreCategory.BROWSING_HISTORY)) CategoryImpactLine(R.string.backup_preview_category_browsing_history, sitePlan.browsingHistory)
+        if (pending(RestoreCategory.SAVED_SEARCHES)) CategoryImpactLine(R.string.backup_preview_category_saved_searches, sitePlan.savedSearches)
+        if (sitePlan.accountScopeChanges && pending(RestoreCategory.SAVED_SEARCHES)) {
             Text(
                 stringResource(R.string.backup_preview_account_scope_searches),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
-        if (includesAccounts || sitePlan.account.status != BackupImpactStatus.OMITTED) {
+        if (pending(RestoreCategory.ACCOUNT) && (includesAccounts || sitePlan.account.status != BackupImpactStatus.OMITTED)) {
             AccountImpactLine(sitePlan)
         }
         if (showSettingsPerSite) {

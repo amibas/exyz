@@ -32,18 +32,26 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.ExyzApp
 import net.exyz.app.SiteSessionContainer
 import net.exyz.app.SiteSessionHost
 import net.exyz.app.R
 import net.exyz.app.data.BackupPayload
+import net.exyz.app.data.BackupAccount
+import net.exyz.app.data.BackupRestoreBasis
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreStore
 import net.exyz.app.data.BackupSavedSearches
 import net.exyz.app.data.BackupSettings
 import net.exyz.app.data.BackupSiteSnapshot
 import net.exyz.app.data.BackupSnapshot
+import net.exyz.app.data.CredentialStore
+import net.exyz.app.data.Credentials
+import net.exyz.app.data.RestoreMode
+import net.exyz.app.data.RestoreOptions
+import net.exyz.app.data.plan
 import net.exyz.app.data.LiveBackupStore
 import net.exyz.app.data.RestoreCategory
 import net.exyz.app.data.libraryCategories
@@ -148,7 +156,7 @@ class BackupRestoreSettingsTest {
         val downloads = (context.applicationContext as net.exyz.app.ExyzApp).appContainer.downloadCoordinator
         runBlocking {
             store.seedLibrary(library(720L))
-            store.restorePreferences(BackupSettings.fromAppSettings(AppSettings(
+            seedPreferences(BackupSettings.fromAppSettings(AppSettings(
                 downloadPreferences = DownloadPreferences(location = DownloadLocation.PICTURES),
             )), emptyMap(), Site.entries.toSet())
             downloads.initialize()
@@ -217,7 +225,7 @@ class BackupRestoreSettingsTest {
             val settings = BackupSettings.fromAppSettings(
                 AppSettings(siteContent = mapOf(Site.E621 to keptContent)), mapOf(Site.E621 to keptGuest),
             )
-            store.restorePreferences(settings, emptyMap(), Site.entries.toSet())
+            seedPreferences(settings, emptyMap(), Site.entries.toSet())
         }
         val backup = writeBackupJson(backupObject(
             "schemaVersion" to 1, "exportedAt" to 123, "encrypted" to false,
@@ -267,6 +275,7 @@ class BackupRestoreSettingsTest {
                 settings: BackupSettings?,
                 savedSearches: Map<Site, BackupSavedSearches>,
                 includedSites: Set<Site>,
+                expected: BackupRestoreBasis,
             ) {
                 throw IOException("preference write failed")
             }
@@ -329,6 +338,171 @@ class BackupRestoreSettingsTest {
         val actual = runBlocking { store.readLibrary(Site.E621, includeHistory = true) }
         assertEquals(library(741L).bookmarks, actual.bookmarks)
         assertEquals(library(740L).readingProgress, actual.readingProgress)
+    }
+
+    @Test
+    fun progressEditedAtCommitPausesReplaceAndClosingKeepsBothEdits() = withLiveStore { store ->
+        val reached = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val racing = object : BackupRestoreStore by store {
+            override suspend fun replaceLibrary(
+                category: RestoreCategory,
+                before: BackupSiteSnapshot,
+                after: BackupSiteSnapshot,
+                onCommitted: () -> Unit,
+            ) {
+                if (category == RestoreCategory.READING_PROGRESS) {
+                    reached.complete(Unit)
+                    resume.await()
+                }
+                store.replaceLibrary(category, before, after, onCommitted)
+            }
+        }
+        runBlocking { store.seedLibrary(library(760)) }
+        openGeneral(TestDocuments(partialBackup(library(761))), racing)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_replace).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+        node(R.string.backup_restore_action).performClick()
+        try {
+            compose.waitUntil(10_000) { reached.isCompleted }
+            runBlocking { appContainer.siteLibraries(Site.E621).readingProgress.save(760L, 762L, 3, 10, { false }) }
+        } finally {
+            resume.complete(Unit)
+        }
+        waitForText(R.string.backup_preview_changed_notice)
+        val posts = context.resources.getQuantityString(R.plurals.backup_post_bookmark_count, 1, 1)
+        val folders = context.resources.getQuantityString(R.plurals.backup_bookmark_folder_count, 1, 1)
+        val bookmarks = context.getString(R.string.backup_result_bookmark_counts, posts, folders)
+        compose.onNodeWithText(context.getString(R.string.backup_result_row, bookmarks, context.getString(R.string.backup_result_restored)))
+            .performScrollTo().assertIsDisplayed()
+        val label = context.getString(R.string.backup_preview_category_reading_progress)
+        compose.onNodeWithText(context.getString(R.string.backup_preview_impact_update_same_count, label, 1, 1))
+            .performScrollTo().assertIsDisplayed()
+        node(R.string.close).performClick()
+        node(R.string.backup_import).assertIsEnabled()
+        val actual = runBlocking { store.readLibrary(Site.E621, includeHistory = true) }
+        assertEquals(library(761).bookmarks, actual.bookmarks)
+        assertEquals(762L, actual.readingProgress.single().lastPostId)
+        assertEquals(library(760).artistSubscriptions, actual.artistSubscriptions)
+    }
+
+    @Test
+    fun ordinarySignInWinsAtAccountCommitAndSwitchAfterApprovalCannotRetargetSearches() = withLiveStore { store ->
+        val site = Site.E621
+        val ordinary = CredentialStore(context, site)
+        val settings = appContainer.settingsRepository
+        val original = ordinary.load()
+        val targetScope = "id:87563"
+        val otherScope = "id:87564"
+        val passphrase = "restore".toCharArray()
+        runBlocking {
+            val targetSearches = settings.savedSearches(site, targetScope)
+            val otherSearches = settings.savedSearches(site, otherScope)
+            try {
+                ordinary.clear()
+                settings.setSavedSearches(site, targetScope, listOf("first"))
+                settings.setSavedSearches(site, otherScope, listOf("second"))
+                val incoming = BackupSnapshot(
+                    sites = Site.entries.associateWith { BackupSiteSnapshot(it, savedSearches = listOf("imported")) },
+                    accounts = mapOf(site to BackupAccount(site, "incoming", "key", "87563")),
+                )
+                val racing = object : BackupRestoreStore by store {
+                    var switchAtAccount = true
+                    override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?) {
+                        if (switchAtAccount) {
+                            switchAtAccount = false
+                            ordinary.save(Credentials("another", "local", "87564"))
+                        }
+                        store.saveCredentials(site, credentials, expected)
+                    }
+
+                    override suspend fun restorePreferences(
+                        settings: BackupSettings?,
+                        savedSearches: Map<Site, BackupSavedSearches>,
+                        includedSites: Set<Site>,
+                        expected: BackupRestoreBasis,
+                    ) {
+                        ordinary.save(Credentials("another", "rotated", "87564"))
+                        store.restorePreferences(settings, savedSearches, includedSites, expected)
+                    }
+                }
+                val coordinator = BackupRestoreCoordinator(racing)
+                val file = coordinator.inspect(encodeBackup(BackupPayload(123, incoming), passphrase))
+                val plan = coordinator.plan(coordinator.preview(file, passphrase), RestoreOptions(RestoreMode.REPLACE))
+                val account = coordinator.restore(plan) {}
+                assertTrue(account.needsConfirmation)
+                assertEquals("local", store.readCredentials(site)?.key)
+                val searches = coordinator.restore(account.plan, account.report) {}
+                assertTrue(searches.needsConfirmation)
+                assertEquals("rotated", store.readCredentials(site)?.key)
+                assertEquals(otherScope, searches.plan.basis.sites.getValue(site).targetScope)
+                assertEquals(listOf("first"), settings.savedSearches(site, targetScope))
+                assertEquals(listOf("second"), settings.savedSearches(site, otherScope))
+            } finally {
+                passphrase.fill('\u0000')
+                if (original == null) ordinary.clear() else ordinary.save(original)
+                settings.setSavedSearches(site, targetScope, targetSearches)
+                settings.setSavedSearches(site, otherScope, otherSearches)
+            }
+        }
+    }
+
+    @Test
+    fun ordinarySettingsAndSearchWritesAtCommitInvalidateTheWholePreferencesEdit() = withLiveStore { store ->
+        val repo = appContainer.settingsRepository
+        val site = Site.E621
+        runBlocking {
+            val scope = store.readCredentials(site)?.accountScope()
+            repo.setSavedSearches(site, scope, listOf("local"))
+            val initial = store.readSettings()
+            val backup = BackupSnapshot(
+                sites = Site.entries.associateWith { BackupSiteSnapshot(it, savedSearches = listOf("backup")) },
+                settings = initial.copy(showNotes = !initial.showNotes),
+            )
+            val racing = object : BackupRestoreStore by store {
+                var edit = 0
+                override suspend fun restorePreferences(
+                    settings: BackupSettings?,
+                    savedSearches: Map<Site, BackupSavedSearches>,
+                    includedSites: Set<Site>,
+                    expected: BackupRestoreBasis,
+                ) {
+                    when (edit++) {
+                        0 -> repo.saveDownloadPreferences(initial.download.copy(wifiOnly = !initial.download.wifiOnly))
+                        1 -> repo.setLocalPreferences(site, null, """{"blacklisted_tags":"fresh"}""")
+                        2 -> repo.setSavedSearches(site, scope, listOf("edited"))
+                    }
+                    store.restorePreferences(settings, savedSearches, includedSites, expected)
+                }
+            }
+            val coordinator = BackupRestoreCoordinator(racing)
+            val prepared = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123, backup))))
+            var run = coordinator.restore(coordinator.plan(prepared, RestoreOptions(RestoreMode.REPLACE))) {}
+            assertTrue(run.needsConfirmation)
+            assertEquals(!initial.download.wifiOnly, store.readSettings().download.wifiOnly)
+            assertEquals(listOf("local"), repo.savedSearches(site, scope))
+            run = coordinator.restore(run.plan, run.report) {}
+            assertTrue(run.needsConfirmation)
+            assertEquals("fresh", store.readSettings().guestPreferences[site]?.blocked)
+            run = coordinator.restore(run.plan, run.report) {}
+            assertTrue(run.needsConfirmation)
+            assertEquals(listOf("edited"), repo.savedSearches(site, scope))
+            assertEquals(initial.showNotes, store.readSettings().showNotes)
+            assertTrue(coordinator.restore(run.plan, run.report) {}.report.complete)
+            assertEquals(listOf("backup"), repo.savedSearches(site, scope))
+            assertEquals(!initial.showNotes, store.readSettings().showNotes)
+        }
+    }
+
+    private suspend fun seedPreferences(
+        settings: BackupSettings?,
+        searches: Map<Site, BackupSavedSearches>,
+        sites: Set<Site>,
+    ) {
+        appContainer.settingsRepository.restoreBackupPreferences(settings, searches, sites)
+        if (settings != null) appContainer.downloadCoordinator.reloadSettings()
     }
 
     private suspend fun LiveBackupStore.seedLibrary(snapshot: BackupSiteSnapshot) {
@@ -547,13 +721,13 @@ class BackupRestoreSettingsTest {
                 })
         }
         try {
-            runBlocking { store.restorePreferences(null, searches.mapValues { (_, value) -> value.copy(queries = emptyList()) }, searches.keys) }
+            runBlocking { seedPreferences(null, searches.mapValues { (_, value) -> value.copy(queries = emptyList()) }, searches.keys) }
             test(store)
         } finally {
             clearSession()
             runBlocking {
                 libraries.values.forEach { store.seedLibrary(it) }
-                store.restorePreferences(settings, searches, searches.keys)
+                seedPreferences(settings, searches, searches.keys)
             }
         }
     }

@@ -1,6 +1,7 @@
 <resources>
     <string name="backup_preview_loading">正在检查当前数据…</string>
     <string name="backup_preview_changed_notice">打开预览后本地数据已发生变化。请先查看更新后的影响再恢复。</string>
+    <string name="backup_preview_resume_notice">继续恢复时将跳过已完成的类别，只处理剩余项目。关闭会保留目前的所有更改。</string>
     <string name="backup_preview_unknown_notice">部分当前数据无法读取。受影响的项目已在下方标为未知。</string>
     <string name="backup_preview_settings_preserved">设置将保持不变。</string>
     <string name="backup_preview_settings_matching">设置已与当前数据一致。</string>
@@ -21,7 +22,7 @@
     <string name="backup_preview_impact_change">%1$s：%2$d → %3$d（备份：%4$d）</string>
     <string name="backup_preview_impact_update_same_count">%1$s：将更新 %2$d 项（备份：%3$d）</string>
     <string name="backup_preview_impact_clear">%1$s：将清空本地 %2$d 项（备份为空）</string>
-    <string name="backup_preview_impact_unchanged">%1$s：已一致（%2$d）</string>
+    <string name="backup_preview_impact_unchanged">%1$s：无变化（%2$d）</string>
     <string name="backup_preview_impact_omitted">%1$s：未包含，保持不变</string>
     <string name="backup_preview_impact_omitted_count">%1$s：未包含，保留本地 %2$d 项</string>
     <string name="backup_preview_impact_not_selected">%1$s：未选择，保持不变</string>

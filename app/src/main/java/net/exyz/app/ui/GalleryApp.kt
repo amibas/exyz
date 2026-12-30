@@ -958,7 +958,7 @@ internal fun GalleryApp(
                                 siteSession.account.value = siteSession.account.value.copy(busy = true, error = null)
                                 scope.launch {
                                     try {
-                                        siteSession.signIn(username, key, session.credentialStore::save)
+                                        siteSession.signIn(username, key) { save(session.credentialStore, it) }
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
@@ -972,8 +972,10 @@ internal fun GalleryApp(
                             }
                         },
                         logout = {
-                            session.credentialStore.clear()
-                            siteSession.switchAccount(net.exyz.app.data.Credentials.ANONYMOUS)
+                            scope.launch {
+                                session.credentialStore.clear()
+                                siteSession.switchAccount(net.exyz.app.data.Credentials.ANONYMOUS)
+                            }
                         },
                         setSafeOnly = { enabled ->
                             settingsStore.edit { s -> s.updateContent(site) { it.copy(safeOnly = enabled) } }
