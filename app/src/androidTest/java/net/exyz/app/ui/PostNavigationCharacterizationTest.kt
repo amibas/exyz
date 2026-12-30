@@ -1,23 +1,33 @@
 package net.exyz.app.ui
 
 import android.os.Bundle
+import android.app.Activity
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
 import net.exyz.app.ui.navigation.AppNavigator
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
 import org.junit.Assert.*
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 
-/** Evidence is emitted as instrumentation status, including correction candidates, not asserted as contracts. */
+/** Checks deliberate Visits in Room and reports source-specific traversal for the sequence journeys. */
 class PostNavigationCharacterizationTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private var callbacks: Application.ActivityLifecycleCallbacks? = null
+
+    @After fun detach() {
+        callbacks?.let { (context.applicationContext as Application).unregisterActivityLifecycleCallbacks(it) }
+    }
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val context = instrumentation.targetContext
     private fun label(id: Int) = context.getString(id)
@@ -187,7 +197,7 @@ class PostNavigationCharacterizationTest {
         compose.runOnIdle { g.filter("") }
         waitDetail(11)
         evidence("browse.revealed", neighborState())
-        evidence("browse.revealHistoryUnchanged", before == g.history())
+        assertEquals(before, g.history())
         back()
         waitText("#11")
         g.order = listOf(14, 11, 12)
@@ -278,16 +288,22 @@ class PostNavigationCharacterizationTest {
         related(12)
         waitVisit(g, 12)
         val beforeBack = g.history().associate { it.postId to it.viewedAt }
+        assertEquals(mapOf(11L to 1_001L, 12L to 1_002L), beforeBack)
         val stackBeforeReselect = g.stack.toList()
-        compose.runOnIdle { AppNavigator(g.stack).openRelatedPost(12) }
+        compose.runOnIdle { g.navigator.openRelatedPost(12) }
         waitDetail(12)
+        assertEquals(stackBeforeReselect, g.stack.toList())
+        assertEquals(beforeBack, g.history().associate { it.postId to it.viewedAt })
         evidence("related.currentReselection", "stackBefore=$stackBeforeReselect stackAfter=${g.stack.toList()} history=${g.history().associate { it.postId to it.viewedAt }}")
         back()
         waitDetail(11)
         evidence("related.back", "before=$beforeBack after=${g.history().associate { it.postId to it.viewedAt }}")
+        assertEquals(beforeBack, g.history().associate { it.postId to it.viewedAt })
         related(12)
         waitVisit(g, 12, after = beforeBack.getValue(12L))
         related(11)
+        waitVisit(g, 11, after = beforeBack.getValue(11L))
+        assertEquals(listOf(11L to 1_004L, 12L to 1_003L), g.history().map { it.postId to it.viewedAt })
         evidence("related.explicitUnwind", g.history().map { it.postId to it.viewedAt })
         evidence("related.stack", g.stack.toList())
     }
@@ -296,16 +312,36 @@ class PostNavigationCharacterizationTest {
         g.pageMode(false)
         compose.setContent { g.Show() }
         open(11)
+        waitVisit(g, 11)
+        detailControl(label(R.string.description_title))
+        detailControl("Description for 11")
+        detailControl(label(R.string.description_title)).performClick()
+        compose.onNodeWithText("Description for 11").assertDoesNotExist()
         related(12)
         waitVisit(g, 12)
+        detailControl("Description for 12")
+        detailControl(label(R.string.description_title)).performClick()
         detailControl(label(R.string.previous_artwork)).assertIsEnabled().performClick()
         waitDetail(11)
+        waitVisit(g, 11, after = 1_001L)
+        detailControl("Description for 11")
         evidence("related.duplicate.stack", g.stack.toList())
         related(13)
         waitVisit(g, 13)
         related(11)
+        waitVisit(g, 11, after = 1_003L)
+        detailControl("Description for 11")
         evidence("related.duplicateUnwind.stack", g.stack.toList())
         evidence("related.duplicateUnwind.history", g.history().map { it.postId to it.viewedAt })
+        val unwound = g.history()
+        assertEquals(listOf(11L to 1_005L, 13L to 1_004L, 12L to 1_002L), unwound.map { it.postId to it.viewedAt })
+        back()
+        waitDetail(11)
+        detailControl(label(R.string.description_title))
+        compose.onNodeWithText("Description for 11").assertDoesNotExist()
+        assertEquals(unwound, g.history())
+        back()
+        awaitOne(hasText("#11") and hasClickAction()).assertIsDisplayed()
     }
 
     @Test fun readerReturnAndPolicyCoveredOverlay() = PostNavigationFixture().use { g ->
@@ -314,6 +350,7 @@ class PostNavigationCharacterizationTest {
         open(11)
         waitVisit(g, 11)
         val visited = g.history()
+        assertTrue(g.progress().isEmpty())
         detailControl(context.getString(R.string.artwork_pool_id, 42)).performClick()
         waitText("Chapter").assertIsDisplayed()
         compose.waitUntil(10_000) { g.progress().any { it.poolId == 42L && it.lastPostId == 11L } }
@@ -321,7 +358,8 @@ class PostNavigationCharacterizationTest {
         back()
         waitDetail(11)
         evidence("pool.return", "historyBefore=$visited historyAfter=${g.history()} readerProgress=$readerProgress afterProgress=${g.progress()}")
-        evidence("pool.returnHistoryUnchanged", visited == g.history())
+        assertEquals(visited, g.history())
+        assertEquals(readerProgress, g.progress())
         detailControl(label(R.string.view_original)).performClick()
         awaitOne(hasContentDescription(label(R.string.close))).assertIsDisplayed()
         compose.runOnIdle { g.filter("tag_11") }
@@ -331,7 +369,8 @@ class PostNavigationCharacterizationTest {
         compose.runOnIdle { g.filter("") }
         waitDetail(11)
         compose.onNodeWithContentDescription(label(R.string.close)).assertDoesNotExist()
-        evidence("overlay.revealHistoryUnchanged", visited == g.history())
+        assertEquals(visited, g.history())
+        assertEquals(readerProgress, g.progress())
     }
 
     @Test fun permittedDetailWithoutItsSearchOrigin() = PostNavigationFixture().use { g ->
@@ -339,15 +378,17 @@ class PostNavigationCharacterizationTest {
         g.start(AppRoute.PostDetail(11, PostDetailSource.SEARCH))
         compose.setContent { g.Show() }
         waitDetail(11)
-        waitVisit(g, 11)
-        evidence("missingOrigin.detail", "neighbors=${neighborState()} history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        assertEquals("previous=false,next=false", neighborState())
+        assertTrue(g.history().isEmpty())
     }
 
     @Test fun policyHidesDelayedDetailBeforeItBecomesVisible() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         g.delayedId = 91
-        g.start(AppRoute.PostDetail(91, PostDetailSource.SEARCH))
+        g.start(AppRoute.Search("fox"))
         compose.setContent { g.Show() }
+        waitText("#11")
+        compose.runOnIdle { g.navigator.openPost(91, PostDetailSource.SEARCH) }
         compose.waitUntil(10_000) { g.requestStarted.count == 0L }
         compose.runOnIdle { g.filter("tag_91") }
         g.releaseRequest.countDown()
@@ -357,6 +398,7 @@ class PostNavigationCharacterizationTest {
         evidence("delayed.hidden", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
         compose.runOnIdle { g.filter("") }
         compose.waitForIdle()
+        assertTrue(g.history().isEmpty())
         val needsRetry = compose.onNodeWithText(label(R.string.filtered_post)).isDisplayed()
         evidence("delayed.policyRelaxed", "needsRetry=$needsRetry history=${g.history()}")
         if (needsRetry) {
@@ -364,7 +406,66 @@ class PostNavigationCharacterizationTest {
             waitVisit(g, 91)
         }
         waitDetail(91)
-        evidence("delayed.revealed", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        assertEquals(listOf(91L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        assertTrue(g.progress().isEmpty())
+    }
+
+    @Test fun pendingOpeningFinishesOnceAfterActivityRecreation() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.delayedId = 91
+        val activityClass = compose.activity.javaClass
+        fun attach(activity: ComponentActivity) = activity.setContent { g.ShowActivity() }
+        callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity.javaClass == activityClass && activity is ComponentActivity) attach(activity)
+            }
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }.also { (context.applicationContext as Application).registerActivityLifecycleCallbacks(it) }
+        compose.activityRule.scenario.onActivity { attach(it) }
+        waitText("#11")
+        compose.runOnIdle { g.activityNavigator.openPost(91, PostDetailSource.BROWSE) }
+        compose.waitUntil(10_000) { g.requestStarted.count == 0L }
+        assertTrue(g.history().isEmpty())
+        compose.activityRule.scenario.recreate()
+        g.releaseRequest.countDown()
+        waitDetail(91)
+        waitVisit(g, 91)
+        assertEquals(listOf(91L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        compose.activityRule.scenario.recreate()
+        waitDetail(91)
+        assertEquals(listOf(91L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        assertTrue(g.progress().isEmpty())
+    }
+
+    @Test fun disabledHistoryStillAllowsVisibleDetail() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.recordHistory(false)
+        compose.setContent { g.Show() }
+        open(11)
+        assertTrue(g.history().isEmpty())
+        assertTrue(g.progress().isEmpty())
+        back()
+        waitText("#11")
+        g.recordHistory(true)
+        open(11)
+        waitVisit(g, 11)
+        assertEquals(listOf(11L to 1_001L), g.history().map { it.postId to it.viewedAt })
+    }
+
+    @Test fun failedMediaDoesNotUndoVisit() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.brokenMedia = true
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        awaitOne(hasContentDescription(label(R.string.retry_image))).assertIsDisplayed()
+        assertEquals(listOf(11L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        assertTrue(g.progress().isEmpty())
     }
 
     @Test fun missingAndAbandonedDetailsDoNotWrite() = PostNavigationFixture().use { g ->
@@ -377,7 +478,7 @@ class PostNavigationCharacterizationTest {
         back()
         waitText("#11").assertIsDisplayed()
         g.delayedId = 91
-        compose.runOnIdle { AppNavigator(g.stack).openPost(91, PostDetailSource.SEARCH) }
+        compose.runOnIdle { g.navigator.openPost(91, PostDetailSource.SEARCH) }
         compose.waitUntil(10_000) { g.requestStarted.count == 0L }
         back()
         waitText("#11").assertIsDisplayed()

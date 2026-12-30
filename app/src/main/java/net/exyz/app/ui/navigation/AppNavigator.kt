@@ -2,6 +2,7 @@ package net.exyz.app.ui.navigation
 
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.state.normalizeSearchQuery
+import net.exyz.app.state.PostVisitJournal
 import net.exyz.app.ui.account.SettingsSection
 
 /**
@@ -12,6 +13,7 @@ import net.exyz.app.ui.account.SettingsSection
  */
 internal class AppNavigator(
     private val backStack: MutableList<AppRoute>,
+    private val visits: PostVisitJournal? = null,
 ) {
     val current: AppRoute
         get() = backStack.lastOrNull() ?: AppRoute.Browse
@@ -82,11 +84,11 @@ internal class AppNavigator(
         source: PostDetailSource = PostDetailSource.from(activeDestination()),
         profileTab: ProfileTab = ProfileTab.UPLOADS,
     ) {
+        if (current.visiblePostId() == postId) return
         val profileEntryId = if (source == PostDetailSource.PROFILE) (current as? AppRoute.UserProfile)?.entryId else null
         val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab)
-        if (current != next) {
-            backStack.add(next)
-        }
+        visits?.open(next)
+        backStack.add(next)
     }
 
     fun uploadOwner(route: AppRoute.PostDetail): Long? {
@@ -97,28 +99,28 @@ internal class AppNavigator(
     }
 
     fun openRelatedPost(postId: Long) {
-        val trailingStart = trailingPostDetailStartIndex()
-        if (trailingStart >= 0) {
-            for (i in trailingStart..backStack.lastIndex) {
-                val entry = backStack[i] as AppRoute.PostDetail
-                if (entry.postId == postId) {
-                    while (backStack.lastIndex > i) {
-                        backStack.removeAt(backStack.lastIndex)
-                    }
-                    return
-                }
+        val origin = current as? AppRoute.PostDetail ?: return openPost(postId)
+        if (origin.postId == postId) return
+        for (index in backStack.lastIndex - 1 downTo 0) {
+            val entry = backStack[index] as? AppRoute.PostDetail ?: break
+            if (entry.postId == postId) {
+                visits?.open(entry)
+                while (backStack.lastIndex > index) backStack.removeAt(backStack.lastIndex)
+                return
             }
         }
-        val origin = current as? AppRoute.PostDetail
-        val source = origin?.source ?: PostDetailSource.from(activeDestination())
-        backStack.add(AppRoute.PostDetail(postId, source, origin?.profileEntryId, origin?.profileTab ?: ProfileTab.UPLOADS))
+        val next = origin.copy(postId = postId, entryId = java.util.UUID.randomUUID().toString())
+        visits?.open(next)
+        backStack.add(next)
     }
 
     fun replaceTopPost(postId: Long) {
         val top = current
         if (top is AppRoute.PostDetail) {
             if (top.postId != postId) {
-                backStack[backStack.lastIndex] = top.copy(postId = postId)
+                val next = top.copy(postId = postId)
+                visits?.open(next)
+                backStack[backStack.lastIndex] = next
             }
         } else {
             openPost(postId)
@@ -218,15 +220,6 @@ internal class AppNavigator(
     fun resetForSite() {
         backStack.clear()
         backStack.add(AppRoute.Browse)
-    }
-
-    private fun trailingPostDetailStartIndex(): Int {
-        var idx = backStack.lastIndex
-        if (idx < 0 || backStack[idx] !is AppRoute.PostDetail) return -1
-        while (idx > 0 && backStack[idx - 1] is AppRoute.PostDetail) {
-            idx -= 1
-        }
-        return idx
     }
 
 }

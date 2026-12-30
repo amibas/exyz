@@ -81,6 +81,7 @@ internal sealed interface AppRoute : NavKey {
         val source: PostDetailSource = PostDetailSource.BROWSE,
         val profileEntryId: String? = null,
         val profileTab: ProfileTab = ProfileTab.UPLOADS,
+        val entryId: String = java.util.UUID.randomUUID().toString(),
     ) : AppRoute
 
     @Serializable data class UserProfile(

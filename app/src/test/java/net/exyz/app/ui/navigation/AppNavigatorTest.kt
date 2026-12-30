@@ -19,7 +19,10 @@ class AppNavigatorTest {
         navigator.openUserProfile(17, "Reader")
         val profile = navigator.current as AppRoute.UserProfile
         navigator.openPost(101, PostDetailSource.PROFILE)
-        assertEquals(AppRoute.PostDetail(101, PostDetailSource.PROFILE, profile.entryId), navigator.current)
+        val upload = navigator.current as AppRoute.PostDetail
+        assertEquals(101L, upload.postId)
+        assertEquals(PostDetailSource.PROFILE, upload.source)
+        assertEquals(profile.entryId, upload.profileEntryId)
         val restored = json.decodeFromString(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), navigator.current))
         assertEquals(navigator.current, restored)
         navigator.replaceTopPost(102)
@@ -27,7 +30,10 @@ class AppNavigatorTest {
         navigator.onAccountChanged(signedIn = true, switched = false)
         assertEquals(17L, navigator.uploadOwner(navigator.current as AppRoute.PostDetail))
         navigator.openRelatedPost(103)
-        assertEquals(AppRoute.PostDetail(103, PostDetailSource.PROFILE, profile.entryId), navigator.current)
+        val related = navigator.current as AppRoute.PostDetail
+        assertEquals(103L, related.postId)
+        assertEquals(PostDetailSource.PROFILE, related.source)
+        assertEquals(profile.entryId, related.profileEntryId)
         assertNull(navigator.uploadOwner(navigator.current as AppRoute.PostDetail))
         navigator.pop()
         navigator.pop()
@@ -41,16 +47,47 @@ class AppNavigatorTest {
         navigator.openUserProfile(17, "Reader")
         val profile = navigator.current as AppRoute.UserProfile
         navigator.openPost(101, PostDetailSource.PROFILE, ProfileTab.FAVORITES)
-        val expected = AppRoute.PostDetail(101, PostDetailSource.PROFILE, profile.entryId, ProfileTab.FAVORITES)
-        assertEquals(expected, navigator.current)
+        val expected = navigator.current as AppRoute.PostDetail
+        assertEquals(101L, expected.postId)
+        assertEquals(PostDetailSource.PROFILE, expected.source)
+        assertEquals(profile.entryId, expected.profileEntryId)
+        assertEquals(ProfileTab.FAVORITES, expected.profileTab)
         assertEquals(expected, json.decodeFromString(AppRoute.serializer(), json.encodeToString(AppRoute.serializer(), expected)))
         assertNull(navigator.uploadOwner(expected))
         navigator.replaceTopPost(102)
         navigator.openRelatedPost(103)
-        assertEquals(expected.copy(postId = 103), navigator.current)
+        val related = navigator.current as AppRoute.PostDetail
+        assertEquals(103L, related.postId)
+        assertEquals(expected.profileEntryId, related.profileEntryId)
+        assertEquals(ProfileTab.FAVORITES, related.profileTab)
     }
 
     private val json = Json { encodeDefaults = true }
+
+    @Test
+    fun relatedReturnsToNearestDuplicateWithoutCrossingSearch() {
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse)
+        val navigator = AppNavigator(stack)
+        navigator.openPost(11)
+        val first = navigator.current
+        navigator.openRelatedPost(12)
+        navigator.replaceTopPost(11)
+        val second = navigator.current
+        navigator.openRelatedPost(13)
+        navigator.openRelatedPost(11)
+        assertEquals(listOf(AppRoute.Browse, first, second), stack)
+        assertTrue(first != second)
+        navigator.openRelatedPost(11)
+        assertEquals(second, navigator.current)
+        navigator.openSearch("fox")
+        val search = navigator.current
+        navigator.openPost(12)
+        navigator.openRelatedPost(11)
+        assertEquals(PostDetailSource.SEARCH, (navigator.current as AppRoute.PostDetail).source)
+        navigator.pop()
+        navigator.pop()
+        assertEquals(search, navigator.current)
+    }
 
     @Test
     fun topLevelNavigationResetsToBrowseOrBrowseTarget() {
@@ -129,33 +166,27 @@ class AppNavigatorTest {
 
         // Drill into PostDetail and chain a related Post.
         navigator.openPost(101L)
-        assertEquals(AppRoute.PostDetail(101L, PostDetailSource.SEARCH), navigator.current)
+        val root = navigator.current as AppRoute.PostDetail
         navigator.openRelatedPost(202L)
+        val middle = navigator.current as AppRoute.PostDetail
         navigator.openRelatedPost(303L)
-        assertEquals(
-            listOf(
-                AppRoute.Browse,
-                first,
-                second,
-                AppRoute.PostDetail(101L, PostDetailSource.SEARCH),
-                AppRoute.PostDetail(202L, PostDetailSource.SEARCH),
-                AppRoute.PostDetail(303L, PostDetailSource.SEARCH),
-            ),
-            stack,
-        )
+        val posts = stack.filterIsInstance<AppRoute.PostDetail>()
+        assertEquals(listOf(101L, 202L, 303L), posts.map { it.postId })
+        assertTrue(posts.all { it.source == PostDetailSource.SEARCH })
+        assertEquals(3, posts.map { it.entryId }.distinct().size)
 
         // Selecting an already-visited related post in the trailing chain unwinds back to it.
         navigator.openRelatedPost(202L)
-        assertEquals(AppRoute.PostDetail(202L, PostDetailSource.SEARCH), navigator.current)
+        assertEquals(middle, navigator.current)
         assertEquals(5, stack.size)
 
         // Neighbor traversal replaces only the top PostDetail.
         navigator.replaceTopPost(203L)
-        assertEquals(AppRoute.PostDetail(203L, PostDetailSource.SEARCH), navigator.current)
+        assertEquals(middle.copy(postId = 203L), navigator.current)
         assertEquals(5, stack.size)
 
         assertTrue(navigator.pop())
-        assertEquals(AppRoute.PostDetail(101L, PostDetailSource.SEARCH), navigator.current)
+        assertEquals(root, navigator.current)
         assertTrue(navigator.pop())
         assertEquals(second, navigator.current)
         assertTrue(navigator.pop())
@@ -235,13 +266,15 @@ class AppNavigatorTest {
         val stack = mutableListOf<AppRoute>(AppRoute.Browse)
         val navigator = AppNavigator(stack)
         navigator.openPost(5)
+        val detail = navigator.current as AppRoute.PostDetail
+        assertEquals(5L, detail.postId)
         navigator.openUserProfile(0, "unknown")
-        assertEquals(AppRoute.PostDetail(5), navigator.current)
+        assertEquals(detail, navigator.current)
         navigator.openUserProfile(8, "old name")
         assertEquals(8L, (navigator.current as AppRoute.UserProfile).userId)
         assertEquals("old name", (navigator.current as AppRoute.UserProfile).displayName)
         assertTrue(navigator.pop())
-        assertEquals(AppRoute.PostDetail(5), navigator.current)
+        assertEquals(detail, navigator.current)
         navigator.openUserProfile(8, "old name")
         navigator.openLogin()
         navigator.onAccountChanged(signedIn = true, switched = true)
@@ -338,15 +371,16 @@ class AppNavigatorTest {
 
     @Test
     fun expiredAccountLoginCanBeCancelledOrCompletedWithoutReplayingAction() {
-        val stack = mutableListOf<AppRoute>(AppRoute.Browse, AppRoute.PostDetail(10L))
+        val detail = AppRoute.PostDetail(10L)
+        val stack = mutableListOf<AppRoute>(AppRoute.Browse, detail)
         val navigator = AppNavigator(stack)
         navigator.openLogin()
         assertEquals(AppRoute.Login, navigator.current)
         navigator.pop()
-        assertEquals(AppRoute.PostDetail(10L), navigator.current)
+        assertEquals(detail, navigator.current)
         navigator.openLogin()
         navigator.onSignedIn()
-        assertEquals(AppRoute.PostDetail(10L), navigator.current)
+        assertEquals(detail, navigator.current)
     }
 
     @Test
@@ -357,10 +391,13 @@ class AppNavigatorTest {
         // Sign-in returns from pushed Login to the previous route.
         navigator.openDestination(Destination.Bookmarks)
         navigator.openPost(10L)
+        val detail = navigator.current as AppRoute.PostDetail
+        assertEquals(10L, detail.postId)
+        assertEquals(PostDetailSource.BOOKMARKS, detail.source)
         navigator.openLogin()
         navigator.onSignedIn()
         assertEquals(
-            listOf(AppRoute.Browse, AppRoute.Bookmarks, AppRoute.PostDetail(10L, PostDetailSource.BOOKMARKS)),
+            listOf(AppRoute.Browse, AppRoute.Bookmarks, detail),
             stack,
         )
 
