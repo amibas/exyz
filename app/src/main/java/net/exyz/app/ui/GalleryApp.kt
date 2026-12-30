@@ -101,6 +101,7 @@ import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -614,8 +615,10 @@ internal fun GalleryApp(
         currentRoute is AppRoute.Settings ||
         currentRoute is AppRoute.GalleryDisplaySettings ||
         (remote && !account.signedIn)
-    LaunchedEffect(subscriptionsVm) {
-        subscriptionsVm.readFailures.collect { snacks.showSnackbar(resources.getString(R.string.generic_error)) }
+    LaunchedEffect(subscriptionsVm, libraryVm) {
+        merge(subscriptionsVm.readFailures, libraryVm.historyWriteFailures).collect {
+            snacks.showSnackbar(resources.getString(R.string.generic_error))
+        }
     }
     LaunchedEffect(account.error, showAccount, remote, currentRoute) {
         if (!showAccount && (!remote || currentRoute is AppRoute.PostDetail)) {

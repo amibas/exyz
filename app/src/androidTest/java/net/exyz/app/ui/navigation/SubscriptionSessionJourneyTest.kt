@@ -276,8 +276,13 @@ class SubscriptionSessionJourneyTest {
         return compose.onNode(button).performScrollTo().assertIsDisplayed()
     }
 
-    @Test fun subscriptionWriteFailureDoesNotSuppressHistory() {
-        val database = "subscription-write-failure-${System.nanoTime()}.db"
+    @Test fun subscriptionWriteFailureDoesNotSuppressHistory() = failedVisitWrite(history = false)
+
+    @Test fun historyWriteFailureDoesNotSuppressSubscriptionReads() = failedVisitWrite(history = true)
+
+    private fun failedVisitWrite(history: Boolean) {
+        val database = "visit-write-failure-${System.nanoTime()}.db"
+        val credited = mapOf("alpha" to setOf(103L), "beta" to setOf(103L))
         try {
             SubscriptionSessionFixture(database).use { f ->
                 compose.setContent { f.Show() }
@@ -285,20 +290,28 @@ class SubscriptionSessionJourneyTest {
                 val target = InstrumentationRegistry.getInstrumentation().targetContext
                 val flags = SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
                 SQLiteDatabase.openDatabase(target.getDatabasePath(database).path, null, flags).use { sqlite ->
-                    sqlite.execSQL("CREATE TRIGGER reject_visit_read BEFORE UPDATE ON artist_subscriptions " +
+                    val targetWrite = if (history) "INSERT ON browsing_history" else "UPDATE ON artist_subscriptions"
+                    sqlite.execSQL("CREATE TRIGGER reject_visit BEFORE $targetWrite " +
                         "BEGIN SELECT RAISE(ABORT, 'controlled write failure'); END")
                     open()
                     await(hasText(text(R.string.generic_error)))
-                    compose.waitUntil(10_000) { f.records().second.singleOrNull()?.postId == 103L }
-                    assertTrue(f.records().first.all { it.readPostIds.isEmpty() })
-                    assertEquals(1_001L, f.records().second.single().viewedAt)
-                    sqlite.execSQL("DROP TRIGGER reject_visit_read")
+                    if (history) {
+                        compose.waitUntil(10_000) { f.records().first.associate { it.artistTag to it.readPostIds } == credited }
+                        assertTrue(f.records().second.isEmpty())
+                    } else {
+                        compose.waitUntil(10_000) { f.records().second.singleOrNull()?.postId == 103L }
+                        assertTrue(f.records().first.all { it.readPostIds.isEmpty() })
+                        assertEquals(1_001L, f.records().second.single().viewedAt)
+                    }
+                    sqlite.execSQL("DROP TRIGGER reject_visit")
                 }
                 back()
                 await(post(103))
+                if (history) assertTrue(f.records().second.isEmpty())
                 open()
-                compose.waitUntil(10_000) { f.records().first.all { it.readPostIds == setOf(103L) } }
-                compose.waitUntil(10_000) { f.records().second.single().viewedAt == 1_002L }
+                compose.waitUntil(10_000) { f.records().first.associate { it.artistTag to it.readPostIds } == credited }
+                compose.waitUntil(10_000) { f.records().second.singleOrNull()?.viewedAt == 1_002L }
+                assertEquals(103L, f.records().second.single().postId)
             }
         } finally {
             compose.activity.deleteDatabase(database)
@@ -348,6 +361,34 @@ class SubscriptionSessionJourneyTest {
             hideBeforeDisplay(neighbor(R.string.next_artwork), 11)
             assertEquals(setOf(12L), g.subscriptions().single().readPostIds)
             assertEquals(listOf(12L to 1_001L), g.history().map { it.postId to it.viewedAt })
+        }
+    }
+
+    @Test fun successfulRetryOfUnseenSubscriptionPostCountsOnceAcrossPolicyRedisplay() {
+        PostNavigationFixture().use { g ->
+            startSubscribed(g)
+            g.missingId = 90
+            compose.runOnIdle { g.navigator.openPost(90, PostDetailSource.SUBSCRIPTIONS) }
+            await(hasText(text(R.string.not_found)))
+            assertTrue(g.history().isEmpty())
+            assertTrue(g.subscriptions().single().readPostIds.isEmpty())
+
+            g.missingId = null
+            compose.onNodeWithText(text(R.string.retry)).performClick()
+            awaitDetail(90)
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(90L) }
+            compose.waitUntil(10_000) { g.history().singleOrNull()?.viewedAt == 1_001L }
+            compose.runOnIdle { g.filter("tag_90") }
+            await(hasText(text(R.string.filtered_post)))
+            compose.runOnIdle { g.filter("") }
+            awaitDetail(90)
+            back()
+            await(card(11))
+            openCard(11)
+            compose.waitUntil(10_000) { g.history().firstOrNull()?.postId == 11L }
+            assertEquals(listOf(11L to 1_002L, 90L to 1_001L), g.history().map { it.postId to it.viewedAt })
+            compose.waitUntil(10_000) { g.subscriptions().single().readPostIds == setOf(90L, 11L) }
+            assertTrue(g.progress().isEmpty())
         }
     }
 

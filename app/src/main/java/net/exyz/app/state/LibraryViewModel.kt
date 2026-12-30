@@ -1,10 +1,13 @@
 package net.exyz.app.state
 
+import android.database.sqlite.SQLiteException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -27,9 +30,10 @@ import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import java.io.IOException
 
 /**
- * Pure Navigation 3 entry-scoped [ViewModel] owning Local Library state:
+ * Site-scoped [ViewModel] owning Local Library state:
  * **Post Bookmarks** / **Bookmark Folders**, **Browsing History**, **Pool Bookmarks**,
  * and **Reading Progress**, with reactive [SiteSession.favoriteOverrides] overlay.
  */
@@ -60,6 +64,8 @@ internal class LibraryViewModel(
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val site = siteSession.site
 
+    private val _historyWriteFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val historyWriteFailures = _historyWriteFailures.asSharedFlow()
     private val browsingHistoryRecorder = BrowsingHistoryRecorder(
         browsingHistoryRepository,
         site,
@@ -124,7 +130,15 @@ internal class LibraryViewModel(
 
     fun recordBrowsingHistory(post: Post) {
         siteSession.postCache.put(post)
-        vmScope.launch { browsingHistoryRecorder.postOpened(post) }
+        vmScope.launch {
+            try {
+                browsingHistoryRecorder.postOpened(post)
+            } catch (_: SQLiteException) {
+                _historyWriteFailures.emit(Unit)
+            } catch (_: IOException) {
+                _historyWriteFailures.emit(Unit)
+            }
+        }
     }
 
     fun removeBrowsingHistory(postId: Long) {
