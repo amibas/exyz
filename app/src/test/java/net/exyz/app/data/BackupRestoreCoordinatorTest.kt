@@ -185,6 +185,7 @@ class BackupRestoreCoordinatorTest {
         val backup = PreparedBackup.decode(encodeBackup(BackupPayload(123, BackupSnapshot(sites))), null)
         for (mode in RestoreMode.entries) {
             val store = FakeBackupStore().apply { failLibrary = progress }
+            val localHistory = checkNotNull(store.libraries.getValue(site).browsingHistory)
             val coordinator = BackupRestoreCoordinator(store)
             val first = coordinator.restore(coordinator.plan(backup, RestoreOptions(mode))) {}
             assertEquals(RestoreStatus.RESTORED, first.report.outcomes.getValue(posts).status)
@@ -199,7 +200,11 @@ class BackupRestoreCoordinatorTest {
             assertEquals(RestoreOutcome(RestoreStatus.RESTORED, 1), retry.report.outcomes[progress])
             assertEquals(incoming.readingProgress, store.libraries.getValue(site).readingProgress)
             assertTrue(store.libraries.getValue(site).artistSubscriptions.isEmpty())
-            assertEquals(incoming.browsingHistory, store.libraries.getValue(site).browsingHistory)
+            val expectedHistory = when (mode) {
+                RestoreMode.MERGE -> checkNotNull(incoming.browsingHistory) + localHistory
+                RestoreMode.REPLACE -> incoming.browsingHistory
+            }
+            assertEquals(expectedHistory, store.libraries.getValue(site).browsingHistory)
 
             store.unreadableTargets -= artists
             val review = coordinator.restore(retry.plan, retry.report) {}
@@ -626,16 +631,15 @@ class BackupRestoreCoordinatorTest {
         assertNull(noSettingsRun.report.outcomes[RestoreTarget(RestoreCategory.SESSION, site)])
 
         failFullSettings = false
-        val withSettingsBackup = coordinator.preview(
-            coordinator.inspect(
-                encodeBackup(
-                    BackupPayload(
-                        123L,
-                        BackupSnapshot(sites = mapOf(site to BackupSiteSnapshot(site)), settings = store.settings),
-                    ),
-                ),
+        // Only older exports can omit the unrelated site. The current exporter always includes all sites.
+        val partial = writeBackupJson(backupObject(
+            "schemaVersion" to 1, "exportedAt" to 123L, "encrypted" to false,
+            "payload" to backupObject(
+                "sites" to backupObject(site.id to encodeSiteSnapshot(site, BackupSiteSnapshot(site))),
+                "settings" to store.settings.toBackupJson(),
             ),
-        )
+        ))
+        val withSettingsBackup = coordinator.preview(coordinator.inspect(partial))
         val plan = coordinator.plan(withSettingsBackup, RestoreOptions(RestoreMode.MERGE, applySettings = true))
         failAfterReload = true
         val withSettingsRun = coordinator.restore(plan) { result ->

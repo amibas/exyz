@@ -905,7 +905,7 @@ class BackupRestoreSettingsTest {
     fun previewSameCountReadingProgressChangeReportsTotalRemainsWithoutClaimingAllUpdated() = withLiveStore { store ->
         val localProgress = (1L..100L).map { id -> ReadingProgress(Site.E621, id, id * 10L, 1, 10, false, id) }
         val backupProgress = localProgress.mapIndexed { index, entry ->
-            if (index == 0) entry.copy(lastPostId = 9_999L, lastPage = 5, updatedAt = 200L) else entry
+            if (index == 0) entry.copy(lastPostId = 9_999L, lastPageIndex = 5, updatedAt = 200L) else entry
         }
         runBlocking { store.seedLibrary(BackupSiteSnapshot(Site.E621, readingProgress = localProgress)) }
         val backup = partialBackup(BackupSiteSnapshot(Site.E621, readingProgress = backupProgress))
