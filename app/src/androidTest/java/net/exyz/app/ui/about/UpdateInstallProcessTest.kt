@@ -2,6 +2,7 @@ package net.exyz.app.ui.about
 
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -9,9 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
 import net.exyz.app.BuildConfig
 import net.exyz.app.data.ApkIdentity
 import net.exyz.app.data.ApkInspector
@@ -30,6 +29,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 
 class UpdateInstallProcessTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
@@ -52,17 +52,16 @@ class UpdateInstallProcessTest {
         try {
             for (claimed in listOf(false, true)) {
                 val directory = File(root, if (claimed) "claimed" else "awaiting")
-                withTimeout(15_000) {
-                    if (phase != "reopen") exercise(directory, claimed, reopen = false, keepAlive = phase == "prepare")
-                    if (phase != "prepare") exercise(directory, claimed, reopen = true, keepAlive = false)
-                }
+                val deadline = SystemClock.elapsedRealtime() + 15_000
+                if (phase != "reopen") exercise(directory, claimed, reopen = false, keepAlive = phase == "prepare", deadline)
+                if (phase != "prepare") exercise(directory, claimed, reopen = true, keepAlive = false, deadline)
             }
         } finally {
             if (phase != "prepare") root.deleteRecursively()
         }
     }
 
-    private suspend fun exercise(directory: File, claimed: Boolean, reopen: Boolean, keepAlive: Boolean) {
+    private suspend fun exercise(directory: File, claimed: Boolean, reopen: Boolean, keepAlive: Boolean, deadline: Long) {
         val release = sampleRelease(sizeBytes = 3)
         val snapshot = cachedReleaseJson(release)
         val apk = File(directory, "updates/${release.asset.name}")
@@ -72,25 +71,24 @@ class UpdateInstallProcessTest {
             File(directory, "settings.preferences_pb")
         }, io)
         val actions = SupervisorJob(job)
-        suspend fun settle() = actions.children.toList().joinAll()
         val installed = ApkIdentity(BuildConfig.APPLICATION_ID, "1.0.0", 1L, setOf("01"))
         val archive = installed.copy(versionName = "2.0.0", versionCode = 2L)
         val cache = AppUpdateDownloader(OkHttpClient(), directory, ApkInspector({ installed }, { archive }))
         var granted = reopen
-        var settings = 0
-        var installers = 0
+        val settings = AtomicInteger()
+        val installers = AtomicInteger()
         val verifying = CompletableDeferred<Unit>()
         val proceed = CompletableDeferred<Unit>()
         val host = object : UpdateInstallHost {
             override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
-                settings++
+                settings.incrementAndGet()
                 return UpdateLaunchResult.Launched
             }
 
             override fun launchInstaller(apkFile: File): UpdateLaunchResult {
                 assertEquals(apk, apkFile)
                 assertEquals("abc", apkFile.readText())
-                installers++
+                installers.incrementAndGet()
                 return UpdateLaunchResult.Launched
             }
         }
@@ -102,8 +100,14 @@ class UpdateInstallProcessTest {
             assertEquals(!claimed, record.pendingInstallAwaitingPermission)
             assertEquals("abc", apk.readText())
         }
+        var observed: AppUpdateViewModel? = null
+        val waits = UpdateTestWaits(
+            "restartBeforeOrAfterPermissionClaimRequiresVerifiedManualInstall ${directory.name} reopen=$reopen",
+            { observed?.status?.value }, store, actions, settings::get, installers::get,
+            remainingMillis = { deadline - SystemClock.elapsedRealtime() },
+        )
         try {
-            if (reopen) assertPersistedWindow()
+            if (reopen) waits.await("persisted window before restore") { assertPersistedWindow() }
             val model = AppUpdateViewModel(
                 store = store,
                 gateway = { _, _ ->
@@ -131,48 +135,54 @@ class UpdateInstallProcessTest {
                 installedVersion = "1.0.0",
                 coroutineScope = CoroutineScope(actions + Dispatchers.Main.immediate),
             )
+            observed = model
             if (reopen) {
-                verifying.await()
+                waits.await("Idle before restore verification") { verifying.await() }
                 assertFalse(model.status.value is UpdateStatus.ReadyToInstall)
                 model.onHostResumed()
                 proceed.complete(Unit)
-                settle()
+                waits.awaitModelActions("ReadyToInstall after restore verification")
                 model.onHostResumed()
-                settle()
+                waits.awaitModelActions("ReadyToInstall after repeated resume")
                 val ready = model.status.value as UpdateStatus.ReadyToInstall
                 assertEquals(apk, ready.apkFile)
                 assertEquals(release.tag, ready.release.tag)
-                assertEquals(0, settings)
+                assertEquals(0, settings.get())
             } else {
-                settle()
+                waits.awaitModelActions("Idle before check")
                 model.checkNow()
-                settle()
+                waits.awaitModelActions("Available after check")
                 model.startDownload()
-                settle()
+                waits.awaitModelActions("PermissionRequired after download")
                 model.openInstallPermissionSettings()
-                settle()
-                assertEquals(1, settings)
-                assertTrue(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+                waits.awaitModelActions("PermissionRequired after settings launch")
+                assertEquals(1, settings.get())
+                waits.await("PermissionRequired persisted marker") {
+                    assertTrue(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+                }
                 granted = true
                 if (claimed) {
                     model.onHostResumed()
-                    verifying.await()
+                    waits.await("Verifying after permission claim") { verifying.await() }
                     assertTrue(model.status.value is UpdateStatus.Verifying)
                 }
-                assertPersistedWindow()
+                val expected = if (claimed) "Verifying" else "PermissionRequired"
+                waits.await("$expected persisted window") { assertPersistedWindow() }
             }
-            val automatic = installers
+            val automatic = installers.get()
             assertEquals(0, automatic)
             if (reopen) {
                 model.installReady()
-                settle()
-                assertEquals(1, installers)
-                assertEquals(0, settings)
-                assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+                waits.awaitModelActions("ReadyToInstall after manual install")
+                assertEquals(1, installers.get())
+                assertEquals(0, settings.get())
+                waits.await("ReadyToInstall cleared marker") {
+                    assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+                }
             }
             instrumentation.sendStatus(2, Bundle().apply {
                 putString("updateWindow", "${directory.name} reopen=$reopen persisted=true bytes=${apk.length()} " +
-                    "settings=$settings automatic=$automatic manual=${installers - automatic}")
+                    "settings=${settings.get()} automatic=$automatic manual=${installers.get() - automatic}")
             })
         } finally {
             // In prepare the runner exits with the claimed continuation still suspended before dispatch.

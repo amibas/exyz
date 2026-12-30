@@ -13,6 +13,7 @@ function Invoke-SourceGit {
     $start.UseShellExecute = $false
     $start.RedirectStandardOutput = $true
     $start.StandardOutputEncoding = $utf8
+    $start.ArgumentList.Add('--no-replace-objects')
     foreach ($arg in $args) { $start.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($start)
     try {

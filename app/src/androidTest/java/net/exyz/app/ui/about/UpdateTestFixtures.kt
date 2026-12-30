@@ -5,6 +5,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.preferencesOf
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -13,6 +16,8 @@ import net.exyz.app.data.AppRelease
 import net.exyz.app.data.ReleaseApkAsset
 import net.exyz.app.data.ReleaseDigestSource
 import net.exyz.app.data.ReleaseVersion
+import net.exyz.app.data.SettingsRepository
+import net.exyz.app.state.UpdateStatus
 import java.io.IOException
 
 internal const val TEST_RELEASE_SHA256 =
@@ -47,6 +52,34 @@ internal fun cachedReleaseJson(release: AppRelease): String =
 internal fun startupUpdatesPreferences() = preferencesOf(
     booleanPreferencesKey("check_updates_on_startup") to true,
 )
+
+internal class UpdateTestWaits(
+    private val scenario: String,
+    private val status: () -> UpdateStatus?,
+    private val store: SettingsRepository,
+    private val actions: Job,
+    private val settings: () -> Int,
+    private val installers: () -> Int,
+    private val remainingMillis: () -> Long = { 5_000 },
+) {
+    suspend fun await(expected: String, block: suspend () -> Unit) {
+        if (withTimeoutOrNull(remainingMillis()) { block() } != null) return
+        val last = status()?.javaClass?.simpleName ?: "Uninitialized"
+        val record = withTimeoutOrNull(1_000) { store.readUpdateCheckState() }
+        throw AssertionError(
+            "$scenario expected=$expected last=$last " +
+                "snapshot=${record?.let { it.cachedUpdateReleaseJson != null }} " +
+                "pending=${record?.let { it.pendingInstallApkPath != null || it.pendingInstallTag != null }} " +
+                "awaitingPermission=${record?.pendingInstallAwaitingPermission} " +
+                "settings=${settings()} installers=${installers()}",
+        )
+    }
+
+    suspend fun awaitModelActions(expected: String) {
+        val children = actions.children.toList()
+        await(expected) { children.joinAll() }
+    }
+}
 
 internal class TestPreferencesDataStore(
     initial: Preferences = emptyPreferences(),

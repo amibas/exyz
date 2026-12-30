@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import net.exyz.app.R
@@ -56,6 +57,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class UpdateInstallerHandoffTest {
@@ -185,18 +187,27 @@ class UpdateInstallerHandoffTest {
     }
 
     @Test
-    fun activityLifecycleLossDuringVerificationBlocksLaunchUntilExplicitRetry() {
+    fun activityLifecycleLossDuringVerificationBlocksLaunchUntilExplicitRetry() = runBlocking<Unit> {
         val release = sampleRelease(tag = "v2.6.0", name = "Lifecycle Release")
         val apkFile = createCacheApk("Exyz-v2.6.0.apk")
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Main.immediate)
         val store = SettingsRepository(TestPreferencesDataStore(), scope)
+        val actions = SupervisorJob(job)
+        val verifying = CompletableDeferred<Unit>()
         val verifyGate = CompletableDeferred<Unit>()
+        val paused = CompletableDeferred<Unit>()
+        val reattached = CompletableDeferred<Unit>()
         var blockVerification = false
-        var installerLaunches = 0
+        val settings = AtomicInteger()
+        val installerLaunches = AtomicInteger()
         val host = object : UpdateInstallHost {
-            override fun openUnknownAppSourcesSettings(): UpdateLaunchResult = UpdateLaunchResult.Unavailable
+            override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                settings.incrementAndGet()
+                return UpdateLaunchResult.Unavailable
+            }
             override fun launchInstaller(apkFile: File): UpdateLaunchResult {
-                installerLaunches++
+                installerLaunches.incrementAndGet()
                 return UpdateLaunchResult.Launched
             }
         }
@@ -205,13 +216,21 @@ class UpdateInstallerHandoffTest {
             gateway = { _, _ -> ReleaseCheckResult.Fetched(release, "etag-26", cachedReleaseJson(release)) },
             downloadApk = { _, _, _ -> UpdateDownloadResult.Ready(apkFile) },
             verifyCachedApk = { file, _, _, _ ->
-                if (blockVerification) verifyGate.await()
+                if (blockVerification) {
+                    verifying.complete(Unit)
+                    verifyGate.await()
+                }
                 file.isFile
             },
             canRequestPackageInstalls = { true },
             installedVersion = "1.0.0",
-            coroutineScope = scope,
+            coroutineScope = CoroutineScope(actions + Dispatchers.Main.immediate),
         )
+        val waits = UpdateTestWaits(
+            "activityLifecycleLossDuringVerificationBlocksLaunchUntilExplicitRetry",
+            { viewModel.status.value }, store, actions, settings::get, installerLaunches::get,
+        )
+        val ready = UpdateStatus.ReadyToInstall(release, apkFile)
         try {
             ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
                 scenario.onActivity { activity ->
@@ -221,43 +240,55 @@ class UpdateInstallerHandoffTest {
                                 Lifecycle.Event.ON_RESUME -> {
                                     viewModel.attachInstallHost(host)
                                     viewModel.onHostResumed()
+                                    if (paused.isCompleted) reattached.complete(Unit)
                                 }
-                                Lifecycle.Event.ON_PAUSE -> viewModel.detachInstallHost(host)
+                                Lifecycle.Event.ON_PAUSE -> {
+                                    viewModel.detachInstallHost(host)
+                                    paused.complete(Unit)
+                                }
                                 else -> Unit
                             }
                         },
                     )
                     viewModel.checkNow()
-                    viewModel.startDownload()
-                    assertEquals(1, installerLaunches)
-                    assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
+                }
+                waits.awaitModelActions("Available after check")
+                scenario.onActivity { viewModel.startDownload() }
+                waits.awaitModelActions("ReadyToInstall after download")
+                assertEquals(1, installerLaunches.get())
+                assertEquals(ready, viewModel.status.value)
 
+                scenario.onActivity {
                     blockVerification = true
                     viewModel.installReady()
-                    assertEquals(UpdateStatus.Verifying(release), viewModel.status.value)
                 }
-
+                waits.await("Verifying before pause") { verifying.await() }
+                assertEquals(UpdateStatus.Verifying(release), viewModel.status.value)
                 scenario.moveToState(Lifecycle.State.CREATED)
+                waits.await("Verifying after ON_PAUSE") { paused.await() }
                 scenario.moveToState(Lifecycle.State.RESUMED)
-                // Finish verification on the main thread after ON_RESUME has reattached the host.
+                waits.await("Verifying after ON_RESUME") { reattached.await() }
                 scenario.onActivity { activity ->
                     assertEquals(Lifecycle.State.RESUMED, activity.lifecycle.currentState)
+                    assertEquals(UpdateStatus.Verifying(release), viewModel.status.value)
                     blockVerification = false
                     verifyGate.complete(Unit)
-
-                    assertEquals(1, installerLaunches)
-                    assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
-                    assertTrue(apkFile.isFile)
-
-                    viewModel.installReady()
-                    assertEquals(2, installerLaunches)
-                    assertEquals(UpdateStatus.ReadyToInstall(release, apkFile), viewModel.status.value)
-                    assertTrue(apkFile.isFile)
                 }
+                waits.awaitModelActions("ReadyToInstall after reattachment")
+                assertEquals(1, installerLaunches.get())
+                assertEquals(ready, viewModel.status.value)
+                assertTrue(apkFile.isFile)
+
+                scenario.onActivity { viewModel.installReady() }
+                waits.awaitModelActions("ReadyToInstall after explicit retry")
+                assertEquals(2, installerLaunches.get())
+                assertEquals(0, settings.get())
+                assertEquals(ready, viewModel.status.value)
+                assertTrue(apkFile.isFile)
             }
         } finally {
+            job.cancelAndJoin()
             apkFile.delete()
-            scope.cancel()
         }
     }
 

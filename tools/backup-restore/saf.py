@@ -1,42 +1,31 @@
 """Run through saf.ps1 against an already built debug APK. Never attach to an existing AVD."""
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import secrets
-import shutil
-import socket
 import sqlite3
-import subprocess as sp
 import sys
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import avd
 from android_evidence import parse_hierarchy, require_no_secrets, safe_to_capture
 
-if sys.version_info < (3, 11):
-    raise SystemExit('Python 3.11+ required')
-apk, serial, folder = sys.argv[1:]
-if not re.fullmatch(r'emulator-\d{4}', serial):
-    raise SystemExit('Expected a disposable emulator serial')
-target = ['-s', serial]
+apk, port, folder = sys.argv[1:]
 out = Path(folder)
-sdk = Path(os.environ['ANDROID_HOME'])
-adb = str(sdk / 'platform-tools/adb.exe')
-port = int(serial.removeprefix('emulator-'))
+run_id = 'backup-' + secrets.token_hex(12)
 app = 'net.exyz.app'
 activity = app + '/.MainActivity'
-name = 'ExyzBackup' + secrets.token_hex(4)
 secret = secrets.token_hex(10)
 marker = 'LocalFolder' + secrets.token_hex(4)
 sensitive = (secret,)
 apply = 'Also apply settings from backup'
 preview = 'Restore backup'
 latest = None
-summary = {'serial': serial, 'avd': name, 'apk': apk, 'status': 'incomplete'}
+summary = {'runId': run_id, 'apk': apk, 'status': 'incomplete'}
 
 
 def require(ok, msg):
@@ -64,80 +53,14 @@ def wait(label, probe, seconds=20):
 
 
 def cmd(*args, ok=(0,), stdin=None, timeout=25):
-    selector = ['-s', serial] if args[0] == 'emu' else target
-    p = sp.run([adb, *selector, *args], input=stdin, capture_output=True, timeout=timeout)
-    require(p.returncode in ok, f'adb {args[0]} failed ({p.returncode})')
-    return p.stdout
+    return avd.adb('-t', target, *args, ok=ok, stdin=stdin, timeout=timeout)
 
 
 def shell(command, **kwargs):
     return cmd('shell', command, **kwargs).decode(errors='replace').strip()
 
 
-def owns_device():
-    return cmd('emu', 'avd', 'name', ok=(0, 1), timeout=8).decode().splitlines()[:1] == [name]
-
-
-def boot(avd_home):
-    devices = sp.check_output([adb, 'devices'], timeout=20).decode()
-    require(not re.search(rf'(?m)^{serial}\s', devices), 'Serial occupied')
-    for p in (port, port + 1):
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', p))
-    # Use the same English phone profile on every run, without reading an existing AVD.
-    image = 'system-images/android-35/default/x86_64/'
-    require((sdk / image / 'system.img').is_file(), 'Install system-images;android-35;default;x86_64')
-    path = avd_home / (name + '.avd')
-    path.mkdir()
-    (path / 'config.ini').write_text(f"""AvdId = {name}
-avd.ini.displayname = {name}
-image.sysdir.1 = {image}
-abi.type = x86_64
-hw.cpu.arch = x86_64
-hw.cpu.ncore = 4
-hw.ramSize = 3072
-hw.lcd.width = 1080
-hw.lcd.height = 2340
-hw.lcd.density = 420
-hw.keyboard = yes
-hw.mainKeys = no
-hw.gpu.enabled = yes
-hw.gpu.mode = swiftshader_indirect
-disk.dataPartition.size = 6442450944
-tag.id = default
-tag.display = Default
-""", encoding='utf-8')
-    (avd_home / (name + '.ini')).write_text(f'avd.ini.encoding=UTF-8\npath={path}\ntarget=android-35\n', encoding='utf-8')
-    return sp.Popen([sdk / 'emulator/emulator.exe', '-avd', name, '-port', str(port),
-                     '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot', '-gpu', 'swiftshader_indirect'],
-                    stdout=sp.DEVNULL, stderr=sp.DEVNULL, env={**os.environ, 'ANDROID_AVD_HOME': str(avd_home)})
-
-
-def setup():
-    cmd('wait-for-device', timeout=150)
-    devices = sp.check_output([adb, 'devices', '-l'], timeout=15).decode()
-    transport = re.search(rf'(?m)^{serial}\s+device\b.*transport_id:(\d+)', devices)
-    require(transport, 'Cannot pin emulator transport')
-    target[:] = ['-t', transport[1]]
-    require(owns_device(), 'Unexpected AVD name')
-    current = sp.check_output([adb, 'devices', '-l'], timeout=15).decode()
-    require(re.search(rf'(?m)^{serial}\s+device\b.*transport_id:{transport[1]}\b', current),
-            'Emulator transport changed during ownership check')
-    wait('boot', lambda: shell('getprop sys.boot_completed') == '1', 180)
-    for prop, value in [('ro.kernel.qemu', '1'), ('ro.build.version.sdk', '35'), ('ro.product.cpu.abi', 'x86_64')]:
-        require(shell('getprop ' + prop) == value, 'Unexpected ' + prop)
-    locale = shell('getprop persist.sys.locale') or shell('getprop ro.product.locale')
-    require(locale.startswith('en'), 'English image required')
-    require(re.search(r'(?m)^\s*Accounts:\s*0\s*$', shell('dumpsys account')), 'Expected signed-out AVD')
-    require(shell('pm list users').count('UserInfo{') == 1, 'Multiple Android users')
-    require('package:' + app not in shell('pm list packages -u ' + app), 'Unexpected Exyz install')
-    shell('wm dismiss-keyguard')
-    shell('wm user-rotation lock 0')
-    shell('settings put secure show_ime_with_hard_keyboard 0')
-    # Only the fresh disposable image goes offline. The local journey needs no live browsing.
-    shell('cmd connectivity airplane-mode enable')
-    shell('svc wifi disable')
-    wait('offline', lambda: shell('settings get global airplane_mode_on') == '1' and shell('settings get global wifi_on') == '0')
+def setup(facts):
     require(b'Success' in cmd('install', '--no-incremental', apk, timeout=100), 'Install failed')
     log_start = shell('date +%s.000')
     require(re.fullmatch(r'\d+\.000', log_start), 'Missing device log timestamp')
@@ -146,7 +69,7 @@ def setup():
     package = shell('dumpsys package ' + app)
     with open(apk, 'rb') as f:
         digest = hashlib.file_digest(f, 'sha256').hexdigest()
-    stage('doctor', api=35, abi='x86_64', locale=locale, signedIn=False, offline=True,
+    stage('doctor', **facts,
           pid=pid(), task=task(), apkSha256=digest, logStart=log_start,
           version=[s.strip() for s in package.splitlines() if 'versionName=' in s or 'versionCode=' in s])
 
@@ -425,8 +348,11 @@ def restart(old, tid):
     return new
 
 
-def run():
-    setup()
+def run(state, facts):
+    global target
+    target = state['transport']
+    summary.update(serial=state['serial'], avd=state['name'])
+    setup(facts)
     click('I am at least 18 years old.')
     click('I have read and agree to the e621 terms.')
     click('Agree and continue')
@@ -474,28 +400,14 @@ def run():
 
 def main():
     stage('starting')
-    state = Path(tempfile.mkdtemp(prefix=name))
-    emu = None
+    scratch = avd.run_directory(run_id)
     try:
-        emu = boot(state)
-        run()
+        avd.control('launch', run_id, int(port) or None, journey=run)
     finally:
-        try:
-            if emu is not None and emu.poll() is None:
-                try:
-                    if owns_device():
-                        cmd('emu', 'kill')
-                        emu.wait(timeout=40)
-                finally:
-                    # If boot failed, only terminate the process launched by this script.
-                    if emu.poll() is None:
-                        emu.kill()
-                        emu.wait(timeout=15)
-            shutil.rmtree(state)
-        except (OSError, RuntimeError, sp.SubprocessError):
-            stage('cleanupFailed', scratch=str(state))
-            raise
-        stage('cleanup', avdRemoved=True)
+        if scratch.exists():
+            stage('cleanupFailed', scratch=str(scratch))
+        else:
+            stage('cleanup', avdRemoved=True)
         if latest is not None and 'secondUnlock' not in summary:
             ET.ElementTree(latest).write(out / 'last-app.xml', encoding='utf-8')
     summary['status'] = 'passed'

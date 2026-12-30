@@ -78,6 +78,10 @@ try {
     [IO.File]::WriteAllBytes("$repo/committed.yml", $invalid)
     Invoke-TestGit add -- committed.yml
     Invoke-TestGit commit -qm changed
+    # Local replacements must not hide changes relative to the verified base commit.
+    Invoke-TestGit replace HEAD~1 HEAD
+    Assert-Check -Base HEAD~1 -Errors 'committed.yml','UTF-8'
+    Invoke-TestGit replace -d HEAD~1
     $renamed = '新 文件 [1].kt'
     Invoke-TestGit mv -- old.bin $renamed
     Invoke-TestGit rm -q -- delete.xml
