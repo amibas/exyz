@@ -406,8 +406,14 @@ private class FakePlanStore : BackupRestoreStore {
         return accounts[site]
     }
 
-    override suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot) {
-        writes += "library:${after.site.id}"
+    override suspend fun replaceLibrary(
+        category: RestoreCategory,
+        before: BackupSiteSnapshot,
+        after: BackupSiteSnapshot,
+        onCommitted: () -> Unit,
+    ) {
+        writes += "library:${after.site.id}:$category"
+        onCommitted()
     }
 
     override suspend fun restorePreferences(

@@ -36,6 +36,7 @@ import net.exyz.app.data.BackupSettings
 import net.exyz.app.data.BackupSiteSnapshot
 import net.exyz.app.data.BackupSnapshot
 import net.exyz.app.data.Credentials
+import net.exyz.app.data.RestoreCategory
 import net.exyz.app.data.encodeBackup
 import net.exyz.app.model.AppSettings
 import net.exyz.app.model.Site
@@ -170,8 +171,14 @@ private class RecreationBackupStore : BackupRestoreStore {
     override suspend fun readSettings(): BackupSettings = BackupSettings.fromAppSettings(AppSettings())
     override suspend fun readCredentials(site: Site): Credentials? = null
 
-    override suspend fun replaceLibrary(before: BackupSiteSnapshot, after: BackupSiteSnapshot) {
-        writes += "library:${after.site.id}"
+    override suspend fun replaceLibrary(
+        category: RestoreCategory,
+        before: BackupSiteSnapshot,
+        after: BackupSiteSnapshot,
+        onCommitted: () -> Unit,
+    ) {
+        writes += "library:${after.site.id}:$category"
+        onCommitted()
     }
 
     override suspend fun restorePreferences(

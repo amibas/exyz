@@ -33,9 +33,6 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
-import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.viewmodel.initializer
-import androidx.lifecycle.viewmodel.viewModelFactory
 import net.exyz.app.ExyzApp
 import net.exyz.app.SiteSessionContainer
 import net.exyz.app.SiteSessionHost
@@ -309,6 +306,7 @@ class BackupRestoreSettingsTest {
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)
         node(R.string.backup_replace).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
         node(R.string.backup_restore_action).performClick()
         waitForText(R.string.backup_result_partial)
         val partial = "741|folder-741|folder-741|pool-741|740|740|artist_740|"
@@ -414,7 +412,7 @@ class BackupRestoreSettingsTest {
     @Test
     fun previewShowsActualChangesClearOmittedAndUnknownWithoutWriting() = withLiveStore { store ->
         val local = library(740L)
-        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), local) }
+        runBlocking { store.seedLibrary(local) }
         val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
             sites = mapOf(
                 Site.E621 to BackupSiteSnapshot(
@@ -462,7 +460,7 @@ class BackupRestoreSettingsTest {
 
     @Test
     fun previewRefreshesObsoleteBasisBeforeCommittingRestore() = withLiveStore { store ->
-        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(750L)) }
+        runBlocking { store.seedLibrary(library(750L)) }
         val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
             sites = mapOf(Site.E621 to library(751L)),
         )))
@@ -472,7 +470,7 @@ class BackupRestoreSettingsTest {
         node(R.string.backup_replace).performScrollTo().performClick()
         waitForEnabled(R.string.backup_restore_action)
 
-        runBlocking { store.replaceLibrary(store.readLibrary(Site.E621, includeHistory = true), library(752L)) }
+        runBlocking { store.seedLibrary(library(752L)) }
         node(R.string.backup_restore_action).performClick()
         waitForText(R.string.backup_preview_changed_notice)
         assertEquals(listOf(752L), runBlocking { store.readLibrary(Site.E621, includeHistory = false).bookmarks.bookmarks.map { it.post.id } })
