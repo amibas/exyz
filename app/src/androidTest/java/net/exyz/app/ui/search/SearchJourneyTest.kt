@@ -184,10 +184,18 @@ class SearchJourneyTest {
             field().assertTextContains("last draft")
             compose.runOnIdle { wide.value = startWide }
             field().assertIsDisplayed().assertTextContains("last draft")
+            trace("last fox before cancel")
             cancelBack()
             icon(R.string.open_saved_searches).assertIsDisplayed()
             field().assertIsDisplayed().assertTextContains("last draft")
             trace("last fox after cancel")
+            val closeMenu = compose.onNodeWithContentDescription("Close navigation menu")
+            if (closeMenu.isDisplayed()) {
+                back()
+                closeMenu.assertIsNotDisplayed()
+                field().assertTextContains("last draft")
+                trace("last fox after drawer Back")
+            }
             backToDetail(409)
             backToSearch("bear", page = 1, results = 401..440)
             backToDetail(153)
@@ -222,7 +230,7 @@ class SearchJourneyTest {
         // A grid card can share the title. Check the artwork on the returned detail itself.
         if (!wide.value) compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         compose.onNodeWithContentDescription(compose.activity.getString(R.string.post, id)).assertIsDisplayed()
-        Log.i("SearchJourney", "Back to Post #$id")
+        record("Back to Post #$id")
     }
 
     private fun backToSearch(name: String, page: Int, results: IntRange) {
@@ -282,6 +290,13 @@ class SearchJourneyTest {
         val anchor = visibleAnchor()
         val draft = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().singleOrNull()
             ?.config?.getOrNull(SemanticsProperties.EditableText)
-        Log.i("SearchJourney", "$step wide=${wide.value} anchor=$anchor draft=$draft paneClosed=${icon(R.string.show_search_pane).isDisplayed()}")
+        record("$step wide=${wide.value} anchor=$anchor draft=$draft paneClosed=${icon(R.string.show_search_pane).isDisplayed()} menuOpen=${compose.onNodeWithContentDescription("Close navigation menu").isDisplayed()}")
+    }
+
+    private fun record(message: String) {
+        Log.i("SearchJourney", message)
+        androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendStatus(2, android.os.Bundle().apply {
+            putString("stream", "SearchJourney: $message\n")
+        })
     }
 }

@@ -118,7 +118,21 @@ On `864cb58`, the isolated Android run `20261230-123248-3466286-29092-Android` p
 
 Before leaving, the test positively displayed and opened 153 on page two and 409 on `bear`. The old trace reported 153 and 409 as composed anchors, but did not check viewport clipping. Wide displayed `first draft` beside results and phone displayed `fox`. The `bear` pane was closed on wide. After cancellation, the old trace reported 205 on wide and no composed Post on phone, where editing displays suggestions instead of a grid. These observations do not establish restored anchors. The half-progress title check did not see `#409`. The immediate title assertion after Back also failed. Neither check identified the destination reached, so these failures alone cannot establish a lost entry.
 
-The revised trace waits for the detail Back action to enter and leave the preview before committing Back. It identifies returned details by their artwork, returned Searches by page and result range, and main navigation by its final return to Browse. Compare the returned anchors against 409 and 153, the wide panes against closed and open respectively, the first draft against `first draft` on wide, and the reselected blank root against `blank draft`. Differences belong to #195. Shared grid resets, shared pane visibility and replacement of a blank root remain source risks until the corresponding return is measured.
+On `cbbc01f` the native baseline again timed out on both layouts at the first committed Back. A diagnostic run captured the Compose semantics before and after that Back in `v53/189f/20261230-131728-4731870-30280-Android/instrumentation.txt`: the Search field and Open saved searches remained visible, the field was not focused, and Close navigation menu was present before Back and absent afterward. The navigation drawer consumed Back; this was not evidence of a missing or unhydrated detail. The trace below also shows the drawer was already open before predictive Back was started, so cancellation did not establish why it opened. The test now dismisses the drawer if present and then continues the real journey, identifying details by their artwork and Searches by page and result range.
+
+The targeted run `v53/189f/20261230-132037-1237874-6996-Android` passed all five cases, including phone and wide, with no skips. Its instrumentation transcript records these synthetic-data observations:
+
+| Step | Wide | Phone |
+| --- | --- | --- |
+| First `fox` before detail | Page 2 anchor 153; draft `first draft`; pane open | Page 2 anchor 153; draft `fox` |
+| `bear` before detail | Anchor 409; pane closed | Anchor 409; draft `bear` |
+| Before and after canceled predictive Back | Last draft retained; navigation drawer already open; anchor 205 | Last draft retained; navigation drawer already open; editing hides grid |
+| Drawer Back, then return | Drawer closed; Post 409, `bear`, Post 153 and first `fox` reached in order | Same |
+| Returned `bear` | Page 1 anchor 401; pane open, draft `bear` | Page 1 anchor 401; draft `bear` |
+| Returned first `fox` | Page 2 anchor 141; pane open, draft `first draft` | Page 2 anchor 141; draft `fox` |
+| Blank Search reselection | `blank draft` replaced by an empty draft | Same |
+
+The returned anchors differ from the previously visible 409 and 153, the wide `bear` pane changes from closed to open, and blank reselection loses its draft. These are observations of the current build, not preservation requirements; the approved target belongs to #195. The test asserts the user can retrace the full journey without pinning these differences. The logical window changes do not establish physical rotation or OS edge-gesture behavior.
 
 ### Cold restoration
 
