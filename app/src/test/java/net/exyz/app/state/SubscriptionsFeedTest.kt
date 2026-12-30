@@ -620,14 +620,14 @@ class SubscriptionsFeedTest {
     }
 
     @Test
-    fun updatesFavoriteFlagsAndResetClearsAndReloads() {
+    fun accountResetClearsResultsAndReloadsTheSelectedArtist() {
         val feed = SubscriptionsFeed(
             scope = CoroutineScope(Dispatchers.Unconfined),
             site = Site.E621,
-            searchPosts = { _, _, _ -> listOf(post(1), post(2)) },
+            searchPosts = { tags, _, _ -> if (tags == "artist_one") listOf(post(1)) else listOf(post(1), post(2)) },
         )
 
-        feed.onSubscriptionsChanged(listOf("artist_one"))
+        feed.onSubscriptionsChanged(listOf("artist_one", "artist_two"))
         feed.updateFavorite(1, true)
         assertTrue(feed.state.value.posts.first { it.id == 1L }.favorited)
         assertFalse(feed.state.value.posts.first { it.id == 2L }.favorited)
@@ -638,12 +638,12 @@ class SubscriptionsFeedTest {
         feed.selectArtist("artist_one")
         feed.reset()
         assertTrue(feed.state.value.posts.isEmpty())
-        assertNull(feed.state.value.selectedArtist)
+        assertEquals("artist_one", feed.state.value.selectedArtist)
         assertFalse(feed.state.value.loading)
         assertFalse(feed.state.value.hasLoaded)
 
         feed.refresh()
-        assertEquals(listOf(2L, 1L), feed.state.value.posts.map { it.id })
+        assertEquals(listOf(1L), feed.state.value.posts.map { it.id })
     }
 
     @Test

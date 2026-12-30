@@ -1,18 +1,20 @@
 package net.exyz.app.ui.navigation
 
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.model.Site
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 
-/** Log variable read coverage and return targets without making current defects requirements. */
+/** Drive the production stack and check durable subscription coverage alongside visible badges. */
 class SubscriptionSessionJourneyTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private fun text(id: Int) = compose.activity.getString(id)
@@ -49,6 +51,12 @@ class SubscriptionSessionJourneyTest {
         compose.onNode(post(107)).assertDoesNotExist()
         compose.onNode(post(65)).assertDoesNotExist()
         observe(f, "alpha presented 103,101 and offscreen 65; hidden 107; page-two buffer 62..60; continuation failure=${f.failAlphaContinuation}")
+    }
+    private val alphaPage = (63L..99L).toSet() + setOf(101L, 103L)
+    private fun awaitReads(f: SubscriptionSessionFixture, alpha: Set<Long>, beta: Set<Long>) {
+        val expected = mapOf("alpha" to alpha, "beta" to beta)
+        compose.waitUntil(10_000) { f.records().first.associate { it.artistTag to it.readPostIds } == expected }
+        assertTrue(f.records().first.all { it.lastSeenPostId == 50L })
     }
     private fun observe(f: SubscriptionSessionFixture, stage: String) {
         val badges = compose.onAllNodes(SemanticsMatcher("unread badges") {
@@ -111,6 +119,8 @@ class SubscriptionSessionJourneyTest {
             await(post(101))
             compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
             observe(f, "returned to artist")
+            awaitReads(f, setOf(103L), setOf(103L))
+            compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
         }
     }
 
@@ -153,11 +163,124 @@ class SubscriptionSessionJourneyTest {
             f.heldQuery = null
             back()
             await(hasText(text(R.string.browse)) or hasContentDescription(text(R.string.browse)))
+            awaitReads(f, alphaPage, emptySet())
             observe(f, "left while refreshing")
             val before = f.records()
             releaseLate(f)
             observe(f, "late 901 released")
             assertEquals(before, f.records())
+        }
+    }
+
+    @Test fun mainNavigationClearsCoveredArtistOnlyAfterTagSearch() {
+        SubscriptionSessionFixture().use { f ->
+            selectAlpha(f)
+            open()
+            followTag()
+            awaitTagResult(103)
+            awaitReads(f, setOf(103L), setOf(103L))
+            val browse = (hasText(text(R.string.browse)) or hasContentDescription(text(R.string.browse))) and hasClickAction()
+            compose.onAllNodes(browse).onFirst().assertIsDisplayed().performClick()
+            await(hasText(text(R.string.browse)) and !hasClickAction())
+            awaitReads(f, alphaPage, setOf(103L))
+            assertEquals(listOf(103L), f.records().second.map { it.post.id })
+        }
+    }
+
+    @Test fun refreshPresentedBeforeBackReplacesOldPageForDeparture() {
+        SubscriptionSessionFixture().use { f ->
+            selectAlpha(f)
+            f.heldQuery = "alpha"
+            compose.onNodeWithContentDescription(text(R.string.refresh)).performClick()
+            compose.waitUntil(10_000) { f.searchStarted.isCompleted }
+            f.heldQuery = null
+            f.releaseSearch.complete(Unit)
+            await(post(901))
+            compose.onNode(post(103)).assertDoesNotExist()
+            back()
+            awaitReads(f, setOf(901L), emptySet())
+        }
+    }
+
+    @Test fun accountInvalidationReloadsSelectedArtistWithoutLeaving() {
+        SubscriptionSessionFixture().use { f ->
+            selectAlpha(f)
+            val before = f.records()
+            compose.runOnIdle { f.switchAccount("Other", "account-b") }
+            compose.waitUntil(10_000) { f.requests.any { it.contains(":replacement:search:alpha") } }
+            await(post(101))
+            compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
+            compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(before, f.records())
+            back()
+            awaitReads(f, alphaPage, emptySet())
+        }
+    }
+
+    @Test fun emptyArtistDuringInitialLoadDoesNotConsumeAllFeed() {
+        SubscriptionSessionFixture().use { f ->
+            val before = f.records()
+            compose.setContent { f.Show() }
+            await(post(103))
+            f.heldQuery = "alpha"
+            compose.onNodeWithTag("subscriptions_filter_alpha").performClick()
+            compose.waitUntil(10_000) { f.searchStarted.isCompleted }
+            compose.onNode(post(103)).assertDoesNotExist()
+            back()
+            await(hasText(text(R.string.browse)) and !hasClickAction())
+            releaseLate(f)
+            assertEquals(before, f.records())
+        }
+    }
+
+    @Test fun recreateRestoresOnlyStillSubscribedArtistsWithoutReading() {
+        val database = "selected-artist-${System.nanoTime()}.db"
+        val scenario = compose.activityRule.scenario
+        fun attach(f: SubscriptionSessionFixture) = scenario.onActivity { activity -> activity.setContent { f.Show() } }
+        try {
+            SubscriptionSessionFixture(database).use { first ->
+                attach(first)
+                await(post(103))
+                compose.onNodeWithTag("subscriptions_filter_alpha").performClick()
+                compose.waitUntil(10_000) { first.requests.any { it.contains(":search:alpha") } }
+                await(post(101))
+                scenario.recreate()
+            }
+            SubscriptionSessionFixture(database).use { restored ->
+                attach(restored)
+                await(post(101))
+                compose.onNodeWithTag("subscriptions_filter_alpha").assertIsSelected()
+                compose.onNodeWithTag("post_new_badge_101", useUnmergedTree = true).assertIsDisplayed()
+                assertTrue(restored.records().first.all { it.readPostIds.isEmpty() })
+                scenario.recreate()
+            }
+            SubscriptionSessionFixture(database).use { deleted ->
+                val repository = deleted.session.libraries.artistSubscriptions
+                runBlocking { repository.unsubscribe("alpha") }
+                attach(deleted)
+                await(post(103))
+                compose.onNodeWithTag("subscriptions_filter_all").assertIsSelected()
+                compose.onNodeWithTag("subscriptions_filter_alpha").assertDoesNotExist()
+                assertTrue(deleted.records().first.single().readPostIds.isEmpty())
+            }
+        } finally {
+            compose.activity.deleteDatabase(database)
+        }
+    }
+
+    @Test fun markAllIncludesArtistListsAfterReturningToAll() {
+        SubscriptionSessionFixture().use { f ->
+            selectAlpha(f)
+            f.heldQuery = "~alpha"
+            compose.onNodeWithTag("subscriptions_filter_all").performClick()
+            compose.waitUntil(10_000) { f.searchStarted.isCompleted }
+            f.releaseSearch.complete(Unit)
+            await(post(901))
+            awaitReads(f, alphaPage, emptySet())
+            val action = hasContentDescription(text(R.string.subscriptions_mark_all_read))
+            compose.onNode(action).performClick()
+            compose.waitUntil(10_000) { !present(action) }
+            awaitReads(f, alphaPage + 901L, setOf(102L, 103L))
         }
     }
 
@@ -172,6 +295,7 @@ class SubscriptionSessionJourneyTest {
             compose.onNode(action).performClick()
             compose.waitUntil(10_000) { !present(action) }
             observe(f, "partial alpha page after mark all")
+            awaitReads(f, alphaPage - 63L, setOf(102L, 103L))
             assertTrue(f.records().second.isEmpty())
         }
     }
@@ -182,12 +306,14 @@ class SubscriptionSessionJourneyTest {
             compose.onNodeWithTag("subscriptions_filter_beta").performClick()
             await(post(102))
             compose.onNodeWithTag("subscriptions_filter_beta").assertIsSelected()
+            awaitReads(f, alphaPage, emptySet())
             observe(f, "switched to beta")
             val action = hasContentDescription(text(R.string.subscriptions_mark_all_read))
             await(action)
             compose.onNode(action).performClick()
             compose.waitUntil(10_000) { !present(action) }
             observe(f, "mark all")
+            awaitReads(f, alphaPage, setOf(102L, 103L))
             assertTrue(f.records().second.isEmpty())
         }
     }

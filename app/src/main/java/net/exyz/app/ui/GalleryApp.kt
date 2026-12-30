@@ -120,8 +120,6 @@ import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.PopularPeriod
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
-import net.exyz.app.model.SubscriptionUnreadState
-import net.exyz.app.model.computeSubscriptionUnread
 import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.model.toPoolSummary
 import net.exyz.app.state.AppUpdateViewModel
@@ -414,6 +412,7 @@ internal fun GalleryApp(
             }
         },
     )
+    var restoredSubscriptionArtist by rememberSaveable(site.id) { mutableStateOf<String?>(null) }
     val subscriptionsVm: SubscriptionsViewModel = viewModel(
         key = "subscriptions:${site.id}",
         factory = viewModelFactory {
@@ -423,6 +422,7 @@ internal fun GalleryApp(
                     settingsStore,
                     session.libraries.artistSubscriptions,
                     initialActive = readingDestination == Destination.Subscriptions,
+                    initialSelectedArtist = restoredSubscriptionArtist,
                 )
             }
         },
@@ -500,13 +500,8 @@ internal fun GalleryApp(
     }
     val coverFilterKey = remember(poolPolicy) { if (waiting) null else poolPolicy.coverFilterKey() }
     fun visible(post: Post) = post.site == site && post.id !in revokedIds && post.passesContentFilter(safe, rules, prefs.blockAuthors)
-    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
-        if (!prefState.filterReady) {
-            SubscriptionUnreadState()
-        } else {
-            val visibleObserved = observedSubscriptionPosts.values.filter(::visible)
-            computeSubscriptionUnread(subscriptions, visibleObserved)
-        }
+    val subscriptionUnread = remember(subscriptions, observedSubscriptionPosts, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady, sessionEpoch) {
+        subscriptionsVm.unreadState()
     }
     val browseDisplay = displays.forPage(GalleryPage.BROWSE)
     val searchDisplay = displays.forPage(GalleryPage.SEARCH)
@@ -586,15 +581,11 @@ internal fun GalleryApp(
         subscriptionsVm.setActive(readingDestination == Destination.Subscriptions)
     }
 
-    var previousDestination by remember(site.id) { mutableStateOf(activeDestination) }
     LaunchedEffect(activeDestination) {
-        if (previousDestination == Destination.Subscriptions && activeDestination != Destination.Subscriptions) {
-            subscriptionsVm.onLeave()
-        }
-        if (activeDestination == Destination.Subscriptions) {
-            subscriptionsVm.ensureLoaded()
-        }
-        previousDestination = activeDestination
+        if (activeDestination == Destination.Subscriptions) subscriptionsVm.ensureLoaded()
+    }
+    LaunchedEffect(subscriptionFeed.selectedArtist) {
+        restoredSubscriptionArtist = subscriptionFeed.selectedArtist
     }
 
     val remote = activeDestination == Destination.Favorites
@@ -640,6 +631,11 @@ internal fun GalleryApp(
         }
         quickReadBookmark = null
         manageSubscriptions = false
+        if (AppRoute.Subscriptions in backStack &&
+            (target != Destination.Subscriptions || backStack.lastOrNull() != AppRoute.Subscriptions)) {
+            subscriptionsVm.onLeave()
+            restoredSubscriptionArtist = null
+        }
         navigator.openDestination(target)
         if (drawer.isOpen || drawer.targetValue == DrawerValue.Open) scope.launch { drawer.close() }
     }
@@ -1387,7 +1383,13 @@ internal fun GalleryApp(
                 ) {
                     NavDisplay(
                         backStack = backStack,
-                        onBack = { navigator.pop() },
+                        onBack = {
+                            if (navigator.current == AppRoute.Subscriptions && navigator.canPop) {
+                                subscriptionsVm.onLeave()
+                                restoredSubscriptionArtist = null
+                            }
+                            navigator.pop()
+                        },
                         entryDecorators = entryDecorators,
                         transitionSpec = {
                             val fromDest = initialState.entries.lastOrNull()?.metadata?.get(DestinationMetadataKey) as? Destination
