@@ -58,6 +58,7 @@ import net.exyz.app.data.ReleaseNoteBlock
 import net.exyz.app.data.ReleaseNoteSpan
 import net.exyz.app.data.ReleaseNotesParser
 import net.exyz.app.state.UpdateFailureReason
+import net.exyz.app.state.UpdateSaveStep
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.theme.appFullShape
@@ -76,12 +77,16 @@ private enum class UpdatePhase {
     Downloading,
     Verifying,
     PermissionRequired,
+    PermissionDenied,
     ReadyToInstall,
     FailedNetwork,
     FailedRateLimited,
     FailedInvalidRelease,
     FailedInsufficientStorage,
+    FailedPackageMissing,
+    FailedMetadataRequired,
     FailedIntegrity,
+    FailedSave,
     FailedPermission,
     FailedInstaller,
 }
@@ -101,7 +106,10 @@ private fun UpdateStatus.phase(): UpdatePhase = when (this) {
         is UpdateFailureReason.RateLimited -> UpdatePhase.FailedRateLimited
         is UpdateFailureReason.InvalidRelease -> UpdatePhase.FailedInvalidRelease
         is UpdateFailureReason.InsufficientStorage -> UpdatePhase.FailedInsufficientStorage
+        UpdateFailureReason.PackageMissing -> UpdatePhase.FailedPackageMissing
+        UpdateFailureReason.MetadataRequired -> UpdatePhase.FailedMetadataRequired
         UpdateFailureReason.IntegrityMismatch -> UpdatePhase.FailedIntegrity
+        is UpdateFailureReason.SaveFailed -> UpdatePhase.FailedSave
         UpdateFailureReason.InstallPermissionUnavailable -> UpdatePhase.FailedPermission
         UpdateFailureReason.InstallerLaunchFailed -> UpdatePhase.FailedInstaller
     }
@@ -153,7 +161,7 @@ internal fun UpdateStatusSection(
         }
     }
 
-    val phase = status.phase()
+    val phase = if (status is UpdateStatus.PermissionRequired && permissionDenied) UpdatePhase.PermissionDenied else status.phase()
     val browserUrl = status.fallbackBrowserUrl()
     val release = status.releaseOrNull()
 
@@ -252,16 +260,17 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.PermissionRequired -> {
-                Text(
-                    text = stringResource(R.string.update_permission_required_body),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
+                if (!permissionDenied) {
+                    Text(
+                        text = stringResource(R.string.update_permission_required_body),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 UpdateActionRow {
                     Button(
                         onClick = onOpenPermissionSettings,
-                        enabled = activeBackoffUntil == null,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
@@ -280,18 +289,9 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.ReadyToInstall -> {
-                if (permissionDenied) {
-                    Text(
-                        text = stringResource(R.string.update_error_permission),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                    )
-                }
                 UpdateActionRow {
                     Button(
                         onClick = onInstallReady,
-                        enabled = activeBackoffUntil == null,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
@@ -310,6 +310,16 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.Failed -> {
+                val needsCheck = status.reason is UpdateFailureReason.MetadataRequired ||
+                    (status.reason as? UpdateFailureReason.SaveFailed)?.requiresCheck == true
+                if (needsCheck && activeBackoffUntil != null) {
+                    Text(
+                        text = stringResource(R.string.update_error_rate_limited, formatTime(activeBackoffUntil)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
                 FailedActions(
                     reason = status.reason,
                     activeBackoffUntil = activeBackoffUntil,
@@ -483,6 +493,7 @@ private fun PhaseAnnouncement(
         UpdatePhase.Downloading -> stringResource(R.string.update_downloading)
         UpdatePhase.Verifying -> stringResource(R.string.update_verifying)
         UpdatePhase.PermissionRequired -> stringResource(R.string.update_permission_required_title)
+        UpdatePhase.PermissionDenied -> stringResource(R.string.update_permission_denied)
         UpdatePhase.ReadyToInstall -> stringResource(R.string.update_ready_to_install)
         UpdatePhase.FailedNetwork -> stringResource(R.string.update_error_network)
         UpdatePhase.FailedRateLimited -> {
@@ -503,18 +514,25 @@ private fun PhaseAnnouncement(
                 stringResource(R.string.update_error_network)
             }
         }
+        UpdatePhase.FailedPackageMissing -> stringResource(R.string.update_package_missing)
+        UpdatePhase.FailedMetadataRequired -> stringResource(R.string.update_metadata_required)
         UpdatePhase.FailedIntegrity -> stringResource(R.string.update_error_integrity)
+        UpdatePhase.FailedSave -> {
+            val reason = (status as UpdateStatus.Failed).reason as UpdateFailureReason.SaveFailed
+            stringResource(
+                when (reason.step) {
+                    UpdateSaveStep.ReleaseSnapshot -> R.string.update_error_save_snapshot
+                    UpdateSaveStep.PendingInstall -> R.string.update_error_save_pending
+                    UpdateSaveStep.PermissionMarker -> R.string.update_error_save_permission
+                    UpdateSaveStep.PermissionClaim -> R.string.update_error_save_claim
+                },
+            )
+        }
         UpdatePhase.FailedPermission -> stringResource(R.string.update_error_permission)
         UpdatePhase.FailedInstaller -> stringResource(R.string.update_error_installer)
     }
 
-    val isError = phase == UpdatePhase.FailedNetwork ||
-        phase == UpdatePhase.FailedRateLimited ||
-        phase == UpdatePhase.FailedInvalidRelease ||
-        phase == UpdatePhase.FailedInsufficientStorage ||
-        phase == UpdatePhase.FailedIntegrity ||
-        phase == UpdatePhase.FailedPermission ||
-        phase == UpdatePhase.FailedInstaller
+    val isError = status is UpdateStatus.Failed
 
     val color = when {
         isError -> MaterialTheme.colorScheme.error
@@ -618,15 +636,33 @@ private fun FailedActions(
                     Text(stringResource(R.string.update_install_now))
                 }
             }
-            is UpdateFailureReason.Network,
-            is UpdateFailureReason.InsufficientStorage,
+            is UpdateFailureReason.MetadataRequired -> {
+                CheckButton(
+                    checking = false,
+                    enabled = activeBackoffUntil == null,
+                    onClick = onCheck,
+                )
+            }
+            is UpdateFailureReason.PackageMissing,
             is UpdateFailureReason.IntegrityMismatch -> {
                 Button(
                     onClick = onRetry,
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = appFullShape(),
                 ) {
-                    Text(stringResource(R.string.retry))
+                    Text(stringResource(R.string.update_download_again))
+                }
+            }
+            is UpdateFailureReason.SaveFailed,
+            is UpdateFailureReason.Network,
+            is UpdateFailureReason.InsufficientStorage -> {
+                Button(
+                    onClick = onRetry,
+                    enabled = reason !is UpdateFailureReason.SaveFailed || !reason.requiresCheck || activeBackoffUntil == null,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = appFullShape(),
+                ) {
+                    Text(stringResource(if (reason is UpdateFailureReason.SaveFailed) R.string.update_retry_save else R.string.retry))
                 }
             }
         }

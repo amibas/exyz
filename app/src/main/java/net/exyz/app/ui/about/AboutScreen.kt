@@ -22,6 +22,7 @@ import net.exyz.app.R
 import net.exyz.app.data.PROJECT_URL
 import net.exyz.app.model.Site
 import net.exyz.app.state.AppUpdateViewModel
+import net.exyz.app.state.UpdateStatus
 import net.exyz.app.ui.navigation.PageTitle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,6 +80,10 @@ internal fun AboutScreen(
                     onOpenPermissionSettings = updates::openInstallPermissionSettings,
                     onRetry = updates::retry,
                     onOpenBrowser = context::openWeb,
+                    onLater = {
+                        updates.dismissStartupNotice()
+                        back()
+                    }.takeIf { updateStatus is UpdateStatus.PermissionRequired },
                 )
                 HorizontalDivider(Modifier.padding(top = 20.dp))
                 ListItem(content = { Text(stringResource(R.string.source_code)) },

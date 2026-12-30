@@ -1,6 +1,7 @@
 # AndroidJUnitRunner counts failed assumptions in OK (N tests), but excludes ignored tests.
 function Read-InstrumentationResult([string[]]$Lines, [string[]]$Classes) {
     $passed = [Collections.Generic.List[string]]::new()
+    $failedTests = [Collections.Generic.List[string]]::new()
     $class = $test = $started = $null
     $failed = $ignored = $assumptions = 0
     $total = $null
@@ -18,10 +19,17 @@ function Read-InstrumentationResult([string[]]$Lines, [string[]]$Classes) {
                 } elseif ($code -ne 2) {
                     if (!$class -or !$test -or ($code -ne -3 -and $started -cne $name)) { $invalid = $true }
                     switch ($code) {
-                        0  { $passed.Add($class); Write-Host "PASS $name" }
+                        0  { $passed.Add($class); Write-Host "PASS $(Format-FailedTest $class $test)" }
                         -3 { $ignored++ }
                         -4 { $assumptions++ }
-                        default { $failed++; Write-Host "FAIL $name (code $code)" }
+                        default {
+                            $failed++
+                            if ($class -and $test) {
+                                $label = Format-FailedTest $class $test
+                                $failedTests.Add($label)
+                                Write-Host "FAIL $label (code $code)"
+                            }
+                        }
                     }
                     $started = $null
                 }
@@ -36,7 +44,13 @@ function Read-InstrumentationResult([string[]]$Lines, [string[]]$Classes) {
         $Lines[-1] -ne 'INSTRUMENTATION_CODE: -1' -or $total -ne ($passed.Count + $assumptions)) {
         'Android test run failed or incomplete.'
     } elseif ($missing) { "No passing tests for $($missing -join ', ')" }
-    [pscustomobject]@{ passed = $passed.Count; failed = $failed; skipped = $ignored + $assumptions; error = $errorMessage }
+    [pscustomobject]@{
+        passed = $passed.Count
+        failed = $failed
+        skipped = $ignored + $assumptions
+        failedTests = $failedTests.ToArray()
+        error = $errorMessage
+    }
 }
 
 function Invoke-Adb {
@@ -65,12 +79,12 @@ function Install-VerificationApks {
     $summary.stageMs.install = $clock.ElapsedMilliseconds
 }
 
-function Invoke-Instrumentation([string]$Phase) {
+function Invoke-Instrumentation([string]$Phase, [string]$ProcessArgument = 'backupProcess') {
     $runner = 'net.exyz.app.test/androidx.test.runner.AndroidJUnitRunner'
     $options = @('-e', 'class', ($summary.classes -join ','))
     $name = 'instrumentation'
     if ($Phase) {
-        $options += @('-e', 'backupProcess', $Phase)
+        $options += @('-e', $ProcessArgument, $Phase)
         $name = $Phase
     }
     $log = Join-Path $runDir "$name.txt"
@@ -91,10 +105,11 @@ function Invoke-Instrumentation([string]$Phase) {
     $summary.passed += $result.passed
     $summary.failed += $result.failed
     $summary.skipped += $result.skipped
+    $summary.failedTests += $result.failedTests
     if ($result.error) { throw "$($result.error) See $log" }
     Write-Host "$name passed $($result.passed), skipped $($result.skipped)."
     if ($Phase) {
-        $marker = @($lines -match '^INSTRUMENTATION_STATUS: backupProcessPid=[1-9]\d*$')
+        $marker = @($lines -match "^INSTRUMENTATION_STATUS: ${ProcessArgument}Pid=[1-9]\d*$")
         if ($marker.Count -ne 1) { throw "Missing or ambiguous process ID in $log" }
         $summary.processIds[$Phase] = [int]($marker[0] -split '=')[1]
     }

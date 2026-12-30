@@ -3,6 +3,7 @@ package net.exyz.app.data
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -14,6 +15,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -68,7 +70,9 @@ class AppUpdateDownloaderTest {
         collector.cancelAndJoin()
 
         val apk = (result as UpdateDownloadResult.Ready).file
-        assertEquals(File(directory, "Exyz-v1.1.0.apk"), apk)
+        assertEquals(directory, apk.parentFile)
+        assertTrue(apk.name.startsWith("Exyz-v1.1.0-") && apk.name.endsWith(".apk"))
+        assertTrue(apk.name != "Exyz-v1.1.0.apk")
         assertArrayEquals(payload, apk.readBytes())
         assertFalse(directory.listFiles().orEmpty().any { it.extension == "part" })
         assertTrue(progress.any { it in 1 until payload.size.toLong() })
@@ -165,6 +169,8 @@ class AppUpdateDownloaderTest {
                 wrotePrefix1.await()
                 downloader.progress.first { it.bytesRead > 0L }
             }
+            downloader.cleanupStaleFiles("v1.2.0")
+            assertTrue(partFile.isFile)
             withTimeout(2_000L) { job.cancelAndJoin() }
             assertEquals(UpdateDownloadProgress(), downloader.progress.value)
             release1.complete(Unit)
@@ -198,7 +204,8 @@ class AppUpdateDownloaderTest {
     @Test
     fun cachedApkRequiresExactSizeDigestAndPackageEvenWhenTheSignerStillMatches() = runBlocking {
         val downloader = downloader()
-        val apk = temp.newFile("Exyz-v1.1.0.apk")
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk")
         suspend fun verify() = downloader.verifyCachedApk(apk, payload.size.toLong(), digest, "v1.1.0")
         apk.writeBytes(payload)
         assertTrue(verify())
@@ -211,6 +218,61 @@ class AppUpdateDownloaderTest {
         apk.writeBytes(payload)
         candidate = candidate.copy(signers = setOf("other"))
         assertFalse(verify())
+        assertFalse(apk.exists())
+    }
+
+    @Test
+    fun cleanupCannotUnlinkAnApkDuringInspectionOrDeleteItsReplacementOnRejection() = runBlocking {
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk").apply { writeBytes(payload) }
+        val inspecting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val cache = AppUpdateDownloader(client, temp.root, ApkInspector({ installed }, {
+            inspecting.complete(Unit)
+            runBlocking { resume.await() }
+            null
+        }))
+        val verification = async { cache.verifyCachedApk(apk, payload.size.toLong(), digest, "v1.1.0") }
+        try {
+            withTimeout(5_000) { inspecting.await() }
+            cache.cleanupStaleFiles("v1.2.0")
+            assertTrue(apk.isFile)
+            assertTrue(apk.renameTo(File(temp.root, "old.apk")))
+            apk.writeText("replacement")
+        } finally {
+            resume.complete(Unit)
+        }
+        assertFalse(verification.await())
+        assertEquals("replacement", apk.readText())
+    }
+
+    @Test
+    fun cancellingDuringFinalInspectionReleasesOnlyTheAbandonedFile() = runBlocking {
+        val inspecting = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val cache = AppUpdateDownloader(client, temp.root, ApkInspector({ installed }, {
+            inspecting.complete(Unit)
+            runBlocking { resume.await() }
+            candidate
+        }), allowCleartextForTesting = true)
+        server.createContext("/update") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.start()
+        val job = launch { cache.download(url, payload.size.toLong(), digest, "v1.1.0") }
+        lateinit var apk: File
+        try {
+            withTimeout(5_000) { inspecting.await() }
+            apk = checkNotNull(cache.findCandidateApk("v1.1.0"))
+            job.cancel()
+            cache.cleanupStaleFiles("v1.2.0")
+            assertTrue(apk.isFile)
+        } finally {
+            resume.complete(Unit)
+        }
+        withTimeout(5_000) { job.join() }
+        cache.cleanupStaleFiles("v1.2.0")
         assertFalse(apk.exists())
     }
 
@@ -240,10 +302,7 @@ class AppUpdateDownloaderTest {
         File(part, "blocked").createNewFile()
         assertTrue(download() is UpdateDownloadResult.InsufficientStorage)
         part.deleteRecursively()
-        val target = File(directory, "Exyz-v1.1.0.apk")
-        target.mkdirs()
-        File(target, "blocked").createNewFile()
-        assertTrue(download() is UpdateDownloadResult.InsufficientStorage)
+        assertTrue(download() is UpdateDownloadResult.Ready)
         assertFalse(part.exists())
     }
 
@@ -346,6 +405,99 @@ class AppUpdateDownloaderTest {
     }
 
     @Test
+    fun sameTagReplacementUsesDistinctImmutablePathAndPreservesDispatchedFileUntilObsolete() = runBlocking {
+        val altPayload = ByteArray(payload.size) { 'b'.code.toByte() }
+        val altDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(altPayload).joinToString("") { "%02x".format(it) }
+        server.createContext("/first") { exchange ->
+            exchange.sendResponseHeaders(200, payload.size.toLong())
+            exchange.responseBody.use { it.write(payload) }
+        }
+        server.createContext("/second") { exchange ->
+            exchange.sendResponseHeaders(200, altPayload.size.toLong())
+            exchange.responseBody.use { it.write(altPayload) }
+        }
+        server.start()
+        var currentInstalled = installed
+        val cache = AppUpdateDownloader(
+            client, temp.root, ApkInspector({ currentInstalled }, { candidate }),
+            allowCleartextForTesting = true,
+        )
+        val first = (cache.download("http://127.0.0.1:${server.address.port}/first", payload.size.toLong(), digest, "v1.1.0")
+            as UpdateDownloadResult.Ready).file
+        cache.releaseFinalizedFile(first)
+
+        // Failed dispatch must leave the file eligible for superseding cleanup and allow retry.
+        var dispatched: File? = null
+        assertEquals(
+            UpdateLaunchResult.Unavailable,
+            cache.withInstallerFile(first) {
+                dispatched = it
+                UpdateLaunchResult.Unavailable
+            },
+        )
+        assertEquals(first, dispatched)
+
+        assertEquals(UpdateLaunchResult.Launched, cache.withInstallerFile(first) { UpdateLaunchResult.Launched })
+        assertFalse(cache.verifyCachedApk(first, altPayload.size.toLong(), altDigest, "v1.1.0"))
+        assertTrue(first.isFile)
+        assertArrayEquals(payload, first.readBytes())
+
+        val second = (cache.download("http://127.0.0.1:${server.address.port}/second", altPayload.size.toLong(), altDigest, "v1.1.0")
+            as UpdateDownloadResult.Ready).file
+        cache.releaseFinalizedFile(second)
+        assertTrue(second != first)
+        assertEquals(second, cache.findCandidateApk("v1.1.0"))
+        assertArrayEquals(payload, first.readBytes())
+        assertArrayEquals(altPayload, second.readBytes())
+
+        cache.cleanupStaleFiles("v1.2.0")
+        assertTrue(first.isFile)
+        assertFalse(second.exists())
+
+        currentInstalled = installed.copy(versionName = "1.1.0", versionCode = 2L)
+        cache.cleanupStaleFiles(null)
+        assertFalse(first.exists())
+    }
+
+    @Test
+    fun failedDispatchReleasesOnlyItsOwnProtectionAndEvictionRetiresMarkers() = runBlocking {
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk").apply { writeBytes(payload) }
+        val cache = downloader()
+        cache.withInstallerFile(apk) { UpdateLaunchResult.Unavailable }
+        cache.cleanupStaleFiles("v1.2.0")
+        assertFalse(apk.exists())
+
+        apk.writeBytes(payload)
+        cache.withInstallerFile(apk) { UpdateLaunchResult.Launched }
+        cache.withInstallerFile(apk) { UpdateLaunchResult.Unavailable }
+        cache.cleanupStaleFiles("v1.2.0")
+        assertTrue(apk.isFile)
+        assertTrue(directory.deleteRecursively())
+        cache.cleanupStaleFiles()
+        directory.mkdirs()
+        apk.writeBytes(payload)
+        cache.cleanupStaleFiles("v1.2.0")
+        assertFalse(apk.exists())
+    }
+
+    @Test
+    fun blockedDispatchMarkerReturnsUnavailableWithoutDeletingApkAndAllowsRetry() = runBlocking {
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk").apply { writeBytes(payload) }
+        val markerDir = File(temp.root, "update-dispatched").apply { writeText("blocked") }
+        val cache = downloader()
+
+        assertEquals(UpdateLaunchResult.Unavailable, cache.withInstallerFile(apk) { UpdateLaunchResult.Launched })
+        assertTrue(apk.isFile)
+
+        assertTrue(markerDir.delete())
+        assertEquals(UpdateLaunchResult.Launched, cache.withInstallerFile(apk) { UpdateLaunchResult.Launched })
+        assertTrue(apk.isFile)
+    }
+
+    @Test
     fun cleansUpStaleApksAndPartFilesWhileKeepingCurrentTarget() {
         directory.mkdirs()
         val part = File(directory, "Exyz-v1.2.0.apk.part").apply { writeText("partial") }
@@ -390,5 +542,39 @@ class AppUpdateDownloaderTest {
         assertFalse(equalApk.exists())
         assertTrue(newerApk.exists())
         assertTrue(targetApk.exists())
+
+        val partial = File(directory, "Exyz-v1.3.0.apk.part").apply { writeText("partial") }
+        assertTrue(noTargetDownloader.findCandidateApk(null) in listOf(targetApk, newerApk))
+        assertNull(noTargetDownloader.findCandidateApk("v1.3.0"))
+        assertEquals(newerApk, noTargetDownloader.findCandidateApk("v1.1.0"))
+        noTargetDownloader.cleanupStaleFiles()
+        assertFalse(partial.exists())
+        assertTrue(newerApk.exists())
+        assertTrue(targetApk.exists())
+
+        // With a trusted target, non-target higher, foreign, and conflicting same-tag APKs are pruned.
+        val higherApk = File(directory, "Exyz-v1.3.0.apk").apply { writeText("retracted") }
+        val foreignApk = File(directory, "foreign.apk").apply { writeText("foreign") }
+        val staleDigest = "0".repeat(64)
+        val currentDigest = "1".repeat(64)
+        val staleSameTag = File(directory, "Exyz-v1.2.0-sha$staleDigest-old.apk").apply { writeText("stale") }
+        val currentSameTag = File(directory, "Exyz-v1.2.0-sha$currentDigest-new.apk").apply { writeText("current") }
+        val retainedRelease = AppRelease(
+            tag = "v1.2.0",
+            version = checkNotNull(ReleaseVersion.parseStrictTag("v1.2.0")),
+            asset = ReleaseApkAsset(
+                name = "Exyz-v1.2.0.apk",
+                downloadUrl = url,
+                sizeBytes = 7L,
+                sha256 = currentDigest,
+                digestSource = ReleaseDigestSource.NATIVE_DIGEST,
+            ),
+        )
+        downloader.retainRelease(retainedRelease)
+        downloader.cleanupStaleFiles(targetTagName = "v1.2.0")
+        assertFalse(higherApk.exists())
+        assertFalse(foreignApk.exists())
+        assertFalse(staleSameTag.exists())
+        assertTrue(currentSameTag.isFile)
     }
 }

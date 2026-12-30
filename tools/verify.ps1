@@ -3,14 +3,16 @@
 param(
     [Parameter(Mandatory, ParameterSetName='Jvm')][string[]]$Jvm,
     [Parameter(Mandatory, ParameterSetName='Compile')][switch]$CompileAndroidTests,
+    [Parameter(ParameterSetName='Compile')][switch]$SkipRust,
     [Parameter(Mandatory, ParameterSetName='Lint')][switch]$Lint,
     [Parameter(Mandatory, ParameterSetName='Android')][string[]]$Android,
     [Parameter(Mandatory, ParameterSetName='PoolSmoke')][switch]$PoolSmoke,
     [Parameter(Mandatory, ParameterSetName='SessionSmoke')][switch]$SessionSmoke,
     [Parameter(Mandatory, ParameterSetName='BackupSmoke')][switch]$BackupSmoke,
-    [Parameter(ParameterSetName='Android')][Parameter(ParameterSetName='PoolSmoke')][Parameter(ParameterSetName='SessionSmoke')][Parameter(ParameterSetName='BackupSmoke')]
+    [Parameter(Mandatory, ParameterSetName='UpdateSmoke')][switch]$UpdateSmoke,
+    [Parameter(ParameterSetName='Android')][Parameter(ParameterSetName='PoolSmoke')][Parameter(ParameterSetName='SessionSmoke')][Parameter(ParameterSetName='BackupSmoke')][Parameter(ParameterSetName='UpdateSmoke')]
     [ValidatePattern('^emulator-\d+$')][string]$Serial,
-    [Parameter(ParameterSetName='Android')][Parameter(ParameterSetName='PoolSmoke')][Parameter(ParameterSetName='SessionSmoke')][Parameter(ParameterSetName='BackupSmoke')]
+    [Parameter(ParameterSetName='Android')][Parameter(ParameterSetName='PoolSmoke')][Parameter(ParameterSetName='SessionSmoke')][Parameter(ParameterSetName='BackupSmoke')][Parameter(ParameterSetName='UpdateSmoke')]
     [string]$ApkDirectory,
     [string]$ResultsDirectory
 )
@@ -22,12 +24,16 @@ $ErrorActionPreference = 'Stop'
 Invoke-VerificationRun $PSCmdlet.ParameterSetName {
     if ($CompileAndroidTests -or $Lint) {
         if ($Lint) { Invoke-Gradle :app:lintDebug -x :app:buildRust }
+        elseif ($SkipRust) { Invoke-Gradle :app:compileDebugAndroidTestKotlin -x :app:buildRust }
         else { Invoke-Gradle :app:compileDebugAndroidTestKotlin }
         return
     }
     if ($BackupSmoke) {
         $Android = 'BackupRestoreLibraryTest','BackupRestoreSettingsTest','BackupRestoreRecreationTest',
                    'net.exyz.app.ui.account.BackupRestoreLifetimeTest','BackupRestoreProcessTest','BackupSessionRecoveryTest'
+    }
+    if ($UpdateSmoke) {
+        $Android = 'StartupUpdateSheetTest','UpdateInstallerHandoffTest','UpdateInstallProcessTest','UpdateStatusSectionTest'
     }
     if ($PoolSmoke) {
         $Android = 'SharedPoolSmokeTest','PoolBookmarksScreenTest','PoolDetailScreenTest',
@@ -62,9 +68,11 @@ Invoke-VerificationRun $PSCmdlet.ParameterSetName {
                     if ($file.LastWriteTimeUtc -lt $started) { continue }
                     Copy-Item -LiteralPath $file.FullName -Destination $runDir
                     $report = [xml](Get-Content -LiteralPath $file.FullName -Raw)
-                    $summary.skipped += [int]$report.testsuite.skipped
-                    $summary.failed += [int]$report.testsuite.failures + [int]$report.testsuite.errors
-                    foreach ($test in $report.SelectNodes('//testcase[not(skipped or failure or error)]')) { $test.classname }
+                    $parsed = Read-JvmResult $report
+                    $summary.skipped += $parsed.skipped
+                    $summary.failed += $parsed.failed
+                    if ($parsed.failedTests) { $summary.failedTests = @($summary.failedTests) + @($parsed.failedTests) }
+                    $parsed.passed
                 })
             }
             $summary.passed = $passed.Count

@@ -23,6 +23,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -36,8 +37,11 @@ import net.exyz.app.R
 import net.exyz.app.data.ReleaseCheckResult
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.UpdateDownloadResult
+import net.exyz.app.data.UpdateLaunchResult
+import net.exyz.app.state.UpdateInstallHost
 import net.exyz.app.state.UpdateStatus
 import net.exyz.app.state.AppUpdateViewModel
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -270,7 +274,90 @@ class StartupUpdateSheetTest {
     }
 
     @Test
-    fun sheetTracksRetryReleaseReplacementAndClosesWhenCurrent() {
+    fun saveFailureInSheetShowsRetrySavingAndResumesWithoutRedownload() {
+        val release = sampleRelease(tag = "v2.5.0", name = "Save Retry Release")
+        val apkFile = File(context.cacheDir, "updates/Exyz-v2.5.0.apk").apply {
+            parentFile?.mkdirs()
+            writeBytes(ByteArray(32) { it.toByte() })
+        }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val dataStore = TestPreferencesDataStore()
+        val store = SettingsRepository(dataStore, scope)
+        var downloads = 0
+        var installerLaunches = 0
+        var settingsLaunches = 0
+        val host = object : UpdateInstallHost {
+            override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                settingsLaunches++
+                return UpdateLaunchResult.Launched
+            }
+            override fun launchInstaller(apkFile: File): UpdateLaunchResult {
+                installerLaunches++
+                return UpdateLaunchResult.Launched
+            }
+        }
+        val viewModel = AppUpdateViewModel(
+            store = store,
+            gateway = { _, _ -> ReleaseCheckResult.Fetched(release, "etag-25", cachedReleaseJson(release)) },
+            downloadApk = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apkFile) },
+            verifyCachedApk = { file, _, _, _ -> file.isFile },
+            canRequestPackageInstalls = { true },
+            installHost = host,
+            installedVersion = "1.0.0",
+            coroutineScope = scope,
+        )
+        try {
+            viewModel.checkNow()
+            dataStore.rejectKey = "pending_update_install_tag"
+            viewModel.startDownload()
+
+            composeRule.setContent {
+                MaterialTheme {
+                    val status by viewModel.status.collectAsState()
+                    StartupUpdateSheetContent(
+                        status = status,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = null,
+                        permissionDenied = false,
+                        onCheck = viewModel::checkNow,
+                        onDownload = viewModel::startDownload,
+                        onCancelDownload = viewModel::cancelDownload,
+                        onInstallReady = viewModel::installReady,
+                        onOpenPermissionSettings = viewModel::openInstallPermissionSettings,
+                        onRetry = viewModel::retry,
+                        onOpenBrowser = {},
+                        onSkipVersion = viewModel::skipVersion,
+                        onLater = {},
+                    )
+                }
+            }
+
+            composeRule.onNodeWithText(context.getString(R.string.update_error_save_pending)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.update_install_now)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_open_settings)).assertDoesNotExist()
+            composeRule.runOnIdle {
+                assertEquals(0, installerLaunches)
+                assertEquals(0, settingsLaunches)
+                dataStore.rejectKey = null
+            }
+
+            composeRule.onNodeWithText(context.getString(R.string.update_retry_save)).performClick()
+            composeRule.onNodeWithText(context.getString(R.string.update_ready_to_install)).assertIsDisplayed()
+            composeRule.runOnIdle {
+                assertEquals(1, downloads)
+                assertEquals(1, installerLaunches)
+                assertEquals(0, settingsLaunches)
+                assertTrue(apkFile.isFile)
+            }
+        } finally {
+            apkFile.delete()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun sheetAndAboutShowTheReplacementOfferAndSheetClosesWhenCurrent() {
+        var showingAbout by mutableStateOf(false)
         val first = sampleRelease(tag = "v2.0.0", name = "Second Release")
         val next = sampleRelease(tag = "v3.0.0", name = "Third Release")
         val installed = sampleRelease(tag = "v1.0.0", name = "Installed")
@@ -288,7 +375,9 @@ class StartupUpdateSheetTest {
                 MaterialTheme {
                     val status by viewModel.status.collectAsState()
                     val notice by viewModel.startupNotice.collectAsState()
-                    if (notice != null) {
+                    if (showingAbout) {
+                        AboutScreen(updates = viewModel, back = {})
+                    } else if (notice != null) {
                         StartupUpdateSheetContent(
                             status = status,
                             lastCheckedAtMillis = null,
@@ -314,6 +403,14 @@ class StartupUpdateSheetTest {
             composeRule.onNodeWithText("Third Release").assertIsDisplayed()
             composeRule.onNodeWithText("Second Release").assertDoesNotExist()
 
+            composeRule.onNodeWithText(context.getString(R.string.update_now)).assertIsDisplayed()
+            composeRule.runOnIdle { showingAbout = true }
+            composeRule.onNodeWithText("Third Release").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Second Release").assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_download_and_install))
+                .performScrollTo().assertIsDisplayed()
+            composeRule.runOnIdle { showingAbout = false }
+            composeRule.onNodeWithTag("startup_update_sheet").assertIsDisplayed()
             result = ReleaseCheckResult.Fetched(installed, "etag-1", cachedReleaseJson(installed))
             composeRule.runOnIdle { viewModel.checkNow() }
             composeRule.onNodeWithText("Third Release").assertDoesNotExist()

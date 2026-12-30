@@ -23,7 +23,9 @@ $clock = [Diagnostics.Stopwatch]::StartNew()
 $stage = 'locks'
 $stageStart = 0
 $stageMs = [ordered]@{}
-$sha = $pidA = $pidB = $pidAtFailure = $null
+$evidence = New-VerificationEvidence
+$requireClean = $env:EXYZ_REQUIRE_CLEAN -eq '1'
+$pidA = $pidB = $pidAtFailure = $null
 $lastUi = $lastScreenshot = $lastRoom = $logStart = $null
 $uiStage = $screenshotStage = $topActivity = $null
 $failedStage = $failure = $null
@@ -316,13 +318,13 @@ function Remove-RestoreFixture {
 
 try {
     $workspaceLock = Enter-VerificationLock -Name (Get-WorkspaceLockName $repo) -Task "restore-$Policy"
+    Start-VerificationEvidence $repo $evidence $requireClean
     if ($Serial -notmatch '^emulator-\d+$') {
         throw "Refusing non-emulator serial '$Serial'. Only isolated emulator-NNNN targets are allowed."
     }
     $deviceLock = Enter-VerificationLock -Name "device-$Serial" -Task "restore-$Policy"
     Start-Stage 'preflight'
     Initialize-VerificationEnvironment $repo
-    $sha = (git -C $repo rev-parse HEAD).Trim()
     $adb = (Get-Command adb -ErrorAction Stop).Source
 
     # Validate target is an isolated, unlocked, signed-out API 35 x86_64 English emulator.
@@ -377,10 +379,10 @@ try {
     $buildParent = Join-Path $PSScriptRoot 'build'
     $buildDir = Join-Path $buildParent ([guid]::NewGuid().ToString('N'))
 
-    Write-Host "Building $pkg into $buildDir (SHA $sha)..."
+    Write-Host "Building $pkg into $buildDir (SHA $($evidence.commit))..."
     $gradleArgs = @('--console=plain', '-I', $initScript, "-PpoolRestoreBuild=$buildDir", '-PrustAbis=x86_64', '-PrustProfile=debug', ':app:assembleDebug')
     if ($Offline) { $gradleArgs = @('--offline') + $gradleArgs }
-    Invoke-VerificationBuild -Task "restore-$Policy" -Action {
+    Invoke-VerificationBuild -Task "restore-$Policy" -Repo $repo -Timings $stageMs -Action {
         & $gradlew @gradleArgs
         if ($LASTEXITCODE) { throw "Gradle assembleDebug failed (exit $LASTEXITCODE)." }
     }
@@ -591,9 +593,11 @@ try {
             throw "Expected a new settlement on Post #11, got '$afterTurn'."
         }
     }
+    Start-Stage 'revision'
+    Complete-VerificationEvidence $repo $evidence $requireClean
     [pscustomobject]@{
         Status = 'PASSED'
-        Commit = $sha
+        Commit = $evidence.commit
         Device = "API $sdk $abi $locale ($avd)"
         Package = $pkg
         TaskId = $taskId
@@ -615,6 +619,9 @@ try {
     $failedStage = $stage
     # Native failures can include arbitrary command output. Keep it out of the report.
     $failure = $_.Exception.Message -replace '(?s)(\(exit \d+\)): .*', '$1'
+    if ($evidence.commit -and !$evidence.endCommit) {
+        Invoke-Diagnostic 'final Git state' { Complete-VerificationEvidence $repo $evidence $requireClean }
+    }
     if ($installed) {
         Start-Stage 'diagnostics'
         Invoke-Diagnostic 'failure evidence' { Save-FailureEvidence }
@@ -624,8 +631,7 @@ try {
     try {
         Start-Stage 'cleanup'
         try {
-            [ordered]@{
-                commit = $sha
+            ($evidence + [ordered]@{
                 mode = "restore-$Policy"
                 status = $status
                 durationMs = $clock.ElapsedMilliseconds
@@ -642,7 +648,7 @@ try {
                 lastRoom = $lastRoom
                 uiStage = $uiStage
                 screenshotStage = $screenshotStage
-            } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDir 'summary.json')
+            }) | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $runDir 'summary.json')
         } catch {
             if ($status -eq 'passed') { throw }
             Write-Warning "Failed to write summary.json: $_" -WarningAction Continue
