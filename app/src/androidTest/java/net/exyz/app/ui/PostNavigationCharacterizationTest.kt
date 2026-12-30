@@ -74,6 +74,34 @@ class PostNavigationCharacterizationTest {
     @Test fun searchContinuous() = search(false)
     @Test fun searchPaginated() = search(true)
 
+    private fun searchPageBoundary(paginated: Boolean) = PostNavigationFixture().use { g ->
+        g.pageMode(paginated)
+        g.setPageSize(20)
+        g.pagedSearch = true
+        g.start(AppRoute.Search("fox"))
+        compose.setContent { g.Show() }
+        waitText("#11")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("#30"))
+        open(30)
+        waitVisit(g, 30)
+        evidence("searchBoundary.$paginated.lastFirstPage", neighborState())
+        back()
+        waitText("#30")
+        if (paginated) {
+            compose.onAllNodesWithText(label(R.string.gallery_next_page))[0].performClick()
+        } else {
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(20)
+            compose.waitUntil(10_000) { g.requests.any { "\"search\"" in it && "\"page\":2" in it } }
+            compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("#31"))
+        }
+        waitText("#31")
+        open(31)
+        waitVisit(g, 31)
+        evidence("searchBoundary.$paginated.firstSecondPage", "neighbors=${neighborState()} requests=${g.requests.filter { "\"search\"" in it }} history=${g.history().map { it.postId to it.viewedAt }}")
+    }
+    @Test fun paginatedSearchAtPageBoundary() = searchPageBoundary(true)
+    @Test fun continuousSearchAtPageBoundary() = searchPageBoundary(false)
+
     @Test fun historyTraversalKeepsItsOpeningOrder() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         g.seedHistory()
@@ -111,6 +139,24 @@ class PostNavigationCharacterizationTest {
         evidence("folder.history", g.history().map { it.postId to it.viewedAt })
     }
 
+    @Test fun deletedFolderWhileDetailIsRestored() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        val folder = g.seedFolder()
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { g.ShowRestorable(AppRoute.Bookmarks) }
+        waitText("Reading")
+        compose.onNodeWithText("Reading").performClick()
+        open(11)
+        waitVisit(g, 11)
+        g.deleteFolder(folder)
+        compose.waitForIdle()
+        val before = g.history()
+        evidence("folder.restoreBefore", neighborState())
+        restoration.emulateSavedInstanceStateRestore()
+        waitText("#11")
+        evidence("folder.restoreAfter", "${neighborState()} historyBefore=$before historyAfter=${g.history()}")
+    }
+
     @Test fun liveBrowseRefreshAndPolicyChanges() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         compose.setContent { g.Show() }
@@ -138,6 +184,23 @@ class PostNavigationCharacterizationTest {
         evidence("browse.refreshed", neighborState())
     }
 
+    @Test fun coveredBrowseUsesTheListAfterARealRefresh() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        evidence("coveredBrowse.before", neighborState())
+        val searchCount = g.requests.count { "\"search\"" in it }
+        g.order = listOf(11, 13, 12)
+        g.setPageSize(21)
+        compose.waitUntil(10_000) { g.requests.count { "\"search\"" in it } > searchCount }
+        compose.waitForIdle()
+        evidence("coveredBrowse.afterRefresh", neighborState())
+        compose.onNodeWithText(label(R.string.next_artwork)).performClick()
+        compose.waitUntil(10_000) { (g.stack.lastOrNull() as? AppRoute.PostDetail)?.postId != 11L }
+        evidence("coveredBrowse.next", "stack=${g.stack.toList()} history=${g.history()}")
+    }
+
     @Test fun subscriptionOriginAndRelatedHaveObservableRecords() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         g.subscribe()
@@ -151,6 +214,25 @@ class PostNavigationCharacterizationTest {
         related(12)
         waitVisit(g, 12)
         evidence("subscriptions.related", "records=${g.subscriptions()} history=${g.history()} progress=${g.progress()}")
+    }
+
+    @Test fun favoritesRefreshWhileDetailIsCovered() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.signIn()
+        g.start(AppRoute.Favorites)
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        evidence("favorites.before", neighborState())
+        val calls = g.requests.count { "\"favorites\"" in it }
+        g.order = listOf(11, 13, 12)
+        g.setPageSize(21)
+        compose.waitUntil(10_000) { g.requests.count { "\"favorites\"" in it } > calls }
+        compose.waitForIdle()
+        evidence("favorites.refreshed", neighborState())
+        compose.onNodeWithText(label(R.string.next_artwork)).performClick()
+        compose.waitUntil(10_000) { (g.stack.lastOrNull() as? AppRoute.PostDetail)?.postId != 11L }
+        evidence("favorites.next", "stack=${g.stack.toList()} history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
     }
 
     @Test fun profileAndDownloadOriginsAreIndependent() = PostNavigationFixture().use { g ->
@@ -236,6 +318,30 @@ class PostNavigationCharacterizationTest {
         compose.runOnIdle { g.filter("") }
         waitText("#11")
         evidence("overlay.revealHistoryUnchanged", visited == g.history())
+    }
+
+    @Test fun permittedDetailWithoutItsSearchOrigin() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.start(AppRoute.PostDetail(11, PostDetailSource.SEARCH))
+        compose.setContent { g.Show() }
+        waitText("#11")
+        waitVisit(g, 11)
+        evidence("missingOrigin.detail", "neighbors=${neighborState()} history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
+    }
+
+    @Test fun policyHidesDelayedDetailBeforeItBecomesVisible() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.delayedId = 91
+        g.start(AppRoute.PostDetail(91, PostDetailSource.SEARCH))
+        compose.setContent { g.Show() }
+        assertTrue(g.requestStarted.await(10, TimeUnit.SECONDS))
+        compose.runOnIdle { g.filter("tag_91") }
+        g.releaseRequest.countDown()
+        waitText(label(R.string.filtered_post))
+        evidence("delayed.hidden", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
+        compose.runOnIdle { g.filter("") }
+        waitText("#91")
+        evidence("delayed.revealed", "history=${g.history()} subscriptions=${g.subscriptions()} progress=${g.progress()}")
     }
 
     @Test fun missingAndAbandonedDetailsDoNotWrite() = PostNavigationFixture().use { g ->

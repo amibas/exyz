@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.navigation3.runtime.NavBackStack
 import androidx.room3.Room
 import androidx.test.platform.app.InstrumentationRegistry
@@ -47,6 +48,7 @@ internal class PostNavigationFixture : AutoCloseable {
     private val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
     val requests = ConcurrentLinkedQueue<String>()
     @Volatile var order = listOf(11L, 12L, 13L)
+    @Volatile var pagedSearch = false
     @Volatile var missingId: Long? = null
     @Volatile var delayedId: Long? = null
     val requestStarted = CountDownLatch(1)
@@ -63,7 +65,15 @@ internal class PostNavigationFixture : AutoCloseable {
             return when (op.getValue("op").jsonPrimitive.content) {
                 "search" -> {
                     val tags = op["tags"]?.jsonPrimitive?.content.orEmpty()
-                    val ids = if (tags.startsWith("id:")) tags.substringAfter("id:").substringBefore(' ').split(',').mapNotNull(String::toLongOrNull) else order
+                    val ids = when {
+                        tags.startsWith("id:") -> tags.substringAfter("id:").substringBefore(' ').split(',').mapNotNull(String::toLongOrNull)
+                        pagedSearch && tags.contains("fox") -> when (op["page"]?.jsonPrimitive?.content) {
+                            "1" -> (11L..30L).toList()
+                            "2" -> listOf(31L, 32L, 33L)
+                            else -> emptyList()
+                        }
+                        else -> order
+                    }
                     """{"ok":[${rows(ids)}]}"""
                 }
                 "post" -> {
@@ -74,6 +84,7 @@ internal class PostNavigationFixture : AutoCloseable {
                 "popular" -> """{"ok":[${rows(order)}]}"""
                 "favorites", "public_favorites" -> """{"ok":{"posts":[${rows(order)}],"raw_count":${order.size}}}"""
                 "user_profile" -> """{"ok":{"id":7,"name":"profile"}}"""
+                "settings" -> """{"ok":{"id":7,"name":"reader","enable_safe_mode":true,"blacklisted_tags":""}}"""
                 "pool" -> """{"ok":{"id":42,"name":"Chapter","category":"series","post_count":3,"post_ids":[11,12,13]}}"""
                 "avatar_previews", "tag_counts" -> """{"ok":{}}"""
                 else -> """{"ok":[]}"""
@@ -95,6 +106,16 @@ internal class PostNavigationFixture : AutoCloseable {
     fun pageMode(paginated: Boolean) = runBlocking {
         settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(paginated = paginated, titleMode = ThumbnailTitleMode.ID)) }
         withTimeout(5_000) { settings.settings.first { it.galleryDisplay.paginated == paginated && it.galleryDisplay.titleMode == ThumbnailTitleMode.ID } }
+    }
+
+    fun signIn() = runBlocking {
+        withContext(Dispatchers.Main) { session.session.switchAccount(Credentials("reader", "key", "7")) }
+        withTimeout(5_000) { session.session.preferences.state.first { it.ready } }
+    }
+
+    fun setPageSize(size: Int) = runBlocking {
+        settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(pageSize = size)) }
+        withTimeout(5_000) { settings.settings.first { it.galleryDisplay.pageSize == size } }
     }
 
     fun post(id: Long): Post = PostJson.fromJson(org.json.JSONObject(wire(id)), site)
@@ -123,6 +144,10 @@ internal class PostNavigationFixture : AutoCloseable {
     fun subscribe() = runBlocking { libraries.artistSubscriptions.subscribe("artist") }
     fun start(route: AppRoute) { if (route != AppRoute.Browse) stack.add(route) }
     @Composable fun Show() { ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, stack) {} } }
+    @Composable fun ShowRestorable(route: AppRoute) {
+        val saved = rememberSaveable(saver = AppRouteBackStackSaver) { NavBackStack<AppRoute>(AppRoute.Browse, route) }
+        ExyzTheme { GalleryApp(site, session, settings, db, downloads, updates, {}, saved) {} }
+    }
     override fun close() {
         releaseRequest.countDown()
         session.release()
