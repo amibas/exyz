@@ -2,6 +2,7 @@ package net.exyz.app.ui.navigation
 
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -15,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.model.Site
 import net.exyz.app.ui.PostNavigationFixture
+import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -274,6 +276,35 @@ class SubscriptionSessionJourneyTest {
         return compose.onNode(button).performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun subscriptionWriteFailureDoesNotSuppressHistory() {
+        val database = "subscription-write-failure-${System.nanoTime()}.db"
+        try {
+            SubscriptionSessionFixture(database).use { f ->
+                compose.setContent { f.Show() }
+                await(post(103))
+                val target = InstrumentationRegistry.getInstrumentation().targetContext
+                val flags = SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING
+                SQLiteDatabase.openDatabase(target.getDatabasePath(database).path, null, flags).use { sqlite ->
+                    sqlite.execSQL("CREATE TRIGGER reject_visit_read BEFORE UPDATE ON artist_subscriptions " +
+                        "BEGIN SELECT RAISE(ABORT, 'controlled write failure'); END")
+                    open()
+                    await(hasText(text(R.string.generic_error)))
+                    compose.waitUntil(10_000) { f.records().second.singleOrNull()?.postId == 103L }
+                    assertTrue(f.records().first.all { it.readPostIds.isEmpty() })
+                    assertEquals(1_001L, f.records().second.single().viewedAt)
+                    sqlite.execSQL("DROP TRIGGER reject_visit_read")
+                }
+                back()
+                await(post(103))
+                open()
+                compose.waitUntil(10_000) { f.records().first.all { it.readPostIds == setOf(103L) } }
+                compose.waitUntil(10_000) { f.records().second.single().viewedAt == 1_002L }
+            }
+        } finally {
+            compose.activity.deleteDatabase(database)
+        }
+    }
+
     @Test fun directAndNeighborVisitsMarkOnlyTheirPostsWithHistoryDisabled() {
         PostNavigationFixture().use { g ->
             g.recordHistory(false)
@@ -301,7 +332,7 @@ class SubscriptionSessionJourneyTest {
             fun hideBeforeDisplay(node: SemanticsNodeInteraction, id: Int) {
                 val click = node.fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
                 compose.runOnIdle {
-                    click()
+                    check(click())
                     g.filter("tag_$id")
                 }
                 await(hasText(text(R.string.filtered_post)))

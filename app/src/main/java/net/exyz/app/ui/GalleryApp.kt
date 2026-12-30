@@ -1574,8 +1574,11 @@ internal fun GalleryApp(
                                         if (post != null) {
                                             presented = true
                                             visits.take(route, post)?.let { visit ->
-                                                libraryVm.recordBrowsingHistory(visit.post)
-                                                subscriptionsVm.onPostVisit(visit)
+                                                try {
+                                                    libraryVm.recordBrowsingHistory(visit.post)
+                                                } finally {
+                                                    subscriptionsVm.onPostVisit(visit)
+                                                }
                                             }
                                         } else if (!waiting && !detailState.vote.checking && (detailState.error != null || targetPost != null)) {
                                             visits.retain(null)
