@@ -336,13 +336,15 @@ internal class ReleaseGateway(
         cachedEtag: String? = null,
         cachedReleaseJson: String? = null,
     ): ReleaseCheckResult = withContext(Dispatchers.IO) {
-        val canRevalidate = !cachedEtag.isNullOrBlank() && !cachedReleaseJson.isNullOrBlank()
+        val cached = if (!cachedEtag.isNullOrBlank() && cachedEtag.all { it in ' '..'~' }) {
+            decodeCachedRelease(cachedReleaseJson, allowCleartextForTesting)
+        } else null
         val url = releaseUrl(latestReleaseUrl, allowCleartextForTesting)
             ?: return@withContext ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Invalid release URL"))
         val requestBuilder = Request.Builder()
             .url(url)
             .header("Accept", GITHUB_ACCEPT_HEADER)
-        if (canRevalidate) {
+        if (cached != null && cachedEtag != null) {
             requestBuilder.header("If-None-Match", cachedEtag)
         }
 
@@ -365,10 +367,9 @@ internal class ReleaseGateway(
                     parseReleaseResponse(bodyText, etag)
                 }
                 304 -> {
-                    val cached = decodeCachedRelease(cachedReleaseJson, allowCleartextForTesting)
-                        ?: return@withContext ReleaseCheckResult.Failed(
-                            ReleaseFailure.InvalidRelease("Cached release snapshot is missing or invalid"),
-                        )
+                    if (cached == null) return@withContext ReleaseCheckResult.Failed(
+                        ReleaseFailure.InvalidRelease("Cached release snapshot is missing or invalid"),
+                    )
                     ReleaseCheckResult.NotModified(
                         release = cached,
                         etag = res.header("ETag") ?: cachedEtag,

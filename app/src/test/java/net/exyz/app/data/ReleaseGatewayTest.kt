@@ -260,10 +260,9 @@ class ReleaseGatewayTest {
     @Test
     fun reusesCachedSnapshotOn304AndOmitsIfNoneMatchWhenCacheMissing() = runBlocking {
         val seenIfNoneMatch = CopyOnWriteArrayList<String?>()
-        var returnNotModified = false
         server.handler = { req, out ->
             seenIfNoneMatch += req.headers["if-none-match"]
-            if (returnNotModified) {
+            if (req.headers["if-none-match"] != null) {
                 out.send(304, "Not Modified", headers = mapOf("ETag" to "W/\"etag-v15\""), body = ByteArray(0))
             } else {
                 out.send(
@@ -276,17 +275,18 @@ class ReleaseGatewayTest {
         }
 
         val initial = gateway().fetchLatest() as ReleaseCheckResult.Fetched
-        // Missing cached snapshot must send unconditional GET.
-        gateway().fetchLatest(cachedEtag = initial.etag, cachedReleaseJson = null)
-
-        returnNotModified = true
+        for (missingOrCorrupt in listOf(null, "{broken", initial.cachedReleaseJson.replace(".apk", ".part"))) {
+            val refreshed = gateway().fetchLatest(cachedEtag = initial.etag, cachedReleaseJson = missingOrCorrupt)
+            assertEquals(initial, refreshed)
+        }
+        assertEquals(initial, gateway().fetchLatest("invalid\netag", initial.cachedReleaseJson))
         val notModified = gateway().fetchLatest(
             cachedEtag = initial.etag,
             cachedReleaseJson = initial.cachedReleaseJson,
         )
         assertTrue(notModified is ReleaseCheckResult.NotModified)
         assertEquals(initial.release, (notModified as ReleaseCheckResult.NotModified).release)
-        assertEquals(listOf(null, null, "W/\"etag-v15\""), seenIfNoneMatch)
+        assertEquals(listOf(null, null, null, null, null, "W/\"etag-v15\""), seenIfNoneMatch)
         assertEquals(initial.release, decodeCachedRelease(initial.cachedReleaseJson))
     }
 

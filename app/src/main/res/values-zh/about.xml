@@ -38,7 +38,10 @@
     <string name="update_error_rate_limited">已达到 GitHub 请求限制，请在 %1$s 后再试。</string>
     <string name="update_error_invalid_release">此版本缺少有效的 APK 或 SHA-256 校验信息，已禁用应用内下载。</string>
     <string name="update_error_storage">存储空间不足。至少需要 %1$s 可用空间（当前可用 %2$s）。</string>
-    <string name="update_error_integrity">更新校验失败（校验和、包名、版本或签名不匹配）。已删除下载的文件，无法绕过校验安装。</string>
+    <string name="update_error_integrity">更新校验失败，请重新下载以继续。</string>
+    <string name="update_package_missing">已下载的更新文件已丢失，请重新下载以继续。</string>
+    <string name="update_metadata_required">检测到已下载的安装包，但缺少可信的发布信息，暂时无法校验。请联网后检查更新。</string>
+    <string name="update_download_again">重新下载</string>
     <string name="update_error_save_snapshot">无法保存更新信息。已保留下载的安装包，请重新保存以继续。</string>
     <string name="update_error_save_pending">无法保存待安装记录。已保留下载的安装包，请重新保存以继续。</string>
     <string name="update_error_save_permission">无法保存安装权限请求。已保留安装包，请重新保存以继续。</string>

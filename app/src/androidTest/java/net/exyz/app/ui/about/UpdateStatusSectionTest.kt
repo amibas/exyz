@@ -72,6 +72,64 @@ class UpdateStatusSectionTest {
         SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
 
     @Test
+    fun recoveryOffersOnlyCheckOrRedownloadUntilVerificationSucceeds() {
+        val release = sampleRelease()
+        var status by mutableStateOf<UpdateStatus>(UpdateStatus.Failed(UpdateFailureReason.MetadataRequired))
+        var checks = 0
+        var retries = 0
+        var backoffUntil by mutableStateOf<Long?>(null)
+        composeRule.setContent {
+            MaterialTheme {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    UpdateStatusSection(
+                        status = status,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = backoffUntil,
+                        permissionDenied = false,
+                        onCheck = { checks++ },
+                        onDownload = {},
+                        onCancelDownload = {},
+                        onInstallReady = {},
+                        onOpenPermissionSettings = {},
+                        onRetry = { retries++ },
+                        onOpenBrowser = {},
+                    )
+                }
+            }
+        }
+        fun assertBlocked(message: Int, action: Int) {
+            composeRule.onNode(hasText(context.getString(message)) and isPoliteLiveRegion)
+                .performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.update_ready_to_install)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_install_now)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_open_settings)).assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(action)).performScrollTo().assertHeightIsAtLeast(48.dp)
+                .assertIsEnabled().performClick()
+        }
+        assertBlocked(R.string.update_metadata_required, R.string.update_check)
+        val futureResetAt = System.currentTimeMillis() + 60_000L
+        composeRule.runOnIdle {
+            assertEquals(1, checks)
+            backoffUntil = futureResetAt
+        }
+        composeRule.onNodeWithText(context.getString(R.string.update_error_rate_limited, formatTime(futureResetAt)))
+            .performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.update_check))
+            .performScrollTo().assertIsNotEnabled()
+        composeRule.runOnIdle {
+            backoffUntil = null
+            status = UpdateStatus.Failed(UpdateFailureReason.PackageMissing, release)
+        }
+        assertBlocked(R.string.update_package_missing, R.string.update_download_again)
+        composeRule.runOnIdle {
+            assertEquals(1, retries)
+            status = UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, release)
+        }
+        assertBlocked(R.string.update_error_integrity, R.string.update_download_again)
+        composeRule.runOnIdle { assertEquals(2, retries) }
+    }
+
+    @Test
     fun aboutScreenShowsUpdateSectionAndChecksForUpdates() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val release = sampleRelease(tag = "v9.0.0", name = "Major Update")
@@ -337,7 +395,7 @@ class UpdateStatusSectionTest {
             )
         }
         composeRule.onNodeWithText(context.getString(R.string.update_error_integrity)).assertIsDisplayed()
-        composeRule.onNodeWithText(retryText).assertIsEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.update_download_again)).assertIsEnabled()
         composeRule.onNodeWithText(installNowText).assertDoesNotExist()
         composeRule.onNodeWithText(downloadText).assertDoesNotExist()
         composeRule.onNodeWithText(browserText).assertIsEnabled()

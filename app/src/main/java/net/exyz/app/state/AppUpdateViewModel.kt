@@ -41,6 +41,8 @@ internal sealed interface UpdateFailureReason {
     data class RateLimited(val retryAtMillis: Long) : UpdateFailureReason
     data object InvalidRelease : UpdateFailureReason
     data class InsufficientStorage(val requiredBytes: Long, val availableBytes: Long) : UpdateFailureReason
+    data object PackageMissing : UpdateFailureReason
+    data object MetadataRequired : UpdateFailureReason
     data object IntegrityMismatch : UpdateFailureReason
     data object InstallPermissionUnavailable : UpdateFailureReason
     data object InstallerLaunchFailed : UpdateFailureReason
@@ -83,9 +85,11 @@ internal class AppUpdateViewModel(
         UpdateDownloadResult.Failed("Downloader not configured")
     },
     verifyCachedApk: suspend (File, Long, String, String) -> Boolean = { _, _, _, _ -> false },
+    findCandidateApk: ((String?) -> File?)? = null,
     private val cancelActiveDownload: () -> Unit = {},
     private val releaseFinalizedFile: (File) -> Unit = {},
     cleanupStaleFiles: suspend (String?) -> Unit = {},
+    cleanupPartFiles: suspend () -> Unit = {},
     canRequestPackageInstalls: () -> Boolean = { false },
     installHost: UpdateInstallHost? = null,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -128,8 +132,10 @@ internal class AppUpdateViewModel(
         },
         cancelActiveDownload = downloader::cancel,
         verifyCachedApk = downloader::verifyCachedApk,
+        findCandidateApk = downloader::findCandidateApk,
         releaseFinalizedFile = downloader::releaseFinalizedFile,
         cleanupStaleFiles = { tag -> withContext(Dispatchers.IO) { downloader.cleanupStaleFiles(tag) } },
+        cleanupPartFiles = { withContext(Dispatchers.IO) { downloader.cleanupPartFiles() } },
         canRequestPackageInstalls = installer::canRequestPackageInstalls,
         clock = clock,
         installedVersion = installedVersion,
@@ -156,7 +162,8 @@ internal class AppUpdateViewModel(
     @Volatile private var checkGeneration = 0L
     private val actionMutex = Mutex()
     private val handoff = AppUpdateHandoff(
-        store, scope, installedVersion, verifyCachedApk, releaseFinalizedFile, cleanupStaleFiles,
+        store, scope, installedVersion, verifyCachedApk, findCandidateApk, releaseFinalizedFile,
+        cleanupStaleFiles, cleanupPartFiles,
         canRequestPackageInstalls, installHost, _status, _permissionDenied, actionMutex,
         fetchLatest = ::fetchLatestRelease,
         clock = clock,
@@ -314,9 +321,11 @@ internal class AppUpdateViewModel(
                     if (current.release != null && current.apkFile != null) openInstallPermissionSettings() else checkNow()
                 }
                 is UpdateFailureReason.InsufficientStorage,
+                is UpdateFailureReason.PackageMissing,
                 is UpdateFailureReason.IntegrityMismatch -> {
                     if (current.release != null) startDownload() else checkNow()
                 }
+                is UpdateFailureReason.MetadataRequired -> checkNow()
                 is UpdateFailureReason.Network -> {
                     if (current.release != null) startDownload() else checkNow()
                 }
@@ -336,9 +345,8 @@ internal class AppUpdateViewModel(
             return
         }
         val generation = ++checkGeneration
-        if (!startup) {
-            _status.value = UpdateStatus.Checking
-        }
+        val awaitingMetadata = current == UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
+        if (!startup) _status.value = UpdateStatus.Checking
         scope.launch {
             val local = store.readUpdateCheckState()
             if (generation != checkGeneration) return@launch
@@ -348,13 +356,19 @@ internal class AppUpdateViewModel(
             if (isRateLimitBackoffActive(local.updateRateLimitResetAtMillis, now)) {
                 val resetAt = checkNotNull(local.updateRateLimitResetAtMillis)
                 _rateLimitResetAtMillis.value = resetAt
-                if (!startup) _status.value = UpdateStatus.Failed(UpdateFailureReason.RateLimited(resetAt))
+                if (!startup) {
+                    _status.value = if (awaitingMetadata) {
+                        UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
+                    } else {
+                        UpdateStatus.Failed(UpdateFailureReason.RateLimited(resetAt))
+                    }
+                }
                 return@launch
             }
             _rateLimitResetAtMillis.value = null
 
             if (startup && isStartupCooldownActive(local.lastUpdateCheckAtMillis, now)) return@launch
-            if (startup && !isPendingInstallStatus()) _status.value = UpdateStatus.Checking
+            if (startup && !keepStatusAfterStartup(startup)) _status.value = UpdateStatus.Checking
             val result = fetchLatestRelease(local.lastUpdateEtag, local.cachedUpdateReleaseJson)
             if (generation != checkGeneration || handoff.saveFailure != null) return@launch
             val release = when (result) {
@@ -380,7 +394,7 @@ internal class AppUpdateViewModel(
             actionMutex.withLock {
                 if (generation != checkGeneration || handoff.saveFailure != null) return@withLock
                 if (release == null && startup && activeDownloadJob != null) return@withLock
-                handleCheckResult(startup, local, result)
+                handleCheckResult(startup, local, result, awaitingMetadata)
             }
         }
     }
@@ -397,9 +411,15 @@ internal class AppUpdateViewModel(
         startup: Boolean,
         local: net.exyz.app.data.UpdateCheckState,
         result: ReleaseCheckResult,
+        awaitingMetadata: Boolean,
     ) {
         val nowAfter = clock()
-        val preservePending = keepStatusAfterStartup(startup)
+        val preservePending = keepStatusAfterStartup(startup) || awaitingMetadata
+        if (awaitingMetadata && _status.value == UpdateStatus.Checking &&
+            result !is ReleaseCheckResult.Fetched && result !is ReleaseCheckResult.NotModified
+        ) {
+            _status.value = UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
+        }
         when (result) {
             is ReleaseCheckResult.Fetched -> applyReleaseCheck(
                 local = local,
@@ -470,6 +490,8 @@ internal class AppUpdateViewModel(
         val skipped = local.skippedUpdateVersion?.let(ReleaseVersion::parseStrictTag)
         handoff.applyReleaseCheck(local, release, etag, cachedJson, checkedAtMillis)
         if (!handoff.isCurrentRelease(release)) return
+        handoff.reconcileCandidate(release)
+        if (!handoff.isCurrentRelease(release)) return
         val keepNotice = (startup || _startupNotice.value != null) &&
             store.currentSettings().checkUpdatesOnStartup
 
@@ -500,7 +522,7 @@ internal class AppUpdateViewModel(
                 )
             }
             is UpdateDownloadResult.IntegrityFailed -> {
-                handoff.clearPendingInstall()
+                handoff.clearPendingInstall(release)
                 _status.value = UpdateStatus.Failed(
                     reason = UpdateFailureReason.IntegrityMismatch,
                     release = release,
@@ -518,6 +540,8 @@ internal class AppUpdateViewModel(
     private fun isPendingInstallStatus(): Boolean = _status.value is UpdateStatus.PermissionRequired ||
         _status.value is UpdateStatus.ReadyToInstall
 
-    private fun keepStatusAfterStartup(startup: Boolean): Boolean = startup && isPendingInstallStatus()
+    private fun keepStatusAfterStartup(startup: Boolean): Boolean = startup && (
+        isPendingInstallStatus() || _status.value == UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
+    )
 
 }
