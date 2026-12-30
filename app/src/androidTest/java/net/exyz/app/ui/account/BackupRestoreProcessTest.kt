@@ -33,7 +33,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.io.IOException
@@ -41,16 +40,10 @@ import java.io.IOException
 class BackupRestoreProcessTest {
     // For actual process death, run instrumentation with -e backupProcess prepare, then -e backupProcess reopen.
     @Test
-    fun freshOwnerRequiresSelectionAndUnlockAndRechecksCurrentStorage() = runBlocking<Unit> {
+    fun reopeningAfterExplicitCloseOrProcessDeathRequiresUnlockAndRechecksCurrentStorage() = runBlocking<Unit> {
         val phase = InstrumentationRegistry.getArguments().getString("backupProcess")
-        assumeTrue("Requires two instrumentation processes", phase == "prepare" || phase == "reopen")
+        require(phase == null || phase == "prepare" || phase == "reopen") { "Invalid backupProcess phase: $phase" }
         checkReopen(phase)
-    }
-
-    @Test
-    fun explicitCloseDropsRetryAndRequiresUnlockEvenInSameProcess() = runBlocking<Unit> {
-        assumeTrue(InstrumentationRegistry.getArguments().getString("backupProcess") == null)
-        checkReopen(null)
     }
 
     private suspend fun checkReopen(phase: String?) {
