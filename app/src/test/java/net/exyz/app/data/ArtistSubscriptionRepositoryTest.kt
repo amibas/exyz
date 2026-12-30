@@ -118,6 +118,23 @@ class ArtistSubscriptionRepositoryTest {
     }
 
     @Test
+    fun queuedVisitSurvivesMergeButNotReplace() = runBlocking {
+        val site = Site.E621
+        val store = FakeStore()
+        val writer = ArtistSubscriptionRepository(store, site)
+        writer.subscribe("alpha")
+        val before = writer.readSnapshot()
+        val restore = ArtistSubscriptionRepository(store, site)
+        restore.replaceSnapshot(before + ArtistSubscription(site, "beta", 1), expected = before, mode = RestoreMode.MERGE)
+        writer.recordReads(before, mapOf("alpha" to setOf(103L)))
+        val merged = restore.readSnapshot()
+        assertEquals(setOf(103L), merged.single { it.artistTag == "alpha" }.readPostIds)
+        restore.replaceSnapshot(listOf(ArtistSubscription(site, "alpha", 2)), expected = merged)
+        writer.recordReads(merged, mapOf("alpha" to setOf(105L)))
+        assertEquals(emptySet<Long>(), writer.readSnapshot().single().readPostIds)
+    }
+
+    @Test
     fun staleRepositoryRechecksDurableCoverageAndRestoreConflict() = runBlocking {
         val store = FakeStore(listOf(ArtistSubscriptionEntity("e621", "alpha", 1L, 100L)))
         val first = ArtistSubscriptionRepository(store, Site.E621)

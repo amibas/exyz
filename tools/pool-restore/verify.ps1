@@ -10,7 +10,7 @@ param(
     [ValidateSet('Guest', 'Changed', 'Eligible', 'Denied')][string]$Policy = 'Guest',
     [switch]$Offline,
     [string]$ResultsDirectory,
-    [ValidateSet('All','Pending','Completed','Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog')]
+    [ValidateSet('All','Pending','Completed','Search','Draft','SearchPage','MissingPage','MissingAnchor','MovedAnchor','Continuous','ContinuousSubmit','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog')]
     [string]$GalleryScenario
 )
 

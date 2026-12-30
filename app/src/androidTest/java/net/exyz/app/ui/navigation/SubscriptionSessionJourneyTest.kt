@@ -436,6 +436,25 @@ class SubscriptionSessionJourneyTest {
         }
     }
 
+    @Test fun coveredRefreshDoesNotReplaceLastPresentedReads() {
+        SubscriptionSessionFixture().use { f ->
+            selectAlpha(f)
+            f.heldQuery = "alpha"
+            compose.onNodeWithContentDescription(text(R.string.refresh)).performClick()
+            compose.waitUntil(10_000) { f.searchStarted.isCompleted }
+            open()
+            followTag()
+            awaitTagResult(103)
+            f.heldQuery = null
+            f.releaseSearch.complete(Unit)
+            compose.waitUntil(10_000) { f.lateResponse.isCompleted }
+            val browse = (hasText(text(R.string.browse)) or hasContentDescription(text(R.string.browse))) and hasClickAction()
+            compose.onAllNodes(browse).onFirst().performClick()
+            awaitReads(f, alphaPage, setOf(103L))
+            assertFalse(901L in f.records().first.single { it.artistTag == "alpha" }.readPostIds)
+        }
+    }
+
     @Test fun mainNavigationClearsCoveredArtistOnlyAfterTagSearch() {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)

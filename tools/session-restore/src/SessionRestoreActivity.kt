@@ -67,10 +67,14 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
                 "post" -> """{"ok":${post(requireNotNull(id))}}"""
                 "search" -> {
                     val ids = when {
-                        scenario in setOf("searchpage", "missingpage", "missinganchor", "continuous") && tags.startsWith("fixture") -> when (page) {
-                            1 -> (103L..143L).filterNot { it == 105L }
+                        scenario in setOf("searchpage", "missingpage", "missinganchor", "movedanchor", "continuous", "continuoussubmit") && tags.startsWith("fixture") -> when (page) {
+                            1 -> when {
+                                restored && scenario == "movedanchor" -> (203L..242L).toList()
+                                scenario == "continuoussubmit" -> (103L..123L).filterNot { it == 105L }
+                                else -> (103L..143L).filterNot { it == 105L }
+                            }
                             2 -> when {
-                                restored && scenario == "missingpage" -> emptyList()
+                                restored && scenario in setOf("missingpage", "movedanchor") -> emptyList()
                                 restored && scenario == "missinganchor" -> (223L..242L).toList()
                                 else -> (203L..242L).toList()
                             }
@@ -111,9 +115,13 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
         this.restored = restored
         pending = !restored && scenario == "pending"
         if (restored) return
-        if (scenario in setOf("searchpage", "missingpage", "missinganchor", "continuous")) {
-            val paginated = scenario != "continuous"
-            settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(paginated = paginated)) }
+        if (scenario in setOf("searchpage", "missingpage", "missinganchor", "movedanchor", "continuous", "continuoussubmit")) {
+            val paginated = scenario !in setOf("continuous", "continuoussubmit")
+            val display = if (scenario == "continuoussubmit") GalleryDisplaySettings(
+                paginated = false, layoutMode = GalleryLayoutMode.GRID, columns = 8, pageSize = 20,
+                titleMode = ThumbnailTitleMode.HIDDEN, showScore = false, showArtist = false,
+            ) else GalleryDisplaySettings(paginated = paginated)
+            settings.edit { it.copy(galleryDisplay = display) }
         }
         if (scenario.endsWith("artist")) {
             libraries.artistSubscriptions.replaceSnapshot(listOf(
@@ -148,8 +156,9 @@ internal class RestoreGraph(private val app: Application) : AndroidViewModel(app
         val subscriptions = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(db.artistSubscriptionDao()), site).readSnapshot()
         val history = BrowsingHistoryRepository(RoomBrowsingHistoryStore(db.browsingHistoryDao()), site).readSnapshot()
         val bookmarks = BookmarkRepository.create(app, db, site).readSnapshot()
+        val progress = libraries.readingProgress.readSnapshot()
         return "subscriptions=$subscriptions history=${history.map { it.post.id to it.viewedAt }} " +
-            "folders=${bookmarks.folders.map { it.name }} bookmarks=${bookmarks.bookmarks.map { it.post.id }} " +
+            "folders=${bookmarks.folders.map { it.name }} bookmarks=${bookmarks.bookmarks.map { bookmark -> bookmark.post.id to bookmarks.folders.firstOrNull { it.folderId == bookmark.folderId }?.name }} progress=$progress " +
             "recent=${settings.recentSearches(site)}"
     }
 
@@ -179,7 +188,7 @@ class SessionRestoreActivity : ComponentActivity() {
             val loaded by graph.settings.settingsState.collectAsStateWithLifecycle()
             val display by graph.settings.settings.collectAsStateWithLifecycle()
             val ready = loaded as? SettingsLoadState.Ready
-            val pageScenario = scenario in setOf("searchpage", "missingpage", "missinganchor")
+            val pageScenario = scenario in setOf("searchpage", "missingpage", "missinganchor", "movedanchor")
             if (ready == null || (pageScenario && (!ready.settings.galleryDisplay.paginated || !display.galleryDisplay.paginated))) return@setContent
             val stack = rememberSaveable(saver = AppRouteBackStackSaver) {
                 val origin = when {

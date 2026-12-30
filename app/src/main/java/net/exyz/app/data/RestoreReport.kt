@@ -46,6 +46,7 @@ internal class RestoreConflict : Exception()
 internal class RestoreRun(val report: RestoreReport, val plan: BackupRestorePlan, val needsConfirmation: Boolean)
 
 internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, previous: RestoreReport? = null) {
+    private val mode = options.mode
     private val outcomes = mutableMapOf<RestoreTarget, RestoreOutcome>()
     private var stoppedAt: RestoreTarget? = null
 
@@ -147,7 +148,7 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
             }
             var committed = false
             val returned = try {
-                store.replaceLibrary(category, before, after) { committed = true }
+                store.replaceLibrary(category, before, after, mode) { committed = true }
                 true
             } catch (conflict: RestoreConflict) {
                 throw conflict

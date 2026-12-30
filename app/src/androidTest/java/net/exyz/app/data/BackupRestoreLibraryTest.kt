@@ -69,15 +69,18 @@ class BackupRestoreLibraryTest {
                 val live = LiveBackupStore(context, settings, libraries::getValue, app.downloadCoordinator)
                 val coordinator = BackupRestoreCoordinator(live)
                 val backup = coordinator.preview(coordinator.inspect(json))
+                val pending = local.captureReadSubscriptions()
                 val result = coordinator.restore(coordinator.plan(backup, RestoreOptions(mode, applySettings = false))) {}
                 assertTrue(result.report.complete)
                 assertEquals(RestoreStatus.OMITTED, result.report.outcomes.getValue(RestoreTarget(RestoreCategory.BROWSING_HISTORY, site)).status)
+                local.recordReads(pending, mapOf("artist" to setOf(105L), "local_artist" to setOf(103L)))
                 db.close()
                 db = AppDatabase.create(context, name)
                 val reopened = SiteLibraryRepositories(context, db, site)
                 val records = reopened.artistSubscriptions.readSnapshot().associateBy { it.artistTag }
                 val expectedReads = if (mode == RestoreMode.MERGE && local102) setOf(101L, 102L, 103L) else setOf(101L, 103L)
-                assertEquals(expectedReads, records.getValue("artist").readPostIds)
+                assertEquals(if (mode == RestoreMode.MERGE) expectedReads + 105L else expectedReads, records.getValue("artist").readPostIds)
+                if (mode == RestoreMode.MERGE) assertEquals(setOf(81L, 103L), records.getValue("local_artist").readPostIds)
                 assertEquals(mode == RestoreMode.MERGE, "local_artist" in records)
                 val posts = (99L..103L).map { id ->
                     PostJson.fromJson(JSONObject().put("id", id).put("artists", JSONArray().put("artist")), site)
@@ -143,13 +146,13 @@ class BackupRestoreLibraryTest {
             val store = object : BackupRestoreStore by live {
                 var intervene = true
                 override suspend fun replaceLibrary(
-                    category: RestoreCategory, before: BackupSiteSnapshot, after: BackupSiteSnapshot, onCommitted: () -> Unit,
+                    category: RestoreCategory, before: BackupSiteSnapshot, after: BackupSiteSnapshot, mode: RestoreMode, onCommitted: () -> Unit,
                 ) {
                     if (RestoreTarget(category, before.site) == target && intervene) {
                         intervene = false
                         repo.recordReads(stale, mapOf("artist" to setOf(102L)))
                     }
-                    live.replaceLibrary(category, before, after, onCommitted)
+                    live.replaceLibrary(category, before, after, mode, onCommitted)
                     if (RestoreTarget(category, before.site) == target) throw IOException("after commit")
                 }
             }
@@ -224,6 +227,7 @@ class BackupRestoreLibraryTest {
                         category: RestoreCategory,
                         before: BackupSiteSnapshot,
                         after: BackupSiteSnapshot,
+                        mode: RestoreMode,
                         onCommitted: () -> Unit,
                     ) {
                         when (damaged) {
@@ -232,7 +236,7 @@ class BackupRestoreLibraryTest {
                             RestoreCategory.BROWSING_HISTORY -> db.browsingHistoryDao().upsert(history)
                             else -> error("Unexpected category")
                         }
-                        live.replaceLibrary(category, before, after, onCommitted)
+                        live.replaceLibrary(category, before, after, mode, onCommitted)
                     }
                 }
                 val coordinator = BackupRestoreCoordinator(store)

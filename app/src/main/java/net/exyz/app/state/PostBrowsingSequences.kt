@@ -22,11 +22,14 @@ internal fun SiteSession.listNeighbors(posts: List<Post>, postId: Long, uploadOw
     if (!prefs.filterReady) return null to null
     val safe = prefs.effectiveSafe(safeOnly.value)
     val revoked = postCache.revokedIds.value
-    fun allowed(post: Post) = post.site == site && post.id !in revoked &&
-        post.passesContentFilter(safe, prefs.value.rules, prefs.value.blockAuthors, uploadOwner)
+    fun allowed(listed: Post): Post? {
+        if (listed.site != site || listed.id in revoked) return null
+        val post = currentPost(postCache.get(listed.id, requireSite = true) ?: listed) ?: return null
+        return post.takeIf { it.passesContentFilter(safe, prefs.value.rules, prefs.value.blockAuthors, uploadOwner) }
+    }
     val index = posts.indexOfFirst { it.id == postId }
-    if (index < 0 || !allowed(posts[index])) return null to null
-    return adjacent(index, posts.size) { posts[it].takeIf(::allowed) }
+    if (index < 0 || allowed(posts[index]) == null) return null to null
+    return adjacent(index, posts.size) { allowed(posts[it]) }
 }
 
 private fun adjacent(index: Int, size: Int, lookup: (Int) -> Post?): Pair<Post?, Post?> {

@@ -19,6 +19,21 @@ import java.io.IOException
 
 class SubscriptionsFeedTest {
     @Test
+    fun restoredArtistWaitsForSubscriptionMembership() {
+        val queries = mutableListOf<String>()
+        val feed = SubscriptionsFeed(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            site = Site.E621,
+            searchPosts = { tags, _, _ -> queries += tags; emptyList() },
+            initialSelectedArtist = "alpha",
+        )
+        feed.refresh()
+        assertEquals("alpha", feed.state.value.selectedArtist)
+        feed.onSubscriptionsChanged(listOf("alpha", "beta"))
+        assertEquals("alpha", feed.state.value.selectedArtist)
+        assertEquals(listOf("alpha"), queries)
+    }
+    @Test
     fun singleSubscribedArtistBuildsBareQueryWithSafeAndNewestModifiers() {
         for (site in listOf(Site.BLEP, Site.FLOOFGENS)) checkSingleArtistQuery(site)
     }

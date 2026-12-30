@@ -686,6 +686,7 @@ class DestinationViewModelsTest {
         assertEquals(seeded, subRepo.readSnapshot().associateBy { it.artistTag })
         val presented = setOf(40L, 41L)
         assertEquals(presented, vm.unreadState().newPostIds)
+        vm.presented("artist_a", vm.state.value.posts)
         vm.onLeave()
         withTimeout(2_000) { subRepo.subscriptions.first { rows -> rows.any { it.artistTag == "artist_a" && it.readPostIds == presented } } }
         val read = seeded.getValue("artist_a").copy(readPostIds = presented)
@@ -884,6 +885,36 @@ class DestinationViewModelsTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun restoredArtistSurvivesPolicyReadinessBeforeMembershipLoads() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val backing = FakeSubscriptionStore(listOf(ArtistSubscription(Site.E621, "artist_a", 1L, 10L)))
+        val store = object : ArtistSubscriptionStore by backing {
+            override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> {
+                started.complete(Unit)
+                release.await()
+                return backing.loadAll(site)
+            }
+        }
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                if ("\"op\":\"search\"" in opJson) """{"ok":[${postJson(40L)}]}""" else """{"ok":{}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.preferences.clear()
+        val repo = ArtistSubscriptionRepository(store, Site.E621)
+        val vm = SubscriptionsViewModel(session, settings, repo, autoLoad = true, coroutineScope = scope, initialSelectedArtist = "artist_a")
+        withTimeout(2_000) { started.await() }
+        session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = ""))
+        assertEquals("artist_a", vm.state.value.selectedArtist)
+        release.complete(Unit)
+        val loaded = withTimeout(2_000) { vm.state.first { it.hasLoaded && !it.loading && it.posts.isNotEmpty() } }
+        assertEquals("artist_a", loaded.selectedArtist)
+        assertEquals(listOf(40L), loaded.posts.map { it.id })
+        assertTrue(repo.readSnapshot().single().readPostIds.isEmpty())
     }
 
     @Test

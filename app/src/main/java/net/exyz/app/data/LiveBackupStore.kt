@@ -44,6 +44,7 @@ internal class LiveBackupStore(
         category: RestoreCategory,
         before: BackupSiteSnapshot,
         after: BackupSiteSnapshot,
+        mode: RestoreMode,
         onCommitted: () -> Unit,
     ) {
         val repositories = siteLibraries(after.site)
@@ -52,7 +53,7 @@ internal class LiveBackupStore(
             RestoreCategory.POOL_BOOKMARKS -> repositories.poolBookmarks.replaceSnapshot(after.poolBookmarks, before.poolBookmarks)
             RestoreCategory.READING_PROGRESS -> repositories.readingProgress.replaceSnapshot(after.readingProgress, before.readingProgress)
             RestoreCategory.ARTIST_SUBSCRIPTIONS -> repositories.artistSubscriptions.replaceSnapshot(
-                checkNotNull(after.artistSubscriptions), checkNotNull(before.artistSubscriptions),
+                checkNotNull(after.artistSubscriptions), checkNotNull(before.artistSubscriptions), mode,
             )
             RestoreCategory.BROWSING_HISTORY -> repositories.browsingHistory.replaceSnapshot(
                 checkNotNull(after.browsingHistory), checkNotNull(before.browsingHistory),

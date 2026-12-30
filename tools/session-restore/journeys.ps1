@@ -27,13 +27,35 @@ function Wait-Log([string]$ProcessId, [string]$Prefix, [int]$Skip = 0) {
     }
 }
 
-function Sample-Room([string]$ProcessId, [int]$Index) {
-    $prefix = "snapshot=$Index task=$taskId room="
+function Sample-Room([string]$ProcessId) {
+    $sampleIndexes[$ProcessId] = 1 + [int]$sampleIndexes[$ProcessId]
+    $prefix = "snapshot=$($sampleIndexes[$ProcessId]) task=$taskId room="
     $previous = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $ProcessId -and $_.Message.StartsWith($prefix) }).Count
     [void](Invoke-Shell 'input keyevent KEYCODE_F1')
     $line = Wait-Log $ProcessId $prefix $previous
     if ((Get-AppPid) -ne $ProcessId -or !(Test-TaskResumed $taskId)) { throw 'Unexpected process or task during Room read.' }
     $line.Message.Substring($prefix.Length)
+}
+
+function Assert-DeliberateVisit([string]$Before, [string]$After) {
+    $pattern = '^(?<prefix>.*?) history=\[(?<history>.*?)\] (?<suffix>folders=.*)$'
+    $old = [regex]::Match($Before, $pattern)
+    $new = [regex]::Match($After, $pattern)
+    if (!$old.Success -or !$new.Success -or $old.Groups['prefix'].Value -cne $new.Groups['prefix'].Value -or
+        $old.Groups['suffix'].Value -cne $new.Groups['suffix'].Value) { throw 'Deliberate opening changed non-History records.' }
+    $entry = '\((\d+), (\d+)\)'
+    $oldEntries = @([regex]::Matches($old.Groups['history'].Value, $entry) | ForEach-Object { $_.Value })
+    $newEntries = @([regex]::Matches($new.Groups['history'].Value, $entry) | ForEach-Object { $_.Value })
+    if ($newEntries.Count -ne (@($oldEntries | Where-Object { $_ -notmatch '^\(103,' }).Count + 1) -or
+        $newEntries[0] -notmatch '^\(103, (\d+)\)$') { throw 'Deliberate opening did not record exactly Post 103.' }
+    $stamp = [long]$Matches[1]
+    $old103 = @($oldEntries | Where-Object { $_ -match '^\(103,' })
+    if ($old103.Count -and ($old103[0] -notmatch '^\(103, (\d+)\)$' -or $stamp -le [long]$Matches[1])) {
+        throw 'Deliberate opening did not advance Post 103 History.'
+    }
+    $oldOther = @($oldEntries | Where-Object { $_ -notmatch '^\(103,' }) -join '|'
+    $newOther = @($newEntries | Where-Object { $_ -notmatch '^\(103,' }) -join '|'
+    if ($oldOther -cne $newOther) { throw 'Deliberate opening changed another History record.' }
 }
 
 function Swipe-Frame([xml]$Frame, [switch]$Horizontal) {
@@ -56,13 +78,14 @@ function Visible-Posts([xml]$Frame) {
 }
 
 $cases = if ($GalleryScenario -eq 'All') {
-    'Completed','Pending','Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog'
+    'Completed','Pending','Search','Draft','SearchPage','MissingPage','MissingAnchor','MovedAnchor','Continuous','ContinuousSubmit','Folder','DeletedFolder','Artist','DeletedArtist','Temporary','DeleteDialog'
 } else { $GalleryScenario }
 $failed = @()
 foreach ($case in $cases) {
     $caseDir = New-Item -ItemType Directory -Path (Join-Path $runDir $case)
     $tag = "Journey$([guid]::NewGuid().ToString('N').Substring(0, 8))"
     $pidA = $pidB = $taskId = $lastUi = $lastRoom = $null
+    $sampleIndexes = @{}
     $result = [ordered]@{ scenario = $case; status = 'failed' }
     try {
         Start-Stage "$case.start"
@@ -91,10 +114,13 @@ foreach ($case in $cases) {
             'Completed' {
                 Click-Label 'Post #103'
                 [void](Wait-Frame opened $detail)
-                $result.opened = Sample-Room $pidA 1
-                if ($result.opened -notmatch 'history=\[\(103,') { throw 'Deliberate opening did not record Post 103.' }
+                $result.opened = Wait-Until -What 'Post 103 History' -Condition {
+                    $room = Sample-Room $pidA
+                    if ($room -match 'history=\[\(103,') { $room }
+                }
                 [void](Invoke-Shell 'input keyevent KEYCODE_F2')
                 [void](Wait-Log $pidA "create task=$taskId saved=true room=")
+                $sampleIndexes[$pidA] = 0
                 $recreated = Wait-Frame recreated $detail
                 if (!$recreated.SelectSingleNode("//node[@text='Next artwork']")) { Swipe-Frame $recreated }
                 $navigation = Wait-Frame neighborsBefore "//node[@text='Next artwork']"
@@ -109,7 +135,7 @@ foreach ($case in $cases) {
                 $result.anchorBefore = @(Visible-Posts $scrolled)
                 if (!$result.anchorBefore.Count -or $result.anchorBefore[0] -eq @(Visible-Posts $frame)[0]) { throw 'No change of anchor after scroll.' }
             }
-            { $_ -in 'SearchPage','MissingPage','MissingAnchor' } {
+            { $_ -in 'SearchPage','MissingPage','MissingAnchor','MovedAnchor' } {
                 Click-Label 'Next'
                 $page = Wait-Frame page2 "//node[@content-desc='Post #203']"
                 Swipe-Frame $page
@@ -119,6 +145,7 @@ foreach ($case in $cases) {
                 if ($case -eq 'MissingAnchor' -and $result.anchorBefore[0] -notmatch 'Post #20[3-9]|Post #21[0-9]|Post #22[0-2]') { throw 'Fixture did not remove the saved anchor.' }
                 $afterSelector = "//node[starts-with(@content-desc,'Post #')]"
             }
+            'ContinuousSubmit' { $afterSelector = $grid }
             'Draft' {
                 $afterSelector = "//node[@class='android.widget.EditText']"
                 $field = $frame.SelectSingleNode($afterSelector)
@@ -133,6 +160,11 @@ foreach ($case in $cases) {
                 [void](Wait-Frame selected "//node[@content-desc='Post #103' and not(//node[@content-desc='Post #105'])]")
                 Click-Label 'Post #103'
                 [void](Wait-Frame opened $detail)
+                [void](Wait-Until -What 'Post 103 writes' -Condition {
+                    $room = Sample-Room $pidA
+                    if ($room -match 'history=\[\(103,' -and
+                        ($case -like '*Folder' -or $room -match 'artistTag=alpha, [^)]*readPostIds=\[103\]')) { $room }
+                })
             }
             'Temporary' {
                 Click-Label 'Ink'
@@ -151,23 +183,24 @@ foreach ($case in $cases) {
                 $afterSelector = $grid
             }
         }
-        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous') {
+        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','MovedAnchor','Continuous','ContinuousSubmit') {
             [void](Invoke-Shell 'input keyevent KEYCODE_F4')
             [void](Wait-Log $pidA 'seeded recent=[sentinel, fixture]')
         }
         # Modal windows receive hardware keys. onSaveInstanceState also samples Room for them.
-        if (!$dialog) { $result.preKillRoom = Sample-Room $pidA 1 }
+        if (!$dialog) { $result.preKillRoom = Sample-Room $pidA }
         Start-Stage "$case.background"
         $prefix = "saved task=$taskId room="
         $alreadySaved = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $pidA -and $_.Message.StartsWith($prefix) }).Count
         [void](Invoke-Shell 'input keyevent KEYCODE_HOME')
         [void](Wait-Until -What 'background task' -Condition { !(Test-TaskResumed $taskId) })
         $result.savedRoom = (Wait-Log $pidA $prefix $alreadySaved).Message.Substring($prefix.Length)
-        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous') {
+        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','MovedAnchor','Continuous','ContinuousSubmit') {
             $result.savedStateBytes = [int](Wait-Log $pidA 'savedStateBytes=').Message.Substring('savedStateBytes='.Length)
             if ($result.savedStateBytes -le 0) { throw 'Missing saved-state size.' }
         }
         if ($dialog) { $result.preKillRoom = $result.savedRoom }
+        if ($result.preKillRoom -cne $result.savedRoom) { throw 'Room changed between pre-kill sample and save.' }
         if ((Get-AppPid) -ne $pidA) { throw 'Process died before explicit kill.' }
         Start-Stage "$case.kill"
         [void](Invoke-Shell "am kill $pkg")
@@ -196,36 +229,54 @@ foreach ($case in $cases) {
         if ($case -in 'DeletedFolder','DeletedArtist') {
             $expired = 'expired before composition room='
             $result.afterDeletion = (Wait-Log $pidB $expired).Message.Substring($expired.Length)
+            $expected = if ($case -eq 'DeletedFolder') {
+                ($result.preCompositionRoom -creplace 'folders=\[Ink\]', 'folders=[]') -creplace ', Ink\)', ', null)'
+            } else {
+                $result.preCompositionRoom -creplace 'ArtistSubscription\(site=E621, artistTag=alpha, [^)]*\),? ?', ''
+            }
+            if ($result.afterDeletion -cne $expected -or $expected -ceq $result.preCompositionRoom) { throw 'Origin deletion changed unexpected records.' }
         }
         $afterFrame = Wait-Frame restored $afterSelector
-        $result.afterRoom = Sample-Room $pidB 1
+        $result.afterRoom = Sample-Room $pidB
         $result.sameAfterRedisplay = ($result['afterDeletion'] ?? $result.preCompositionRoom) -eq $result.afterRoom
-        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','Continuous') {
-            $expectedPage = if ($case -in 'SearchPage','MissingPage','MissingAnchor') { 2 } else { 1 }
+        if (!$result.sameAfterRedisplay) { throw 'Automatic redisplay changed Room.' }
+        if ($case -in 'Search','Draft','SearchPage','MissingPage','MissingAnchor','MovedAnchor','Continuous','ContinuousSubmit') {
+            $expectedPage = if ($case -in 'SearchPage','MissingPage','MissingAnchor','MovedAnchor') { 2 } else { 1 }
             $result.coldRequest = (Wait-Log $pidB "request kind=search tags=fixture rating:s page=$expectedPage ").Message
             if (!$result.sameAfterRedisplay -or $result.afterRoom -notmatch 'recent=\[sentinel, fixture\]') { throw 'Restoration changed recent searches or Room.' }
             $requests = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message.StartsWith('request kind=search tags=fixture') })
-            if ($case -eq 'MissingPage') {
+            if ($case -in 'MissingPage','MovedAnchor') {
                 [void](Wait-Log $pidB 'request kind=search tags=fixture rating:s page=1 ')
-                $afterFrame = Wait-Frame fallback "//node[@content-desc='Post #103']"
+                $fallback = if ($case -eq 'MovedAnchor') { ($result.anchorBefore[0] -split ' \[')[0] } else { 'Post #103' }
+                $afterFrame = Wait-Frame fallback "//node[@content-desc='$fallback']"
             } elseif ($case -eq 'MissingAnchor') {
                 $afterFrame = Wait-Frame fallback "//node[@content-desc='Post #223']"
-            } elseif ($case -ne 'Draft') {
+            } elseif ($case -notin 'Draft','ContinuousSubmit') {
                 $before = ($result.anchorBefore[0] -split ' \[')[0]
                 $afterFrame = Wait-Frame anchored "//node[@content-desc='$before']"
             }
             if ($case -eq 'Continuous' -and $requests.Count -ne 1) { throw 'Continuous restoration chased another page.' }
-            if ($case -ne 'Draft') {
+            if ($case -notin 'Draft','ContinuousSubmit') {
                 $result.anchorAfter = @(Visible-Posts $afterFrame)
                 $expected = if ($case -eq 'MissingPage') { 'Post #103' } elseif ($case -eq 'MissingAnchor') { 'Post #223' } else { ($result.anchorBefore[0] -split ' \[')[0] }
                 if (!$result.anchorAfter.Count -or !$result.anchorAfter[0].StartsWith("$expected ")) { throw "Expected anchor $expected; found $($result.anchorAfter[0])." }
-            } else {
+            } elseif ($case -eq 'Draft') {
                 $result.draftAfter = $afterFrame.SelectSingleNode($afterSelector).GetAttribute('text')
                 if ($result.draftAfter -ne $result.draftBefore) { throw 'Draft changed on process recovery.' }
             }
         }
+        if ($case -eq 'ContinuousSubmit') {
+            $requests = @(Get-ProbeLogs | Where-Object { $_.Pid -eq $pidB -and $_.Message.StartsWith('request kind=search tags=fixture') })
+            if ($requests.Count -ne 1) { throw 'Continuous restoration chased another page before submission.' }
+            $field = $afterFrame.SelectSingleNode("//node[@class='android.widget.EditText']")
+            if (!$field) { throw 'Missing restored Search field.' }
+            Tap-Bounds $field.GetAttribute('bounds')
+            [void](Invoke-Shell 'input keyevent KEYCODE_ENTER')
+            [void](Wait-Log $pidB 'request kind=search tags=fixture rating:s page=2 ')
+        }
         if ($case -in 'Temporary','DeleteDialog') {
-            $result.temporaryActions = @($afterFrame.SelectNodes("//node[@text='Select all' or @text='Move to folder' or @text='Delete Bookmark Folder']") | ForEach-Object { $_.GetAttribute('text') })
+            $result.temporaryActions = @($afterFrame.SelectNodes("//node[@text='Select all' or @text='Move' or @text='Move to folder' or @text='Delete Bookmark Folder']") | ForEach-Object { $_.GetAttribute('text') })
+            if ($result.temporaryActions.Count) { throw 'Transient selection or dialog survived process restoration.' }
         }
         if ($case -eq 'Completed' -and !$result.sameAfterRedisplay) { throw 'Cold detail restoration changed Room.' }
         if ($case -in 'Completed','Folder','DeletedFolder','Artist','DeletedArtist') {
@@ -234,7 +285,8 @@ foreach ($case in $cases) {
             foreach ($direction in 'Previous','Next') {
                 $button = $navigation.SelectSingleNode("//node[@text='$direction artwork']")
                 $result["${direction}Enabled"] = !$button.SelectSingleNode("ancestor-or-self::node[@enabled='false']")
-                if ($case -eq 'Completed' -and $result["${direction}Enabled"]) { throw 'Cold Search detail borrowed an unrecoverable sequence.' }
+                if ($case -in 'Completed','DeletedFolder','DeletedArtist' -and $result["${direction}Enabled"]) { throw 'Cold detail borrowed an unrecoverable sequence.' }
+                if ($direction -eq 'Next' -and $case -in 'Folder','Artist' -and !$result["${direction}Enabled"]) { throw 'Valid origin lost its next Post.' }
             }
         }
         if ($case -in 'Completed','Pending') {
@@ -242,16 +294,24 @@ foreach ($case in $cases) {
             $result.coldRequest = (Wait-Log $pidB "request kind=post tags= page=1 id=$id").Message
             [void](Invoke-Shell 'input keyevent KEYCODE_BACK')
             [void](Wait-Frame returned $grid)
+            $result.afterBack = Sample-Room $pidB
+            if ($result.afterBack -cne $result.afterRoom) { throw 'Back changed Room before deliberate opening.' }
             Click-Label 'Post #103'
             [void](Wait-Frame reopened $detail)
-            $result.deliberateRoom = Sample-Room $pidB 2
-            if ($result.deliberateRoom -eq $result.afterRoom) { throw 'Deliberate reopen did not change history.' }
+            $result.deliberateRoom = Sample-Room $pidB
+            Assert-DeliberateVisit $result.afterRoom $result.deliberateRoom
         }
         if ($case -in 'Folder','DeletedFolder','Artist','DeletedArtist') {
             [void](Invoke-Shell 'input keyevent KEYCODE_BACK')
-            $returned = Wait-Frame returned $(if ($case -eq 'DeletedArtist') { "//node[@content-desc='Post #105']" } else { $grid })
+            $expectedList = switch ($case) {
+                'DeletedArtist' { "//node[@content-desc='Post #105' and not(//node[@content-desc='Post #103'])]" }
+                'DeletedFolder' { "//node[@content-desc='Post #105' and //node[@content-desc='Post #103']]" }
+                default { "//node[@content-desc='Post #103' and //node[@content-desc='Post #102'] and not(//node[@content-desc='Post #105'])]" }
+            }
+            $returned = Wait-Frame returned $expectedList
             $result.returned = @(Visible-Posts $returned)
-            $result.afterBack = Sample-Room $pidB 2
+            $result.afterBack = Sample-Room $pidB
+            if ($result.afterBack -cne $result.afterRoom) { throw 'Returning to the origin changed Room.' }
         }
         $result.status = 'observed'
     } catch {

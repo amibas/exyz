@@ -129,7 +129,7 @@ internal class PostDetailViewModel(
                 }
             }
         }
-        hydrate(forceRemote = revalidateOnOpen && !fromDownload)
+        hydrate(forceRemote = revalidateOnOpen)
         vmScope.launch {
             combine(siteSession.safeOnly, siteSession.preferences.state) { safe, prefs -> safe to prefs.filterPolicy }
                 .distinctUntilChanged().collect {

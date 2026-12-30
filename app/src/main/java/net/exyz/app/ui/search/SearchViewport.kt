@@ -7,14 +7,19 @@ import androidx.compose.runtime.saveable.listSaver
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
+import net.exyz.app.state.FeedViewModel
+import net.exyz.app.ui.navigation.AppRoute
+import net.exyz.app.ui.navigation.AppNavigator
 import net.exyz.app.ui.gallery.PostGridScrollStates
 
 /** Saved by the NavEntry decorator. A position is meaningful only within the page that supplied it. */
 internal class SearchViewport(
-    val restoredPage: Int? = null,
+    restoredPage: Int? = null,
     private var pendingPost: Long? = null,
     private val pendingOffset: Int = 0,
 ) {
+    var restoredPage: Int? = restoredPage
+        private set
     val grid = PostGridScrollStates(LazyStaggeredGridState(), LazyGridState(), LazyListState())
     private var mode = GalleryLayoutMode.MASONRY
     private var page = restoredPage ?: 1
@@ -30,6 +35,24 @@ internal class SearchViewport(
         } as? Long
     }
 
+    fun start(model: FeedViewModel, route: AppRoute.Search) {
+        if (route.isBlank) return
+        val page = restoredPage
+        if (page == null) model.submit(route.query, route.filters, route.sort, route.rankingPeriod)
+        else model.restoreSearch(route.query, route.filters, route.sort, route.rankingPeriod, page)
+    }
+
+    fun submit(model: FeedViewModel, navigator: AppNavigator, terms: String, filters: Map<String, String>): Boolean {
+        val previous = navigator.current as? AppRoute.Search
+        val next = navigator.openSearch(terms, filters)
+        val inPlace = next.entryId == previous?.entryId
+        if (inPlace) {
+            reset()
+            model.submit(next.query, next.filters, next.sort, next.rankingPeriod)
+        }
+        return inPlace
+    }
+
     fun record() {
         val post = anchor() ?: return
         lastPost = post
@@ -37,6 +60,7 @@ internal class SearchViewport(
     }
 
     fun reset() {
+        restoredPage = null
         pendingPost = null
         lastPost = null
         lastOffset = 0
@@ -48,7 +72,11 @@ internal class SearchViewport(
         if (loadedPage == 0) return
         val nextPage = if (display.paginated) loadedPage else 1
         if (nextPage != page) {
-            reset()
+            if (pendingPost == null) {
+                lastPost = null
+                lastOffset = 0
+                grid.reset()
+            }
             page = nextPage
         }
         val post = pendingPost ?: if (mode != display.layoutMode) anchor() else null

@@ -13,6 +13,8 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
+import net.exyz.app.model.SitePreferences
+import java.util.concurrent.TimeUnit
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
 import org.junit.Assert.*
@@ -203,6 +205,35 @@ class PostNavigationCharacterizationTest {
         waitDetail(11)
         detailControl(label(R.string.next_artwork)).performClick()
         waitDetail(12)
+    }
+
+    @Test fun historyNeighborRemovedBeforeClickCannotBeReopened() = PostNavigationFixture().use { g ->
+        g.seedHistory()
+        g.start(AppRoute.History)
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        val action = detailControl(label(R.string.next_artwork)).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        compose.runOnIdle {
+            runBlocking { g.libraries.browsingHistory.remove(12) }
+            action()
+        }
+        waitDetail(11)
+        assertFalse(g.history().any { it.postId == 12L })
+    }
+
+    @Test fun browseSkipsNeighborHiddenByNewerCachedMetadata() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        compose.setContent { g.Show() }
+        open(11)
+        waitVisit(g, 11)
+        compose.runOnIdle {
+            val cache = g.session.session.postCache
+            cache.put(g.post(12).copy(tags = listOf("newly_hidden")), cache.beginPoolRequest())
+            g.filter("newly_hidden")
+        }
+        detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
+        waitDetail(13)
     }
 
     @Test fun historyTraversalKeepsItsOpeningOrder() = PostNavigationFixture().use { g ->
@@ -507,6 +538,41 @@ class PostNavigationCharacterizationTest {
         waitText(label(R.string.user_profile_favorites_unavailable)).assertIsDisplayed()
         compose.onNodeWithText("#11").assertDoesNotExist()
     }
+    @Test fun profileBookmarkPickerClosesWhenUploaderBecomesBlocked() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.order = listOf(11L)
+        g.start(AppRoute.UserProfile(7))
+        compose.setContent { g.Show() }
+        waitText("#11")
+        awaitOne(hasContentDescription(label(R.string.save))).performSemanticsAction(SemanticsActions.OnLongClick)
+        waitText(label(R.string.bookmark_uncategorized)).assertIsDisplayed()
+        compose.runOnIdle {
+            g.session.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = true, blocked = "userid:7", blockAuthors = true))
+        }
+        compose.waitUntil(10_000) { compose.onAllNodes(hasText(label(R.string.bookmark_uncategorized))).fetchSemanticsNodes().isEmpty() }
+        assertTrue(runBlocking { g.libraries.bookmarks.readSnapshot().bookmarks.isEmpty() })
+    }
+
+    @Test fun downloadedDetailLoginWaitsForDeniedRemoteRevalidation() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.seedDownload()
+        g.start(AppRoute.Downloads)
+        compose.setContent { g.Show() }
+        waitText("11.png")
+        compose.onNodeWithContentDescription(label(R.string.more_actions)).performClick()
+        waitText(label(R.string.download_view_details)).performClick()
+        waitDetail(11)
+        waitVisit(g, 11)
+        g.delayedId = 11
+        g.missingId = 11
+        waitText(label(R.string.sign_in)).performClick()
+        g.verifiedLogin()
+        assertTrue(g.requestStarted.await(10, TimeUnit.SECONDS))
+        g.releaseRequest.countDown()
+        waitText("11.png").assertIsDisplayed()
+        assertEquals(listOf(11L), g.history().map { it.postId })
+    }
+
     @Test fun downloadDetailHasNoSourceRange() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         g.seedDownload()

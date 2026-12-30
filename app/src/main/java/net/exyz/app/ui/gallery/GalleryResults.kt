@@ -13,6 +13,8 @@ import net.exyz.app.state.FeedViewModel
 import net.exyz.app.state.GalleryUiState
 import net.exyz.app.state.PopularState
 import net.exyz.app.state.PopularViewModel
+import net.exyz.app.state.PostBrowsingSequences
+import net.exyz.app.ui.navigation.PostDetailSource
 import net.exyz.app.state.RankingPeriod
 import net.exyz.app.state.SortMode
 import net.exyz.app.state.visibleList
@@ -29,7 +31,15 @@ internal fun PostGridScrollStates.FollowPage(loading: Boolean, page: Int, displa
 /** Each list defines its own paging, refresh and empty-state behavior. */
 internal sealed class GalleryResults {
     abstract val grid: PostGridScrollStates
-    abstract fun contains(id: Long): Boolean
+    protected abstract fun contains(id: Long): Boolean
+    protected abstract val source: PostDetailSource
+
+    fun opening(selected: Post, sequences: PostBrowsingSequences, epoch: Long): PostOpening? {
+        if (posts.none { it.id == selected.id } || !contains(selected.id)) return null
+        val post = sequences.permitted(selected) ?: return null
+        val sequence = if (source == PostDetailSource.SEARCH) sequences.search(posts, epoch) else null
+        return PostOpening(post, source, sequenceId = sequence)
+    }
     abstract fun favorite(post: Post)
     @Composable abstract fun Filters()
 
@@ -87,6 +97,7 @@ internal class FeedResults(
     override val grid: PostGridScrollStates,
 ) : GalleryResults() {
     override fun contains(id: Long) = model.contains(id)
+    override val source = if (search) PostDetailSource.SEARCH else PostDetailSource.BROWSE
     override fun favorite(post: Post) = model.toggleFavorite(post)
     @Composable override fun Filters() {
         if (search) return
@@ -130,6 +141,7 @@ internal class PopularResults(
     override val grid: PostGridScrollStates,
 ) : GalleryResults() {
     override fun contains(id: Long) = model.contains(id)
+    override val source = PostDetailSource.POPULAR
     override fun favorite(post: Post) = model.toggleFavorite(post)
     @Composable override fun Filters() = PopularCalendar(state.period, model::load)
     override val posts = model.siteSession.visibleList(state.posts)
@@ -153,6 +165,7 @@ internal class FavoriteResults(
     override val grid: PostGridScrollStates,
 ) : GalleryResults() {
     override fun contains(id: Long) = model.contains(id)
+    override val source = PostDetailSource.FAVORITES
     override fun favorite(post: Post) = model.toggleFavorite(post)
     @Composable override fun Filters() {
         val session = model.siteSession

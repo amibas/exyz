@@ -57,6 +57,8 @@ internal class SubscriptionsViewModel(
     val readFailures = _readFailures.asSharedFlow()
 
     private val loadedPosts = MutableStateFlow<Map<String?, List<Post>>>(emptyMap())
+    private var presentedArtist: String? = null
+    private var presentedPosts: List<Post> = emptyList()
     val observedPosts: StateFlow<Map<Long, Post>> = loadedPosts
         .map { lists -> lists.values.asSequence().flatten().associateBy { it.id } }
         .stateIn(vmScope, SharingStarted.Eagerly, emptyMap())
@@ -122,6 +124,8 @@ internal class SubscriptionsViewModel(
             if (change == QueryChange.SESSION) {
                 suggestionController.clear()
                 loadedPosts.value = emptyMap()
+                presentedArtist = null
+                presentedPosts = emptyList()
                 resultEpoch = siteSession.epoch.get()
                 feed.reset()
                 if (active && safe != null) feed.refresh(keepContent = false)
@@ -171,25 +175,31 @@ internal class SubscriptionsViewModel(
 
     fun toggleFavorite(post: Post) = siteSession.toggleFavorite(post)
 
+    fun presented(artist: String?, posts: List<Post>) {
+        presentedArtist = artist
+        presentedPosts = posts
+    }
+
+    private fun recordPresented(artist: String?) {
+        if (artist != null && artist == presentedArtist && resultEpoch == siteSession.epoch.get()) {
+            recordReads(presentedPosts, listOf(artist))
+        }
+        presentedArtist = null
+        presentedPosts = emptyList()
+    }
+
     fun selectArtist(artistTag: String?) {
         val current = feed.state.value
         val normalizedNext = artistTag?.let { raw ->
             (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
         }
         if (normalizedNext == current.selectedArtist) return
-        val previousArtist = current.selectedArtist
-        if (previousArtist != null && resultEpoch == siteSession.epoch.get()) {
-            recordReads(current.posts, listOf(previousArtist))
-        }
+        recordPresented(current.selectedArtist)
         feed.selectArtist(artistTag)
     }
 
     fun onLeave() {
-        val current = feed.state.value
-        val activeArtist = current.selectedArtist
-        if (activeArtist != null && resultEpoch == siteSession.epoch.get()) {
-            recordReads(current.posts, listOf(activeArtist))
-        }
+        recordPresented(feed.state.value.selectedArtist)
         feed.clearSelection()
     }
 

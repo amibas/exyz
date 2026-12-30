@@ -248,10 +248,11 @@ class BackupSessionRecoveryTest {
                 category: RestoreCategory,
                 before: BackupSiteSnapshot,
                 after: BackupSiteSnapshot,
+                mode: RestoreMode,
                 onCommitted: () -> Unit,
             ) {
                 writes.incrementAndGet()
-                live.replaceLibrary(category, before, after, onCommitted)
+                live.replaceLibrary(category, before, after, mode, onCommitted)
             }
 
             override suspend fun saveCredentials(site: Site, credentials: Credentials, expected: BackupAccount?, onCommitted: () -> Unit) {

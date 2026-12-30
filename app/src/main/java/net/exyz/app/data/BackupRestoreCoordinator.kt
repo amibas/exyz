@@ -56,6 +56,7 @@ internal interface BackupRestoreStore {
         category: RestoreCategory,
         before: BackupSiteSnapshot,
         after: BackupSiteSnapshot,
+        mode: RestoreMode = RestoreMode.REPLACE,
         onCommitted: () -> Unit,
     )
     suspend fun restorePreferences(

@@ -60,6 +60,7 @@ internal class SubscriptionsFeed(
     val state: StateFlow<SubscriptionsFeedUiState> = _state.asStateFlow()
 
     private var artists: List<String> = emptyList()
+    private var subscriptionsLoaded = false
     private var batches: List<Batch> = emptyList()
     private var seenIds: MutableSet<Long> = emptySet<Long>().toMutableSet()
     private var generation = 0L
@@ -70,12 +71,14 @@ internal class SubscriptionsFeed(
     private var dirty = false
 
     fun onSubscriptionsChanged(subscribed: List<String>) {
+        val firstLoad = !subscriptionsLoaded
+        subscriptionsLoaded = true
         val normalized = subscribed.mapNotNull { raw ->
             (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
         }.distinct().sorted()
         val previousSelected = _state.value.selectedArtist
         val selected = previousSelected?.takeIf { it in normalized }
-        val changed = normalized != artists || selected != previousSelected
+        val changed = firstLoad || normalized != artists || selected != previousSelected
         artists = normalized
         if (!changed) return
         if (normalized.isEmpty()) {
@@ -136,6 +139,7 @@ internal class SubscriptionsFeed(
     }
 
     fun refresh(keepContent: Boolean = _state.value.posts.isNotEmpty()) {
+        if (!subscriptionsLoaded) return
         val token = ++generation
         job?.cancel()
         resetBatches()

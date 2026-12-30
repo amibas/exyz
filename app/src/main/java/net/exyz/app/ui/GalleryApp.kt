@@ -147,6 +147,7 @@ import net.exyz.app.state.SubscriptionsViewModel
 import net.exyz.app.data.OfflineNotesResolver
 import net.exyz.app.data.toLocalPost
 import net.exyz.app.ui.gallery.PostLists
+import net.exyz.app.ui.gallery.PostOpening
 import net.exyz.app.ui.about.AboutScreen
 import net.exyz.app.ui.about.StartupUpdateSheet
 import net.exyz.app.ui.about.isActiveUpdateTransfer
@@ -732,11 +733,7 @@ internal fun GalleryApp(
                 siteSession, settingsStore, page = GalleryPage.SEARCH,
                 initialActive = navigator.isSearchEntryActive(searchRoute.entryId),
             ).also { vm ->
-                if (!searchRoute.isBlank) with(searchRoute) {
-                    val page = viewport.restoredPage
-                    if (page == null) vm.submit(query, filters, sort, rankingPeriod)
-                    else vm.restoreSearch(query, filters, sort, rankingPeriod, page)
-                }
+                viewport.start(vm, searchRoute)
                 activeSearch.track(searchRoute.entryId, vm)
             }
         } else null
@@ -758,34 +755,19 @@ internal fun GalleryApp(
             target == Destination.Downloads && !waiting -> { { scope.launch(Dispatchers.IO) { downloads.sync() } } }
             else -> null
         }
-        val rawPosts = when (target) {
-            Destination.Bookmarks -> saved
-            Destination.History -> historyPosts
-            Destination.Subscriptions -> subscriptionFeed.posts
-            else -> emptyList()
-        }
-        val visiblePosts = remember(target, rawPosts, results, safe, rules, prefs.blockAuthors, revokedIds, prefState.filterReady) {
-            results?.posts ?: if (target == Destination.History) rawPosts else siteSession.visibleList(rawPosts)
+        val visiblePosts = results?.posts.orEmpty()
+        fun navigateOpening(opening: PostOpening) {
+            siteSession.postCache.put(opening.post)
+            navigator.openPost(opening.post.id, opening.source, bookmarkFilter = opening.bookmarkFilter,
+                sequenceId = opening.sequenceId, subscriptionScope = opening.subscriptionScope)
         }
         fun openFromGrid(selected: Post) {
             synchronized(siteSession) {
-                if (target == Destination.History || searchPage) {
-                    val current = navigator.current
-                    if ((if (searchRoute != null) (current as? AppRoute.Search)?.entryId != searchRoute.entryId
-                        else current != AppRoute.History) || sessionEpoch != siteSession.epoch.get() ||
-                        visiblePosts.none { it.id == selected.id }
-                    ) return
-                    val post = sequences.permitted(selected) ?: return
-                    val sequenceId = if (searchPage) sequences.search(visiblePosts, sessionEpoch) else sequences.history(visiblePosts)
-                    siteSession.postCache.put(post)
-                    navigator.openPost(post.id, PostDetailSource.from(target), sequenceId = sequenceId)
-                } else {
-                    if (sessionEpoch != siteSession.epoch.get()) return
-                    if (navigator.current.topLevelDestination != target || results?.contains(selected.id) != true) return
-                    val post = sequences.permitted(selected) ?: return
-                    siteSession.postCache.put(post)
-                    navigator.openPost(post.id, PostDetailSource.from(target))
-                }
+                if (sessionEpoch != siteSession.epoch.get()) return
+                val current = navigator.current
+                if (searchRoute != null && (current as? AppRoute.Search)?.entryId != searchRoute.entryId ||
+                    searchRoute == null && current.topLevelDestination != target) return
+                navigateOpening(results?.opening(selected, sequences, sessionEpoch) ?: return)
             }
         }
         val savedIds = remember(saved) { saved.mapTo(hashSetOf()) { it.id } }
@@ -824,19 +806,23 @@ internal fun GalleryApp(
                 )
             } else if (target == Destination.Bookmarks) {
                 val filter = bookmarkPostsState.filter
+                val visibleBookmarks = remember(saved, prefState, safeOnly, revokedIds) { siteSession.visibleList(saved) }
                 BookmarkPostsContent(
                     state = bookmarkPostsState,
                     folders = bookmarkFolders,
                     assignments = bookmarkAssignments,
-                    posts = visiblePosts,
-                    contentFiltered = visiblePosts.isEmpty() && rawPosts.isNotEmpty(),
+                    posts = visibleBookmarks,
+                    contentFiltered = visibleBookmarks.isEmpty() && saved.isNotEmpty(),
                     grid = bookmarksGrid,
                     display = targetDisplay,
                     showStats = showStats,
                     pendingFavorites = account.pendingFavoriteIds,
-                    open = {
-                        siteSession.postCache.put(it)
-                        navigator.openPost(it.id, PostDetailSource.BOOKMARKS, bookmarkFilter = filter)
+                    open = { selected ->
+                        synchronized(siteSession) {
+                            if (navigator.current == AppRoute.Bookmarks && sessionEpoch == siteSession.epoch.get()) {
+                                postLists.bookmarkOpening(selected, filter)?.let(::navigateOpening)
+                            }
+                        }
                     },
                     bookmark = libraryVm::toggleBookmark,
                     favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
@@ -989,7 +975,7 @@ internal fun GalleryApp(
                     )
                 } else if (target == Destination.History) {
                     HistoryScreen(
-                        posts = visiblePosts,
+                        posts = historyPosts,
                         hasEntries = browsingHistory.isNotEmpty(),
                         recordingEnabled = appSettings.recordBrowsingHistory,
                         site = site,
@@ -1002,7 +988,13 @@ internal fun GalleryApp(
                         onRemove = libraryVm::removeBrowsingHistory,
                         onClear = libraryVm::clearBrowsingHistory,
                         preferenceStatus = preferenceStatus.takeIf { waiting },
-                        onOpen = ::openFromGrid,
+                        onOpen = { selected ->
+                            synchronized(siteSession) {
+                                if (navigator.current == AppRoute.History && sessionEpoch == siteSession.epoch.get()) {
+                                    postLists.historyOpening(selected, historyPosts)?.let(::navigateOpening)
+                                }
+                            }
+                        },
                         onBookmark = libraryVm::toggleBookmark,
                         chooseBookmarkFolder = bookmarkPicker::open,
                         onFavorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
@@ -1012,11 +1004,17 @@ internal fun GalleryApp(
                 } else if (waiting) {
                     preferenceStatus()
                 } else if (target == Destination.Subscriptions) {
+                    val visibleSubscriptions = remember(subscriptionFeed.posts, prefState, safeOnly, revokedIds) {
+                        siteSession.visibleList(subscriptionFeed.posts)
+                    }
+                    if (currentRoute == AppRoute.Subscriptions) {
+                        SideEffect { subscriptionsVm.presented(subscriptionFeed.selectedArtist, visibleSubscriptions) }
+                    }
                     SubscriptionsScreen(
                         subscriptions = subscriptions.map { it.artistTag },
                         state = subscriptionFeed,
-                        posts = visiblePosts,
-                        rawPosts = rawPosts,
+                        posts = visibleSubscriptions,
+                        rawPosts = subscriptionFeed.posts,
                         saved = savedIds,
                         states = subscriptionsGrid,
                         display = targetDisplay,
@@ -1029,10 +1027,7 @@ internal fun GalleryApp(
                         onOpen = { selected ->
                             synchronized(siteSession) {
                                 if (navigator.current != AppRoute.Subscriptions || sessionEpoch != siteSession.epoch.get()) return@synchronized
-                                val post = sequences.permitted(selected) ?: return@synchronized
-                                val origin = subscriptionsVm.scopeFor(post.id) ?: return@synchronized
-                                siteSession.postCache.put(post)
-                                navigator.openPost(post.id, PostDetailSource.SUBSCRIPTIONS, subscriptionScope = origin)
+                                postLists.subscriptionOpening(selected)?.let(::navigateOpening)
                             }
                         },
                         onBookmark = libraryVm::toggleBookmark,
@@ -1091,16 +1086,7 @@ internal fun GalleryApp(
                 useGlobal = targetUseGlobal,
                 updateDisplay = targetUpdateDisplay,
                 updateUseGlobal = targetUpdateUseGlobal,
-                onSearchSubmit = { terms, filters ->
-                    val previous = navigator.current as? AppRoute.Search
-                    val next = navigator.openSearch(terms, filters)
-                    val inPlace = next.entryId == previous?.entryId
-                    if (inPlace) {
-                        viewport.reset()
-                        entrySearchVm.submit(next.query, next.filters, next.sort, next.rankingPeriod)
-                    }
-                    inPlace
-                },
+                onSearchSubmit = { terms, filters -> viewport.submit(entrySearchVm, navigator, terms, filters) },
                 sidePaneVisible = searchSidePaneVisible,
                 onSidePaneVisibleChange = { searchSidePaneVisible = it },
                 gesturesEnabled = drawer.isClosed && drawer.targetValue == DrawerValue.Closed,
@@ -1376,7 +1362,8 @@ internal fun GalleryApp(
                                                 navigator.openPost(post.id, PostDetailSource.PROFILE, tab)
                                             }
                                         },
-                                        bookmark = libraryVm::toggleBookmark, chooseBookmarkFolder = bookmarkPicker::open,
+                                        bookmark = libraryVm::toggleBookmark,
+                                        chooseBookmarkFolder = { post -> bookmarkPicker.open(post, route.userId.takeIf { tab == ProfileTab.UPLOADS }) },
                                         favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
                                     )
                                 }
@@ -1485,7 +1472,7 @@ internal fun GalleryApp(
                                         snacks = snacks,
                                         back = { navigator.pop() },
                                         bookmark = { libraryVm.toggleBookmark(targetPost) },
-                                        chooseBookmarkFolder = { bookmarkPicker.open(targetPost) },
+                                        chooseBookmarkFolder = { bookmarkPicker.open(targetPost, uploadOwner) },
                                         favorite = {
                                             if (account.signedIn) detailVm.toggleFavorite() else navigator.openLogin()
                                         },
@@ -1717,9 +1704,7 @@ internal fun GalleryApp(
         }
     }
 
-    BookmarkPickerOverlay(bookmarkPicker, libraryVm) { id ->
-        (navigator.current as? AppRoute.PostDetail)?.takeIf { it.postId == id }?.let(navigator::uploadOwner)
-    }
+    BookmarkPickerOverlay(bookmarkPicker, libraryVm)
     SubscriptionManagement(subscriptionsVm, subscriptionUi)
     val activeStartupRelease = startupNotice
     if (activeStartupRelease != null && !isAbout) {

@@ -481,10 +481,11 @@ class BackupRestoreSettingsTest {
                 category: RestoreCategory,
                 before: BackupSiteSnapshot,
                 after: BackupSiteSnapshot,
+                mode: RestoreMode,
                 onCommitted: () -> Unit,
             ) {
                 if (category == RestoreCategory.READING_PROGRESS && after.site == Site.E621) throw IOException("private failure")
-                store.replaceLibrary(category, before, after, onCommitted)
+                store.replaceLibrary(category, before, after, mode, onCommitted)
             }
         }
         val sites = Site.entries.associateWith { BackupSiteSnapshot(it) } + (Site.E621 to library(741L))
@@ -527,13 +528,14 @@ class BackupRestoreSettingsTest {
                 category: RestoreCategory,
                 before: BackupSiteSnapshot,
                 after: BackupSiteSnapshot,
+                mode: RestoreMode,
                 onCommitted: () -> Unit,
             ) {
                 if (category == RestoreCategory.READING_PROGRESS && fail) {
                     fail = false
                     throw IOException("private failure")
                 }
-                store.replaceLibrary(category, before, after, onCommitted)
+                store.replaceLibrary(category, before, after, mode, onCommitted)
             }
         }
         val initial = runBlocking {
@@ -596,13 +598,14 @@ class BackupRestoreSettingsTest {
                 category: RestoreCategory,
                 before: BackupSiteSnapshot,
                 after: BackupSiteSnapshot,
+                mode: RestoreMode,
                 onCommitted: () -> Unit,
             ) {
                 if (category == RestoreCategory.READING_PROGRESS) {
                     reached.complete(Unit)
                     resume.await()
                 }
-                store.replaceLibrary(category, before, after, onCommitted)
+                store.replaceLibrary(category, before, after, mode, onCommitted)
             }
         }
         runBlocking { store.seedLibrary(library(760)) }

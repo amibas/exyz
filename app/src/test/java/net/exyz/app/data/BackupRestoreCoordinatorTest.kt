@@ -1573,6 +1573,7 @@ private class FakeBackupStore : BackupRestoreStore {
         category: RestoreCategory,
         before: BackupSiteSnapshot,
         after: BackupSiteSnapshot,
+        mode: RestoreMode,
         onCommitted: () -> Unit,
     ) {
         val site = after.site

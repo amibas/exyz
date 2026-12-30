@@ -141,7 +141,11 @@ internal class ArtistSubscriptionRepository(
         mutex.withLock { reloadLocked(forRestore) }
     }
 
-    suspend fun replaceSnapshot(items: List<ArtistSubscription>, expected: List<ArtistSubscription>? = null) = withContext(Dispatchers.IO) {
+    suspend fun replaceSnapshot(
+        items: List<ArtistSubscription>,
+        expected: List<ArtistSubscription>? = null,
+        mode: RestoreMode = RestoreMode.REPLACE,
+    ) = withContext(Dispatchers.IO) {
         validateSnapshot(items)
         mutex.withLock {
             if (expected != null) {
@@ -149,7 +153,10 @@ internal class ArtistSubscriptionRepository(
                 if (!current.sameRestoreBasis(expected)) throw RestoreConflict()
             }
             val next = mergeArtistSubscriptionSnapshots(items.asSequence())
-            store.replaceAll(site.id, next.map { it.toEntity().copy(generation = UUID.randomUUID().toString()) })
+            val retained = if (mode == RestoreMode.MERGE) {
+                checkNotNull(expected).associate { it.artistTag to it.generation }
+            } else emptyMap()
+            store.replaceAll(site.id, next.map { it.toEntity(retained[it.artistTag] ?: UUID.randomUUID().toString()) })
             reloadLocked()
             Unit
         }
@@ -159,7 +166,7 @@ internal class ArtistSubscriptionRepository(
         require(items.all { it.site == site && isEligibleArtistTag(it.artistTag) })
     }
 
-    private fun ArtistSubscription.toEntity() = ArtistSubscriptionEntity(site.id, artistTag, createdAt, lastSeenPostId,
+    private fun ArtistSubscription.toEntity(generation: String) = ArtistSubscriptionEntity(site.id, artistTag, createdAt, lastSeenPostId,
         generation, readPostIds.sorted().joinToString(","))
 
     private suspend fun mutate(rawTag: String, action: suspend (String) -> Boolean): Boolean {

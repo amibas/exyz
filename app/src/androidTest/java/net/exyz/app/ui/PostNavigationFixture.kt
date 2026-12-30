@@ -111,6 +111,7 @@ internal class PostNavigationFixture : AutoCloseable {
                     else """{"ok":{"posts":[${rows(ids)}],"raw_count":${ids.size}}}"""
                 }
                 "user_profile" -> """{"ok":{"id":7,"name":"profile"}}"""
+                "verify" -> """{"ok":{"id":7,"name":"reader"}}"""
                 "settings" -> """{"ok":{"id":7,"name":"reader","enable_safe_mode":true,"blacklisted_tags":""}}"""
                 "pool" -> """{"ok":{"id":42,"name":"Chapter","category":"series","post_count":3,"post_ids":[11,12,13]}}"""
                 "avatar_previews", "tag_counts" -> """{"ok":{}}"""
@@ -145,6 +146,11 @@ internal class PostNavigationFixture : AutoCloseable {
 
     fun signIn() = runBlocking {
         withContext(Dispatchers.Main) { session.session.switchAccount(Credentials("reader", "key", "7")) }
+        withTimeout(5_000) { session.session.preferences.state.first { it.ready } }
+    }
+
+    fun verifiedLogin() = runBlocking {
+        session.session.signIn("reader", "key") { }
         withTimeout(5_000) { session.session.preferences.state.first { it.ready } }
     }
 

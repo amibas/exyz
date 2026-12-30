@@ -5,6 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.model.Post
+import net.exyz.app.model.BookmarkFilter
+import net.exyz.app.model.filterByBookmarkFolder
+import net.exyz.app.ui.navigation.SubscriptionScope
 import net.exyz.app.state.FavoritesViewModel
 import net.exyz.app.state.FeedViewModel
 import net.exyz.app.state.LibraryViewModel
@@ -14,6 +17,14 @@ import net.exyz.app.state.ProfileUploadsViewModel
 import net.exyz.app.state.SubscriptionsViewModel
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
+
+internal data class PostOpening(
+    val post: Post,
+    val source: PostDetailSource,
+    val sequenceId: String? = null,
+    val bookmarkFilter: BookmarkFilter? = null,
+    val subscriptionScope: SubscriptionScope? = null,
+)
 
 /** A displayed pair may expire between composition and the click. Resolve again before navigating. */
 internal class PostTraversal(private val resolve: () -> Pair<Post?, Post?>) {
@@ -38,6 +49,24 @@ internal class PostLists(
     private val library: LibraryViewModel,
     private val sequences: PostBrowsingSequences,
 ) {
+    fun historyOpening(selected: Post, displayed: List<Post>): PostOpening? {
+        if (displayed.none { it.id == selected.id } || library.browsingHistory.value.none { it.postId == selected.id }) return null
+        val post = sequences.permitted(selected) ?: return null
+        return PostOpening(post, PostDetailSource.HISTORY, sequenceId = sequences.history(displayed))
+    }
+
+    fun bookmarkOpening(selected: Post, filter: BookmarkFilter): PostOpening? {
+        val members = library.bookmarks.value.filterByBookmarkFolder(library.bookmarkFolderByPostId.value, filter, library.bookmarkFolders.value)
+        val listed = members.firstOrNull { it.id == selected.id } ?: return null
+        return PostOpening(sequences.permitted(listed) ?: return null, PostDetailSource.BOOKMARKS, bookmarkFilter = filter)
+    }
+
+    fun subscriptionOpening(selected: Post): PostOpening? {
+        val scope = subscriptions.scopeFor(selected.id) ?: return null
+        val post = sequences.permitted(selected) ?: return null
+        return PostOpening(post, PostDetailSource.SUBSCRIPTIONS, subscriptionScope = scope)
+    }
+
     @Composable
     fun traversal(
         route: AppRoute.PostDetail,
@@ -53,7 +82,7 @@ internal class PostLists(
         if (!hasOrigin || !preferences.filterReady || id in revoked) return PostTraversal { null to null }
         return when (route.source) {
             PostDetailSource.SEARCH, PostDetailSource.HISTORY -> remember(route, history, preferences, safe, revoked) {
-                PostTraversal { sequences.neighbors(route, history) }
+                PostTraversal { sequences.neighbors(route, library.browsingHistory.value.map { it.post }) }
             }
             PostDetailSource.BOOKMARKS -> {
                 val bookmarks by library.bookmarks.collectAsStateWithLifecycle()
