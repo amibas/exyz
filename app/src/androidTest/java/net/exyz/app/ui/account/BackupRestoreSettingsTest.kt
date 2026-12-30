@@ -19,7 +19,9 @@ import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -239,8 +241,10 @@ class BackupRestoreSettingsTest {
         val downloads = appContainer.downloadCoordinator
         runBlocking { downloads.updateSettings(initial) }
         val failingReloadStore = object : BackupRestoreStore by store {
+            var unavailable = true
             override suspend fun reloadDownloadSettings(): DownloadSettingsReload {
-                throw IOException("reload failed")
+                if (unavailable) throw IOException("reload failed")
+                return store.reloadDownloadSettings()
             }
         }
         val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
@@ -265,7 +269,6 @@ class BackupRestoreSettingsTest {
                 context.getString(R.string.backup_result_unknown),
             )).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("reload failed", substring = true).assertDoesNotExist()
-            node(R.string.close).performClick()
 
             val probe = library(725L).bookmarks.bookmarks.single().post.copy(id = 725L, original = "https://localhost:1/725.jpg")
             runBlocking {
@@ -275,6 +278,26 @@ class BackupRestoreSettingsTest {
                     assertEquals(DownloadLocation.PICTURES, downloads.record(probe)?.location)
                 } finally {
                     downloads.cancel(DownloadSelection.Single(downloadKey(probe)))
+                }
+            }
+            failingReloadStore.unavailable = false
+            node(R.string.retry).performClick()
+            waitForText(R.string.backup_result_finished)
+            compose.onNodeWithText(context.getString(
+                R.string.backup_result_row,
+                context.getString(R.string.backup_result_downloads),
+                context.getString(R.string.backup_result_restored),
+            )).performScrollTo().assertIsDisplayed()
+            node(R.string.retry).assertDoesNotExist()
+            node(R.string.close).performClick()
+            val after = probe.copy(id = 728L, original = "https://localhost:1/728.jpg")
+            runBlocking {
+                assertEquals(restoredDownload, store.readSettings().download)
+                try {
+                    downloads.start(after)
+                    assertEquals(DownloadLocation.PRIVATE, downloads.record(after)?.location)
+                } finally {
+                    downloads.cancel(DownloadSelection.Single(downloadKey(after)))
                 }
             }
         } finally {
@@ -491,6 +514,75 @@ class BackupRestoreSettingsTest {
         val actual = runBlocking { store.readLibrary(Site.E621, includeHistory = true) }
         assertEquals(library(741L).bookmarks, actual.bookmarks)
         assertEquals(library(740L).readingProgress, actual.readingProgress)
+    }
+
+    @Test
+    fun retryReviewsPendingProgressAndKeepsPostEditsAndTheUnlockedOptions() = withLiveStore { store ->
+        val site = Site.E621
+        val failingStore = object : BackupRestoreStore by store {
+            var fail = true
+            override suspend fun replaceLibrary(
+                category: RestoreCategory,
+                before: BackupSiteSnapshot,
+                after: BackupSiteSnapshot,
+                onCommitted: () -> Unit,
+            ) {
+                if (category == RestoreCategory.READING_PROGRESS && fail) {
+                    fail = false
+                    throw IOException("private failure")
+                }
+                store.replaceLibrary(category, before, after, onCommitted)
+            }
+        }
+        val initial = runBlocking {
+            store.seedLibrary(library(770))
+            store.readSettings()
+        }
+        val sites = Site.entries.associateWith { BackupSiteSnapshot(it) } + (site to library(771))
+        val payload = BackupPayload(123, BackupSnapshot(sites, settings = initial.copy(showNotes = !initial.showNotes)))
+        val password = "retry password".toCharArray()
+        val raw = try { encodeBackup(payload, password) } finally { password.fill('\u0000') }
+        openGeneral(TestDocuments(raw), failingStore, observeLibrary = true)
+        node(R.string.backup_import).performScrollTo().performClick()
+        waitForText(R.string.backup_unlock)
+        compose.onNodeWithTag("backup_unlock_password").performTextInput("retry password")
+        node(R.string.backup_unlock_action).performClick()
+        waitForText(R.string.backup_restore_preview)
+        node(R.string.backup_replace).performScrollTo().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+        node(R.string.backup_apply_settings).performScrollTo().assertIsOn().performClick()
+        waitForEnabled(R.string.backup_restore_action)
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_result_partial)
+        waitForLibrary("771|folder-771|folder-771|pool-771|770|770|artist_770|")
+        runBlocking {
+            val current = store.readLibrary(site, true)
+            store.replaceLibrary(RestoreCategory.POST_BOOKMARKS, current, library(772)) {}
+            appContainer.siteLibraries(site).readingProgress.save(770L, 773L, 3, 10, { false })
+        }
+        node(R.string.retry).performClick()
+        waitForText(R.string.backup_preview_changed_notice)
+        node(R.string.backup_replace).assertIsSelected().assertIsNotEnabled()
+        node(R.string.backup_apply_settings).assertIsOff().assertIsNotEnabled()
+        val label = context.getString(R.string.backup_preview_category_reading_progress)
+        compose.onNodeWithText(context.getString(R.string.backup_preview_impact_update_same_count, label, 1, 1))
+            .performScrollTo().assertIsDisplayed()
+        assertEquals(773L, runBlocking { store.readLibrary(site, true).readingProgress.single().lastPostId })
+        node(R.string.backup_restore_action).performClick()
+        waitForText(R.string.backup_result_finished)
+        val folder = library(772).bookmarks.folders.single().folderId
+        val query = library(771).savedSearches.single()
+        for (value in listOf("retry password", folder, query, "private failure")) {
+            compose.onNode(hasAnyAncestor(isDialog()) and hasText(value, substring = true)).assertDoesNotExist()
+        }
+        waitForLibrary("772|$folder|$folder|pool-771|771|771|artist_771|$query")
+        node(R.string.close).performClick()
+        node(R.string.backup_import).assertIsEnabled()
+        runBlocking {
+            assertEquals(initial.showNotes, store.readSettings().showNotes)
+            assertEquals(library(772).bookmarks, store.readLibrary(site, true).bookmarks)
+            assertEquals(library(771).readingProgress, store.readLibrary(site, true).readingProgress)
+        }
     }
 
     @Test

@@ -78,7 +78,7 @@ internal sealed interface BackupScreen {
     data object AwaitExport : BackupScreen
     data object AwaitImport : BackupScreen
     data class Working(@get:StringRes val message: Int) : BackupScreen
-    data class Result(val report: RestoreReport) : BackupScreen
+    class Result(val report: RestoreReport, val retryPlan: BackupRestorePlan?) : BackupScreen
     data class Unlock(val file: BackupImportFile, val checking: Boolean = false, val incorrect: Boolean = false) : BackupScreen
     data class Preview(
         val backup: PreparedBackup,
@@ -227,18 +227,28 @@ internal class BackupRestoreViewModel(
 
     fun confirmPreview() {
         val current = screen.value as? BackupScreen.Preview ?: return
-        val displayed = current.plan ?: return
+        restore(current.plan ?: return, current.progress)
+    }
+
+    fun retry() {
+        val current = screen.value as? BackupScreen.Result ?: return
+        restore(current.retryPlan ?: return, current.report)
+    }
+
+    private fun restore(approved: BackupRestorePlan, previous: RestoreReport?) {
         planJob?.cancel()
         _screen.value = BackupScreen.Working(R.string.backup_restoring)
         runOperation(R.string.backup_restore_failed) {
-            val run = coordinator.restore(displayed, current.progress, refresh)
+            val run = coordinator.restore(approved, previous, refresh)
             _screen.value = if (run.needsConfirmation) {
-                current.copy(
+                BackupScreen.Preview(
+                    backup = run.plan.backup,
+                    options = run.plan.options,
                     plan = run.plan,
                     confirmationRequired = true,
-                    progress = run.report.takeIf { report -> report.outcomes.values.any { it.confirmed } },
+                    progress = run.report.takeIf { previous != null || it.outcomes.values.any { outcome -> outcome.confirmed } },
                 )
-            } else BackupScreen.Result(run.report)
+            } else BackupScreen.Result(run.report, run.plan.takeUnless { run.report.complete })
         }
     }
 

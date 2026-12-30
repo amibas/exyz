@@ -34,6 +34,7 @@
     <string name="backup_preview_account_sign_in">已登录的账号：使用备份账号登录</string>
     <string name="backup_preview_account_matching">已登录的账号：已一致</string>
     <string name="backup_preview_account_scope_searches">已保存的搜索将应用到目标账号的作用域。</string>
+    <string name="backup_preview_guest_scope_searches">已保存的搜索将应用到此站点的访客身份。</string>
     <string name="backup_preview_guest_preferences_change">访客筛选：将被更新</string>
     <string name="backup_preview_guest_preferences_clear">访客筛选：将被清空</string>
     <string name="backup_preview_guest_preferences_unknown">访客筛选：未知（无法读取当前设置）</string>

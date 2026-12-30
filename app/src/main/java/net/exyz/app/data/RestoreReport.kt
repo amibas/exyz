@@ -12,7 +12,13 @@ internal enum class RestoreStatus { RESTORED, MATCHING, OMITTED, UNSELECTED, FAI
 internal data class RestoreTarget(val category: RestoreCategory, val site: Site? = null)
 
 /** Counts describe the verified contents after this step, not the number of edits. */
-internal data class RestoreOutcome(val status: RestoreStatus, val count: Int? = null, val folderCount: Int? = null) {
+internal data class RestoreOutcome(
+    val status: RestoreStatus,
+    val count: Int? = null,
+    val folderCount: Int? = null,
+    /** Counts on skipped rows describe the earlier step, never the reader's subsequent edits. */
+    val skipped: Boolean = false,
+) {
     val confirmed get() = status == RestoreStatus.RESTORED || status == RestoreStatus.MATCHING
 }
 
@@ -60,7 +66,8 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
         outcomes[RestoreTarget(RestoreCategory.SETTINGS)] = RestoreOutcome(settingsStatus)
         outcomes[RestoreTarget(RestoreCategory.DOWNLOAD_SETTINGS)] = RestoreOutcome(settingsStatus)
         for ((target, outcome) in previous?.outcomes.orEmpty()) {
-            if (outcome.confirmed || outcome.status == RestoreStatus.UNSELECTED) record(target, outcome)
+            if (outcome.confirmed) record(target, outcome.copy(skipped = true))
+            if (outcome.status == RestoreStatus.UNSELECTED) record(target, outcome)
         }
     }
 
@@ -68,6 +75,12 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
         outcomes[RestoreTarget(category, site)]?.status == RestoreStatus.NOT_ATTEMPTED
 
     private fun pending(omitted: Boolean) = RestoreOutcome(if (omitted) RestoreStatus.OMITTED else RestoreStatus.NOT_ATTEMPTED)
+
+    val hasPendingPersistence get() = outcomes.any { (target, outcome) ->
+        target.category != RestoreCategory.DOWNLOAD_SETTINGS && outcome.status == RestoreStatus.NOT_ATTEMPTED
+    }
+
+    val settingsConfirmed get() = outcomes.getValue(RestoreTarget(RestoreCategory.SETTINGS)).confirmed
 
     fun record(target: RestoreTarget, outcome: RestoreOutcome) {
         outcomes[target] = outcome
@@ -79,6 +92,45 @@ internal class RestoreAttempt(backup: BackupSnapshot, options: RestoreOptions, p
     }
 
     fun report(summary: BackupPreviewSummary) = RestoreReport(outcomes, stoppedAt, summary.omittedSites, summary.skippedSiteIds.size)
+
+    /** Only a readable, still-changing target needs another write or approval. */
+    fun classifyRetry(plan: BackupRestorePlan) {
+        val unknown = RestoreOutcome(RestoreStatus.UNKNOWN)
+        for ((site, basis) in plan.basis.sites) {
+            for (category in libraryCategories) {
+                if (!pending(category, site)) continue
+                val target = RestoreTarget(category, site)
+                val before = basis.library
+                if (before == null) record(target, unknown)
+                else if (before.matches(category, checkNotNull(basis.desiredLibrary))) {
+                    record(target, before.outcome(category, RestoreStatus.MATCHING))
+                }
+            }
+            if (pending(RestoreCategory.ACCOUNT, site)) {
+                val target = RestoreTarget(RestoreCategory.ACCOUNT, site)
+                if (!basis.credentialsReadable) record(target, unknown)
+                else if (basis.localAccount == plan.backup.payload.snapshot.accounts?.get(site)) {
+                    record(target, RestoreOutcome(RestoreStatus.MATCHING, 1))
+                }
+            }
+            if (pending(RestoreCategory.SAVED_SEARCHES, site)) {
+                val target = RestoreTarget(RestoreCategory.SAVED_SEARCHES, site)
+                val desired = basis.desiredSavedSearches
+                if (!basis.credentialsReadable || desired == null) record(target, unknown)
+                else if (desired == basis.targetSavedSearches && !pending(RestoreCategory.ACCOUNT, site)) {
+                    record(target, RestoreOutcome(RestoreStatus.MATCHING, desired.size))
+                }
+            }
+        }
+        if (pending(RestoreCategory.SETTINGS)) {
+            val target = RestoreTarget(RestoreCategory.SETTINGS)
+            when (plan.settings.overall) {
+                BackupImpactStatus.UNKNOWN -> record(target, unknown)
+                BackupImpactStatus.UNCHANGED -> record(target, RestoreOutcome(RestoreStatus.MATCHING))
+                else -> Unit
+            }
+        }
+    }
 
     suspend fun restoreLibrary(store: BackupRestoreStore, before: BackupSiteSnapshot, after: BackupSiteSnapshot): Boolean {
         for (category in libraryCategories) {

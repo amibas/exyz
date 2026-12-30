@@ -2,6 +2,10 @@
     <string name="backup_result_partial">备份已部分恢复</string>
     <string name="backup_result_stopped">恢复已停止</string>
     <string name="backup_result_unchanged">数据已一致，无需更改</string>
+    <string name="backup_result_finished">剩余项目已处理完毕</string>
+    <string name="backup_result_retry_notice">重试会检查剩余项目，并保留已完成项目的后续修改。暂时无法读取的项目会先跳过。</string>
+    <string name="backup_result_previously_restored">此前已恢复，本次跳过</string>
+    <string name="backup_result_previously_matching">此前已一致，本次跳过</string>
     <string name="backup_result_error">恢复在“%1$s”处停止。关闭后会保留已保存的更改。</string>
     <string name="backup_result_error_after_commit">“%1$s”已保存，随后发生错误，恢复已停止。关闭后会保留已保存的更改。</string>
     <string name="backup_result_restored">已恢复</string>

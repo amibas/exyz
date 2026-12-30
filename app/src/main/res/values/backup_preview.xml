@@ -34,6 +34,7 @@
     <string name="backup_preview_account_sign_in">Signed-in account: sign in from backup</string>
     <string name="backup_preview_account_matching">Signed-in account: already matching</string>
     <string name="backup_preview_account_scope_searches">Saved searches apply to the target account’s scope.</string>
+    <string name="backup_preview_guest_scope_searches">Saved searches will apply to the guest profile on this Site.</string>
     <string name="backup_preview_guest_preferences_change">Guest filters: will be updated</string>
     <string name="backup_preview_guest_preferences_clear">Guest filters: will be cleared</string>
     <string name="backup_preview_guest_preferences_unknown">Guest filters: unknown (couldn’t read current settings)</string>
