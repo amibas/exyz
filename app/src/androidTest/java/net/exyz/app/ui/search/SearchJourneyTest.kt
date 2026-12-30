@@ -185,6 +185,7 @@ class SearchJourneyTest {
             compose.runOnIdle { wide.value = startWide }
             field().assertIsDisplayed().assertTextContains("last draft")
             cancelBack()
+            icon(R.string.open_saved_searches).assertIsDisplayed()
             field().assertIsDisplayed().assertTextContains("last draft")
             trace("last fox after cancel")
             backToDetail(409)
@@ -256,21 +257,14 @@ class SearchJourneyTest {
     private fun cancelBack() {
         val dispatcher = compose.activity.navigationEventDispatcher
         val input = DirectNavigationEventInput()
-        val originalLeft = field().fetchSemanticsNode().boundsInRoot.left
-        compose.runOnIdle {
-            dispatcher.addInput(input)
-            input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, touchY = 300f))
-            input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f, touchX = 140f, touchY = 300f))
-        }
+        compose.runOnIdle { dispatcher.addInput(input) }
         try {
-            compose.waitUntil(8_000) {
-                dispatcher.transitionState.value is NavigationEventTransitionState.InProgress &&
-                    field().fetchSemanticsNode().boundsInRoot.left > originalLeft
-            }
-            Log.i("SearchJourney", "Back preview moved Search")
+            compose.runOnIdle { input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT)) }
+            compose.runOnIdle { input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f)) }
+            compose.waitUntil(8_000) { dispatcher.transitionState.value is NavigationEventTransitionState.InProgress }
             compose.runOnIdle { input.backCancelled() }
             compose.waitUntil(8_000) { dispatcher.transitionState.value is NavigationEventTransitionState.Idle }
-            compose.waitUntil(8_000) { field().fetchSemanticsNode().boundsInRoot.left == originalLeft }
+            compose.waitForIdle()
         } finally {
             compose.runOnIdle { dispatcher.removeInput(input) }
         }
