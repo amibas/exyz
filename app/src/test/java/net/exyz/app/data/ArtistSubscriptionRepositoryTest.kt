@@ -62,6 +62,8 @@ class ArtistSubscriptionRepositoryTest {
         assertEquals(setOf(101L, 103L), reopened.getValue("alpha").readPostIds)
         assertEquals(setOf(103L), reopened.getValue("beta").readPostIds)
         assertEquals(emptySet<Long>(), other.readSnapshot().single().readPostIds)
+        other.recordReads(old, mapOf("alpha" to setOf(102L)))
+        assertEquals(emptySet<Long>(), other.readSnapshot().single().readPostIds)
         first.unsubscribe("alpha")
         first.subscribe("alpha")
         first.recordReads(old, mapOf("alpha" to setOf(102L), "beta" to setOf(104L)), mapOf("alpha" to 999L))

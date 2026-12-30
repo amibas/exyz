@@ -106,7 +106,7 @@ internal class ArtistSubscriptionRepository(
         withContext(Dispatchers.IO) {
             mutex.withLock {
                 val rows = store.loadAll(site.id)
-                val generations = expected.associate { it.artistTag to it.generation }
+                val generations = expected.asSequence().filter { it.site == site }.associate { it.artistTag to it.generation }
                 val updates = rows.mapNotNull { row ->
                     if (generations[row.artistTag] != row.generation) return@mapNotNull null
                     val seed = seeds[row.artistTag]?.takeIf { it > 0L }
