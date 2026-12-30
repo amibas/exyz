@@ -1,6 +1,37 @@
 #Requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/verification.ps1"
+. "$PSScriptRoot/android-verification.ps1"
+
+function Test-RunnerOutput([string]$Name, [string[]]$Lines, [bool]$Valid, [int]$Passed, [int]$Skipped, [int]$Failed = 0) {
+    $result = Read-InstrumentationResult $Lines @('Example')
+    if ((!$result.error) -ne $Valid -or $result.passed -ne $Passed -or
+        $result.skipped -ne $Skipped -or $result.failed -ne $Failed) {
+        throw "$Name returned $result"
+    }
+}
+
+$case = @('INSTRUMENTATION_STATUS: class=Example', 'INSTRUMENTATION_STATUS: test=first')
+$start = $case + 'INSTRUMENTATION_STATUS_CODE: 1'
+$pass = $start + $case + 'INSTRUMENTATION_STATUS_CODE: 0'
+$other = @('INSTRUMENTATION_STATUS: class=Example', 'INSTRUMENTATION_STATUS: test=second')
+$skip = $other + 'INSTRUMENTATION_STATUS_CODE: 1' + $other + 'INSTRUMENTATION_STATUS_CODE: -4'
+$ignored = $other + 'INSTRUMENTATION_STATUS_CODE: -3'
+$end = 'INSTRUMENTATION_CODE: -1'
+$ok = @('OK (1 test)', $end)
+Test-RunnerOutput 'pass' ($pass + $ok) $true 1 0
+Test-RunnerOutput 'assumption' ($pass + $skip + 'OK (2 tests)' + $end) $true 1 1
+Test-RunnerOutput 'ignored' ($pass + $ignored + $ok) $true 1 1
+Test-RunnerOutput 'only skipped' ($skip + $ok) $false 0 1
+Test-RunnerOutput 'failure' ($start + $case + 'INSTRUMENTATION_STATUS_CODE: -2' + 'FAILURES!!!' + $end) $false 0 0 1
+Test-RunnerOutput 'empty' @($end) $false 0 0
+Test-RunnerOutput 'truncated' ($pass + 'OK (1 test)') $false 1 0
+Test-RunnerOutput 'unfinished' ($pass + $start + $ok) $false 1 0
+Test-RunnerOutput 'wrong total' ($pass + 'OK (2 tests)' + $end) $false 1 0
+Test-RunnerOutput 'runner startup failure' @('INSTRUMENTATION_FAILED: runner', $end) $false 0 0
+if (!(Read-InstrumentationResult ($pass + $ok) @('Example', 'Missing')).error) {
+    throw 'A passing class hid missing coverage'
+}
 $root = Join-Path ([IO.Path]::GetTempPath()) "exyz-verification-$([guid]::NewGuid().ToString('N'))"
 $name = Get-WorkspaceLockName $root
 $held = Enter-VerificationLock $name 'owner'

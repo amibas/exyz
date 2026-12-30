@@ -41,12 +41,13 @@ jobs:
             fi
           fi
           echo "code=true" >> "$GITHUB_OUTPUT"
-      - name: Check worktree cleanup and verification scheduling
+      - name: Check source integrity and verification tools
         if: steps.changes.outputs.code == 'true'
-        shell: pwsh
         run: |
-          ./tools/remove-worktree.test.ps1
-          ./tools/verification.test.ps1
+          for script in check-source-integrity check-source-integrity.test remove-worktree.test verification.test; do
+            pwsh -NoLogo -NoProfile -NonInteractive -File "tools/$script.ps1"
+          done
+          python3 tools/test_android_evidence.py
       - uses: actions/setup-java@v5
         if: steps.changes.outputs.code == 'true'
         with:
@@ -141,7 +142,7 @@ jobs:
           pattern: Exyz-*
           merge-multiple: true
           path: apks
-      - name: Test Pool reading and Site sessions on one API 35 emulator
+      - name: Test Pool reading, Site sessions and Backup recovery on one API 35 emulator
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -187,9 +188,13 @@ jobs:
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
           status=0
-          for suite in PoolSmoke SessionSmoke; do
-            pwsh -NoProfile -File tools/verify.ps1 "-$suite" -Serial "$ANDROID_SERIAL" -ApkDirectory apks || status=1
+          verify() {
+            pwsh -NoLogo -NoProfile -NonInteractive -File "$@" -Serial "$ANDROID_SERIAL" -ApkDirectory apks || status=1
+          }
+          for suite in PoolSmoke SessionSmoke BackupSmoke; do
+            verify tools/verify.ps1 "-$suite"
           done
+          verify tools/backup-restore/verify.ps1
           exit "$status"
       - uses: actions/upload-artifact@v6
         if: always()

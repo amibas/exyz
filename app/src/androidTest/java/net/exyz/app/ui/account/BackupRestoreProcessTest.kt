@@ -1,6 +1,7 @@
 package net.exyz.app.ui.account
 
 import android.net.Uri
+import android.os.Bundle
 import android.os.Process
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.ViewModelProvider
@@ -43,6 +44,11 @@ class BackupRestoreProcessTest {
     fun reopeningAfterExplicitCloseOrProcessDeathRequiresUnlockAndRechecksCurrentStorage() = runBlocking<Unit> {
         val phase = InstrumentationRegistry.getArguments().getString("backupProcess")
         require(phase == null || phase == "prepare" || phase == "reopen") { "Invalid backupProcess phase: $phase" }
+        if (phase != null) {
+            InstrumentationRegistry.getInstrumentation().sendStatus(2, Bundle().apply {
+                putInt("backupProcessPid", Process.myPid())
+            })
+        }
         checkReopen(phase)
     }
 
