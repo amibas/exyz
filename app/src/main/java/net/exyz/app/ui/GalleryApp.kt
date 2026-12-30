@@ -129,6 +129,8 @@ import net.exyz.app.state.DownloadFilter
 import net.exyz.app.state.FavoritesViewModel
 import net.exyz.app.state.FeedViewModel
 import net.exyz.app.SiteSessionContainer
+import net.exyz.app.blockUnverifiedStorage
+import net.exyz.app.data.UnconfirmedCredentialCommit
 import net.exyz.app.data.AppDatabase
 import net.exyz.app.data.DownloadCoordinator
 import net.exyz.app.data.SettingsRepository
@@ -474,6 +476,12 @@ internal fun GalleryApp(
     val favoritesState by favoritesVm.state.collectAsStateWithLifecycle()
     val favoriteFilter = favoritesState.filter
     val prefState by siteSession.preferences.state.collectAsStateWithLifecycle()
+    if (prefState.storageBlocked) {
+        Surface(Modifier.fillMaxSize()) {
+            ReaderPreferenceGate(prefState, siteSession::recheckSession) {}
+        }
+        return
+    }
     val prefs = prefState.value
     val fullPrefs = prefState.fullPreferences
     val showStats = fullPrefs?.showStats == true
@@ -958,7 +966,9 @@ internal fun GalleryApp(
                                 siteSession.account.value = siteSession.account.value.copy(busy = true, error = null)
                                 scope.launch {
                                     try {
-                                        siteSession.signIn(username, key, session.credentialStore::save)
+                                        siteSession.signIn(username, key) { save(session.credentialStore, it) }
+                                    } catch (_: UnconfirmedCredentialCommit) {
+                                        siteSession.blockUnverifiedStorage(settingsStore, session.credentialStore::loadForBackup)
                                     } catch (e: kotlinx.coroutines.CancellationException) {
                                         throw e
                                     } catch (e: Exception) {
@@ -972,8 +982,14 @@ internal fun GalleryApp(
                             }
                         },
                         logout = {
-                            session.credentialStore.clear()
-                            siteSession.switchAccount(net.exyz.app.data.Credentials.ANONYMOUS)
+                            val logoutEpoch = siteSession.epoch.get()
+                            scope.launch {
+                                try {
+                                    siteSession.signOut(logoutEpoch) { clear(session.credentialStore) }
+                                } catch (_: UnconfirmedCredentialCommit) {
+                                    siteSession.blockUnverifiedStorage(settingsStore, session.credentialStore::loadForBackup)
+                                }
+                            }
                         },
                         setSafeOnly = { enabled ->
                             settingsStore.edit { s -> s.updateContent(site) { it.copy(safeOnly = enabled) } }

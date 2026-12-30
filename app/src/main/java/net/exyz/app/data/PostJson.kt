@@ -8,6 +8,12 @@ import org.json.JSONException
 import org.json.JSONObject
 
 internal object PostJson {
+    fun fromRestoreRow(obj: JSONObject, site: Site): Post {
+        check(obj.optString("id").toLongOrNull() != null)
+        check(!obj.has("site") || obj.optString("site") == site.id)
+        return fromJson(obj, site)
+    }
+
     fun fromJson(obj: JSONObject, site: Site): Post = Post(
         id = obj.optLong("id", 0L),
         uploaderId = obj.optLong("uploader_id", 0L),

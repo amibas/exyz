@@ -11,6 +11,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import net.exyz.app.data.AndroidUpdateInstaller
 import net.exyz.app.data.ApkInspector
 import net.exyz.app.data.AppDatabase
@@ -29,6 +30,8 @@ import net.exyz.app.data.NoOpNetworkRecoveryMonitor
 import net.exyz.app.data.OfflineNotesRepository
 import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.ReleaseGateway
+import net.exyz.app.data.RestoredBackupSite
+import net.exyz.app.data.accountScope
 import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
@@ -172,7 +175,7 @@ internal class DefaultAppContainer(
             session = container.session,
             scope = container.scope,
             settingsRepository = settingsRepository,
-            loadCredentials = credentialStore::load,
+            loadCredentials = credentialStore::loadForBackup,
         )
         return container
     }
@@ -192,7 +195,36 @@ internal fun bootstrapSiteSession(
             .distinctUntilChanged()
             .collect { session.safeOnly.value = it }
     }
-    session.switchAccount(loadCredentials() ?: Credentials.ANONYMOUS)
+    val account = try {
+        loadCredentials()
+    } catch (_: Exception) {
+        session.blockUnverifiedStorage(settingsRepository, loadCredentials)
+        return
+    }
+    session.switchAccount(account ?: Credentials.ANONYMOUS)
+}
+
+internal fun SiteSession.blockUnverifiedStorage(settings: SettingsRepository, loadCredentials: () -> Credentials?) {
+    blockStorage { site ->
+        withContext(Dispatchers.IO) {
+            val account = try {
+                loadCredentials()
+            } catch (_: Exception) {
+                return@withContext RestoredBackupSite(null, null, null, credentialsReadable = false)
+            }
+            val safeOnly = try {
+                settings.readSafeOnly(site)
+            } catch (_: Exception) {
+                null
+            }
+            val searches = try {
+                settings.savedSearches(site, account?.accountScope())
+            } catch (_: Exception) {
+                null
+            }
+            RestoredBackupSite(searches, account, safeOnly)
+        }
+    }
 }
 
 /** Collaborators scoped to a single active [Site] session. */

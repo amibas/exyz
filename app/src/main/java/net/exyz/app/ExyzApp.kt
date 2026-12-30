@@ -10,6 +10,7 @@ import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import coil.ImageLoader
 import net.exyz.app.data.DownloadWorker
+import net.exyz.app.ui.account.BackupRestoreSession
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
@@ -33,6 +34,7 @@ internal class ExyzWorkerFactory(
 
 class ExyzApp : Application(), ImageLoaderFactory, Configuration.Provider {
     internal val appContainer: AppContainer by lazy { DefaultAppContainer(this) }
+    internal val backupRestoreSession by lazy { BackupRestoreSession() }
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()

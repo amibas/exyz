@@ -183,7 +183,7 @@ class DestinationViewModelsTest {
             vm.saveSearch("cat")
             assertEquals(listOf("cat"), vm.savedSearches.value)
             vm.removeSavedSearch("cat")
-            assertTrue(vm.savedSearches.value.isEmpty())
+            assertEquals(emptyList<String>(), withTimeout(2_000) { vm.savedSearches.first { it != null } })
 
             session.setFavoriteOverride(10L, true)
             val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
@@ -587,7 +587,7 @@ class DestinationViewModelsTest {
         var now = 1_000L
         val historyStore = object : BrowsingHistoryStore {
             val entries = mutableListOf<BrowsingHistoryEntry>()
-            override suspend fun loadAll(site: String) = entries.toList()
+            override suspend fun loadAll(site: String, forRestore: Boolean) = entries.toList()
             override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {
                 entries.removeAll { it.postId == entry.postId }
                 entries.add(0, entry)
@@ -967,7 +967,7 @@ class DestinationViewModelsTest {
                 page = GalleryPage.SEARCH,
                 coroutineScope = workerScope,
             )
-            assertTrue(vm.savedSearches.value.isEmpty())
+            assertEquals(emptyList<String>(), withTimeout(2_000) { vm.savedSearches.first { it != null } })
 
             settings.setSavedSearches(Site.E621, session.credentials.get().accountScope(), listOf("restored_tag"))
             session.refreshAfterBackup(
@@ -975,7 +975,7 @@ class DestinationViewModelsTest {
                 restoredSavedSearches = listOf("restored_tag"),
             )
 
-            val updated = withTimeout(2_000) { vm.savedSearches.first { it.isNotEmpty() } }
+            val updated = withTimeout(2_000) { vm.savedSearches.first { !it.isNullOrEmpty() } }
             assertEquals(listOf("restored_tag"), updated)
         } finally {
             workerScope.cancel()

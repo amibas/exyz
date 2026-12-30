@@ -477,6 +477,20 @@ private fun parseStringList(raw: String?): List<String> =
     if (raw.isNullOrEmpty()) emptyList()
     else runCatching { kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
 
+private fun parseStringListStrict(raw: String?): List<String> =
+    if (raw.isNullOrEmpty()) emptyList()
+    else kotlinx.serialization.json.Json.decodeFromString(raw)
+
+private fun Preferences.readBackupSettings(guestSites: Set<Site> = Site.entries.toSet()): BackupSettings {
+    val guests = buildMap {
+        for (site in guestSites) {
+            val raw = this@readBackupSettings[scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)] ?: continue
+            put(site, decodeLocalSitePreferences(raw, site))
+        }
+    }
+    return BackupSettings.fromAppSettings(toAppSettings(), guests)
+}
+
 private fun parseGalleryPageDisplays(raw: String?): Map<GalleryPage, GalleryPageDisplay> {
     if (raw.isNullOrEmpty()) return emptyMap()
     return runCatching {
@@ -648,7 +662,7 @@ internal class SettingsRepository internal constructor(
     }
 
     suspend fun savedSearches(site: Site, account: String? = null): List<String> =
-        parseStringList(dataStore.data.first()[scopedKey(SAVED_SEARCHES_SCOPE, site, account)])
+        parseStringListStrict(dataStore.data.first()[scopedKey(SAVED_SEARCHES_SCOPE, site, account)])
 
     suspend fun setSavedSearches(site: Site, account: String? = null, queries: List<String>) {
         dataStore.edit { preferences ->
@@ -707,7 +721,7 @@ internal class SettingsRepository internal constructor(
 
     // The UI StateFlow can lag a completed backup transaction.
     suspend fun readDownloadPreferences(): DownloadPreferences =
-        readablePreferences.first().toAppSettings().downloadPreferences
+        dataStore.data.first().toAppSettings().downloadPreferences
 
     suspend fun saveDownloadPreferences(download: DownloadPreferences) {
         dataStore.edit { preferences ->
@@ -715,23 +729,45 @@ internal class SettingsRepository internal constructor(
         }
     }
 
-    suspend fun readBackupSettings(): BackupSettings {
-        val preferences = dataStore.data.first()
-        val guests = buildMap {
-            for (site in Site.entries) {
-                val raw = preferences[scopedKey(LOCAL_PREFERENCES_SCOPE, site, null)] ?: continue
-                put(site, decodeLocalSitePreferences(raw, site))
-            }
-        }
-        return BackupSettings.fromAppSettings(preferences.toAppSettings(), guests)
-    }
+    suspend fun readBackupSettings(): BackupSettings = dataStore.data.first().readBackupSettings()
+
+    suspend fun readSafeOnly(site: Site): Boolean =
+        dataStore.data.first().readSiteContent().getValue(site).safeOnly
+
+    suspend fun readSessionSettings(): BackupSettings =
+        dataStore.data.first().readBackupSettings(emptySet())
 
     suspend fun restoreBackupPreferences(
         backup: BackupSettings?,
         savedSearches: Map<Site, BackupSavedSearches>,
         includedSites: Set<Site>,
+        expected: BackupRestoreBasis? = null,
     ) {
         dataStore.edit { preferences ->
+            if (expected != null) {
+                val checkSettings = backup ?: expected.verifySettings
+                if (checkSettings != null) {
+                    if (!expected.settingsReadable || expected.settings == null) throw RestoreConflict()
+                    val current = preferences.readBackupSettings(includedSites).normalized()
+                    if (!checkSettings.sameBasis(current, expected.settings, includedSites)) throw RestoreConflict()
+                }
+                for (site in savedSearches.keys + expected.verifySearchSites) {
+                    val basis = expected.sites.getValue(site)
+                    val scope = savedSearches[site]?.scope ?: basis.targetScope
+                    if (!basis.targetSavedSearchesReadable || basis.targetSavedSearches == null ||
+                        scope != basis.targetScope
+                    ) {
+                        throw RestoreConflict()
+                    }
+                    val currentTarget = parseStringListStrict(preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, scope)])
+                    if (currentTarget != basis.targetSavedSearches) throw RestoreConflict()
+                    if (expected.mode == RestoreMode.MERGE && basis.localScope != basis.targetScope) {
+                        if (!basis.localSavedSearchesReadable || basis.localSavedSearches == null) throw RestoreConflict()
+                        val currentLocal = parseStringListStrict(preferences[scopedKey(SAVED_SEARCHES_SCOPE, site, basis.localScope)])
+                        if (currentLocal != basis.localSavedSearches) throw RestoreConflict()
+                    }
+                }
+            }
             if (backup != null) {
                 val restored = backup.applyTo(preferences.toAppSettings(), includedSites)
                 preferences.writeRestoredBackupSettings(backup, restored, includedSites)

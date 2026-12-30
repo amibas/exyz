@@ -1,7 +1,6 @@
 package net.exyz.app.ui.account
 
 import android.content.ActivityNotFoundException
-import android.icu.text.ListFormatter
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -14,21 +13,17 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -42,9 +37,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -53,12 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import net.exyz.app.R
 import net.exyz.app.data.BackupExportOptions
-import net.exyz.app.data.BackupPreviewSummary
-import net.exyz.app.data.RestoreMode
-import net.exyz.app.data.RestoreOptions
-import java.text.DateFormat
 import java.time.LocalDate
-import java.util.Date
 
 @Composable
 internal fun BackupSettingsSection(flow: BackupRestoreViewModel) {
@@ -96,9 +84,16 @@ internal fun BackupRestoreHost(flow: BackupRestoreViewModel) {
 internal fun BackupRestoreDialogs(flow: BackupRestoreViewModel, chooseDocument: () -> Unit, openDocument: () -> Unit) {
     val screen by flow.screen.collectAsStateWithLifecycle()
     when (val current = screen) {
+        is BackupScreen.Result -> RestoreResultDialog(current.report, flow::retry, flow::dismiss)
         BackupScreen.ExportOptions -> ExportBackupDialog(flow::dismiss, flow::prepareExport)
         is BackupScreen.Unlock -> UnlockBackupDialog(current, flow::dismiss, flow::unlock)
-        is BackupScreen.Preview -> RestoreBackupDialog(current.backup.summary, flow::dismiss, flow::restore)
+        is BackupScreen.Preview -> RestoreBackupPreviewDialog(
+            screen = current,
+            selectMode = flow::selectRestoreMode,
+            setApplySettings = flow::setApplySettings,
+            dismiss = flow::dismiss,
+            confirmRestore = flow::confirmPreview,
+        )
         is BackupScreen.Working -> AlertDialog(
             onDismissRequest = {},
             title = { Text(stringResource(current.message)) },
@@ -252,95 +247,4 @@ private fun TextFieldState.takePassphrase(): CharArray {
     val passphrase = CharArray(text.length) { text[it] }
     clearText()
     return passphrase
-}
-
-@Composable
-private fun RestoreBackupDialog(summary: BackupPreviewSummary, dismiss: () -> Unit, restore: (RestoreOptions) -> Unit) {
-    var options by remember(summary) { mutableStateOf(RestoreOptions()) }
-    fun selectMode(mode: RestoreMode) {
-        if (mode != options.mode) {
-            options = RestoreOptions(mode, applySettings = summary.includesSettings && mode == RestoreMode.REPLACE)
-        }
-    }
-    val locale = LocalConfiguration.current.locales[0]
-    val exportedAt = remember(summary.exportedAt, locale) {
-        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(summary.exportedAt))
-    }
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(stringResource(R.string.backup_restore_preview)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(stringResource(R.string.backup_exported_at, exportedAt), style = MaterialTheme.typography.titleSmall)
-                    Text(stringResource(if (summary.includesSettings) R.string.backup_settings_included else R.string.backup_settings_omitted))
-                    Text(stringResource(if (summary.includesBrowsingHistory) R.string.backup_history_included else R.string.backup_history_omitted))
-                    Text(stringResource(if (summary.includesAccounts) R.string.backup_accounts_included else R.string.backup_accounts_omitted))
-                }
-                if (summary.omittedSites.isNotEmpty() || summary.skippedSiteIds.isNotEmpty()) {
-                    val formatter = remember(locale) { ListFormatter.getInstance(locale) }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        if (summary.omittedSites.isNotEmpty()) {
-                            Text(stringResource(R.string.backup_sites_omitted, formatter.format(summary.omittedSites.map { it.title })))
-                        }
-                        if (summary.skippedSiteIds.isNotEmpty()) {
-                            Text(stringResource(R.string.backup_sites_skipped, formatter.format(summary.skippedSiteIds.sorted())))
-                        }
-                    }
-                }
-                Column(Modifier.selectableGroup()) {
-                    RestoreModeChoice(R.string.backup_merge, R.string.backup_merge_description, options.mode == RestoreMode.MERGE) {
-                        selectMode(RestoreMode.MERGE)
-                    }
-                    RestoreModeChoice(R.string.backup_replace, R.string.backup_replace_description, options.mode == RestoreMode.REPLACE) {
-                        selectMode(RestoreMode.REPLACE)
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(
-                        value = options.applySettings, enabled = summary.includesSettings, role = Role.Checkbox,
-                        onValueChange = { options = options.copy(applySettings = it) },
-                    ).padding(vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = options.applySettings, onCheckedChange = null, enabled = summary.includesSettings)
-                    Text(stringResource(R.string.backup_apply_settings))
-                }
-                for ((site, count) in summary.perSite) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(site.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                        Text(pluralStringResource(R.plurals.backup_post_bookmark_count, count.postBookmarks, count.postBookmarks))
-                        Text(pluralStringResource(R.plurals.backup_bookmark_folder_count, count.bookmarkFolders, count.bookmarkFolders))
-                        Text(pluralStringResource(R.plurals.backup_pool_bookmark_count, count.poolBookmarks, count.poolBookmarks))
-                        Text(pluralStringResource(R.plurals.backup_reading_progress_count, count.readingProgress, count.readingProgress))
-                        Text(pluralStringResource(R.plurals.backup_artist_subscription_count, count.artistSubscriptions, count.artistSubscriptions))
-                        if (summary.includesBrowsingHistory) {
-                            Text(pluralStringResource(R.plurals.backup_browsing_history_count, count.browsingHistory, count.browsingHistory))
-                        }
-                        Text(pluralStringResource(R.plurals.backup_saved_search_count, count.savedSearches, count.savedSearches))
-                        if (summary.includesAccounts) Text(pluralStringResource(R.plurals.backup_account_count, count.accounts, count.accounts))
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = { restore(options) }) { Text(stringResource(R.string.backup_restore_action)) } },
-        dismissButton = { TextButton(onClick = dismiss) { Text(stringResource(R.string.cancel)) } },
-    )
-}
-
-@Composable
-private fun RestoreModeChoice(label: Int, description: Int, selected: Boolean, select: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .selectable(selected, role = Role.RadioButton, onClick = select).padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(selected, onClick = null)
-        Column {
-            Text(stringResource(label), style = MaterialTheme.typography.titleSmall)
-            Text(stringResource(description), style = MaterialTheme.typography.bodySmall)
-        }
-    }
 }

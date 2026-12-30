@@ -21,6 +21,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkRequest
 import androidx.work.WorkerParameters
+import androidx.work.await
 import androidx.work.workDataOf
 import net.exyz.app.AppContainer
 import net.exyz.app.R
@@ -42,7 +43,7 @@ internal class DownloadDrainRunner(
     private val attachForeground: suspend (DownloadDrainSnapshot) -> Unit,
     private val updateNotification: (DownloadDrainSnapshot) -> Unit,
     private val releaseForeground: () -> Unit,
-    private val reschedule: (wifiOnly: Boolean) -> Unit,
+    private val reschedule: suspend (wifiOnly: Boolean) -> Unit,
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val notifyThrottleMs: Long = 500L,
 ) {
@@ -82,19 +83,23 @@ internal class DownloadDrainRunner(
 }
 
 internal class WorkManagerDownloadScheduler(
-    context: Context,
+    private val enqueueUnique: suspend (
+        uniqueWorkName: String,
+        policy: ExistingWorkPolicy,
+        request: OneTimeWorkRequest,
+    ) -> Unit,
 ) : DownloadScheduler {
-    private val app = context.applicationContext
+    constructor(context: Context) : this(enqueueFor(context.applicationContext))
 
-    override fun schedule(wifiOnly: Boolean) {
+    override suspend fun schedule(wifiOnly: Boolean) {
         enqueue(wifiOnly, ExistingWorkPolicy.KEEP, initialDelayMs = 0L, retryAttempt = 0)
     }
 
-    override fun reschedule(wifiOnly: Boolean) {
+    override suspend fun reschedule(wifiOnly: Boolean) {
         enqueue(wifiOnly, ExistingWorkPolicy.REPLACE, initialDelayMs = 0L, retryAttempt = 0)
     }
 
-    fun scheduleAfterFinish(
+    suspend fun scheduleAfterFinish(
         wifiOnly: Boolean,
         initialDelayMs: Long = 0L,
         retryAttempt: Int = 0,
@@ -102,7 +107,7 @@ internal class WorkManagerDownloadScheduler(
         enqueue(wifiOnly, ExistingWorkPolicy.APPEND_OR_REPLACE, initialDelayMs, retryAttempt)
     }
 
-    private fun enqueue(
+    private suspend fun enqueue(
         wifiOnly: Boolean,
         policy: ExistingWorkPolicy,
         initialDelayMs: Long,
@@ -113,15 +118,16 @@ internal class WorkManagerDownloadScheduler(
             initialDelayMs = initialDelayMs,
             retryAttempt = retryAttempt,
         )
-        try {
-            WorkManager.getInstance(app).enqueueUniqueWork(
-                DownloadWorker.UNIQUE_WORK_NAME,
-                policy,
-                request,
-            )
-        } catch (_: IllegalStateException) {
-            // WorkManager may be uninitialized in isolated test hosts.
-        }
+        enqueueUnique(DownloadWorker.UNIQUE_WORK_NAME, policy, request)
+    }
+
+    private companion object {
+        fun enqueueFor(app: Context): suspend (String, ExistingWorkPolicy, OneTimeWorkRequest) -> Unit =
+            { name, policy, request ->
+                WorkManager.getInstance(app)
+                    .enqueueUniqueWork(name, policy, request)
+                    .await()
+            }
     }
 }
 

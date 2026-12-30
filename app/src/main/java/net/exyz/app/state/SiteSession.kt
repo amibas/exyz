@@ -15,10 +15,12 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import net.exyz.app.data.CredentialStore
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.NotesCache
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.RestoredBackupSite
 import net.exyz.app.data.SessionLruCache
 import net.exyz.app.data.SessionPoolCache
 import net.exyz.app.data.SessionPostCache
@@ -106,15 +108,30 @@ internal class SiteSession(
         }
     }
 
-    suspend fun signIn(username: String, key: String, save: (Credentials) -> Unit) {
+    suspend fun signIn(username: String, key: String, save: CredentialStore.Writer.(Credentials) -> Unit) {
         val requestEpoch = epoch.get()
         val identity = galleryGateway.verify(username, key)
         if (identity.id <= 0) throw BridgeException.Auth()
         val auth = site.verifiedCredentials(username, key, identity)
-        synchronized(this) {
-            if (epoch.get() != requestEpoch) throw CancellationException()
-            save(auth)
-            activate(auth, identity.id, requireFresh = true) {}
+        CredentialStore.Writer.withLock {
+            synchronized(this@SiteSession) {
+                if (epoch.get() != requestEpoch) throw CancellationException()
+                save.invoke(this, auth)
+                activate(auth, identity.id, requireFresh = true) {}
+            }
+        }
+    }
+
+    suspend fun signOut(
+        requestEpoch: Long = epoch.get(),
+        clear: CredentialStore.Writer.() -> Unit,
+    ) {
+        CredentialStore.Writer.withLock {
+            synchronized(this@SiteSession) {
+                if (epoch.get() != requestEpoch) throw CancellationException()
+                clear.invoke(this)
+                activate(Credentials.ANONYMOUS, null) {}
+            }
         }
     }
 
@@ -343,27 +360,95 @@ internal class SiteSession(
         }
     }
 
+    private var storageCheck: (suspend (Site) -> RestoredBackupSite)? = null
+
+    @Synchronized
+    fun blockStorage(check: suspend (Site) -> RestoredBackupSite) {
+        clearSession(storageBlocked = true)
+        storageCheck = check
+    }
+
+    @Synchronized
+    fun recheckSession() {
+        val check = storageCheck ?: return
+        if (!preferences.beginStorageCheck()) return
+        val current = epoch.get()
+        scope.launch {
+            while (true) {
+                val expectedSafe = synchronized(this@SiteSession) {
+                    if (current != epoch.get() || storageCheck !== check) return@launch
+                    safeOnly.value
+                }
+                val result = check(site)
+                val retry = synchronized(this@SiteSession) {
+                    if (current != epoch.get() || storageCheck !== check) return@launch
+                    if (safeOnly.value != expectedSafe) {
+                        true
+                    } else {
+                        applySession(result, check)
+                        false
+                    }
+                }
+                if (!retry) return@launch
+            }
+        }
+    }
+
+    suspend fun reconcileAfterBackup(restored: RestoredBackupSite, check: suspend (Site) -> RestoredBackupSite) {
+        val appliedEpoch: Long
+        while (true) {
+            val expectedEpoch: Long
+            val expectedSafe: Boolean
+            val expectedCheck: (suspend (Site) -> RestoredBackupSite)?
+            synchronized(this) {
+                expectedEpoch = epoch.get()
+                expectedSafe = safeOnly.value
+                expectedCheck = storageCheck
+            }
+            val verified = check(site)
+            val outcome = synchronized(this) {
+                if (epoch.get() != expectedEpoch || safeOnly.value != expectedSafe || storageCheck !== expectedCheck) {
+                    null
+                } else {
+                    applySession(verified, check) to epoch.get()
+                }
+            }
+            if (outcome != null) {
+                if (!outcome.first) return
+                appliedEpoch = outcome.second
+                break
+            }
+        }
+        preferences.awaitLoad()
+        if (epoch.get() == appliedEpoch && !isFilterPolicyReady()) throw IOException("Session refresh failed")
+    }
+
+    @Synchronized
+    private fun applySession(restored: RestoredBackupSite, check: suspend (Site) -> RestoredBackupSite): Boolean {
+        if (!restored.credentialsReadable || restored.safeOnly == null) {
+            blockStorage(check)
+            return false
+        }
+        storageCheck = null
+        safeOnly.value = restored.safeOnly
+        refreshAfterBackup(restored.credentials, restored.savedSearches)
+        return true
+    }
+
     @Synchronized
     fun refreshAfterBackup(
         restoredCredentials: Credentials?,
         restoredSavedSearches: List<String>? = null,
-        onResetSearches: (List<String>) -> Unit = {},
+        onResetSearches: (List<String>?) -> Unit = {},
     ) {
         val nextAuth = restoredCredentials ?: Credentials.ANONYMOUS
         val currentAuth = credentials.get()
-        if (nextAuth.identityFor(site) != currentAuth.identityFor(site)) {
-            switchAccount(nextAuth) {
-                onResetSearches(restoredSavedSearches.orEmpty())
-            }
+        if (preferences.state.value.storageBlocked || nextAuth.identityFor(site) != currentAuth.identityFor(site)) {
+            switchAccount(nextAuth) { onResetSearches(restoredSavedSearches) }
         } else {
-            if (nextAuth.key != currentAuth.key || nextAuth.username != currentAuth.username ||
-                nextAuth.accountId != currentAuth.accountId) {
-                preferences.replaceCredentials { credentials.set(nextAuth) }
-                account.update { it.copy(username = nextAuth.username) }
-            } else {
-                preferences.refresh()
-            }
-            onResetSearches(restoredSavedSearches.orEmpty())
+            preferences.reloadAfterBackup { credentials.set(nextAuth) }
+            account.update { it.copy(username = nextAuth.username) }
+            onResetSearches(restoredSavedSearches)
             _savedSearchesEpoch.update { it + 1L }
         }
     }
@@ -413,7 +498,13 @@ internal class SiteSession(
 
     @Synchronized
     fun release() {
+        storageCheck = null
+        clearSession(storageBlocked = false)
+    }
+
+    private fun clearSession(storageBlocked: Boolean) {
         val nextEpoch = epoch.incrementAndGet()
+        preferences.clear(storageBlocked)
         credentials.set(Credentials.ANONYMOUS)
         account.value = AccountUiState()
         accountGeneration++
@@ -423,7 +514,6 @@ internal class SiteSession(
         _viewer.value = ViewerIdentity()
         cancelFavoriteMutations()
         _favoriteOverrides.value = emptyMap()
-        preferences.clear()
         clearCaches()
         _sessionEpoch.value = nextEpoch
     }

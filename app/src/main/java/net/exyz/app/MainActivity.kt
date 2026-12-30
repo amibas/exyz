@@ -92,7 +92,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private val backup by viewModels<BackupRestoreViewModel> {
-        val app = application
+        val app = application as ExyzApp
         val appContainer = container
         val host = siteSessionHost
         val updateModel = updates
@@ -101,13 +101,13 @@ class MainActivity : AppCompatActivity() {
                 BackupRestoreViewModel(
                     appContainer.backupCoordinator,
                     SafBackupDocuments(app.contentResolver),
+                    app.backupRestoreSession,
                 ) { result ->
                     host.currentSite()?.let { activeSite ->
                         val restored = result.sites[activeSite]
                         if (restored != null) {
-                            host.sessionFor(activeSite).session.refreshAfterBackup(
-                                restoredCredentials = restored.credentials,
-                                restoredSavedSearches = restored.savedSearches,
+                            host.sessionFor(activeSite).session.reconcileAfterBackup(
+                                restored, appContainer.backupCoordinator::recheckSession,
                             )
                         }
                     }

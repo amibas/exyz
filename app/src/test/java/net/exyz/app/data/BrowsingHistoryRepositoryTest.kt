@@ -24,7 +24,7 @@ internal class FakeBrowsingHistoryStore(
     private fun order() = compareByDescending<BrowsingHistoryEntry> { it.viewedAt }
         .thenByDescending { it.postId }
 
-    override suspend fun loadAll(site: String): List<BrowsingHistoryEntry> =
+    override suspend fun loadAll(site: String, forRestore: Boolean): List<BrowsingHistoryEntry> =
         rows.values.filter { it.site.id == site }.sortedWith(order())
 
     override suspend fun record(site: String, entry: BrowsingHistoryEntry, limit: Int) {

@@ -7,6 +7,22 @@ $main = Split-Path (git rev-parse --path-format=absolute --git-common-dir)
 . "$main/.tools/env.ps1"  # only for machines using this local toolchain
 ```
 
+For unattended runs use `pwsh -NoLogo -NoProfile -NonInteractive -File ./tools/verify.ps1` followed by the same arguments shown below. Bound the caller's wait and retain the command exit code. A completed report with a still-running shell warrants checking child processes and the last output before cancelling only that run. Treat a timeout as an incomplete command.
+
+## Before integrating a ticket
+
+Run `./tools/check-source-integrity.ps1 -Base <integration-ref>` in the ticket checkout. This checks tracked source changes from the merge base through the working tree for NUL bytes and invalid UTF-8. Run without `-Base` for the full CI check. If the script is new on the integration branch, call its absolute path from the ticket checkout. Commit new sources before the check so Git lists them.
+
+On Windows, if `ovnfs land` reports local edits, inspect `git status --short` and `git ls-files --eol` in both checkouts. Compare the affected bytes against the corresponding Git blobs after normalizing only CRLF to LF. Preserve actual differences. When both trees are clean and only line endings differ, use the checkout remote from the integration checkout.
+
+```powershell
+git fetch ovnfs/<checkout> <ticket-branch>
+git rev-parse FETCH_HEAD  # Must match the verified ticket SHA
+git merge --ff-only FETCH_HEAD
+```
+
+If integration advanced, merge the latest integration tip into the ticket branch first, resolve conflicts with the interface owner, verify the combined change and fetch the updated SHA. Leave global Git settings and unrelated files untouched.
+
 ## Focused checks
 
 ```powershell
@@ -16,6 +32,8 @@ $main = Split-Path (git rev-parse --path-format=absolute --git-common-dir)
 ./tools/verify.ps1 -Android SharedPoolSmokeTest,DownloadsPoolTest
 ./tools/verify.ps1 -PoolSmoke
 ./tools/verify.ps1 -SessionSmoke
+./tools/verify.ps1 -BackupSmoke
+./tools/backup-restore/verify.ps1 -Serial $serial
 ```
 
 Pass exact class names. Use the full package and class when the Kotlin filename differs or is ambiguous. Each selected class must have a passing test. JVM runs regenerate JUnit XML and skip building Rust. Use the full build for JNI or packaging changes. `-CompileAndroidTests` checks compilation only.
@@ -30,7 +48,21 @@ Both verification scripts serialize jobs in the same checkout and reserve the se
 
 Each invocation prints a unique directory under `build/reports/verification/`. Pass `-ResultsDirectory <path>` to keep results outside a disposable worktree. Read `summary.json` first for the commit, mode, status, elapsed time and device. The test runner includes class names, passed, failed and skipped counts. A failed build or interrupted runner can have zero failed test cases, so check the status. Use the matching Gradle log, JUnit XML or `instrumentation.txt` for detail. Keep device diagnostics local to the isolated run.
 
-For changes to verification tooling, run `./tools/verification.test.ps1` and `./tools/remove-worktree.test.ps1` with PowerShell 7. They exercise scheduling and cleanup without a device or an Android build.
+For verification changes run `./tools/verification.test.ps1`, `./tools/check-source-integrity.test.ps1`, `./tools/remove-worktree.test.ps1` with PowerShell 7 and `python3 tools/test_android_evidence.py`. These checks run without an Android build. Instrumentation reports distinguish ignored tests from failed assumptions, which JUnit includes in its run total. Both count as skipped. Each requested class still needs an actual pass.
+
+`stageMs` in targeted reports separates workspace, build and device waits from Gradle, installation and instrumentation. Where the command emits a terminal marker, `gradleExit` and `instrumentationExit` measure the tail from that marker to command return. The two Backup phases report their own times. The outer PowerShell process finishes after writing the report.
+
+## Backup recovery
+
+For changes to Backup, credentials or restore coordination, use `-BackupSmoke` and `tools/backup-restore/verify.ps1` on an isolated signed-out emulator. Both accept `-Serial`, `-ApkDirectory` and `-ResultsDirectory`. CI runs both after the Pool and session groups on the same API 35 emulator with the same APK pair. The smoke group covers partial commits, guarded retry, session recovery, Activity recreation and explicit close in one process. The separate driver installs once, runs `prepare`, force-stops the debug app, verifies the old PID is gone and runs `reopen`. Check both phase transcripts and `processIds` in `summary.json`.
+
+For the full system file picker journey on Windows, use Python 3.11+, the API 35 default x86_64 SDK image and a matching debug APK.
+
+```powershell
+pwsh -NoLogo -NoProfile -NonInteractive -File tools/backup-restore/saf.ps1 -Apk ./app/build/outputs/apk/debug/app-debug.apk
+```
+
+This creates its own offline AVD (`-Port` selects a free even port), exports an encrypted Backup, checks rotation, kills the background process and resumes from Recents. It creates a Bookmark Folder through the UI, opens the same file, unlocks again, compares Merge and Replace and verifies the folder survives cancellation. Keep evidence local. Capture UI through `tools/android_evidence.py` to redact password nodes before writing XML, block sensitive screenshots and detect synthetic secrets outside secure fields.
 
 ## Shared Pool state
 

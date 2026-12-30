@@ -1,8 +1,11 @@
 package net.exyz.app.data
 
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -16,6 +19,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -696,6 +700,158 @@ class DownloadEngineTest {
         assertTrue(scheduler.scheduled.isEmpty())
 
         engine.updateSettings(DownloadPreferences(wifiOnly = true, maxConcurrent = 2))
+        assertEquals(listOf(true), scheduler.scheduled)
+    }
+
+    @Test
+    fun reloadSettingsReportsPreviousAndCurrentAndPropagatesReadError() = runBlocking<Unit> {
+        val initial = DownloadPreferences(location = DownloadLocation.PRIVATE, wifiOnly = false)
+        val updated = DownloadPreferences(location = DownloadLocation.PICTURES, wifiOnly = true)
+        val store = MemoryStore(emptyList(), initial)
+        val scheduler = RecordingScheduler()
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
+        assertTrue(engine.start(post(119)))
+        scheduler.scheduled.clear()
+
+        assertEquals(DownloadSettingsReload(initial, initial), engine.reloadSettings())
+        store.savePreferences(updated)
+        assertEquals(DownloadSettingsReload(initial, updated), engine.reloadSettings())
+        assertEquals(listOf(true), scheduler.rescheduled)
+        assertEquals(DownloadSettingsReload(updated, updated), engine.reloadSettings())
+
+        store.failLoadPreferences = true
+        assertThrows(IOException::class.java) {
+            runBlocking { engine.reloadSettings() }
+        }
+    }
+
+    @Test
+    fun reloadSettingsRetriesWifiRescheduleUntilSchedulerConfirmsWithoutFalseMatch() = runBlocking {
+        val initial = DownloadPreferences(location = DownloadLocation.PRIVATE, wifiOnly = false)
+        val updated = DownloadPreferences(location = DownloadLocation.PICTURES, wifiOnly = true)
+        val store = MemoryStore(emptyList(), initial)
+        var remainingFailures = 2
+        val scheduler = RecordingScheduler(
+            onReschedule = {
+                if (remainingFailures > 0) {
+                    remainingFailures--
+                    throw IllegalStateException("WorkManager unavailable")
+                }
+            },
+        )
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
+        assertTrue(engine.start(post(119)))
+        val queuedBefore = requireNotNull(engine.record(119, Site.E621))
+        scheduler.scheduled.clear()
+
+        store.savePreferences(updated)
+        assertTrue(runCatching { engine.reloadSettings() }.exceptionOrNull() is IllegalStateException)
+        assertFalse(engine.currentWifiOnly())
+        assertEquals(queuedBefore, engine.record(119, Site.E621))
+
+        assertTrue(runCatching { engine.reloadSettings() }.exceptionOrNull() is IllegalStateException)
+        assertFalse(engine.currentWifiOnly())
+
+        assertEquals(DownloadSettingsReload(initial, updated), engine.reloadSettings())
+        assertTrue(engine.currentWifiOnly())
+        assertEquals(listOf(true, true, true), scheduler.rescheduled)
+        assertTrue(scheduler.scheduled.isEmpty())
+        assertEquals(queuedBefore, engine.record(119, Site.E621))
+
+        assertEquals(DownloadSettingsReload(updated, updated), engine.reloadSettings())
+        assertEquals(listOf(true, true, true), scheduler.rescheduled)
+        assertEquals(listOf(true), scheduler.scheduled)
+    }
+
+    @Test
+    fun reloadSettingsWithWorkManagerSchedulerAwaitsAndReplacesConstraintOnRetry() = runBlocking {
+        val initial = DownloadPreferences(location = DownloadLocation.PRIVATE, wifiOnly = false)
+        val updated = initial.copy(wifiOnly = true)
+        val store = MemoryStore(emptyList(), initial)
+        val calls = CopyOnWriteArrayList<Pair<ExistingWorkPolicy, NetworkType>>()
+        var failNext = false
+        var entered: CompletableDeferred<Unit>? = null
+        var gate: CompletableDeferred<Unit>? = null
+        val scheduler = WorkManagerDownloadScheduler { _, policy, request ->
+            calls += policy to request.workSpec.constraints.requiredNetworkType
+            if (failNext) {
+                failNext = false
+                throw IOException("WorkManager enqueue failed")
+            }
+            entered?.complete(Unit)
+            gate?.await()
+        }
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
+        assertTrue(engine.start(post(119)))
+        val queuedBefore = requireNotNull(engine.record(119, Site.E621))
+        calls.clear()
+
+        store.savePreferences(updated)
+        failNext = true
+        assertTrue(runCatching { engine.reloadSettings() }.exceptionOrNull() is IOException)
+        assertEquals(listOf(ExistingWorkPolicy.REPLACE to NetworkType.UNMETERED), calls)
+        assertFalse(engine.currentWifiOnly())
+
+        val retryEntered = CompletableDeferred<Unit>()
+        val retryGate = CompletableDeferred<Unit>()
+        entered = retryEntered
+        gate = retryGate
+        val retryJob = async { engine.reloadSettings() }
+        withTimeout(3_000L) { retryEntered.await() }
+        assertFalse(retryJob.isCompleted)
+        assertEquals(
+            listOf(
+                ExistingWorkPolicy.REPLACE to NetworkType.UNMETERED,
+                ExistingWorkPolicy.REPLACE to NetworkType.UNMETERED,
+            ),
+            calls,
+        )
+        retryGate.complete(Unit)
+        assertEquals(DownloadSettingsReload(initial, updated), retryJob.await())
+        assertTrue(engine.currentWifiOnly())
+        assertEquals(queuedBefore, engine.record(119, Site.E621))
+
+        gate = null
+        assertEquals(DownloadSettingsReload(updated, updated), engine.reloadSettings())
+        assertEquals(ExistingWorkPolicy.KEEP to NetworkType.UNMETERED, calls.last())
+    }
+
+    @Test
+    fun failedUpdateSettingsRescheduleRemainsRetriableAndStartupStaysResilient() = runBlocking {
+        val initial = DownloadPreferences(location = DownloadLocation.PRIVATE, wifiOnly = false)
+        val updated = initial.copy(wifiOnly = true)
+        val queued = record(119, "queued.jpg", null, DownloadState.QUEUED, null, listOf("artist"))
+        val store = MemoryStore(listOf(queued), initial)
+        var failSchedule = true
+        var failReschedule = true
+        val scheduler = RecordingScheduler(
+            onSchedule = { if (failSchedule) throw IllegalStateException("WorkManager not initialized") },
+            onReschedule = { if (failReschedule) throw IllegalStateException("WorkManager not initialized") },
+        )
+        val engine = DownloadEngine(store, storage, FakeTransfer(), scheduler = scheduler)
+
+        engine.initialize()
+        assertEquals(DownloadState.QUEUED, engine.record(119, Site.E621)?.state)
+        assertTrue(engine.start(post(120)))
+        assertEquals(DownloadState.QUEUED, engine.record(120, Site.E621)?.state)
+
+        failSchedule = false
+        scheduler.scheduled.clear()
+        engine.updateSettings(updated)
+        assertEquals(updated, store.loadPreferences())
+        assertEquals(listOf(true), scheduler.rescheduled)
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        assertTrue(runCatching { engine.reloadSettings() }.exceptionOrNull() is IllegalStateException)
+        assertEquals(listOf(true, true), scheduler.rescheduled)
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        failReschedule = false
+        assertEquals(DownloadSettingsReload(initial, updated), engine.reloadSettings())
+        assertEquals(listOf(true, true, true), scheduler.rescheduled)
+        assertTrue(scheduler.scheduled.isEmpty())
+
+        assertEquals(DownloadSettingsReload(updated, updated), engine.reloadSettings())
         assertEquals(listOf(true), scheduler.scheduled)
     }
 
@@ -1707,6 +1863,7 @@ class DownloadEngineTest {
         private var preferences = initialPreferences
         val offlineNotes = linkedMapOf<Pair<String, Long>, String>()
         var rejectSave = false
+        var failLoadPreferences = false
 
         override suspend fun load(): List<DownloadRecord> = records.values.toList()
 
@@ -1718,23 +1875,31 @@ class DownloadEngineTest {
             return true
         }
 
-        override suspend fun loadPreferences(): DownloadPreferences = preferences
+        override suspend fun loadPreferences(): DownloadPreferences {
+            if (failLoadPreferences) throw IOException("preferences unreadable")
+            return preferences
+        }
 
         override suspend fun savePreferences(preferences: DownloadPreferences) {
             this.preferences = preferences
         }
     }
 
-    private class RecordingScheduler : DownloadScheduler {
+    private class RecordingScheduler(
+        private val onSchedule: suspend (Boolean) -> Unit = {},
+        private val onReschedule: suspend (Boolean) -> Unit = {},
+    ) : DownloadScheduler {
         val scheduled = CopyOnWriteArrayList<Boolean>()
         val rescheduled = CopyOnWriteArrayList<Boolean>()
 
-        override fun schedule(wifiOnly: Boolean) {
+        override suspend fun schedule(wifiOnly: Boolean) {
             scheduled += wifiOnly
+            onSchedule(wifiOnly)
         }
 
-        override fun reschedule(wifiOnly: Boolean) {
+        override suspend fun reschedule(wifiOnly: Boolean) {
             rescheduled += wifiOnly
+            onReschedule(wifiOnly)
         }
     }
 

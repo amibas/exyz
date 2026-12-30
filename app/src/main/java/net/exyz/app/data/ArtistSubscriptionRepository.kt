@@ -50,9 +50,7 @@ internal class ArtistSubscriptionRepository(
     private val _subscribedArtistTags = MutableStateFlow<Set<String>>(emptySet())
     val subscribedArtistTags: StateFlow<Set<String>> = _subscribedArtistTags.asStateFlow()
 
-    suspend fun load(): List<ArtistSubscription> = withContext(Dispatchers.IO) {
-        mutex.withLock { reloadLocked() }
-    }
+    suspend fun load(): List<ArtistSubscription> = readSnapshot()
 
     /** Returns true when [rawTag] is valid and subscribed, including when already subscribed. */
     suspend fun subscribe(rawTag: String): Boolean = mutate(rawTag) { tag ->
@@ -117,11 +115,14 @@ internal class ArtistSubscriptionRepository(
         }
     }
 
-    suspend fun readSnapshot(): List<ArtistSubscription> = load()
+    suspend fun readSnapshot(forRestore: Boolean = false): List<ArtistSubscription> = withContext(Dispatchers.IO) {
+        mutex.withLock { reloadLocked(forRestore) }
+    }
 
-    suspend fun replaceSnapshot(items: List<ArtistSubscription>) = withContext(Dispatchers.IO) {
+    suspend fun replaceSnapshot(items: List<ArtistSubscription>, expected: List<ArtistSubscription>? = null) = withContext(Dispatchers.IO) {
         validateSnapshot(items)
         mutex.withLock {
+            if (expected != null && reloadLocked(forRestore = true) != expected) throw RestoreConflict()
             val next = mergeArtistSubscriptionSnapshots(items.asSequence())
             store.replaceAll(site.id, next.map { it.toEntity() })
             publish(next)
@@ -151,15 +152,9 @@ internal class ArtistSubscriptionRepository(
         if (!loaded) reloadLocked()
     }
 
-    private suspend fun reloadLocked(): List<ArtistSubscription> {
-        val items = readStored()
-        publish(items)
-        loaded = true
-        return items
-    }
-
-    private suspend fun readStored(): List<ArtistSubscription> = store.loadAll(site.id)
-        .mapNotNull { entity ->
+    private suspend fun reloadLocked(forRestore: Boolean = false): List<ArtistSubscription> {
+        val rows = store.loadAll(site.id)
+        val items = rows.mapNotNull { entity ->
             if (entity.site != site.id) return@mapNotNull null
             val validation = validateArtistTag(entity.artistTag)
             if (validation is ArtistTagValidation.Valid) {
@@ -167,9 +162,12 @@ internal class ArtistSubscriptionRepository(
             } else {
                 null
             }
-        }
-        .distinctBy { it.artistTag }
-        .sortedWith(artistSubscriptionOrder)
+        }.distinctBy { it.artistTag }.sortedWith(artistSubscriptionOrder)
+        if (forRestore) check(items.size == rows.size)
+        publish(items)
+        loaded = true
+        return items
+    }
 
     private fun publish(items: List<ArtistSubscription>) {
         _subscriptions.value = items

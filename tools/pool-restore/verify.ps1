@@ -96,6 +96,9 @@ function Get-Ui {
     } catch {
         return $null
     }
+    if ($doc.SelectSingleNode("//node[@password='true']") -or $doc.OuterXml.Contains('fixture-only')) {
+        return $null
+    }
     # Never retain the launcher hierarchy or another app's Recents cards.
     if ($doc.SelectSingleNode('/hierarchy/node') -and !$doc.SelectSingleNode("//node[not(@package='$pkg')]")) {
         $script:lastUi = $doc
@@ -226,7 +229,9 @@ function Invoke-Diagnostic([string]$Name, [scriptblock]$Action) {
 function Save-ReaderScreen {
     # Check focus on both sides of the capture. Base64 keeps PNG bytes intact on PowerShell 7.0.
     $focus = "dumpsys window | grep -F 'mCurrentFocus=Window{' | grep -Fq ' u0 $activity}'"
+    if (!(Get-Ui)) { return }
     $png = (Invoke-Shell "$focus && screencap -p | base64 -w 0 && $focus").Text
+    if (!(Get-Ui)) { return }
     if (!$png.StartsWith('iVBORw0KGgo')) { throw 'No PNG returned.' }
     $script:lastScreenshot = [Convert]::FromBase64String($png)
     $script:screenshotStage = $failedStage ?? $stage
@@ -266,7 +271,8 @@ function Save-FailureEvidence {
             $packages = (Invoke-Shell "pm list packages -U --user 0 $pkg").Text
             if ($packages -notmatch ('(?m)^package:' + [regex]::Escape($pkg) + ' uid:(\d+)$')) { throw 'No fixture UID.' }
             $logs = Invoke-Adb -AdbArgs @('logcat', '-d', '-v', 'threadtime', "--uid=$($Matches[1])", '-T', $logStart)
-            Set-Content -LiteralPath (Join-Path $runDir 'logcat.txt') -Value $logs.Text
+            $safeLogs = $logs.Text.Replace('fixture-only', '[redacted]')
+            Set-Content -LiteralPath (Join-Path $runDir 'logcat.txt') -Value $safeLogs
         }
     }
 }

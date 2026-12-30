@@ -246,11 +246,10 @@ internal fun encodeSitePreferences(p: SitePreferences) = JSONObject()
 
 internal fun decodeLocalSitePreferences(raw: String, site: Site): SitePreferences {
     val defaults = SitePreferences()
-    val json = try {
-        JSONObject(raw)
-    } catch (_: org.json.JSONException) {
-        return defaults
-    }
+    val json = JSONObject(raw)
+    require(!json.has("blacklisted_tags") || json.opt("blacklisted_tags") is String)
+    require(!json.has("blacklist_users") || json.opt("blacklist_users") is Boolean)
+    require(!json.has("enable_safe_mode") || json.opt("enable_safe_mode") is Boolean)
     return SitePreferences(
         id = 0,
         name = json.optString("name", ""),

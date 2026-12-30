@@ -154,9 +154,10 @@ internal class PoolBookmarkRepository(
 
     suspend fun readSnapshot(): List<PoolBookmark> = load()
 
-    suspend fun replaceSnapshot(items: List<PoolBookmark>) = withContext(Dispatchers.IO) {
+    suspend fun replaceSnapshot(items: List<PoolBookmark>, expected: List<PoolBookmark>? = null) = withContext(Dispatchers.IO) {
         require(items.all { it.site == site })
         mutex.withLock {
+            if (expected != null && reloadLocked() != expected) throw RestoreConflict()
             store.replaceAll(site.id, items.map { it.toEntity() })
             publish(items.sortedWith(order))
             loaded = true
@@ -273,9 +274,10 @@ internal class ReadingProgressRepository(
     )
 
     suspend fun readSnapshot(): List<ReadingProgress> = load()
-    suspend fun replaceSnapshot(items: List<ReadingProgress>) = withContext(Dispatchers.IO) {
+    suspend fun replaceSnapshot(items: List<ReadingProgress>, expected: List<ReadingProgress>? = null) = withContext(Dispatchers.IO) {
         require(items.all { it.site == site })
         mutex.withLock {
+            if (expected != null && reloadLocked() != expected) throw RestoreConflict()
             store.replaceAll(site.id, items.map { it.toEntity() })
             publish(items.sortedWith(order))
             loaded = true

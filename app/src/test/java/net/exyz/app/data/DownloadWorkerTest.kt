@@ -1,11 +1,17 @@
 package net.exyz.app.data
 
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequest
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 
 class DownloadWorkerTest {
     @Test
@@ -138,5 +144,53 @@ class DownloadWorkerTest {
         val failure = runCatching { runner.run() }.exceptionOrNull()
         assertTrue(failure is IllegalStateException)
         assertTrue(released)
+    }
+
+    @Test
+    fun workManagerSchedulerAwaitsUniqueWorkEnqueueAndPropagatesFailures() = runBlocking {
+        data class Call(val name: String, val policy: ExistingWorkPolicy, val request: OneTimeWorkRequest)
+        val calls = mutableListOf<Call>()
+        var entered = CompletableDeferred<Unit>()
+        var gate = CompletableDeferred<Unit>()
+        var failure: Throwable? = null
+        val scheduler = WorkManagerDownloadScheduler { name, policy, request ->
+            calls += Call(name, policy, request)
+            failure?.let { throw it }
+            entered.complete(Unit)
+            gate.await()
+        }
+
+        val scheduleJob = async { scheduler.schedule(wifiOnly = false) }
+        withTimeout(3_000L) { entered.await() }
+        assertFalse(scheduleJob.isCompleted)
+        gate.complete(Unit)
+        scheduleJob.await()
+        assertEquals(DownloadWorker.UNIQUE_WORK_NAME, calls.last().name)
+        assertEquals(ExistingWorkPolicy.KEEP, calls.last().policy)
+        assertEquals(NetworkType.CONNECTED, calls.last().request.workSpec.constraints.requiredNetworkType)
+
+        entered = CompletableDeferred()
+        gate = CompletableDeferred()
+        val rescheduleJob = async { scheduler.reschedule(wifiOnly = true) }
+        withTimeout(3_000L) { entered.await() }
+        assertFalse(rescheduleJob.isCompleted)
+        gate.complete(Unit)
+        rescheduleJob.await()
+        assertEquals(ExistingWorkPolicy.REPLACE, calls.last().policy)
+        assertEquals(NetworkType.UNMETERED, calls.last().request.workSpec.constraints.requiredNetworkType)
+
+        entered = CompletableDeferred()
+        gate = CompletableDeferred<Unit>().apply { complete(Unit) }
+        scheduler.scheduleAfterFinish(wifiOnly = true, initialDelayMs = 5_000L, retryAttempt = 2)
+        assertEquals(ExistingWorkPolicy.APPEND_OR_REPLACE, calls.last().policy)
+        assertEquals(5_000L, calls.last().request.workSpec.initialDelay)
+        assertEquals(2, calls.last().request.workSpec.input.getInt(DownloadWorker.KEY_RETRY_ATTEMPT, -1))
+
+        failure = IllegalStateException("WorkManager not initialized")
+        assertTrue(runCatching { scheduler.reschedule(wifiOnly = true) }.exceptionOrNull() is IllegalStateException)
+
+        failure = null
+        gate = CompletableDeferred<Unit>().apply { completeExceptionally(IOException("enqueue failed")) }
+        assertTrue(runCatching { scheduler.reschedule(wifiOnly = true) }.exceptionOrNull() is IOException)
     }
 }

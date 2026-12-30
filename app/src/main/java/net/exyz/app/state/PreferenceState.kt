@@ -28,6 +28,7 @@ internal data class PreferenceState(
     val saved: Int = 0,
     val ready: Boolean = false,
     val filterReady: Boolean = ready,
+    val storageBlocked: Boolean = false,
     val origin: FilterPolicyOrigin = if (ready) FilterPolicyOrigin.REMOTE_CONFIRMED else FilterPolicyOrigin.UNKNOWN,
 ) {
     fun effectiveSafe(localSafe: Boolean): Boolean = localSafe || value.safe || !filterReady
@@ -77,6 +78,7 @@ internal class PreferenceController(
 
     fun restoreGuest(value: SitePreferences) {
         synchronized(this) {
+            if (current.value.storageBlocked) return
             job?.cancel()
             job = null
             cancelCooldown()
@@ -92,14 +94,16 @@ internal class PreferenceController(
         applied(value)
     }
 
-    fun clear() {
+    fun clear(storageBlocked: Boolean = false) {
         synchronized(this) {
             job?.cancel()
             job = null
             cancelCooldown()
             generation++
             accessDenied = false
-            current.value = PreferenceState()
+            current.value = if (storageBlocked) {
+                PreferenceState(storageBlocked = true, error = R.string.session_storage_unavailable)
+            } else PreferenceState()
         }
     }
 
@@ -115,22 +119,45 @@ internal class PreferenceController(
     fun refresh() {
         synchronized(this) {
             val state = current.value
-            if (state.saving || state.loading || blockedByCooldown(state)) return
+            if (state.storageBlocked || state.saving || state.loading || blockedByCooldown(state)) return
             launchLoad(null)
         }
     }
 
-    // A load or save using the old key cannot satisfy this refresh, even for the same account.
+    // A pending request and its old rules cannot verify a restore, even for the same account.
     @Synchronized
-    fun replaceCredentials(replace: () -> Unit) {
+    fun reloadAfterBackup(replace: () -> Unit) {
         replace()
-        if (!blockedByCooldown(current.value)) launchLoad(null)
+        val before = current.value
+        val reset = PreferenceState(error = before.error, retryAfterMs = before.retryAfterMs)
+        current.value = reset
+        if (!blockedByCooldown(reset)) {
+            launchLoad(null)
+        } else {
+            // Fence off any in-flight request using old credentials while keeping the countdown live.
+            job?.cancel()
+            job = null
+            val requestGeneration = ++generation
+            startCooldown(current.value.retryAfterMs, session(), requestGeneration)
+        }
+    }
+
+    suspend fun awaitLoad() {
+        synchronized(this) { job }?.join()
+    }
+
+    @Synchronized
+    fun beginStorageCheck(): Boolean {
+        val state = current.value
+        if (!state.storageBlocked || state.loading) return false
+        current.value = state.copy(loading = true)
+        return true
     }
 
     fun onNetworkRecovered() {
         synchronized(this) {
             val state = current.value
-            if (state.saving || state.loading) return
+            if (state.storageBlocked || state.saving || state.loading) return
             if (accessDenied || !credentials().isSignedIn || state.origin == FilterPolicyOrigin.GUEST_LOCAL) return
             val staleOrFailed = state.origin == FilterPolicyOrigin.CONFIRMED_CACHE ||
                 !state.filterReady ||
