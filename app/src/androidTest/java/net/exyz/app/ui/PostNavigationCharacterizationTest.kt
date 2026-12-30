@@ -12,7 +12,6 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
-import net.exyz.app.ui.navigation.AppNavigator
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
 import org.junit.Assert.*
@@ -308,7 +307,7 @@ class PostNavigationCharacterizationTest {
         evidence("related.stack", g.stack.toList())
     }
 
-    @Test fun relatedNeighborDuplicateAndNearestUnwind() = PostNavigationFixture().use { g ->
+    @Test fun relatedNeighborDuplicateAndNearestUnwind(): Unit = PostNavigationFixture().use { g ->
         g.pageMode(false)
         compose.setContent { g.Show() }
         open(11)
@@ -324,6 +323,7 @@ class PostNavigationCharacterizationTest {
         detailControl(label(R.string.previous_artwork)).assertIsEnabled().performClick()
         waitDetail(11)
         waitVisit(g, 11, after = 1_001L)
+        assertEquals(listOf(11L to 1_003L, 12L to 1_002L), g.history().map { it.postId to it.viewedAt })
         detailControl("Description for 11")
         evidence("related.duplicate.stack", g.stack.toList())
         related(13)
@@ -342,6 +342,7 @@ class PostNavigationCharacterizationTest {
         assertEquals(unwound, g.history())
         back()
         awaitOne(hasText("#11") and hasClickAction()).assertIsDisplayed()
+        assertEquals(unwound, g.history())
     }
 
     @Test fun readerReturnAndPolicyCoveredOverlay() = PostNavigationFixture().use { g ->
@@ -471,9 +472,11 @@ class PostNavigationCharacterizationTest {
     @Test fun missingAndAbandonedDetailsDoNotWrite() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         g.missingId = 90
-        g.start(AppRoute.PostDetail(90, PostDetailSource.SEARCH))
+        g.start(AppRoute.Search("fox"))
         compose.setContent { g.Show() }
-        waitText(label(R.string.not_found))
+        waitText("#11").assertIsDisplayed()
+        compose.runOnIdle { g.navigator.openPost(90, PostDetailSource.SEARCH) }
+        waitText(label(R.string.not_found)).assertIsDisplayed()
         assertTrue(g.history().isEmpty())
         back()
         waitText("#11").assertIsDisplayed()
@@ -488,6 +491,6 @@ class PostNavigationCharacterizationTest {
         assertTrue(g.history().isEmpty())
         open(11)
         waitVisit(g, 11)
-        assertEquals(listOf(11L), g.history().map { it.postId })
+        assertEquals(listOf(11L to 1_001L), g.history().map { it.postId to it.viewedAt })
     }
 }
