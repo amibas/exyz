@@ -3,6 +3,8 @@ package net.exyz.app.state
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -31,9 +33,11 @@ import net.exyz.app.data.DownloadRecord
 import net.exyz.app.data.DownloadState
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.PreferencesGateway
+import net.exyz.app.data.RestoredBackupSite
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.encodeBackup
 import net.exyz.app.model.FilterPolicyOrigin
+import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
 import net.exyz.app.model.PostFilterPolicy
@@ -215,6 +219,69 @@ class SiteSessionTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun storageFailureRevokesOpenViewsAndOnlyAStorageRecheckCanRestoreAccess() = runBlocking {
+        val session = createSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String) =
+                """{"ok":{"id":7,"name":"$username","blacklisted_tags":"$username"}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.switchAccount(Credentials("old", "key"))
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        val before = session.sessionEpoch.value
+        session.postCache.put(testPost(12))
+        session.setFavoriteOverride(12, true)
+        val unavailable = RestoredBackupSite(null, null, true, credentialsReadable = false)
+        var storage = unavailable
+        session.reconcileAfterBackup(unavailable) { storage }
+        assertTrue(session.sessionEpoch.value > before)
+        assertNull(session.postCache.get(12))
+        assertTrue(session.favoriteOverrides.value.isEmpty())
+        assertFalse(session.account.value.signedIn)
+        assertNull(session.currentFilterPolicy())
+        assertTrue(session.poolReadingPolicy().siteAccessDenied)
+        session.preferences.refresh()
+        session.onNetworkRecovered()
+        assertTrue(session.preferences.state.value.storageBlocked)
+        assertFalse(session.preferences.state.value.loading)
+        storage = RestoredBackupSite(listOf("new search"), Credentials("new", "key"), null)
+        session.recheckSession()
+        assertTrue(session.preferences.state.value.storageBlocked)
+        session.onNetworkRecovered()
+        assertFalse(session.isFilterPolicyReady())
+        storage = RestoredBackupSite(emptyList(), Credentials("new", "key"), true)
+        session.recheckSession()
+        val ready = withTimeout(2_000) { session.preferences.state.first { it.filterReady } }
+        assertEquals("new", session.account.value.username)
+        assertEquals("new", ready.value.blocked)
+        assertTrue(session.isEffectiveSafe())
+        assertFalse(ready.storageBlocked)
+    }
+
+    @Test
+    fun failedGuestPolicyReloadDoesNotReuseEarlierRulesAndRetryReadsTheFixedRules() = runBlocking {
+        var rules: SitePreferences? = SitePreferences(blocked = "old")
+        val gateway = PreferencesGateway(
+            Site.E621, readLocal = { rules ?: throw java.io.IOException("private") },
+            writeLocal = { _, _ -> error("unexpected save") },
+            fetchRemote = { _, _ -> error("unexpected request") },
+            saveRemote = { _, _, _, _ -> error("unexpected save") },
+        )
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, NativeClient()), gateway)
+        session.switchAccount(Credentials.ANONYMOUS)
+        withTimeout(2_000) { session.preferences.state.first { it.ready } }
+        rules = null
+        val guest = RestoredBackupSite(emptyList(), null, false)
+        val failure = runCatching { session.reconcileAfterBackup(guest) { guest } }
+        assertTrue(failure.isFailure)
+        assertNull(session.currentFilterPolicy())
+        assertFalse(session.isFilterPolicyReady())
+        rules = SitePreferences(blocked = "restored")
+        session.preferences.refresh()
+        val checked = withTimeout(2_000) { session.preferences.state.first { it.filterReady } }
+        assertEquals("restored", checked.value.blocked)
     }
 
     @Test
@@ -1147,6 +1214,38 @@ class SiteSessionTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun unreadableCredentialsOnSiteEntryAreNotGuestAndUnreadableSearchesCannotBeOverwritten() = runBlocking {
+        val site = Site.E621
+        val raw = stringPreferencesKey("saved_searches:e621:")
+        val data = InMemoryPreferencesDataStore(preferencesOf(raw to "malformed"))
+        val settings = SettingsRepository(data, scope)
+        val native = NativeClient()
+        val session = SiteSession(site, scope, GalleryGateway(site, native), PreferencesGateway(site, settings, native))
+        var blocked = true
+        bootstrapSiteSession(site, session, scope, settings) {
+            if (blocked) throw java.io.IOException("private")
+            null
+        }
+        val vm = FeedViewModel(session, settings, page = GalleryPage.SEARCH, queryRequired = true, coroutineScope = scope)
+        assertFalse(session.isFilterPolicyReady())
+        assertTrue(session.preferences.state.value.storageBlocked)
+        assertNull(vm.savedSearches.value)
+        blocked = false
+        session.recheckSession()
+        withTimeout(2_000) { session.preferences.state.first { it.filterReady } }
+        assertNull(vm.savedSearches.value)
+        vm.saveSearch("wrong")
+        assertEquals("malformed", data.data.first()[raw])
+        settings.setSavedSearches(site, null, emptyList())
+        vm.loadScopedSearches()
+        assertEquals(emptyList<String>(), vm.savedSearches.value)
+        settings.setLocalPreferences(site, raw = "malformed")
+        val guest = RestoredBackupSite(emptyList(), null, true)
+        assertTrue(runCatching { session.reconcileAfterBackup(guest) { guest } }.isFailure)
+        assertNull(session.currentFilterPolicy())
     }
 
     @Test

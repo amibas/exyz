@@ -83,8 +83,8 @@ internal class FeedViewModel(
     private val _recentSearches = MutableStateFlow<List<String>>(emptyList())
     val recentSearches: StateFlow<List<String>> = _recentSearches.asStateFlow()
 
-    private val _savedSearches = MutableStateFlow<List<String>>(emptyList())
-    val savedSearches: StateFlow<List<String>> = _savedSearches.asStateFlow()
+    private val _savedSearches = MutableStateFlow<List<String>?>(null)
+    val savedSearches: StateFlow<List<String>?> = _savedSearches.asStateFlow()
 
     init {
         val savedVersion = siteSession.savedSearchesEpoch.value
@@ -222,13 +222,13 @@ internal class FeedViewModel(
 
     fun saveSearch(query: String) {
         val normalized = normalizeSearchQuery(query)
-        val current = _savedSearches.value
+        val current = _savedSearches.value ?: return
         if (normalized.isEmpty() || current.any { it.equals(normalized, ignoreCase = true) }) return
         updateSavedSearches(listOf(normalized) + current)
     }
 
     fun removeSavedSearch(query: String) {
-        val current = _savedSearches.value
+        val current = _savedSearches.value ?: return
         val next = current.filterNot { it == query }
         if (next.size != current.size) updateSavedSearches(next)
     }
@@ -250,11 +250,12 @@ internal class FeedViewModel(
 
     private fun resetSearchesForAccount() {
         _recentSearches.value = emptyList()
-        _savedSearches.value = emptyList()
         loadScopedSearches()
     }
 
-    private fun loadScopedSearches() {
+    fun loadScopedSearches() {
+        _savedSearches.value = null
+        if (siteSession.preferences.state.value.storageBlocked) return
         val account = siteSession.credentials.get().accountScope()
         val requestSession = siteSession.epoch.get()
         val requestRecentEpoch = recentLoadEpoch.incrementAndGet()
@@ -272,7 +273,7 @@ internal class FeedViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
-                emptyList()
+                null
             }
             if (requestSession != siteSession.epoch.get()) return@launch
             if (requestRecentEpoch == recentLoadEpoch.get()) _recentSearches.value = recent

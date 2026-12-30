@@ -348,14 +348,12 @@ class BackupRestoreSettingsTest {
         store: BackupRestoreStore = liveStore(),
         observeLibrary: Boolean = false,
     ) {
-        val flow = BackupRestoreViewModel(BackupRestoreCoordinator(store), documents) { result ->
+        val coordinator = BackupRestoreCoordinator(store)
+        val flow = BackupRestoreViewModel(coordinator, documents) { result ->
             session.currentSite()?.let { activeSite ->
                 val restored = result.sites[activeSite]
                 if (restored != null) {
-                    session.sessionFor(activeSite).session.refreshAfterBackup(
-                        restoredCredentials = restored.credentials,
-                        restoredSavedSearches = restored.savedSearches,
-                    )
+                    session.sessionFor(activeSite).session.reconcileAfterBackup(restored, coordinator::recheckSession)
                 }
             }
         }
@@ -533,7 +531,7 @@ class BackupRestoreSettingsTest {
             progress.joinToString { it.poolId.toString() },
             history.joinToString { it.postId.toString() },
             subscriptions.joinToString { it.artistTag },
-            searches.joinToString(),
+            searches?.joinToString() ?: "unavailable",
         ).joinToString("|"), Modifier.testTag("backup_live_library"))
     }
 

@@ -96,7 +96,7 @@ internal class BackupNotice(@get:StringRes val message: Int)
 internal class BackupRestoreViewModel(
     private val coordinator: BackupRestoreCoordinator,
     private val documents: BackupDocuments,
-    private val refresh: (BackupRestoreResult) -> Unit,
+    private val refresh: suspend (BackupRestoreResult) -> Unit,
 ) : ViewModel() {
     private val _screen = MutableStateFlow<BackupScreen>(BackupScreen.Idle)
     val screen = _screen.asStateFlow()

@@ -191,7 +191,8 @@ private class RecreationBackupStore : BackupRestoreStore {
         writes += "preferences"
     }
 
-    override suspend fun saveCredentials(site: Site, credentials: Credentials) {
+    override suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit) {
         writes += "account:${site.id}"
+        onCommitted()
     }
 }

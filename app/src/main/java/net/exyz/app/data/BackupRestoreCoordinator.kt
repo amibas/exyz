@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import net.exyz.app.model.Site
+import net.exyz.app.model.SiteContentSettings
 
 internal data class BackupExportOptions(val includeHistory: Boolean = true, val includeAccounts: Boolean = false)
 
@@ -14,8 +15,10 @@ internal data class BackupSavedSearches(val scope: String?, val queries: List<St
 }
 
 internal class RestoredBackupSite(
-    val savedSearches: List<String>,
+    val savedSearches: List<String>?,
     val credentials: Credentials?,
+    val safeOnly: Boolean?,
+    val credentialsReadable: Boolean = true,
 )
 
 /** Transient values for refreshing the open session. Only RestoreReport reaches the result screen. */
@@ -51,7 +54,7 @@ internal interface BackupRestoreStore {
         onCommitted: () -> Unit,
     )
     suspend fun restorePreferences(settings: BackupSettings?, savedSearches: Map<Site, BackupSavedSearches>, includedSites: Set<Site>)
-    suspend fun saveCredentials(site: Site, credentials: Credentials)
+    suspend fun saveCredentials(site: Site, credentials: Credentials, onCommitted: () -> Unit = {})
 }
 
 internal class BackupRestoreCoordinator(
@@ -85,7 +88,7 @@ internal class BackupRestoreCoordinator(
     suspend fun restore(
         backup: PreparedBackup,
         options: RestoreOptions,
-        refresh: (BackupRestoreResult) -> Unit,
+        refresh: suspend (BackupRestoreResult) -> Unit,
     ): RestoreReport = restoreLock.withLock {
         // Finish persistence and publication even if the initiating screen closes.
         withContext(NonCancellable) {
@@ -172,13 +175,7 @@ internal class BackupRestoreCoordinator(
                 local == account -> attempt.record(target, RestoreOutcome(RestoreStatus.MATCHING, 1))
                 local != null && options.mode == RestoreMode.MERGE -> attempt.record(target, RestoreOutcome(RestoreStatus.UNSELECTED))
                 else -> {
-                    try {
-                        store.saveCredentials(site, credentials.getValue(site))
-                    } catch (_: Exception) {
-                        attempt.stop(target)
-                        return null
-                    }
-                    attempt.record(target, RestoreOutcome(RestoreStatus.RESTORED, 1))
+                    if (!restoreAccount(site, local, account, attempt)) return null
                 }
             }
         }
@@ -203,30 +200,73 @@ internal class BackupRestoreCoordinator(
                 attempt.record(RestoreTarget(RestoreCategory.SAVED_SEARCHES, site), RestoreOutcome(RestoreStatus.RESTORED, saved.queries.size))
             }
         }
-        return BackupRestoreResult(
-            sites = searches.mapValues { (site, queries) -> RestoredBackupSite(queries, credentials[site]) },
-            settings = restored.settings,
-        )
+        return recover(includedSites, attempt, readSettings = restored.settings != null)
+    }
+
+    private suspend fun restoreAccount(site: Site, before: BackupAccount?, after: BackupAccount, attempt: RestoreAttempt): Boolean {
+        val target = RestoreTarget(RestoreCategory.ACCOUNT, site)
+        var committed = false
+        val returned = try {
+            store.saveCredentials(site, after.toCredentials()) { committed = true }
+            true
+        } catch (_: Exception) {
+            false
+        }
+        if (returned && committed) {
+            attempt.record(target, RestoreOutcome(RestoreStatus.RESTORED, 1))
+            return true
+        }
+        // A matching value without an acknowledgement might have been written by another caller.
+        val outcome = try {
+            val actual = store.readCredentials(site)?.let { BackupAccount.fromCredentials(site, it) }
+            when {
+                committed && actual == after -> RestoreOutcome(RestoreStatus.RESTORED, 1)
+                !committed && actual == before -> RestoreOutcome(RestoreStatus.FAILED, if (actual == null) 0 else 1)
+                else -> RestoreOutcome(RestoreStatus.UNKNOWN)
+            }
+        } catch (_: Exception) {
+            RestoreOutcome(RestoreStatus.UNKNOWN)
+        }
+        attempt.stop(target, outcome)
+        return false
     }
 
     private suspend fun recover(sites: Set<Site>, attempt: RestoreAttempt, readSettings: Boolean = false): BackupRestoreResult {
-        val actualSites = buildMap {
-            for (site in sites) {
-                try {
-                    val account = store.readCredentials(site)
-                    put(site, RestoredBackupSite(store.readSavedSearches(site, account?.accountScope()), account))
-                } catch (_: Exception) {
-                    attempt.stop(RestoreTarget(RestoreCategory.SESSION, site))
-                }
+        val settings = sessionSettings()
+        val actualSites = sites.associateWith { site ->
+            val current = readSession(site, settings)
+            if (!current.credentialsReadable || current.savedSearches == null || current.safeOnly == null) {
+                attempt.stop(RestoreTarget(RestoreCategory.SESSION, site))
             }
+            current
         }
-        val settings = if (!readSettings) null else try {
-            store.readSettings()
+        return BackupRestoreResult(actualSites, settings.takeIf { readSettings })
+    }
+
+    /** Recheck only device storage. The session may outlive the restore result and decrypted Backup. */
+    suspend fun recheckSession(site: Site): RestoredBackupSite = withContext(Dispatchers.IO) {
+        readSession(site, sessionSettings())
+    }
+
+    private suspend fun sessionSettings(): BackupSettings? = try {
+        store.readSettings()
+    } catch (_: Exception) {
+        null
+    }
+
+    private suspend fun readSession(site: Site, settings: BackupSettings?): RestoredBackupSite {
+        val safeOnly = settings?.let { it.siteContent[site]?.safeOnly ?: SiteContentSettings().safeOnly }
+        val account = try {
+            store.readCredentials(site)
         } catch (_: Exception) {
-            attempt.stop(RestoreTarget(RestoreCategory.SETTINGS))
+            return RestoredBackupSite(null, null, safeOnly, credentialsReadable = false)
+        }
+        val searches = try {
+            store.readSavedSearches(site, account?.accountScope())
+        } catch (_: Exception) {
             null
         }
-        return BackupRestoreResult(actualSites, settings)
+        return RestoredBackupSite(searches, account, safeOnly)
     }
 
     private suspend fun readAccounts(): Map<Site, BackupAccount> = buildMap {

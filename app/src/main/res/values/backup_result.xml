@@ -21,6 +21,8 @@
     <string name="backup_result_history">Browsing History</string>
     <string name="backup_result_downloads">Download settings</string>
     <string name="backup_result_session">Session refresh</string>
+    <string name="session_storage_unavailable">Can’t verify your account or content filters. Retry to check stored data without restoring again. If the problem continues, restart the app.</string>
+    <string name="saved_searches_unavailable">Saved searches are unavailable. Retry to check stored searches.</string>
     <plurals name="backup_result_skipped">
         <item quantity="one">Skipped %d unsupported Site.</item>
         <item quantity="other">Skipped %d unsupported Sites.</item>

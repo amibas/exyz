@@ -21,6 +21,8 @@
     <string name="backup_result_history">浏览历史</string>
     <string name="backup_result_downloads">下载设置</string>
     <string name="backup_result_session">刷新当前会话</string>
+    <string name="session_storage_unavailable">无法验证账户或内容过滤规则。重试只会检查本地数据，不会再次恢复备份。若问题仍然存在，请重启应用。</string>
+    <string name="saved_searches_unavailable">暂时无法读取已保存的搜索。请重试。</string>
     <plurals name="backup_result_skipped">
         <item quantity="other">已跳过 %d 个不受支持的站点。</item>
     </plurals>
