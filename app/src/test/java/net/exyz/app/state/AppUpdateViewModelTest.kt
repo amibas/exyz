@@ -1222,6 +1222,7 @@ class AppUpdateViewModelTest {
         verifyGate = gate
         vm.openInstallPermissionSettings()
         vm.detachInstallHost(fakeHost)
+        vm.attachInstallHost(fakeHost)
         gate.complete(Unit)
         assertEquals(0, settingsLaunchCount)
         assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)

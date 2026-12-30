@@ -32,6 +32,7 @@ internal class AndroidUpdateInstaller(
         app.packageManager.canRequestPackageInstalls()
 
     override fun openUnknownAppSourcesSettings(activity: Activity): UpdateLaunchResult {
+        if (activity.isFinishing || activity.isDestroyed) return UpdateLaunchResult.Unavailable
         val intent = Intent(
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
             Uri.parse("package:${app.packageName}"),

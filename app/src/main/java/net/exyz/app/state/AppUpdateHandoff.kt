@@ -374,6 +374,7 @@ internal class AppUpdateHandoff(
         }
 
         if (!apkActionInFlight.compareAndSet(false, true)) return
+        val expectedHostGeneration = captureHostGeneration()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 actionMutex.withLock {
@@ -401,10 +402,11 @@ internal class AppUpdateHandoff(
                             return@withLock
                         }
                         _status.value = UpdateStatus.ReadyToInstall(release, apkFile)
-                        attachedHost?.let { launchInstaller(it, release, apkFile) }
+                        visibleHostFor(expectedHostGeneration)?.let { launchInstaller(it, release, apkFile) }
                         return@withLock
                     }
-                    val result = attachedHost?.openUnknownAppSourcesSettings() ?: UpdateLaunchResult.Unavailable
+                    val result = visibleHostFor(expectedHostGeneration)?.openUnknownAppSourcesSettings()
+                        ?: UpdateLaunchResult.Unavailable
                     if (result == UpdateLaunchResult.Launched) {
                         val request = UpdateStatus.PermissionRequired(release, apkFile)
                         openedSettingsFor = request

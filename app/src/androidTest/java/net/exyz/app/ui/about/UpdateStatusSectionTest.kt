@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -524,6 +525,84 @@ class UpdateStatusSectionTest {
             assertEquals(4, settings)
             assertEquals(2, retries)
             assertEquals(2, later)
+        }
+    }
+
+    @Test
+    fun sheetRetriesRejectedMarkerThenDefersDeniedPermission() {
+        val release = sampleRelease()
+        val apk = File.createTempFile("permission-sheet-", ".apk", context.cacheDir)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val preferences = TestPreferencesDataStore(startupUpdatesPreferences())
+        val store = SettingsRepository(preferences, scope)
+        var settings = 0
+        var later = 0
+        var skipped = 0
+        val vm = AppUpdateViewModel(
+            store = store,
+            gateway = { _, _ -> ReleaseCheckResult.Fetched(release, "etag", cachedReleaseJson(release)) },
+            downloadApk = { _, _, _ -> UpdateDownloadResult.Ready(apk) },
+            verifyCachedApk = { file, _, _, _ -> file.isFile },
+            canRequestPackageInstalls = { false },
+            installHost = object : UpdateInstallHost {
+                override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                    settings++
+                    return UpdateLaunchResult.Launched
+                }
+                override fun launchInstaller(apkFile: File): UpdateLaunchResult = error("Permission denied")
+            },
+            installedVersion = "1.0.0",
+            coroutineScope = scope,
+        )
+        try {
+            vm.startDownload()
+            preferences.rejectKey = "pending_update_awaiting_permission"
+            composeRule.setContent {
+                val status by vm.status.collectAsState()
+                val denied by vm.permissionDenied.collectAsState()
+                MaterialTheme {
+                    StartupUpdateSheetContent(
+                        status = status,
+                        lastCheckedAtMillis = null,
+                        rateLimitResetAtMillis = null,
+                        permissionDenied = denied,
+                        onCheck = vm::checkNow,
+                        onDownload = vm::startDownload,
+                        onCancelDownload = vm::cancelDownload,
+                        onInstallReady = vm::installReady,
+                        onOpenPermissionSettings = vm::openInstallPermissionSettings,
+                        onRetry = vm::retry,
+                        onOpenBrowser = {},
+                        onSkipVersion = { skipped++ },
+                        onLater = { later++; vm.dismissStartupNotice() },
+                    )
+                }
+            }
+            composeRule.onNodeWithText(context.getString(R.string.update_open_settings)).performScrollTo().performClick()
+            composeRule.onNode(hasText(context.getString(R.string.update_error_save_permission)) and isPoliteLiveRegion)
+                .performScrollTo().assertIsDisplayed()
+            composeRule.runOnIdle {
+                assertEquals(0, settings)
+                preferences.rejectKey = null
+            }
+            composeRule.onNodeWithText(context.getString(R.string.update_retry_save)).performScrollTo().performClick()
+            composeRule.runOnIdle {
+                assertEquals(1, settings)
+                vm.onHostResumed()
+            }
+            composeRule.onNode(hasText(context.getString(R.string.update_permission_denied)) and isPoliteLiveRegion)
+                .performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.update_later)).performScrollTo().performClick()
+            composeRule.runOnIdle {
+                assertEquals(1, later)
+                assertEquals(0, skipped)
+                assertEquals(1, settings)
+                assertTrue(apk.isFile)
+            }
+            assertEquals(null, kotlinx.coroutines.runBlocking { store.readUpdateCheckState().skippedUpdateVersion })
+        } finally {
+            scope.cancel()
+            apk.delete()
         }
     }
 
