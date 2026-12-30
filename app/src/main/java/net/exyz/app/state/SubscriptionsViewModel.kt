@@ -31,6 +31,7 @@ import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.eligibleArtistTags
 import net.exyz.app.model.passesContentFilter
+import net.exyz.app.ui.navigation.PostDetailSource
 import java.io.IOException
 
 /**
@@ -177,12 +178,16 @@ internal class SubscriptionsViewModel(
         feed.clearSelection()
     }
 
-    fun markPostOpened(post: Post) = recordReads(listOf(post), subscriptions.value.map { it.artistTag })
+    fun onPostVisit(visit: PostVisit) {
+        if (visit.origin == PostDetailSource.SUBSCRIPTIONS) {
+            recordReads(listOf(visit.post), subscribedArtistTags.value)
+        }
+    }
 
     fun markAllRead() {
         if (resultEpoch != siteSession.epoch.get()) return
         val posts = loadedPosts.value.values.asSequence().flatten().associateBy { it.id }
-        recordReads(posts.values, subscriptions.value.map { it.artistTag })
+        recordReads(posts.values, subscribedArtistTags.value)
     }
 
     fun unreadState(): SubscriptionUnreadState {
@@ -228,7 +233,6 @@ internal class SubscriptionsViewModel(
 
     private fun recordReads(posts: Collection<Post>, artists: Collection<String>) {
         val expected = subscriptionRepository.captureReadSubscriptions()
-        val targets = artists.toSet()
         val prefs = siteSession.preferences.state.value
         if (!prefs.filterReady) return
         val updates = mutableMapOf<String, MutableSet<Long>>()
@@ -236,7 +240,7 @@ internal class SubscriptionsViewModel(
             if (post.site != siteSession.site || post.id in siteSession.postCache.revokedIds.value ||
                 !post.passesContentFilter(prefs.effectiveSafe(siteSession.safeOnly.value), prefs.value.rules, prefs.value.blockAuthors)) continue
             for (artist in eligibleArtistTags(post.artists)) {
-                if (artist in targets) updates.getOrPut(artist) { mutableSetOf() }.add(post.id)
+                if (artist in artists) updates.getOrPut(artist) { mutableSetOf() }.add(post.id)
             }
         }
         if (updates.isNotEmpty()) persist { subscriptionRepository.recordReads(expected, updates) }

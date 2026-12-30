@@ -1101,7 +1101,6 @@ internal fun GalleryApp(
                         onLoadMore = subscriptionsVm::loadMore,
                         onRetry = subscriptionsVm::retry,
                         onOpen = {
-                            subscriptionsVm.markPostOpened(it)
                             siteSession.postCache.put(it)
                             navigator.openPost(it.id, PostDetailSource.SUBSCRIPTIONS)
                         },
@@ -1577,7 +1576,11 @@ internal fun GalleryApp(
                                         if (post != null) {
                                             presented = true
                                             visits.take(route, post)?.let { visit ->
-                                                libraryVm.recordBrowsingHistory(visit.post)
+                                                try {
+                                                    libraryVm.recordBrowsingHistory(visit.post)
+                                                } finally {
+                                                    subscriptionsVm.onPostVisit(visit)
+                                                }
                                             }
                                         } else if (!waiting && !detailState.vote.checking && (detailState.error != null || targetPost != null)) {
                                             visits.retain(null)
@@ -1652,9 +1655,6 @@ internal fun GalleryApp(
                                             if (route.source == PostDetailSource.PROFILE && neighbor.id in siteSession.postCache.revokedIds.value) return@open
                                             siteSession.postCache.put(neighbor)
                                             navigator.replaceTopPost(neighbor.id)
-                                            if (route.source == PostDetailSource.SUBSCRIPTIONS) {
-                                                subscriptionsVm.markPostOpened(neighbor)
-                                            }
                                         },
                                         subscribedArtists = subscribedArtists,
                                         onToggleArtistSubscription = { tag ->
