@@ -75,8 +75,11 @@ class PostNavigationCharacterizationTest {
         back()
         waitText("#11")
         val firstVisit = g.history().first { it.postId == 11L }.viewedAt
+        val searchesBeforeRefresh = g.requests.count { "\"search\"" in it && "fox" in it }
         g.order = listOf(11, 13, 12, 14)
-        compose.onNodeWithContentDescription(label(R.string.refresh)).performClick()
+        awaitOne(verticalList).performScrollToIndex(0)
+        awaitOne(verticalList).performTouchInput { swipeDown() }
+        compose.waitUntil(10_000) { g.requests.count { "\"search\"" in it && "fox" in it } > searchesBeforeRefresh }
         waitText("#14")
         open(11)
         waitVisit(g, 11, after = firstVisit)
@@ -98,10 +101,11 @@ class PostNavigationCharacterizationTest {
         waitVisit(g, 30)
         evidence("searchBoundary.$paginated.lastFirstPage", neighborState())
         back()
-        awaitOne(hasText("#30") and hasClickAction())
         if (paginated) {
+            waitText(context.getString(R.string.gallery_page_number, 1)).assertIsDisplayed()
             awaitOne(hasText(label(R.string.gallery_next_page)) and isEnabled()).performSemanticsAction(SemanticsActions.OnClick)
         } else {
+            awaitOne(hasText("#30") and hasClickAction())
             awaitOne(verticalList).performScrollToIndex(20)
             compose.waitUntil(10_000) { g.requests.any { "fox" in it && "\"page\":2" in it } }
             awaitOne(verticalList).performScrollToNode(hasText("#31"))
