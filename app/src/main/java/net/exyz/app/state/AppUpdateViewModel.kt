@@ -32,7 +32,7 @@ import net.exyz.app.data.isStartupCooldownActive
 import java.io.File
 import java.io.IOException
 
-internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall }
+internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall, PermissionMarker }
 
 internal sealed interface UpdateFailureReason {
     data class SaveFailed(val step: UpdateSaveStep) : UpdateFailureReason
@@ -303,7 +303,11 @@ internal class AppUpdateViewModel(
             is UpdateStatus.ReadyToInstall -> installReady()
             is UpdateStatus.PermissionRequired -> openInstallPermissionSettings()
             is UpdateStatus.Failed -> when (current.reason) {
-                is UpdateFailureReason.SaveFailed -> handoff.retrySave(current)
+                is UpdateFailureReason.SaveFailed -> if (current.reason.step == UpdateSaveStep.PermissionMarker) {
+                    openInstallPermissionSettings()
+                } else {
+                    handoff.retrySave(current)
+                }
                 is UpdateFailureReason.InstallerLaunchFailed -> {
                     if (current.release != null && current.apkFile != null) installReady() else checkNow()
                 }

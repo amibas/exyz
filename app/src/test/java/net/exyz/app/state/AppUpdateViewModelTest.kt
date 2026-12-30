@@ -994,9 +994,10 @@ class AppUpdateViewModelTest {
 
         override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
             val next = transform(state.value)
-            val failure = next.asMap().any { (key, value) ->
-                key.name == reject && value != state.value.asMap()[key]
-            }
+            val failure = reject?.let { name ->
+                fun Preferences.rejectedValue() = asMap().entries.firstOrNull { it.key.name == name }?.value
+                next.rejectedValue() != state.value.rejectedValue()
+            } ?: false
             if (!failure || afterCommit) state.value = next
             if (failure) throw IOException("disk full")
             return next
@@ -1031,13 +1032,12 @@ class AppUpdateViewModelTest {
         canInstall = true
         val gate = CompletableDeferred<Unit>()
         verifyGate = gate
-        val recreated = model()
-        recreated.onHostResumed()
-        recreated.onHostResumed()
+        first.onHostResumed()
+        first.onHostResumed()
         gate.complete(Unit)
 
         assertEquals(1, installerLaunchCount)
-        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), recreated.status.value)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), first.status.value)
     }
 
     @Test
@@ -1081,7 +1081,7 @@ class AppUpdateViewModelTest {
     }
 
     @Test
-    fun permissionSettingsPersistsPendingInstallAndAutoResumesAtMostOnceAcrossProcessDeath() {
+    fun permissionSettingsPersistsPendingInstallAndResumesOnceOnTheRequestingModel() {
         val apk = createApkFile("Exyz-v2.0.0.apk")
         val first = model()
         first.checkNow()
@@ -1098,26 +1098,214 @@ class AppUpdateViewModelTest {
         assertEquals(apk.absolutePath, persisted.pendingInstallApkPath)
         assertTrue(persisted.pendingInstallAwaitingPermission)
 
-        // Simulate process death + recreation after user grants permission in Settings.
         canInstall = true
-        val recreated = model()
-        assertEquals(UpdateStatus.PermissionRequired(releaseV2, apk), recreated.status.value)
-        recreated.onHostResumed()
-        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), recreated.status.value)
+        first.onHostResumed()
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), first.status.value)
         assertEquals(1, installerLaunchCount)
-        assertFalse(recreated.permissionDenied.value)
-
-        // Second onResume MUST NOT auto-launch installer again.
-        recreated.onHostResumed()
+        assertFalse(first.permissionDenied.value)
+        first.onHostResumed()
         assertEquals(1, installerLaunchCount)
-        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), recreated.status.value)
     }
 
     @Test
-    fun deniedPermissionOnResumeDoesNotLoopSettingsAndStaysReadyToInstall() {
+    fun rebuiltModelCannotResumeFromPermissionMarkerAlone() {
         val apk = createApkFile("Exyz-v2.0.0.apk")
-        val vm = model()
+        val first = model()
+        first.checkNow()
+        canInstall = false
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        first.startDownload()
+        first.openInstallPermissionSettings()
+        canInstall = true
+
+        val rebuilt = model()
+        rebuilt.onHostResumed()
+        assertEquals(1, settingsLaunchCount)
+        assertEquals(0, installerLaunchCount)
+        assertTrue(apk.isFile)
+        rebuilt.installReady()
+        assertEquals(1, installerLaunchCount)
+    }
+
+    @Test
+    fun rejectedPermissionMarkerThenIndependentGrantNeverAutoInstalls() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences()
+        val repository = SettingsRepository(preferences, scope)
+        val vm = model(storeOverride = repository)
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        canInstall = false
         vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        assertEquals(UpdateStatus.PermissionRequired(releaseV2, apk), vm.status.value)
+        preferences.reject = "pending_update_awaiting_permission"
+        vm.openInstallPermissionSettings()
+        val statusAfterRequest = vm.status.value
+        preferences.reject = null
+        canInstall = true
+        vm.onHostResumed()
+        vm.onHostResumed()
+
+        val durable = repository.readUpdateCheckState()
+        assertEquals(snapshotV2, durable.cachedUpdateReleaseJson)
+        assertEquals(apk.absolutePath, durable.pendingInstallApkPath)
+        assertFalse(durable.pendingInstallAwaitingPermission)
+        assertTrue(apk.isFile)
+        assertEquals(0, installerLaunchCount)
+        assertEquals(0, settingsLaunchCount)
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PermissionMarker), releaseV2, apk),
+            statusAfterRequest,
+        )
+        assertEquals(statusAfterRequest, vm.status.value)
+
+        vm.retry()
+        assertEquals(0, settingsLaunchCount)
+        assertEquals(1, installerLaunchCount)
+    }
+
+    @Test
+    fun permissionMarkerRetryRechecksApkAndOpensSettingsOnceAfterInterruptedCommit() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences()
+        val repository = SettingsRepository(preferences, scope)
+        val vm = model(storeOverride = repository)
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        canInstall = false
+        vm.checkNow()
+        var downloads = 0
+        downloader = { _, _, _ -> downloads++; UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        preferences.reject = "pending_update_awaiting_permission"
+        preferences.afterCommit = true
+        vm.openInstallPermissionSettings()
+        assertTrue(repository.readUpdateCheckState().pendingInstallAwaitingPermission)
+        preferences.reject = null
+        canInstall = true
+        vm.onHostResumed()
+        assertEquals(0, installerLaunchCount)
+        assertEquals(0, settingsLaunchCount)
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.PermissionMarker), releaseV2, apk),
+            vm.status.value,
+        )
+
+        canInstall = false
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.retry()
+        vm.retry()
+        vm.openInstallPermissionSettings()
+        vm.onHostResumed()
+        assertEquals(UpdateStatus.Verifying(releaseV2), vm.status.value)
+        assertEquals(0, settingsLaunchCount)
+        gate.complete(Unit)
+        assertEquals(1, settingsLaunchCount)
+        vm.openInstallPermissionSettings()
+        assertEquals(1, settingsLaunchCount)
+        assertTrue(repository.readUpdateCheckState().pendingInstallAwaitingPermission)
+        canInstall = true
+        vm.onHostResumed()
+        vm.onHostResumed()
+        assertEquals(1, installerLaunchCount)
+        assertEquals(1, downloads)
+        assertFalse(repository.readUpdateCheckState().pendingInstallAwaitingPermission)
+    }
+
+    @Test
+    fun permissionRetryRejectsTamperingAndNeverDispatchesFromDetachedHost() = kotlinx.coroutines.runBlocking {
+        val vm = model(host = null)
+        vm.attachInstallHost(fakeHost)
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        canInstall = false
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.openInstallPermissionSettings()
+        vm.detachInstallHost(fakeHost)
+        vm.attachInstallHost(fakeHost)
+        gate.complete(Unit)
+        assertEquals(0, settingsLaunchCount)
+        assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+        assertTrue(apk.isFile)
+
+        vm.attachInstallHost(fakeHost)
+        verifyResult = { _, _ -> false }
+        vm.retry()
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.IntegrityMismatch, releaseV2), vm.status.value)
+        assertFalse(apk.exists())
+        assertEquals(0, settingsLaunchCount)
+        assertEquals(0, installerLaunchCount)
+    }
+
+    @Test
+    fun permissionRequestRequiresMatchingDurableSnapshotAtCommit() = kotlinx.coroutines.runBlocking {
+        val vm = model()
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        canInstall = false
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.openInstallPermissionSettings()
+        store.editUpdateCheckState { it.copy(cachedUpdateReleaseJson = null) }
+        gate.complete(Unit)
+        assertEquals(0, settingsLaunchCount)
+        assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+        assertEquals(
+            UpdateStatus.Failed(UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot), releaseV2, apk),
+            vm.status.value,
+        )
+        assertTrue(apk.isFile)
+    }
+
+    @Test
+    fun unavailableSettingsAndFailedMarkerClearCannotArmAnUnrelatedResume() = kotlinx.coroutines.runBlocking {
+        val preferences = FaultyPreferences()
+        val repository = SettingsRepository(preferences, scope)
+        val host = object : UpdateInstallHost by fakeHost {
+            override fun openUnknownAppSourcesSettings(): UpdateLaunchResult {
+                preferences.reject = "pending_update_awaiting_permission"
+                return fakeHost.openUnknownAppSourcesSettings()
+            }
+        }
+        val vm = model(host = host, storeOverride = repository)
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        canInstall = false
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        settingsLaunchResult = UpdateLaunchResult.Unavailable
+        vm.openInstallPermissionSettings()
+        assertTrue(repository.readUpdateCheckState().pendingInstallAwaitingPermission)
+        preferences.reject = null
+        canInstall = true
+        vm.onHostResumed()
+        vm.onHostResumed()
+        assertEquals(0, installerLaunchCount)
+        assertEquals(1, settingsLaunchCount)
+        assertEquals(UpdateStatus.Failed(UpdateFailureReason.InstallPermissionUnavailable, releaseV2, apk), vm.status.value)
+        assertFalse(vm.permissionDenied.value)
+        assertTrue(apk.isFile)
+
+        canInstall = false
+        settingsLaunchResult = UpdateLaunchResult.Launched
+        vm.retry()
+        assertEquals(2, settingsLaunchCount)
+        preferences.reject = null
+        canInstall = true
+        vm.onHostResumed()
+        assertEquals(1, installerLaunchCount)
+    }
+
+    @Test
+    fun deniedPermissionOnResumeWaitsForSettingsRetryOrLater() = kotlinx.coroutines.runBlocking {
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        model().setCheckOnStartup(true)
+        val vm = model()
+        assertEquals(releaseV2, vm.startupNotice.value)
 
         canInstall = false
         downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
@@ -1127,15 +1315,22 @@ class AppUpdateViewModelTest {
 
         // User returns without granting install permission.
         vm.onHostResumed()
-        assertEquals(1, settingsLaunchCount) // no Settings loop
-        assertEquals(0, installerLaunchCount)
-        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertEquals(UpdateStatus.PermissionRequired(releaseV2, apk), vm.status.value)
         assertTrue(vm.permissionDenied.value)
-
-        // Another resume stays quiet in ReadyToInstall without re-downloading.
+        assertFalse(store.readUpdateCheckState().pendingInstallAwaitingPermission)
+        vm.dismissStartupNotice()
         vm.onHostResumed()
+        assertNull(vm.startupNotice.value)
+        assertNull(store.readUpdateCheckState().skippedUpdateVersion)
         assertEquals(1, settingsLaunchCount)
-        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertEquals(0, installerLaunchCount)
+        assertTrue(apk.isFile)
+        assertEquals(UpdateStatus.PermissionRequired(releaseV2, apk), vm.status.value)
+
+        vm.openInstallPermissionSettings()
+        assertEquals(2, settingsLaunchCount)
+        assertFalse(vm.permissionDenied.value)
+        assertTrue(store.readUpdateCheckState().pendingInstallAwaitingPermission)
     }
 
     @Test

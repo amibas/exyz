@@ -391,8 +391,11 @@ internal class AppUpdateHandoff(
         job.start()
     }
 
+    private var openedSettingsFor: UpdateStatus.PermissionRequired? = null
+
     fun openInstallPermissionSettings() {
         val current = _status.value
+        if (current === openedSettingsFor) return
         val (release, apkFile) = when (current) {
             is UpdateStatus.PermissionRequired -> current.release to current.apkFile
             is UpdateStatus.ReadyToInstall -> current.release to current.apkFile
@@ -400,7 +403,8 @@ internal class AppUpdateHandoff(
                 val r = current.release
                 val f = current.apkFile
                 if (r != null && f != null &&
-                    current.reason is UpdateFailureReason.InstallPermissionUnavailable
+                    (current.reason is UpdateFailureReason.InstallPermissionUnavailable ||
+                        current.reason == UpdateFailureReason.SaveFailed(UpdateSaveStep.PermissionMarker))
                 ) {
                     r to f
                 } else {
@@ -411,21 +415,45 @@ internal class AppUpdateHandoff(
         }
 
         if (!apkActionInFlight.compareAndSet(false, true)) return
+        val expectedHostGeneration = captureHostGeneration()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 actionMutex.withLock {
-                    if (_status.value is UpdateStatus.Downloading || _status.value is UpdateStatus.Verifying) {
+                    if (_status.value !== current) return@withLock
+                    _permissionDenied.value = false
+                    val verifying = UpdateStatus.Verifying(release)
+                    _status.value = verifying
+                    if (!verifyPendingApk(release, apkFile)) return@withLock
+                    if (_status.value !== verifying) return@withLock
+                    val needsPermission = !canRequestPackageInstalls()
+                    val saved = persistPendingInstall(release.tag, apkFile.absolutePath, needsPermission, release)
+                    if (_status.value !== verifying) return@withLock
+                    if (saved == null) {
+                        val step = if (hasMatchingDurableSnapshot(store.readUpdateCheckState(), release)) {
+                            UpdateSaveStep.PermissionMarker
+                        } else {
+                            UpdateSaveStep.ReleaseSnapshot
+                        }
+                        _status.value = UpdateStatus.Failed(UpdateFailureReason.SaveFailed(step), release, apkFile)
                         return@withLock
                     }
-                    if (!verifyPendingApk(release, apkFile)) return@withLock
-                    persistPendingInstall(release.tag, apkFile.absolutePath, awaitingPermission = true)
-                    val result = attachedHost?.openUnknownAppSourcesSettings() ?: UpdateLaunchResult.Unavailable
+                    if (!needsPermission) {
+                        if (!canRequestPackageInstalls()) {
+                            _status.value = UpdateStatus.PermissionRequired(release, apkFile)
+                            return@withLock
+                        }
+                        _status.value = UpdateStatus.ReadyToInstall(release, apkFile)
+                        visibleHostFor(expectedHostGeneration)?.let { launchInstaller(it, release, apkFile) }
+                        return@withLock
+                    }
+                    val result = visibleHostFor(expectedHostGeneration)?.openUnknownAppSourcesSettings()
+                        ?: UpdateLaunchResult.Unavailable
                     if (result == UpdateLaunchResult.Launched) {
-                        _permissionDenied.value = false
-                        _status.value = UpdateStatus.PermissionRequired(release, apkFile)
+                        val request = UpdateStatus.PermissionRequired(release, apkFile)
+                        openedSettingsFor = request
+                        _status.value = request
                     } else {
-                        persistPendingInstall(release.tag, apkFile.absolutePath, awaitingPermission = false)
-                        _permissionDenied.value = true
+                        persistPendingInstall(release.tag, apkFile.absolutePath, awaitingPermission = false, expectedRelease = release)
                         _status.value = UpdateStatus.Failed(
                             reason = UpdateFailureReason.InstallPermissionUnavailable,
                             release = release,
@@ -442,18 +470,20 @@ internal class AppUpdateHandoff(
     }
 
     fun onHostResumed() {
+        val request = openedSettingsFor
         scope.launch {
             actionMutex.withLock {
                 val local = store.readUpdateCheckState()
                 onRateLimit(local.updateRateLimitResetAtMillis)
-                if (saveFailure != null) return@withLock
+                // A resume queued before dispatch or following an unavailable Settings handler is unrelated.
+                if (request == null || request !== openedSettingsFor || _status.value !== request) return@withLock
                 if (!local.pendingInstallAwaitingPermission) return@withLock
                 val pendingTag = local.pendingInstallTag ?: return@withLock
                 val pendingPath = local.pendingInstallApkPath ?: return@withLock
-                if (_status.value is UpdateStatus.Downloading || _status.value is UpdateStatus.Verifying) return@withLock
 
                 // Claim the one-time resume while holding the mutex.
                 if (updateCheckState { it.copy(pendingInstallAwaitingPermission = false) } == null) return@withLock
+                openedSettingsFor = null
 
                 val installed = ReleaseVersion.parse(installedVersion)
                 val pendingVersion = ReleaseVersion.parseStrictTag(pendingTag)
@@ -476,9 +506,8 @@ internal class AppUpdateHandoff(
                     _status.value = UpdateStatus.ReadyToInstall(release, apkFile)
                     attachedHost?.let { launchInstaller(it, release, apkFile) }
                 } else {
-                    // Permission still denied: never reopen Settings; remain ReadyToInstall.
                     _permissionDenied.value = true
-                    _status.value = UpdateStatus.ReadyToInstall(release, apkFile)
+                    _status.value = UpdateStatus.PermissionRequired(release, apkFile)
                 }
             }
         }
@@ -621,12 +650,19 @@ internal class AppUpdateHandoff(
         tag: String,
         apkPath: String,
         awaitingPermission: Boolean,
-    ): UpdateCheckState? = updateCheckState {
-        it.copy(
-            pendingInstallTag = tag,
-            pendingInstallApkPath = apkPath,
-            pendingInstallAwaitingPermission = awaitingPermission,
-        )
+        expectedRelease: AppRelease? = null,
+    ): UpdateCheckState? {
+        var matches = true
+        val saved = updateCheckState {
+            matches = expectedRelease == null || hasMatchingDurableSnapshot(it, expectedRelease)
+            if (!matches) return@updateCheckState it
+            it.copy(
+                pendingInstallTag = tag,
+                pendingInstallApkPath = apkPath,
+                pendingInstallAwaitingPermission = awaitingPermission,
+            )
+        }
+        return if (matches) saved else null
     }
 
     suspend fun clearPendingInstall() {
