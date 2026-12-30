@@ -173,19 +173,14 @@ class SearchJourneyTest {
             if (icon(R.string.show_search_pane).isDisplayed()) icon(R.string.show_search_pane).performClick()
             field().assertTextContains("last draft")
             compose.runOnIdle { wide.value = startWide }
+            field().assertIsDisplayed().assertTextContains("last draft")
             cancelBack()
-            field().assertTextContains("last draft")
+            field().assertIsDisplayed().assertTextContains("last draft")
             trace("last fox after cancel")
-            back()
-            compose.onNodeWithText("#409").assertIsDisplayed()
-            back()
-            trace("bear after pop")
-            assertPage(1)
-            back()
-            compose.onNodeWithText("#153").assertIsDisplayed()
-            back()
-            trace("first fox after pop")
-            assertPage(2)
+            backToDetail(409)
+            backToSearch("bear", page = 1, results = 401..440)
+            backToDetail(153)
+            backToSearch("first fox", page = 2, results = 141..180)
             if (icon(R.string.show_search_pane).isDisplayed()) icon(R.string.show_search_pane).performClick()
             trace("first fox reopened pane")
             compose.onNodeWithText(compose.activity.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
@@ -197,14 +192,34 @@ class SearchJourneyTest {
             text(R.string.recent).assertIsDisplayed()
             Log.i("SearchJourney", "Recent fox=true bear=${compose.onNodeWithText("bear").isDisplayed()}")
             field().performTextReplacement("blank draft")
+            field().assertTextContains("blank draft")
             selectSearch()
+            field().assertIsDisplayed()
+            text(R.string.advanced_search).assertIsDisplayed()
             trace("blank reselection")
             assertTrue(requests.toString(), requests.isEmpty())
+            back()
+            expectPage("rating:s", 901)
+            icon(R.string.open_saved_searches).assertDoesNotExist()
         }
     }
 
-    private fun assertPage(page: Int) {
-        compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, page)).assertIsDisplayed()
+    private fun backToDetail(id: Int) {
+        back()
+        val up = icon(R.string.back)
+        compose.waitUntil(8_000) { up.isDisplayed() && !icon(R.string.open_saved_searches).isDisplayed() }
+        // A grid card can share the title. Check the artwork on the returned detail itself.
+        if (!wide.value) compose.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        compose.onNodeWithContentDescription(compose.activity.getString(R.string.post, id)).assertIsDisplayed()
+        Log.i("SearchJourney", "Back to Post #$id")
+    }
+
+    private fun backToSearch(name: String, page: Int, results: IntRange) {
+        back()
+        val number = compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, page))
+        compose.waitUntil(8_000) { icon(R.string.open_saved_searches).isDisplayed() && number.isDisplayed() }
+        compose.waitUntil(8_000) { visibleAnchor() in results }
+        trace("$name after pop")
     }
 
     private fun selectSearch() {
@@ -230,17 +245,27 @@ class SearchJourneyTest {
 
     private fun cancelBack() {
         val dispatcher = compose.activity.onBackPressedDispatcher
+        val detail = compose.onAllNodesWithContentDescription(label(R.string.back))
+        detail.assertCountEquals(0)
         compose.runOnIdle { dispatcher.dispatchOnBackStarted(BackEventCompat(0f, 300f, 0f, BackEventCompat.EDGE_LEFT)) }
         compose.runOnIdle { dispatcher.dispatchOnBackProgressed(BackEventCompat(140f, 300f, .5f, BackEventCompat.EDGE_LEFT)) }
-        Log.i("SearchJourney", "Back preview detail=${compose.onNodeWithText("#409").isDisplayed()}")
+        // The detail toolbar starts offscreen during the slide. Wait for its entry and disposal.
+        compose.waitUntil(8_000) { detail.fetchSemanticsNodes().isNotEmpty() }
+        Log.i("SearchJourney", "Back preview detail=true")
         compose.runOnIdle { dispatcher.dispatchOnBackCancelled() }
-        compose.waitForIdle()
+        compose.waitUntil(8_000) { detail.fetchSemanticsNodes().isEmpty() }
     }
+
+    private fun visibleAnchor(): Int? = compose.onAllNodes(hasText("#", substring = true))
+        .fetchSemanticsNodes().firstNotNullOfOrNull { node ->
+            val id = node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull { it.text.startsWith("#") }
+                ?.text?.removePrefix("#")?.toIntOrNull()
+            id?.takeIf { compose.onNodeWithText("#$it").isDisplayed() }
+        }
 
     // Record the pre-extraction differences without requiring shared panes or scroll resets.
     private fun trace(step: String) {
-        val posts = compose.onAllNodes(hasText("#", substring = true)).fetchSemanticsNodes().filter { !it.boundsInRoot.isEmpty }
-        val anchor = posts.firstOrNull()?.config?.getOrNull(SemanticsProperties.Text)
+        val anchor = visibleAnchor()
         val draft = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().singleOrNull()
             ?.config?.getOrNull(SemanticsProperties.EditableText)
         Log.i("SearchJourney", "$step wide=${wide.value} anchor=$anchor draft=$draft paneClosed=${icon(R.string.show_search_pane).isDisplayed()}")
