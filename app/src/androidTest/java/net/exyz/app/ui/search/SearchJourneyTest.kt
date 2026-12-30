@@ -218,8 +218,8 @@ class SearchJourneyTest {
         back()
         val number = compose.onNodeWithText(compose.activity.getString(R.string.gallery_page_number, page))
         compose.waitUntil(8_000) { icon(R.string.open_saved_searches).isDisplayed() && number.isDisplayed() }
-        val anchor = trace("$name after pop")
-        assertTrue("$name page $page displayed #$anchor", anchor != null && anchor in results)
+        compose.waitUntil(8_000) { visibleAnchor() in results }
+        trace("$name after pop")
     }
 
     private fun selectSearch() {
@@ -256,14 +256,18 @@ class SearchJourneyTest {
         compose.waitUntil(8_000) { detail.fetchSemanticsNodes().isEmpty() }
     }
 
+    private fun visibleAnchor(): Int? = compose.onAllNodes(hasText("#", substring = true))
+        .fetchSemanticsNodes().firstNotNullOfOrNull { node ->
+            val id = node.config.getOrNull(SemanticsProperties.Text)?.firstOrNull { it.text.startsWith("#") }
+                ?.text?.removePrefix("#")?.toIntOrNull()
+            id?.takeIf { compose.onNodeWithText("#$it").isDisplayed() }
+        }
+
     // Record the pre-extraction differences without requiring shared panes or scroll resets.
-    private fun trace(step: String): Int? {
-        val posts = compose.onAllNodes(hasText("#", substring = true)).fetchSemanticsNodes()
-        val anchor = posts.firstOrNull { !it.boundsInRoot.isEmpty }?.config?.getOrNull(SemanticsProperties.Text)
-            ?.firstOrNull { it.text.startsWith("#") }?.text?.removePrefix("#")?.toIntOrNull()
+    private fun trace(step: String) {
+        val anchor = visibleAnchor()
         val draft = compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().singleOrNull()
             ?.config?.getOrNull(SemanticsProperties.EditableText)
         Log.i("SearchJourney", "$step wide=${wide.value} anchor=$anchor draft=$draft paneClosed=${icon(R.string.show_search_pane).isDisplayed()}")
-        return anchor
     }
 }
