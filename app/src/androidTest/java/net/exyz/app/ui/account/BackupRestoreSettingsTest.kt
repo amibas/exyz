@@ -409,20 +409,21 @@ class BackupRestoreSettingsTest {
         node(R.string.settings_general).performScrollTo().performClick()
     }
 
+    private fun partialBackup(vararg sites: BackupSiteSnapshot) = writeBackupJson(backupObject(
+        "schemaVersion" to 1, "exportedAt" to 123L, "encrypted" to false,
+        "payload" to backupObject(
+            "sites" to backupObject(*sites.map { it.site.id to encodeSiteSnapshot(it.site, it) }.toTypedArray()),
+        ),
+    ))
+
     @Test
     fun previewShowsActualChangesClearOmittedAndUnknownWithoutWriting() = withLiveStore { store ->
         val local = library(740L)
         runBlocking { store.seedLibrary(local) }
-        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(
-                Site.E621 to BackupSiteSnapshot(
-                    site = Site.E621,
-                    poolBookmarks = local.poolBookmarks,
-                    browsingHistory = emptyList(),
-                ),
-                Site.BLEP to BackupSiteSnapshot(site = Site.BLEP, browsingHistory = null),
-            ),
-        )))
+        val backup = partialBackup(
+            BackupSiteSnapshot(Site.E621, poolBookmarks = local.poolBookmarks, browsingHistory = emptyList()),
+            BackupSiteSnapshot(Site.BLEP, browsingHistory = null),
+        )
         openGeneral(TestDocuments(backup), store)
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)
@@ -448,7 +449,7 @@ class BackupRestoreSettingsTest {
                 throw IOException("library unreadable")
             }
         }
-        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(sites = mapOf(Site.E621 to library(745L)))))
+        val backup = partialBackup(library(745L))
         openGeneral(TestDocuments(backup), unreadableStore)
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)
@@ -461,9 +462,7 @@ class BackupRestoreSettingsTest {
     @Test
     fun previewRefreshesObsoleteBasisBeforeCommittingRestore() = withLiveStore { store ->
         runBlocking { store.seedLibrary(library(750L)) }
-        val backup = encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(Site.E621 to library(751L)),
-        )))
+        val backup = partialBackup(library(751L))
         openGeneral(TestDocuments(backup), store)
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_restore_preview)

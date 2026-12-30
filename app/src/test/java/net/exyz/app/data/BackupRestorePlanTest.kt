@@ -18,7 +18,6 @@ import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -45,7 +44,7 @@ class BackupRestorePlanTest {
         val coordinator = BackupRestoreCoordinator(store)
 
         val identical = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(site to matching),
+            sites = planSites(matching),
         )))))
         for (mode in RestoreMode.entries) {
             val plan = coordinator.plan(identical, RestoreOptions(mode))
@@ -63,7 +62,7 @@ class BackupRestorePlanTest {
         assertTrue(store.writes.isEmpty())
 
         val changed = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(site to sameCountDifferent),
+            sites = planSites(sameCountDifferent),
         )))))
         val replacePlan = coordinator.plan(changed, RestoreOptions(RestoreMode.REPLACE)).sites.getValue(site)
         assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 1, 1, 1), replacePlan.postBookmarks)
@@ -71,7 +70,7 @@ class BackupRestorePlanTest {
         assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 1, 2, 2), replacePlan.savedSearches)
 
         val mergeWithNew = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(site to planLibrary(site, 20L)),
+            sites = planSites(planLibrary(site, 20L)),
         )))))
         val mergePlan = coordinator.plan(mergeWithNew, RestoreOptions(RestoreMode.MERGE)).sites.getValue(site)
         assertEquals(BackupCategoryImpact(BackupImpactStatus.CHANGE, 1, 1, 2), mergePlan.postBookmarks)
@@ -143,9 +142,17 @@ class BackupRestorePlanTest {
         val store = FakePlanStore().apply { settings = localSettings }
         val coordinator = BackupRestoreCoordinator(store)
 
-        val omitted = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(Site.E621 to BackupSiteSnapshot(Site.E621)),
-        )))))
+        suspend fun previewSettings(settings: BackupSettings): PreparedBackup {
+            val raw = writeBackupJson(backupObject(
+                "schemaVersion" to 1, "exportedAt" to 123L, "encrypted" to false,
+                "payload" to backupObject(
+                    "sites" to backupObject(Site.E621.id to encodeSiteSnapshot(Site.E621, BackupSiteSnapshot(Site.E621))),
+                    "settings" to settings.toBackupJson(),
+                ),
+            ))
+            return coordinator.preview(coordinator.inspect(raw))
+        }
+        val omitted = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot()))))
         val omittedPlan = coordinator.plan(omitted, RestoreOptions(RestoreMode.REPLACE, applySettings = false))
         assertEquals(BackupImpactStatus.OMITTED, omittedPlan.settings.overall)
         assertEquals(BackupImpactStatus.OMITTED, omittedPlan.settings.downloadSettings)
@@ -156,10 +163,7 @@ class BackupRestorePlanTest {
             guestPreferences = mapOf(Site.E621 to SitePreferences(blocked = "keep-or-clear")),
             download = DownloadPreferences(location = DownloadLocation.PICTURES),
         )
-        val withDownload = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(Site.E621 to BackupSiteSnapshot(Site.E621)),
-            settings = incomingDownloadOnly,
-        )))))
+        val withDownload = previewSettings(incomingDownloadOnly)
         val unselected = coordinator.plan(withDownload, RestoreOptions(RestoreMode.MERGE, applySettings = false))
         assertEquals(BackupImpactStatus.NOT_SELECTED, unselected.settings.overall)
         assertEquals(BackupImpactStatus.NOT_SELECTED, unselected.sites.getValue(Site.E621).guestPreferencesImpact)
@@ -172,10 +176,7 @@ class BackupRestorePlanTest {
         assertEquals(BackupImpactStatus.UNCHANGED, selectedDownload.sites.getValue(Site.E621).siteContentImpact)
 
         val clearsGuest = localSettings.copy(siteContent = emptyMap(), guestPreferences = emptyMap())
-        val guestClearBackup = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(Site.E621 to BackupSiteSnapshot(Site.E621)),
-            settings = clearsGuest,
-        )))))
+        val guestClearBackup = previewSettings(clearsGuest)
         val guestClearPlan = coordinator.plan(guestClearBackup, RestoreOptions(RestoreMode.REPLACE, applySettings = true))
         assertEquals(BackupImpactStatus.CLEAR, guestClearPlan.settings.overall)
         assertEquals(BackupImpactStatus.CLEAR, guestClearPlan.sites.getValue(Site.E621).guestPreferencesImpact)
@@ -199,7 +200,7 @@ class BackupRestorePlanTest {
         val passphrase = "secret passphrase".toCharArray()
         val prepared = try {
             val payload = BackupPayload(123L, BackupSnapshot(
-                sites = mapOf(site to BackupSiteSnapshot(site, savedSearches = listOf("incoming-query"))),
+                sites = planSites(BackupSiteSnapshot(site, savedSearches = listOf("incoming-query"))),
                 accounts = mapOf(site to incomingAccount),
             ))
             coordinator.preview(coordinator.inspect(encodeBackup(payload, passphrase)), passphrase)
@@ -228,7 +229,7 @@ class BackupRestorePlanTest {
         assertEquals(listOf("bob-existing-query"), replaceBasis.targetSavedSearches)
 
         val rotatedKeyPayload = BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(site to BackupSiteSnapshot(site, savedSearches = listOf("alice-only-query"))),
+            sites = planSites(BackupSiteSnapshot(site, savedSearches = listOf("alice-only-query"))),
             accounts = mapOf(site to BackupAccount(site, "alice", "rotated-secret-key", "1")),
         ))
         val rotatedPassphrase = "secret".toCharArray()
@@ -243,7 +244,6 @@ class BackupRestorePlanTest {
         assertEquals(BackupImpactStatus.UNCHANGED, rotatedPlan.savedSearches.status)
 
         val emptyAccounts = coordinator.preview(coordinator.inspect(encodeBackup(BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(site to BackupSiteSnapshot(site)),
             accounts = emptyMap(),
         )))))
         assertEquals(BackupImpactStatus.OMITTED, coordinator.plan(emptyAccounts, RestoreOptions(RestoreMode.REPLACE)).sites.getValue(site).account.status)
@@ -258,7 +258,7 @@ class BackupRestorePlanTest {
     }
 
     @Test
-    fun unreadableStoresReportUnknownImpactWithoutFabricatedCountsAndRethrowCancellation() = runBlocking {
+    fun unreadableStoresReportUnknownImpactWithoutFabricatedCountsAndRethrowCancellation() = runBlocking<Unit> {
         val site = Site.E621
         val store = FakePlanStore().apply {
             failLibrary += site
@@ -267,7 +267,7 @@ class BackupRestorePlanTest {
         }
         val coordinator = BackupRestoreCoordinator(store)
         val incoming = BackupPayload(123L, BackupSnapshot(
-            sites = mapOf(site to planLibrary(site, 10L)),
+            sites = planSites(planLibrary(site, 10L)),
             accounts = mapOf(site to BackupAccount(site, "bob", "key", "2")),
             settings = BackupSettings.fromAppSettings(AppSettings()),
         ))
@@ -313,7 +313,7 @@ class BackupRestorePlanTest {
         val passphrase = "pw".toCharArray()
         val prepared = try {
             val payload = BackupPayload(123L, BackupSnapshot(
-                sites = mapOf(site to planLibrary(site, 20L)),
+                sites = planSites(planLibrary(site, 20L)),
                 accounts = mapOf(site to BackupAccount(site, "bob", "k2", "2")),
                 settings = BackupSettings.fromAppSettings(AppSettings(showNotes = false)),
             ))
@@ -350,6 +350,10 @@ private fun planPost(site: Site, id: Long, description: String = "private-histor
     width = 20, height = 20, score = 0, favorites = 0, rating = "s", artists = emptyList(),
     tags = emptyList(), description = description, favorited = false, site = site,
 )
+
+private fun planSites(snapshot: BackupSiteSnapshot) = Site.entries.associateWith {
+    if (it == snapshot.site) snapshot else BackupSiteSnapshot(it)
+}
 
 private fun planLibrary(site: Site, id: Long): BackupSiteSnapshot {
     val post = planPost(site, id)

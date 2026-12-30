@@ -70,7 +70,9 @@ class BackupRestoreRecreationTest {
                 BackupPayload(
                     exportedAt = 1_800_000_000_000L,
                     snapshot = BackupSnapshot(
-                        sites = mapOf(Site.E621 to BackupSiteSnapshot(Site.E621, savedSearches = listOf("tag"))),
+                        sites = Site.entries.associateWith { site ->
+                            BackupSiteSnapshot(site, savedSearches = if (site == Site.E621) listOf("tag") else emptyList())
+                        },
                         accounts = mapOf(Site.E621 to BackupAccount(Site.E621, "reader", "secret-key", "9")),
                         settings = BackupSettings.fromAppSettings(AppSettings(showNotes = false)),
                     ),
