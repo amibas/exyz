@@ -52,7 +52,7 @@ internal class SubscriptionSessionFixture : AutoCloseable {
     private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
     private val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
     val requests = CopyOnWriteArrayList<String>()
-    @Volatile var holdSearch = false
+    @Volatile var heldQuery: String? = null
     @Volatile var denyDetail = false
     @Volatile var failAlphaContinuation = false
     val searchStarted = CompletableDeferred<Unit>()
@@ -98,7 +98,7 @@ internal class SubscriptionSessionFixture : AutoCloseable {
                     """{"ok":{"id":$viewerId,"name":"$username","enable_safe_mode":true,"blacklisted_tags":${Json.encodeToString(blocked)},"blacklist_users":true}}"""
                 }
                 "search" -> {
-                    val held = holdSearch && !tags.startsWith("id:") && !tags.contains("-id:")
+                    val held = tags.substringBefore(' ') == heldQuery && !tags.contains("-id:")
                     if (held) {
                         searchStarted.complete(Unit)
                         runBlocking { withTimeout(60_000) { releaseSearch.await() } }

@@ -32,8 +32,10 @@ class SubscriptionSessionJourneyTest {
         awaitDetail(id)
     }
     private fun awaitDetail(id: Int) {
-        await(hasText(text(R.string.hint_post)))
-        compose.onNodeWithText("#$id").assertIsDisplayed()
+        val title = hasText("#$id") and !hasClickAction()
+        compose.waitUntil(10_000) {
+            compose.onNodeWithText(text(R.string.hint_post)).isDisplayed() && compose.onNode(title).isDisplayed()
+        }
     }
     private fun selectAlpha(f: SubscriptionSessionFixture) {
         compose.setContent { f.Show() }
@@ -60,17 +62,26 @@ class SubscriptionSessionJourneyTest {
         f.observe("$stage badges=$badges")
     }
     private fun detailList(): SemanticsNodeInteraction {
-        val original = hasText(text(R.string.view_original))
-        await(original)
-        return compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(original))
+        // Scrolling to the tags disposes the offscreen View original button.
+        val list = hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange)
+        compose.waitUntil(10_000) { compose.onNode(list).isDisplayed() }
+        return compose.onNode(list)
     }
     private fun followTag() {
-        detailList().performScrollToNode(hasText("fixture tag"))
-        compose.onNodeWithText("fixture tag").performScrollTo().performClick()
+        val tag = hasText("fixture tag") and hasClickAction()
+        detailList().performScrollToNode(tag)
+        compose.onNode(tag).performScrollTo()
+        compose.onNode(tag).assertIsDisplayed().performClick()
         val reveal = hasContentDescription(text(R.string.show_search_pane))
-        await(hasSetTextAction() or reveal)
-        if (present(reveal)) compose.onNode(reveal).performClick()
-        await(hasSetTextAction() and hasText("fixture_tag"))
+        val field = hasSetTextAction() and hasText("fixture_tag")
+        compose.waitUntil(10_000) { compose.onNode(field or reveal).isDisplayed() }
+        if (compose.onNode(reveal).isDisplayed()) compose.onNode(reveal).performClick()
+        compose.waitUntil(10_000) { compose.onNode(field).isDisplayed() }
+    }
+    private fun awaitTagResult(id: Int) {
+        val result = post(id) and hasClickAction()
+        compose.waitUntil(10_000) { compose.onNode(result).isDisplayed() }
+        compose.onNodeWithText(text(R.string.hint_post)).assertDoesNotExist()
     }
     private fun releaseLate(f: SubscriptionSessionFixture) {
         f.releaseSearch.complete(Unit)
@@ -91,7 +102,7 @@ class SubscriptionSessionJourneyTest {
             back()
             awaitDetail(103)
             followTag()
-            await(post(103))
+            awaitTagResult(103)
             observe(f, "covered by tag Search")
             back()
             awaitDetail(103)
@@ -135,11 +146,11 @@ class SubscriptionSessionJourneyTest {
     @Test fun departureWhileRefreshIsHeld() {
         SubscriptionSessionFixture().use { f ->
             selectAlpha(f)
-            f.holdSearch = true
+            f.heldQuery = "alpha"
             compose.onNodeWithContentDescription(text(R.string.refresh)).performClick()
             compose.waitUntil(10_000) { f.searchStarted.isCompleted }
             compose.onNode(post(103)).assertIsDisplayed()
-            f.holdSearch = false
+            f.heldQuery = null
             back()
             await(hasText(text(R.string.browse)) or hasContentDescription(text(R.string.browse)))
             observe(f, "left while refreshing")
@@ -186,12 +197,12 @@ class SubscriptionSessionJourneyTest {
 
     private fun replaceAccount(next: String) {
         SubscriptionSessionFixture().use { f ->
-            f.holdSearch = true
+            f.heldQuery = "fixture"
             compose.runOnIdle { f.switchAccount("Reader", "account-a") }
             compose.setContent { f.Show(AppRoute.Search("fixture")) }
             compose.waitUntil(10_000) { f.searchStarted.isCompleted }
             assertTrue(f.requests.any { it.contains(":first:search:fixture") })
-            f.holdSearch = false
+            f.heldQuery = null
             compose.runOnIdle { f.switchAccount(next, "account-b") }
             await(post(702))
             assertTrue(f.requests.any { it.contains(":replacement:search:fixture") })
@@ -211,15 +222,19 @@ class SubscriptionSessionJourneyTest {
             selectAlpha(f)
             open()
             followTag()
-            await(post(103))
+            awaitTagResult(103)
+            compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
             val before = f.records()
+            observe(f, "tag Search before account change")
             compose.runOnIdle { f.switchAccount("Other", "account-b") }
-            await(post(702))
-            compose.onNode(hasSetTextAction()).assertTextContains("fixture_tag")
+            awaitTagResult(702)
+            compose.onNode(post(103)).assertDoesNotExist()
+            compose.onNode(hasSetTextAction()).assertIsDisplayed().assertTextContains("fixture_tag")
             back()
-            await(hasText(text(R.string.browse)) or hasContentDescription(text(R.string.browse)))
+            val browse = hasText(text(R.string.browse)) and !hasClickAction()
+            compose.waitUntil(10_000) { compose.onNode(browse).isDisplayed() }
             compose.onNodeWithText(text(R.string.hint_post)).assertDoesNotExist()
-            compose.onNodeWithText("#103").assertDoesNotExist()
+            compose.onNode(hasText("#103") and !hasClickAction()).assertDoesNotExist()
             observe(f, "Back after account change under tag Search")
             assertEquals(before, f.records())
         }
@@ -266,14 +281,16 @@ class SubscriptionSessionJourneyTest {
             compose.waitUntil(10_000) { f.records().second.any { it.post.id == 103L } }
             val previous = f.session
             assertNotNull(previous.postCache.get(103))
-            f.holdSearch = true
+            f.heldQuery = "fixture_tag"
             followTag()
             compose.waitUntil(10_000) { f.searchStarted.isCompleted }
-            f.holdSearch = false
+            f.heldQuery = null
             compose.runOnIdle { f.switchSite(Site.BLEP) }
             await(post(801))
             compose.onNode(post(801)).assertIsDisplayed()
+            compose.onNode(hasSetTextAction() and hasText("fixture_tag")).assertDoesNotExist()
             releaseLate(f)
+            observe(f, "Blep Browse after late e621 tag Search")
             assertNull(previous.postCache.get(103))
             assertNull(previous.postCache.get(901))
             assertTrue(f.records().second.isEmpty())
