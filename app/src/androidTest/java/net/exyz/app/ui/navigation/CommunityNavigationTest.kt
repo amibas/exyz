@@ -68,6 +68,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.atomic.AtomicLong
 
 class CommunityNavigationTest {
     @get:Rule val compose = createComposeRule()
@@ -78,6 +79,7 @@ class CommunityNavigationTest {
     private val settings = SettingsRepository(TestPreferencesDataStore(), scope)
     private val allowSecondAccount = CompletableDeferred<Unit>()
     private val secondSearches = ConcurrentLinkedQueue<String>()
+    private val historyClock = AtomicLong(1_000)
     private val coveredSearchStarted = CompletableDeferred<Unit>()
     private val releaseCoveredSearch = CompletableDeferred<Unit>()
     private val coveredSearchReturned = CompletableDeferred<Unit>()
@@ -125,6 +127,7 @@ class CommunityNavigationTest {
                             """{"ok":[{"id":901,"rating":"s"}]}"""
                         }
                         "delayed" in tags -> """{"ok":[{"id":205,"rating":"s"}]}"""
+                        "user_id:17" in tags && username == "Second" -> """{"ok":[{"id":301,"rating":"s"},{"id":302,"rating":"s"}]}"""
                         "user_id:17" in tags -> """{"ok":[{"id":101,"rating":"s"},{"id":102,"rating":"s"}]}"""
                         "bear" in tags -> """{"ok":[{"id":204,"rating":"s"}]}"""
                         "fox" in tags -> """{"ok":[{"id":203,"rating":"s"}]}"""
@@ -140,7 +143,7 @@ class CommunityNavigationTest {
         override fun cancel(requestId: Long) = Unit
     })
     private val container = SiteSessionContainer(
-        site, CredentialStore(context, site), SiteLibraryRepositories(context, db, site),
+        site, CredentialStore(context, site), SiteLibraryRepositories(context, db, site, historyNow = historyClock::incrementAndGet),
         GalleryGateway(site, native), CommentGateway(site, native), PreferencesGateway(site, settings, native),
         OfflineNotesRepository(RoomOfflineNotesStore(db.offlineNoteDao()), site), NotesCache(),
         accountSession = GalleryAccountSession(), scope = scope,
@@ -201,30 +204,51 @@ class CommunityNavigationTest {
     }
 
     @Test fun switchingAccountUnderPostKeepsSubmittedFiltersUntilExplicitSearch() {
+        runBlocking { settings.setRecentSearches(site, "second", listOf("second recent")) }
         val stack = show(AppRoute.Search("user_id:17"))
+        val nav = AppNavigator(stack)
         text(context.getString(R.string.advanced_search)).performClick()
         text(context.getString(R.string.advanced_min_score)).performScrollTo().performTextReplacement("5")
         text(context.getString(R.string.advanced_apply)).performClick()
         text("#102").performSemanticsAction(SemanticsActions.OnClick)
-        text(context.getString(R.string.previous_artwork)).assertExists()
+        text(context.getString(R.string.hint_post)).assertIsDisplayed()
+        compose.waitUntil(8_000) { runBlocking { container.libraries.browsingHistory.readSnapshot().isNotEmpty() } }
+        val history = runBlocking { container.libraries.browsingHistory.readSnapshot() }
+        assertEquals(listOf(102L to 1_001L), history.map { it.postId to it.viewedAt })
+
         compose.runOnIdle { container.session.switchAccount(Credentials("Second", "other")) }
-        text("user_id:17").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextContains("user_id:17")
+        compose.onNodeWithText(context.getString(R.string.hint_post)).assertDoesNotExist()
+        compose.onNodeWithText("#101").assertDoesNotExist()
         compose.onNodeWithText("#102").assertDoesNotExist()
         text(context.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performTextReplacement("bear")
         compose.onNode(hasSetTextAction()).performTextReplacement("blue fox")
         compose.runOnIdle {
-            assertEquals("user_id:17", AppNavigator(stack).activeSearchQuery())
+            assertEquals("user_id:17", nav.activeSearchQuery())
             assertEquals(emptyList<String>(), secondSearches.toList())
             allowSecondAccount.complete(Unit)
         }
         compose.waitUntil(8_000) { secondSearches.isNotEmpty() }
-        assertEquals("user_id:17 score:>=5", secondSearches.single().substringBefore(" rating:"))
-        text("blue fox").assertIsDisplayed()
+        assertEquals(listOf("user_id:17 score:>=5"), secondSearches.toList())
+        assertEquals(listOf("second recent"), runBlocking { settings.recentSearches(site, "second") })
+        compose.onNode(hasSetTextAction()).assertTextContains("blue fox")
         compose.onNodeWithContentDescription(context.getString(R.string.search)).performClick()
         text("#203").assertIsDisplayed()
+        compose.onNodeWithText("#101").assertDoesNotExist()
         compose.onNodeWithText("#102").assertDoesNotExist()
-        assertEquals(listOf("user_id:17 score:>=5", "blue fox score:>=5"), secondSearches.map { it.substringBefore(" rating:") })
+        assertEquals(listOf("user_id:17 score:>=5", "blue fox score:>=5"), secondSearches.toList())
+        compose.waitUntil(8_000) { runBlocking { settings.recentSearches(site, "second").firstOrNull() == "blue fox" } }
+        assertEquals(listOf("blue fox", "second recent"), runBlocking { settings.recentSearches(site, "second") })
+        compose.runOnIdle { nav.pop() }
+        text("#302").assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertTextContains("blue fox")
+        text(context.getString(R.string.advanced_search_count, 1)).assertIsDisplayed()
+        compose.onNodeWithText("#101").assertDoesNotExist()
+        compose.onNodeWithText("#102").assertDoesNotExist()
+        assertEquals(listOf("user_id:17 score:>=5", "blue fox score:>=5"), secondSearches.toList())
+        assertEquals(history, runBlocking { container.libraries.browsingHistory.readSnapshot() })
+        assertEquals(listOf("blue fox", "second recent"), runBlocking { settings.recentSearches(site, "second") })
     }
 
     @Test fun sameNameSwitchRefreshesCoveredSearchesOnlyOnBackAndKeepsEachDraft() {
