@@ -2434,6 +2434,56 @@ class AppUpdateViewModelTest {
     }
 
     @Test
+    fun anotherOwnerClaimingTheSameRecordLeavesOnlyVerifiedManualInstall() = kotlinx.coroutines.runBlocking {
+        val vm = model()
+        val apk = createApkFile("Exyz-v2.0.0.apk")
+        canInstall = false
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        vm.openInstallPermissionSettings()
+        val alreadyClaimed = store.editUpdateCheckState { it.copy(pendingInstallAwaitingPermission = false) }
+        canInstall = true
+        val gate = CompletableDeferred<Unit>()
+        verifyGate = gate
+        vm.onHostResumed()
+        vm.installReady()
+        assertEquals(0, installerLaunchCount)
+        gate.complete(Unit)
+        vm.onHostResumed()
+        assertEquals(0, installerLaunchCount)
+        assertEquals(UpdateStatus.ReadyToInstall(releaseV2, apk), vm.status.value)
+        assertEquals(alreadyClaimed, store.readUpdateCheckState())
+        vm.installReady()
+        assertEquals(1, installerLaunchCount)
+    }
+
+    @Test
+    fun interruptedClaimRetryCannotConsumeAReplacementAtAnotherPath() = kotlinx.coroutines.runBlocking {
+        val prefs = FaultyPreferences()
+        val repository = SettingsRepository(prefs, scope)
+        val vm = model(storeOverride = repository)
+        val apk = createApkFile("original.apk")
+        val next = createApkFile("replacement.apk")
+        canInstall = false
+        vm.checkNow()
+        downloader = { _, _, _ -> UpdateDownloadResult.Ready(apk) }
+        vm.startDownload()
+        vm.openInstallPermissionSettings()
+        prefs.reject = "pending_update_awaiting_permission"
+        canInstall = true
+        vm.onHostResumed()
+        prefs.reject = null
+        val replaced = repository.editUpdateCheckState { it.copy(pendingInstallApkPath = next.absolutePath) }
+        assertTrue(replaced.pendingInstallAwaitingPermission)
+        vm.retry()
+        vm.onHostResumed()
+        assertEquals(replaced, repository.readUpdateCheckState())
+        assertEquals(0, installerLaunchCount)
+        assertTrue(next.isFile)
+    }
+
+    @Test
     fun failedReturnVerificationCannotClearAnotherPendingInstall() = kotlinx.coroutines.runBlocking {
         val vm = model()
         val apk = createApkFile("Exyz-v2.0.0.apk")

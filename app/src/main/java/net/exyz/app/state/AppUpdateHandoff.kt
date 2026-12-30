@@ -569,7 +569,9 @@ internal class AppUpdateHandoff(
         if (request != null && _status.value === request) {
             continueInstallation(request, request.release, request.apkFile)
         } else {
-            scope.launch { onRateLimit(store.readUpdateCheckState().updateRateLimitResetAtMillis) }
+            scope.launch {
+                actionMutex.withLock { onRateLimit(store.readUpdateCheckState().updateRateLimitResetAtMillis) }
+            }
         }
     }
 
@@ -580,23 +582,22 @@ internal class AppUpdateHandoff(
     private fun continueInstallation(expected: UpdateStatus, release: AppRelease, file: File) {
         if (!apkActionInFlight.compareAndSet(false, true)) return
         val generation = captureHostGeneration()
+        val epoch = releaseEpoch
+        val retry = expected is UpdateStatus.Failed
+        fun stillCurrent() = isCurrentRelease(release) &&
+            (if (retry) epoch == releaseEpoch else expected === openedSettingsFor)
+
         val job = scope.launch(start = CoroutineStart.LAZY) {
             actionMutex.withLock {
-                val retry = expected is UpdateStatus.Failed
-                if (_status.value !== expected || !isCurrentRelease(release)) return@withLock
-                if (!retry && expected !== openedSettingsFor) return@withLock
+                if (_status.value !== expected || !stillCurrent()) return@withLock
                 val verifying = UpdateStatus.Verifying(release)
                 _status.value = verifying
                 var claimed = false
                 val saved = updateCheckState { current ->
-                    // An explicit retry can reconcile a claim that committed before the write threw.
-                    claimed = isCurrentRelease(release) && (current.pendingInstallAwaitingPermission || retry) &&
-                        current.matchesPending(release, file)
-                    if (claimed && current.pendingInstallAwaitingPermission) {
-                        current.copy(pendingInstallAwaitingPermission = false)
-                    } else current
+                    claimed = stillCurrent() && current.pendingInstallAwaitingPermission && current.matchesPending(release, file)
+                    if (claimed) current.copy(pendingInstallAwaitingPermission = false) else current
                 }
-                if (_status.value !== verifying || !isCurrentRelease(release)) return@withLock
+                if (_status.value !== verifying || !stillCurrent()) return@withLock
                 if (saved == null) {
                     _status.value = UpdateStatus.Failed(
                         UpdateFailureReason.SaveFailed(UpdateSaveStep.PermissionClaim), release, file,
@@ -604,23 +605,25 @@ internal class AppUpdateHandoff(
                     return@withLock
                 }
                 onRateLimit(saved.updateRateLimitResetAtMillis)
-                if (!claimed) {
+                if (!claimed && !saved.matchesPending(release, file)) {
                     _status.value = UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
                     return@withLock
                 }
                 if (!verifyPendingApk(release, file, claimed = true)) return@withLock
                 val current = store.readUpdateCheckState()
-                if (_status.value !== verifying || !isCurrentRelease(release)) return@withLock
+                if (_status.value !== verifying || !stillCurrent()) return@withLock
                 if (current.pendingInstallAwaitingPermission || !current.matchesPending(release, file)) {
                     _status.value = UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
                     return@withLock
                 }
-                _permissionDenied.value = !canRequestPackageInstalls()
+                // Only an explicit retry can continue a claim that committed before the write threw.
+                val dispatch = claimed || retry
+                _permissionDenied.value = dispatch && !canRequestPackageInstalls()
                 if (_permissionDenied.value) {
                     _status.value = UpdateStatus.PermissionRequired(release, file)
                 } else {
                     _status.value = UpdateStatus.ReadyToInstall(release, file)
-                    visibleHostFor(generation)?.let { launchInstaller(it, release, file) }
+                    if (dispatch && stillCurrent()) visibleHostFor(generation)?.let { launchInstaller(it, release, file) }
                 }
             }
         }
@@ -769,6 +772,7 @@ internal class AppUpdateHandoff(
     }
 
     private fun currentReleaseForTag(tag: String): AppRelease? = currentRelease?.takeIf { it.tag == tag }
+
     private suspend fun persistPendingInstall(
         tag: String,
         apkPath: String,
