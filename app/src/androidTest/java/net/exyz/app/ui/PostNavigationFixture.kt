@@ -149,11 +149,6 @@ internal class PostNavigationFixture : AutoCloseable {
         withTimeout(5_000) { session.session.preferences.state.first { it.ready } }
     }
 
-    fun verifiedLogin() = runBlocking {
-        session.session.signIn("reader", "key") { }
-        withTimeout(5_000) { session.session.preferences.state.first { it.ready } }
-    }
-
     fun setPageSize(size: Int) = runBlocking {
         settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(pageSize = size)) }
         withTimeout(5_000) { settings.settings.first { it.galleryDisplay.pageSize == size } }

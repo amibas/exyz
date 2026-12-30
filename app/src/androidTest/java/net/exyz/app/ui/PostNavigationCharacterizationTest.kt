@@ -14,7 +14,6 @@ import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.R
 import net.exyz.app.model.SitePreferences
-import java.util.concurrent.TimeUnit
 import net.exyz.app.ui.navigation.AppRoute
 import net.exyz.app.ui.navigation.PostDetailSource
 import org.junit.Assert.*
@@ -208,18 +207,24 @@ class PostNavigationCharacterizationTest {
     }
 
     @Test fun historyNeighborRemovedBeforeClickCannotBeReopened() = PostNavigationFixture().use { g ->
+        g.pageMode(false)
         g.seedHistory()
         g.start(AppRoute.History)
         compose.setContent { g.Show() }
         open(11)
         waitVisit(g, 11)
-        val action = detailControl(label(R.string.next_artwork)).fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
+        val action = detailControl(label(R.string.next_artwork)).assertIsEnabled()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action!!
         compose.runOnIdle {
             runBlocking { g.libraries.browsingHistory.remove(12) }
             action()
         }
         waitDetail(11)
         assertFalse(g.history().any { it.postId == 12L })
+        detailControl(label(R.string.next_artwork)).assertIsEnabled().performClick()
+        waitDetail(13)
+        waitVisit(g, 13)
+        assertEquals(listOf(13L, 11L), g.history().map { it.postId })
     }
 
     @Test fun browseSkipsNeighborHiddenByNewerCachedMetadata() = PostNavigationFixture().use { g ->
@@ -563,14 +568,20 @@ class PostNavigationCharacterizationTest {
         waitText(label(R.string.download_view_details)).performClick()
         waitDetail(11)
         waitVisit(g, 11)
+        compose.onNodeWithContentDescription(label(R.string.favorite)).performClick()
+        waitText(label(R.string.username)).performTextInput("reader")
+        val key = waitText(label(R.string.api_key))
+        key.performTextInput("fixture-key")
         g.delayedId = 11
         g.missingId = 11
-        waitText(label(R.string.sign_in)).performClick()
-        g.verifiedLogin()
-        assertTrue(g.requestStarted.await(10, TimeUnit.SECONDS))
+        key.performImeAction()
+        compose.waitUntil(10_000) { g.requestStarted.count == 0L }
+        compose.onNodeWithText(label(R.string.hint_post)).assertDoesNotExist()
+        compose.onNodeWithText("11.png").assertDoesNotExist()
         g.releaseRequest.countDown()
         waitText("11.png").assertIsDisplayed()
-        assertEquals(listOf(11L), g.history().map { it.postId })
+        assertFalse(g.requests.any { "\"set_favorite\"" in it })
+        assertEquals(listOf(11L to 1_001L), g.history().map { it.postId to it.viewedAt })
     }
 
     @Test fun downloadDetailHasNoSourceRange() = PostNavigationFixture().use { g ->
