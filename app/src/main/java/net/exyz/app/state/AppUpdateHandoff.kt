@@ -45,6 +45,31 @@ internal class AppUpdateHandoff(
     private var hostGeneration = 0L
     private var unsavedSnapshot: Snapshot? = null
     private var recoverySave: Pair<AppRelease, File>? = null
+    @Volatile private var currentRelease: AppRelease? = null
+    @Volatile private var releaseEpoch = 0L
+    @Volatile private var openedSettingsFor: UpdateStatus.PermissionRequired? = null
+
+    fun observeRelease(release: AppRelease) {
+        val previous = currentRelease
+        if (previous != null && !samePackage(previous, release)) {
+            openedSettingsFor = null
+            recoverySave = null
+        }
+        currentRelease = release
+        releaseEpoch++
+    }
+
+    fun isCurrentRelease(release: AppRelease): Boolean =
+        currentRelease?.let { samePackage(it, release) } ?: false
+
+    private fun matchesOpenedSettings(release: AppRelease, apkFile: File): Boolean {
+        val active = openedSettingsFor ?: return false
+        return samePackage(active.release, release) && active.apkFile == apkFile
+    }
+
+    private fun samePackage(first: AppRelease, second: AppRelease): Boolean =
+        first.tag == second.tag && first.asset.sizeBytes == second.asset.sizeBytes &&
+            first.asset.sha256.equals(second.asset.sha256, ignoreCase = true)
     val saveFailure: UpdateStatus.Failed?
         get() = (_status.value as? UpdateStatus.Failed)?.takeIf { it.reason is UpdateFailureReason.SaveFailed }
 
@@ -81,9 +106,11 @@ internal class AppUpdateHandoff(
         cachedJson: String,
         checkedAtMillis: Long,
     ) {
-        if (saveFailure != null) return
-        val matchingPending = local.pendingInstallApkPath?.takeIf { local.pendingInstallTag == release.tag }
+        if (saveFailure != null || !isCurrentRelease(release)) return
+        val latest = store.readUpdateCheckState()
+        val matchingPending = latest.pendingInstallApkPath?.takeIf { latest.pendingInstallTag == release.tag }
             ?.let(::File)?.takeIf { verifyCachedApk(it, release.asset.sizeBytes, release.asset.sha256, release.tag) }
+        if (!isCurrentRelease(release)) return
         val saved = persistSnapshot(
             release = release,
             etag = etag,
@@ -92,20 +119,30 @@ internal class AppUpdateHandoff(
             pendingOverride = matchingPending,
             replacePending = true,
         )
+        if (!isCurrentRelease(release)) return
         unsavedSnapshot = if (saved == null) Snapshot(cachedJson, etag, checkedAtMillis) else null
+        if (matchingPending == null) _permissionDenied.value = false
+        val activeSettingsRequest = matchingPending?.let { pending ->
+            openedSettingsFor?.takeIf { samePackage(it.release, release) && it.apkFile == pending }
+        }
         val installed = ReleaseVersion.parse(installedVersion)
         _status.value = when {
             installed == null -> UpdateStatus.Failed(UpdateFailureReason.InvalidRelease, release)
             release.version <= installed -> {
-                clearPendingInstall()
+                clearPendingInstall(release)
                 _permissionDenied.value = false
+                openedSettingsFor = null
                 UpdateStatus.Current
             }
-            matchingPending == null -> UpdateStatus.Available(release)
+            matchingPending == null -> {
+                openedSettingsFor = null
+                UpdateStatus.Available(release)
+            }
             saved == null -> UpdateStatus.Failed(
                 UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot), release, matchingPending,
             )
-            local.pendingInstallAwaitingPermission && !canRequestPackageInstalls() ->
+            activeSettingsRequest != null && latest.pendingInstallAwaitingPermission -> activeSettingsRequest
+            latest.pendingInstallAwaitingPermission && !canRequestPackageInstalls() ->
                 UpdateStatus.PermissionRequired(release, matchingPending)
             else -> UpdateStatus.ReadyToInstall(release, matchingPending)
         }
@@ -116,6 +153,10 @@ internal class AppUpdateHandoff(
         file: File,
         expectedHostGeneration: Long = captureHostGeneration(),
     ) {
+        if (!isCurrentRelease(release)) {
+            releaseFinalizedFile(file)
+            return
+        }
         if (unsavedSnapshot != null || !hasMatchingDurableSnapshot(store.readUpdateCheckState(), release)) {
             _status.value = UpdateStatus.Failed(
                 reason = UpdateFailureReason.SaveFailed(UpdateSaveStep.ReleaseSnapshot),
@@ -142,20 +183,26 @@ internal class AppUpdateHandoff(
         val expectedHostGeneration = captureHostGeneration()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
+                var verifying: UpdateStatus.Verifying? = null
+                var expectedEpoch = 0L
                 val local = actionMutex.withLock {
-                    if (_status.value !== failure) return@withLock null
+                    if (_status.value !== failure || !isCurrentRelease(release)) return@withLock null
                     val state = store.readUpdateCheckState()
                     if (isRateLimitBackoffActive(state.updateRateLimitResetAtMillis, clock())) {
                         onRateLimit(state.updateRateLimitResetAtMillis)
                         return@withLock null
                     }
-                    _status.value = UpdateStatus.Verifying(release)
+                    expectedEpoch = releaseEpoch
+                    verifying = UpdateStatus.Verifying(release).also { _status.value = it }
                     state
                 } ?: return@launch
 
                 val result = fetchLatest(local.lastUpdateEtag, local.cachedUpdateReleaseJson)
                 actionMutex.withLock {
-                    if (_status.value !is UpdateStatus.Verifying) return@withLock
+                    if (_status.value !== verifying || releaseEpoch != expectedEpoch || !isCurrentRelease(release)) {
+                        releaseFinalizedFile(file)
+                        return@withLock
+                    }
                     applySaveRetryResult(failure, release, file, result, clock(), expectedHostGeneration)
                 }
             } finally {
@@ -171,24 +218,41 @@ internal class AppUpdateHandoff(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 actionMutex.withLock {
-                    if (_status.value !== failure) return@withLock
+                    if (_status.value !== failure || !isCurrentRelease(release)) return@withLock
                     if (!verifyPendingApk(release, file)) {
+                        recoverySave = null
+                        return@withLock
+                    }
+                    if (!isCurrentRelease(release)) {
                         recoverySave = null
                         return@withLock
                     }
                     val snapshot = unsavedSnapshot
                     if (snapshot != null) {
                         if (persistSnapshot(release, snapshot.etag, snapshot.json, snapshot.checkedAt) == null) return@withLock
+                        if (!isCurrentRelease(release)) {
+                            recoverySave = null
+                            return@withLock
+                        }
                         unsavedSnapshot = null
                     }
                     if (persistPendingInstall(release.tag, file.absolutePath, awaitingPermission = false) == null) {
+                        if (!isCurrentRelease(release)) {
+                            recoverySave = null
+                            return@withLock
+                        }
                         _status.value = UpdateStatus.Failed(
                             UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall), release, file,
                         )
                         return@withLock
                     }
+                    if (!isCurrentRelease(release)) {
+                        recoverySave = null
+                        return@withLock
+                    }
                     recoverySave = null
                     cleanupStaleFiles(release.tag)
+                    if (!isCurrentRelease(release)) return@withLock
                     _permissionDenied.value = false
                     _status.value = UpdateStatus.ReadyToInstall(release, file)
                 }
@@ -225,6 +289,7 @@ internal class AppUpdateHandoff(
             }
         }
 
+        observeRelease(currentRelease)
         val installed = ReleaseVersion.parse(installedVersion)
         if (installed == null) {
             releaseFinalizedFile(file)
@@ -235,28 +300,36 @@ internal class AppUpdateHandoff(
         }
         if (currentRelease.version <= installed) {
             val saved = persistSnapshot(currentRelease, etag, cachedJson, checkedAtMillis, clearPending = true)
-            unsavedSnapshot = if (saved == null) Snapshot(cachedJson, etag, checkedAtMillis) else null
             releaseFinalizedFile(file)
+            if (!isCurrentRelease(currentRelease)) return
+            unsavedSnapshot = if (saved == null) Snapshot(cachedJson, etag, checkedAtMillis) else null
             _permissionDenied.value = false
             _status.value = UpdateStatus.Current
             return
         }
         if (currentRelease.tag != expectedRelease.tag) {
             val saved = persistSnapshot(currentRelease, etag, cachedJson, checkedAtMillis, clearPending = true)
+            releaseFinalizedFile(file)
+            if (!isCurrentRelease(currentRelease)) return
             if (saved == null) clearPendingInstall()
             unsavedSnapshot = if (saved == null) Snapshot(cachedJson, etag, checkedAtMillis) else null
-            releaseFinalizedFile(file)
             _permissionDenied.value = false
             _status.value = UpdateStatus.Available(currentRelease)
             return
         }
         if (!verifyPendingApk(currentRelease, file)) {
             releaseFinalizedFile(file)
+            if (!isCurrentRelease(currentRelease)) return
             val saved = persistSnapshot(currentRelease, etag, cachedJson, checkedAtMillis, clearPending = true)
+            if (!isCurrentRelease(currentRelease)) return
             unsavedSnapshot = if (saved == null) Snapshot(cachedJson, etag, checkedAtMillis) else null
             return
         }
         val savedSnapshot = persistSnapshot(currentRelease, etag, cachedJson, checkedAtMillis, clearPending = false)
+        if (!isCurrentRelease(currentRelease)) {
+            releaseFinalizedFile(file)
+            return
+        }
         if (savedSnapshot == null) {
             unsavedSnapshot = Snapshot(cachedJson, etag, checkedAtMillis)
             _status.value = UpdateStatus.Failed(
@@ -275,7 +348,12 @@ internal class AppUpdateHandoff(
         file: File,
         expectedHostGeneration: Long,
     ) {
+        if (!isCurrentRelease(release)) return
         if (persistPendingInstall(release.tag, file.absolutePath, awaitingPermission = false) == null) {
+            if (!isCurrentRelease(release)) {
+                releaseFinalizedFile(file)
+                return
+            }
             _status.value = UpdateStatus.Failed(
                 reason = UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall),
                 release = release,
@@ -284,6 +362,7 @@ internal class AppUpdateHandoff(
             return
         }
         releaseFinalizedFile(file)
+        if (!isCurrentRelease(release)) return
         _permissionDenied.value = false
         if (!canRequestPackageInstalls()) {
             _status.value = UpdateStatus.PermissionRequired(release, file)
@@ -302,7 +381,10 @@ internal class AppUpdateHandoff(
         pendingOverride: File? = null,
         replacePending: Boolean = clearPending || pendingOverride != null,
     ): UpdateCheckState? {
+        var committed = false
         val saved = updateCheckState {
+            committed = isCurrentRelease(release)
+            if (!committed) return@updateCheckState it
             it.copy(
                 skippedUpdateVersion = it.skippedUpdateVersion?.takeUnless { tag ->
                     ReleaseVersion.parseStrictTag(tag)?.let { version -> release.version > version } == true
@@ -325,24 +407,23 @@ internal class AppUpdateHandoff(
                 },
                 pendingInstallAwaitingPermission = when {
                     clearPending -> false
-                    pendingOverride != null -> it.pendingInstallAwaitingPermission
+                    pendingOverride != null -> it.pendingInstallAwaitingPermission &&
+                        matchesOpenedSettings(release, pendingOverride)
                     replacePending -> false
                     else -> it.pendingInstallAwaitingPermission
                 },
             )
         }
-        if (saved != null) {
+        if (committed && saved != null) {
             onChecked(checkedAtMillis)
             onRateLimit(null)
         }
-        return saved
+        return if (committed) saved else null
     }
 
     private fun hasMatchingDurableSnapshot(local: UpdateCheckState, release: AppRelease): Boolean {
         val cached = decodeCachedRelease(local.cachedUpdateReleaseJson) ?: return false
-        return cached.tag == release.tag &&
-            cached.asset.sizeBytes == release.asset.sizeBytes &&
-            cached.asset.sha256 == release.asset.sha256
+        return samePackage(cached, release)
     }
 
     private fun installableTarget(status: UpdateStatus): Pair<AppRelease, File>? = when (status) {
@@ -378,9 +459,12 @@ internal class AppUpdateHandoff(
                     }
                     val current = installableTarget(_status.value) ?: return@withLock
                     if (current.first != release || current.second != apkFile) return@withLock
+                    if (!isCurrentRelease(release)) return@withLock
                     _status.value = UpdateStatus.Verifying(release)
                     if (!verifyPendingApk(release, apkFile)) return@withLock
+                    if (!isCurrentRelease(release)) return@withLock
                     persistPendingInstall(release.tag, apkFile.absolutePath, awaitingPermission = false)
+                    if (!isCurrentRelease(release)) return@withLock
                     _permissionDenied.value = false
                     if (!canRequestPackageInstalls()) {
                         _status.value = UpdateStatus.PermissionRequired(release, apkFile)
@@ -396,8 +480,6 @@ internal class AppUpdateHandoff(
         job.invokeOnCompletion { apkActionInFlight.set(false) }
         job.start()
     }
-
-    private var openedSettingsFor: UpdateStatus.PermissionRequired? = null
 
     fun openInstallPermissionSettings() {
         val current = _status.value
@@ -425,15 +507,15 @@ internal class AppUpdateHandoff(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 actionMutex.withLock {
-                    if (_status.value !== current) return@withLock
+                    if (_status.value !== current || !isCurrentRelease(release)) return@withLock
                     _permissionDenied.value = false
                     val verifying = UpdateStatus.Verifying(release)
                     _status.value = verifying
                     if (!verifyPendingApk(release, apkFile)) return@withLock
-                    if (_status.value !== verifying) return@withLock
+                    if (_status.value !== verifying || !isCurrentRelease(release)) return@withLock
                     val needsPermission = !canRequestPackageInstalls()
                     val saved = persistPendingInstall(release.tag, apkFile.absolutePath, needsPermission, release)
-                    if (_status.value !== verifying) return@withLock
+                    if (!isCurrentRelease(release) || _status.value !== verifying) return@withLock
                     if (saved == null) {
                         val step = if (hasMatchingDurableSnapshot(store.readUpdateCheckState(), release)) {
                             UpdateSaveStep.PermissionMarker
@@ -444,6 +526,7 @@ internal class AppUpdateHandoff(
                         return@withLock
                     }
                     if (!needsPermission) {
+                        if (!isCurrentRelease(release)) return@withLock
                         if (!canRequestPackageInstalls()) {
                             _status.value = UpdateStatus.PermissionRequired(release, apkFile)
                             return@withLock
@@ -452,14 +535,17 @@ internal class AppUpdateHandoff(
                         visibleHostFor(expectedHostGeneration)?.let { launchInstaller(it, release, apkFile) }
                         return@withLock
                     }
+                    if (!isCurrentRelease(release)) return@withLock
                     val result = visibleHostFor(expectedHostGeneration)?.openUnknownAppSourcesSettings()
                         ?: UpdateLaunchResult.Unavailable
+                    if (!isCurrentRelease(release)) return@withLock
                     if (result == UpdateLaunchResult.Launched) {
                         val request = UpdateStatus.PermissionRequired(release, apkFile)
                         openedSettingsFor = request
                         _status.value = request
                     } else {
                         persistPendingInstall(release.tag, apkFile.absolutePath, awaitingPermission = false, expectedRelease = release)
+                        if (!isCurrentRelease(release)) return@withLock
                         _status.value = UpdateStatus.Failed(
                             reason = UpdateFailureReason.InstallPermissionUnavailable,
                             release = release,
@@ -474,6 +560,9 @@ internal class AppUpdateHandoff(
         job.invokeOnCompletion { apkActionInFlight.set(false) }
         job.start()
     }
+
+    val verifyingSettingsReturn: Boolean
+        get() = openedSettingsFor != null && _status.value is UpdateStatus.Verifying
 
     fun onHostResumed() {
         val request = openedSettingsFor
@@ -494,19 +583,20 @@ internal class AppUpdateHandoff(
         val job = scope.launch(start = CoroutineStart.LAZY) {
             actionMutex.withLock {
                 val retry = expected is UpdateStatus.Failed
-                if (_status.value !== expected || (!retry && expected !== openedSettingsFor)) return@withLock
-                openedSettingsFor = null
+                if (_status.value !== expected || !isCurrentRelease(release)) return@withLock
+                if (!retry && expected !== openedSettingsFor) return@withLock
                 val verifying = UpdateStatus.Verifying(release)
                 _status.value = verifying
                 var claimed = false
                 val saved = updateCheckState { current ->
                     // An explicit retry can reconcile a claim that committed before the write threw.
-                    claimed = (current.pendingInstallAwaitingPermission || retry) && current.matchesPending(release, file)
+                    claimed = isCurrentRelease(release) && (current.pendingInstallAwaitingPermission || retry) &&
+                        current.matchesPending(release, file)
                     if (claimed && current.pendingInstallAwaitingPermission) {
                         current.copy(pendingInstallAwaitingPermission = false)
                     } else current
                 }
-                if (_status.value !== verifying) return@withLock
+                if (_status.value !== verifying || !isCurrentRelease(release)) return@withLock
                 if (saved == null) {
                     _status.value = UpdateStatus.Failed(
                         UpdateFailureReason.SaveFailed(UpdateSaveStep.PermissionClaim), release, file,
@@ -520,7 +610,7 @@ internal class AppUpdateHandoff(
                 }
                 if (!verifyPendingApk(release, file, claimed = true)) return@withLock
                 val current = store.readUpdateCheckState()
-                if (_status.value !== verifying) return@withLock
+                if (_status.value !== verifying || !isCurrentRelease(release)) return@withLock
                 if (current.pendingInstallAwaitingPermission || !current.matchesPending(release, file)) {
                     _status.value = UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
                     return@withLock
@@ -534,23 +624,30 @@ internal class AppUpdateHandoff(
                 }
             }
         }
-        job.invokeOnCompletion { apkActionInFlight.set(false) }
+        job.invokeOnCompletion {
+            if (openedSettingsFor === expected) openedSettingsFor = null
+            apkActionInFlight.set(false)
+        }
         job.start()
     }
 
     private suspend fun verifyPendingApk(release: AppRelease, apkFile: File, claimed: Boolean = false): Boolean {
+        if (!isCurrentRelease(release)) return false
         val reason = when {
             !apkFile.isFile -> UpdateFailureReason.PackageMissing
-            verifyCachedApk(apkFile, release.asset.sizeBytes, release.asset.sha256, release.tag) -> return true
+            verifyCachedApk(apkFile, release.asset.sizeBytes, release.asset.sha256, release.tag) ->
+                return isCurrentRelease(release)
             else -> UpdateFailureReason.IntegrityMismatch
         }
-        var superseded = false
-        clearPendingInstall { current ->
-            superseded = claimed && (current.pendingInstallAwaitingPermission || !current.matchesPending(release, apkFile))
-            !superseded
-        }
+        if (!isCurrentRelease(release)) return false
+        val cleared = clearPendingInstall(release, claimedFile = if (claimed) apkFile else null)
+        if (!isCurrentRelease(release)) return false
         _permissionDenied.value = false
-        _status.value = if (superseded) UpdateStatus.Failed(UpdateFailureReason.MetadataRequired) else UpdateStatus.Failed(reason, release)
+        _status.value = if (claimed && cleared?.pendingInstallTag != null) {
+            UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
+        } else {
+            UpdateStatus.Failed(reason, release)
+        }
         return false
     }
 
@@ -569,6 +666,7 @@ internal class AppUpdateHandoff(
         val pendingPath = local.pendingInstallApkPath
         val pendingFile = pendingPath?.let(::File)?.takeIf { it.name.endsWith(".apk") }
         val cachedRelease = decodeCachedRelease(local.cachedUpdateReleaseJson)
+        if (cachedRelease != null) observeRelease(cachedRelease)
         val hasPending = pendingTag != null || pendingPath != null || local.pendingInstallAwaitingPermission
 
         if (cachedRelease == null) {
@@ -604,8 +702,9 @@ internal class AppUpdateHandoff(
             return
         }
         if (pendingTag == cachedRelease.tag && pendingFile == candidate) {
-            if (!verifyPendingApk(cachedRelease, candidate)) return
+            if (!verifyPendingApk(cachedRelease, candidate) || !isCurrentRelease(cachedRelease)) return
             cleanupStaleFiles(cachedRelease.tag)
+            if (!isCurrentRelease(cachedRelease)) return
             _status.value = UpdateStatus.ReadyToInstall(cachedRelease, candidate)
             return
         }
@@ -614,22 +713,25 @@ internal class AppUpdateHandoff(
 
     /** Reconciles an unclaimed or offline-retained candidate APK after trusted metadata arrives. */
     suspend fun reconcileCandidate(release: AppRelease) {
-        if (_status.value != UpdateStatus.Available(release)) return
+        if (!isCurrentRelease(release) || _status.value != UpdateStatus.Available(release)) return
         val findCandidate = findCandidateApk ?: return
         val candidate = findCandidate(release.tag)
+        if (!isCurrentRelease(release)) return
         if (candidate != null) {
             verifyRecoveredCandidate(release, candidate)
         } else if (findCandidate(null) != null) {
+            if (!isCurrentRelease(release)) return
             cleanupStaleFiles(release.tag)
         }
     }
 
     private suspend fun verifyRecoveredCandidate(release: AppRelease, candidate: File) {
+        if (!isCurrentRelease(release)) return
         val verifying = UpdateStatus.Verifying(release)
         _status.value = verifying
         val present = candidate.isFile
         val valid = present && verifyCachedApk(candidate, release.asset.sizeBytes, release.asset.sha256, release.tag)
-        if (_status.value !== verifying) return
+        if (!isCurrentRelease(release) || _status.value !== verifying) return
         if (valid) {
             if (unsavedSnapshot != null) {
                 recoverySave = release to candidate
@@ -639,6 +741,7 @@ internal class AppUpdateHandoff(
                 return
             }
             if (persistPendingInstall(release.tag, candidate.absolutePath, awaitingPermission = false) == null) {
+                if (!isCurrentRelease(release)) return
                 recoverySave = release to candidate
                 _status.value = UpdateStatus.Failed(
                     reason = UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall),
@@ -647,29 +750,36 @@ internal class AppUpdateHandoff(
                 )
                 return
             }
+            if (!isCurrentRelease(release)) return
             recoverySave = null
             cleanupStaleFiles(release.tag)
+            if (!isCurrentRelease(release)) return
             _permissionDenied.value = false
             _status.value = UpdateStatus.ReadyToInstall(release, candidate)
         } else {
             recoverySave = null
-            clearPendingInstall()
+            clearPendingInstall(release)
+            if (!isCurrentRelease(release)) return
             cleanupStaleFiles(release.tag)
+            if (!isCurrentRelease(release)) return
             _permissionDenied.value = false
             val failure = if (present) UpdateFailureReason.IntegrityMismatch else UpdateFailureReason.PackageMissing
             _status.value = UpdateStatus.Failed(failure, release)
         }
     }
 
+    private fun currentReleaseForTag(tag: String): AppRelease? = currentRelease?.takeIf { it.tag == tag }
     private suspend fun persistPendingInstall(
         tag: String,
         apkPath: String,
         awaitingPermission: Boolean,
         expectedRelease: AppRelease? = null,
     ): UpdateCheckState? {
+        val release = expectedRelease ?: currentReleaseForTag(tag) ?: return null
         var matches = true
         val saved = updateCheckState {
-            matches = expectedRelease == null || hasMatchingDurableSnapshot(it, expectedRelease)
+            matches = isCurrentRelease(release) &&
+                (expectedRelease == null || hasMatchingDurableSnapshot(it, expectedRelease))
             if (!matches) return@updateCheckState it
             it.copy(
                 pendingInstallTag = tag,
@@ -680,9 +790,12 @@ internal class AppUpdateHandoff(
         return if (matches) saved else null
     }
 
-    suspend fun clearPendingInstall(matches: (UpdateCheckState) -> Boolean = { true }) {
-        updateCheckState {
-            if (!matches(it)) return@updateCheckState it
+    suspend fun clearPendingInstall(expectedRelease: AppRelease? = null, claimedFile: File? = null): UpdateCheckState? {
+        return updateCheckState {
+            if (expectedRelease != null && !isCurrentRelease(expectedRelease)) return@updateCheckState it
+            if (expectedRelease != null && claimedFile != null &&
+                (it.pendingInstallAwaitingPermission || !it.matchesPending(expectedRelease, claimedFile))
+            ) return@updateCheckState it
             it.copy(
                 pendingInstallTag = null,
                 pendingInstallApkPath = null,

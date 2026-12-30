@@ -10,6 +10,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -157,7 +158,8 @@ internal class AppUpdateViewModel(
     val permissionDenied: StateFlow<Boolean> = _permissionDenied.asStateFlow()
 
     private var activeDownloadJob: Job? = null
-    private var activeDownloadGeneration = 0L
+    @Volatile private var activeDownloadGeneration = 0L
+    @Volatile private var checkGeneration = 0L
     private val actionMutex = Mutex()
     private val handoff = AppUpdateHandoff(
         store, scope, installedVersion, verifyCachedApk, findCandidateApk, releaseFinalizedFile,
@@ -250,8 +252,10 @@ internal class AppUpdateViewModel(
                 downloadApk(
                     release,
                     { bytesRead, totalBytes ->
-                        if (generation == activeDownloadGeneration) {
-                            _status.value = UpdateStatus.Downloading(release, bytesRead, totalBytes)
+                        _status.update { current ->
+                            if (generation == activeDownloadGeneration && current is UpdateStatus.Downloading) {
+                                current.copy(bytesRead = bytesRead, totalBytes = totalBytes)
+                            } else current
                         }
                     },
                     {
@@ -271,14 +275,15 @@ internal class AppUpdateViewModel(
             } catch (_: IOException) {
                 UpdateDownloadResult.Failed("Network error")
             }
-            if (generation != activeDownloadGeneration) {
-                if (result is UpdateDownloadResult.Ready) releaseFinalizedFile(result.file)
-                return@launch
-            }
-            actionMutex.withLock {
-                if (generation == activeDownloadGeneration) {
+            var handedOff = false
+            try {
+                actionMutex.withLock {
+                    if (generation != activeDownloadGeneration || !handoff.isCurrentRelease(release)) return@withLock
+                    handedOff = true
                     handleDownloadResult(release, result, verifyingHostGeneration ?: initialHostGeneration)
                 }
+            } finally {
+                if (!handedOff && result is UpdateDownloadResult.Ready) releaseFinalizedFile(result.file)
             }
         }
         activeDownloadJob = job
@@ -306,6 +311,7 @@ internal class AppUpdateViewModel(
                 is UpdateFailureReason.SaveFailed -> if (current.reason.step == UpdateSaveStep.PermissionMarker) {
                     openInstallPermissionSettings()
                 } else {
+                    checkGeneration++
                     handoff.retrySave(current)
                 }
                 is UpdateFailureReason.InstallerLaunchFailed -> {
@@ -332,16 +338,19 @@ internal class AppUpdateViewModel(
 
     private fun check(startup: Boolean) {
         val current = _status.value
+        val returning = handoff.verifyingSettingsReturn
         if (handoff.saveFailure != null || current == UpdateStatus.Checking ||
             current is UpdateStatus.Downloading ||
-            current is UpdateStatus.Verifying
+            current is UpdateStatus.Verifying && !returning
         ) {
             return
         }
+        val generation = ++checkGeneration
         val awaitingMetadata = current == UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
-        if (!startup) _status.value = UpdateStatus.Checking
+        if (!startup && !returning) _status.value = UpdateStatus.Checking
         scope.launch {
             val local = store.readUpdateCheckState()
+            if (generation != checkGeneration) return@launch
             val now = clock()
             _lastCheckedAtMillis.value = local.lastUpdateCheckAtMillis
 
@@ -362,8 +371,30 @@ internal class AppUpdateViewModel(
             if (startup && isStartupCooldownActive(local.lastUpdateCheckAtMillis, now)) return@launch
             if (startup && !keepStatusAfterStartup(startup)) _status.value = UpdateStatus.Checking
             val result = fetchLatestRelease(local.lastUpdateEtag, local.cachedUpdateReleaseJson)
+            if (generation != checkGeneration || handoff.saveFailure != null) return@launch
+            val release = when (result) {
+                is ReleaseCheckResult.Fetched -> result.release
+                is ReleaseCheckResult.NotModified -> result.release
+                else -> null
+            }
+            if (release != null) {
+                val downloading = _status.value
+                val activeRelease = when (downloading) {
+                    is UpdateStatus.Downloading -> downloading.release
+                    is UpdateStatus.Verifying -> downloading.release.takeIf { activeDownloadJob != null }
+                    else -> null
+                }
+                if (activeRelease != null && handoff.isCurrentRelease(release)) return@launch
+                handoff.observeRelease(release)
+                if (activeRelease != null) {
+                    activeDownloadGeneration++
+                    cancelActiveDownload()
+                    activeDownloadJob?.cancel()
+                }
+            }
             actionMutex.withLock {
-                if (handoff.saveFailure != null) return@withLock
+                if (generation != checkGeneration || handoff.saveFailure != null) return@withLock
+                if (release == null && startup && activeDownloadJob != null) return@withLock
                 handleCheckResult(startup, local, result, awaitingMetadata)
             }
         }
@@ -459,7 +490,9 @@ internal class AppUpdateViewModel(
     ) {
         val skipped = local.skippedUpdateVersion?.let(ReleaseVersion::parseStrictTag)
         handoff.applyReleaseCheck(local, release, etag, cachedJson, checkedAtMillis)
+        if (!handoff.isCurrentRelease(release)) return
         handoff.reconcileCandidate(release)
+        if (!handoff.isCurrentRelease(release)) return
         val keepNotice = (startup || _startupNotice.value != null) &&
             store.currentSettings().checkUpdatesOnStartup
 
@@ -490,7 +523,7 @@ internal class AppUpdateViewModel(
                 )
             }
             is UpdateDownloadResult.IntegrityFailed -> {
-                handoff.clearPendingInstall()
+                handoff.clearPendingInstall(release)
                 _status.value = UpdateStatus.Failed(
                     reason = UpdateFailureReason.IntegrityMismatch,
                     release = release,

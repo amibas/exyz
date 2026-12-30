@@ -23,6 +23,7 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.CompletableDeferred
@@ -355,7 +356,8 @@ class StartupUpdateSheetTest {
     }
 
     @Test
-    fun sheetTracksRetryReleaseReplacementAndClosesWhenCurrent() {
+    fun sheetAndAboutShowTheReplacementOfferAndSheetClosesWhenCurrent() {
+        var showingAbout by mutableStateOf(false)
         val first = sampleRelease(tag = "v2.0.0", name = "Second Release")
         val next = sampleRelease(tag = "v3.0.0", name = "Third Release")
         val installed = sampleRelease(tag = "v1.0.0", name = "Installed")
@@ -373,7 +375,9 @@ class StartupUpdateSheetTest {
                 MaterialTheme {
                     val status by viewModel.status.collectAsState()
                     val notice by viewModel.startupNotice.collectAsState()
-                    if (notice != null) {
+                    if (showingAbout) {
+                        AboutScreen(updates = viewModel, back = {})
+                    } else if (notice != null) {
                         StartupUpdateSheetContent(
                             status = status,
                             lastCheckedAtMillis = null,
@@ -399,6 +403,14 @@ class StartupUpdateSheetTest {
             composeRule.onNodeWithText("Third Release").assertIsDisplayed()
             composeRule.onNodeWithText("Second Release").assertDoesNotExist()
 
+            composeRule.onNodeWithText(context.getString(R.string.update_now)).assertIsDisplayed()
+            composeRule.runOnIdle { showingAbout = true }
+            composeRule.onNodeWithText("Third Release").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Second Release").assertDoesNotExist()
+            composeRule.onNodeWithText(context.getString(R.string.update_download_and_install))
+                .performScrollTo().assertIsDisplayed()
+            composeRule.runOnIdle { showingAbout = false }
+            composeRule.onNodeWithTag("startup_update_sheet").assertIsDisplayed()
             result = ReleaseCheckResult.Fetched(installed, "etag-1", cachedReleaseJson(installed))
             composeRule.runOnIdle { viewModel.checkNow() }
             composeRule.onNodeWithText("Third Release").assertDoesNotExist()
