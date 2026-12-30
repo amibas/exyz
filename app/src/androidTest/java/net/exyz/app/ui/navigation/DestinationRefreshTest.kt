@@ -17,12 +17,14 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.navigation3.runtime.NavBackStack
 import androidx.room3.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +45,8 @@ import net.exyz.app.data.PreferencesGateway
 import net.exyz.app.data.RoomOfflineNotesStore
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.model.BrowsingHistoryEntry
+import net.exyz.app.model.FilterPolicyOrigin
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.ReadingProgress
@@ -67,6 +71,53 @@ class DestinationRefreshTest {
     @get:Rule val compose = createComposeRule()
     private val targetContext = InstrumentationRegistry.getInstrumentation().targetContext
 
+    private data class ListCall(
+        val op: String,
+        val tags: String,
+        val safeOnly: Boolean,
+        val username: String,
+        val page: Int = 1,
+    )
+
+    private enum class DestinationCase(
+        val safeId: Long,
+        val explicitId: Long,
+        val op: String,
+        val safeTags: String = "",
+        val unsafeTags: String = "",
+        val advancesWatermarkOnOpen: Boolean = false,
+    ) {
+        DISCOVERY(safeId = 11, explicitId = 12, op = "search", safeTags = "rating:s", unsafeTags = ""),
+        SEARCH(
+            safeId = 11,
+            explicitId = 12,
+            op = "search",
+            safeTags = "blue fox rating:s",
+            unsafeTags = "blue fox",
+        ),
+        POPULAR(safeId = 31, explicitId = 32, op = "popular"),
+        FAVORITES(safeId = 21, explicitId = 22, op = "favorites"),
+        SUBSCRIPTIONS(
+            safeId = 11,
+            explicitId = 12,
+            op = "search",
+            safeTags = "artist_a rating:s",
+            unsafeTags = "artist_a",
+            advancesWatermarkOnOpen = true,
+        );
+
+        fun initialStack(): NavBackStack<AppRoute> = when (this) {
+            DISCOVERY -> NavBackStack(AppRoute.Browse)
+            SEARCH -> NavBackStack(AppRoute.Browse, AppRoute.Search("blue fox"))
+            POPULAR -> NavBackStack(AppRoute.Browse, AppRoute.Popular)
+            FAVORITES -> NavBackStack(AppRoute.Browse, AppRoute.Favorites)
+            SUBSCRIPTIONS -> NavBackStack(AppRoute.Browse, AppRoute.Subscriptions)
+        }
+
+        fun expectedCall(safe: Boolean, username: String) =
+            ListCall(op, if (safe) safeTags else unsafeTags, safe, username)
+    }
+
     private class Harness : AutoCloseable {
         private val target = InstrumentationRegistry.getInstrumentation().targetContext
         private val name = "dest-refresh-${System.nanoTime()}"
@@ -87,8 +138,15 @@ class DestinationRefreshTest {
         val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("unexpected update") }, coroutineScope = scope)
         val requests = CopyOnWriteArrayList<String>()
         val searchTags = CopyOnWriteArrayList<String>()
+        val listCalls = CopyOnWriteArrayList<ListCall>()
         val failNextPopular = AtomicBoolean(false)
         val failNextSearch = AtomicBoolean(false)
+        val failNextList = AtomicBoolean(false)
+        @Volatile var settingsMode: String = "ok"
+        @Volatile var remoteSafe: Boolean = true
+        @Volatile var remoteBlocked: String = ""
+        @Volatile var allowSecondSettings: CompletableDeferred<Unit>? = null
+        val secondSettingsStarted = AtomicBoolean(false)
         private fun post(id: Long, rating: String = "s") =
             """{"id":$id,"rating":"$rating","original":"${image.toURI()}","sample":"${image.toURI()}","preview":"${image.toURI()}","ext":"png","width":4,"height":4,"artists":["artist_a"],"tags":["comic"]}"""
         private val native = NativeClient(object : NativeBridgeTransport {
@@ -96,17 +154,40 @@ class DestinationRefreshTest {
                 requests += opJson
                 val op = Json.parseToJsonElement(opJson).jsonObject
                 return when (op.getValue("op").jsonPrimitive.content) {
+                    "settings" -> when {
+                        username == "Second" -> {
+                            secondSettingsStarted.set(true)
+                            allowSecondSettings?.let { gate -> runBlocking { withTimeout(15_000) { gate.await() } } }
+                            """{"ok":{"id":8,"name":"Second","enable_safe_mode":true,"blacklisted_tags":"","blacklist_users":false}}"""
+                        }
+                        settingsMode != "ok" -> """{"err":{"code":"$settingsMode"}}"""
+                        else -> """{"ok":{"id":7,"name":"First","enable_safe_mode":$remoteSafe,"blacklisted_tags":"$remoteBlocked","blacklist_users":false}}"""
+                    }
                     "search" -> {
                         val tags = op.getValue("tags").jsonPrimitive.content
-                        if (!tags.startsWith("id:") && "-id:" !in tags) searchTags += tags
-                        if (failNextSearch.get()) """{"err":{"code":"network"}}"""
+                        val isListQuery = !tags.startsWith("id:") && "-id:" !in tags
+                        val failed = failNextSearch.get() || (isListQuery && failNextList.get())
+                        if (isListQuery) {
+                            searchTags += tags
+                            listCalls += ListCall("search", tags, "rating:s" in tags, username)
+                        }
+                        if (failed) """{"err":{"code":"network"}}"""
                         else """{"ok":[${post(11, "s")},${post(12, "e")}]}"""
                     }
                     "popular" -> {
-                        if (failNextPopular.get()) """{"err":{"code":"network"}}"""
+                        val failed = failNextPopular.get() || failNextList.get()
+                        val safe = op["safe_only"]?.jsonPrimitive?.content == "true"
+                        listCalls += ListCall("popular", "", safe, username)
+                        if (failed) """{"err":{"code":"network"}}"""
                         else """{"ok":[${post(31, "s")},${post(32, "e")}]}"""
                     }
-                    "favorites" -> """{"ok":{"posts":[${post(21, "s")}],"raw_count":1}}"""
+                    "favorites" -> {
+                        val failed = failNextList.get()
+                        val safe = op["safe_only"]?.jsonPrimitive?.content == "true"
+                        listCalls += ListCall("favorites", "", safe, username, op.getValue("page").jsonPrimitive.content.toInt())
+                        if (failed) """{"err":{"code":"network"}}"""
+                        else """{"ok":{"posts":[${post(21, "s")},${post(22, "e")}],"raw_count":2}}"""
+                    }
                     "post" -> """{"ok":${post(op.getValue("id").jsonPrimitive.content.toLong(), "s")}}"""
                     "pool" -> """{"ok":{"id":42,"name":"Chapter","category":"series","post_count":1,"post_ids":[11]}}"""
                     "pools" -> """{"ok":[{"id":42,"name":"Chapter","category":"series","post_count":1,"post_ids":[11]}]}"""
@@ -142,6 +223,7 @@ class DestinationRefreshTest {
         fun popularCount() = requests.count { "\"op\":\"popular\"" in it }
 
         override fun close() {
+            allowSecondSettings?.complete(Unit)
             container.release()
             scope.cancel()
             db.close()
@@ -387,6 +469,222 @@ class DestinationRefreshTest {
             compose.waitUntil(8_000) {
                 runBlocking { h.libraries.artistSubscriptions.subscriptions.value.single().lastSeenPostId == 12L }
             }
+        }
+    }
+
+    @Test fun discoveryConsistentAcrossPolicyAndActivityChanges() =
+        verifyDestinationConsistency(DestinationCase.DISCOVERY)
+
+    @Test fun searchConsistentAcrossPolicyAndActivityChanges() =
+        verifyDestinationConsistency(DestinationCase.SEARCH)
+
+    @Test fun popularConsistentAcrossPolicyAndActivityChanges() =
+        verifyDestinationConsistency(DestinationCase.POPULAR)
+
+    @Test fun favoritesConsistentAcrossPolicyAndActivityChanges() =
+        verifyDestinationConsistency(DestinationCase.FAVORITES)
+
+    @Test fun subscriptionsConsistentAcrossPolicyAndActivityChanges() =
+        verifyDestinationConsistency(DestinationCase.SUBSCRIPTIONS)
+
+    private fun verifyDestinationConsistency(case: DestinationCase) {
+        Harness().use { h ->
+            val initialProgress = runBlocking {
+                h.libraries.artistSubscriptions.subscribe("artist_a")
+                h.libraries.artistSubscriptions.updateLastSeen(mapOf("artist_a" to 5L))
+                h.libraries.poolBookmarks.toggle(PoolSummary(42, "Chapter", "", "series", true, 1, listOf(11)), null, null)
+                h.libraries.readingProgress.save(ReadingProgress(h.site, 42, 11, 0, 1, false, 100L))
+                h.settings.setConfirmedFilters(h.site, "id:7", """{"id":7,"safe":true,"blocked":"","blockAuthors":false}""")
+                checkNotNull(h.libraries.readingProgress.load(42))
+            }
+            assertEquals(100L, initialProgress.updatedAt)
+
+            h.settingsMode = "network"
+            runBlocking {
+                withContext(Dispatchers.Main) { h.container.session.switchAccount(Credentials("First", "k1", "7")) }
+                withTimeout(5_000) { h.container.session.preferences.state.first { it.isCachedFilter } }
+            }
+            h.listCalls.clear()
+
+            val stack = case.initialStack()
+            val nav = AppNavigator(stack)
+            val safeLabel = "#${case.safeId}"
+            val explicitLabel = "#${case.explicitId}"
+            val detailLabel = targetContext.getString(R.string.view_original)
+            val retryLabel = targetContext.getString(R.string.retry)
+            val aboutLabel = targetContext.getString(R.string.about_summary)
+
+            fun assertPersisted(expectedHistory: List<BrowsingHistoryEntry>, expectedWatermark: Long) = runBlocking {
+                assertEquals(expectedHistory, h.libraries.browsingHistory.readSnapshot())
+                assertEquals(initialProgress, h.libraries.readingProgress.load(42))
+                assertEquals(expectedWatermark, h.libraries.artistSubscriptions.readSnapshot().single().lastSeenPostId)
+            }
+
+            fun updateRemotePolicy(safe: Boolean = h.remoteSafe, blocked: String = h.remoteBlocked) {
+                h.remoteSafe = safe
+                h.remoteBlocked = blocked
+                compose.runOnIdle { h.container.session.preferences.refresh() }
+                compose.waitUntil(8_000) {
+                    val state = h.container.session.preferences.state.value
+                    !state.loading && state.ready && state.value.safe == safe && state.value.blocked == blocked
+                }
+            }
+
+            compose.setContent {
+                ExyzTheme { GalleryApp(h.site, h.container, h.settings, h.db, h.downloads, h.updates, {}, stack) {} }
+            }
+
+            // 1. Cached-filter initial load: 1 request for this destination only, Room unchanged.
+            waitForText(safeLabel)
+            compose.waitForIdle()
+            compose.onNodeWithText(explicitLabel).assertDoesNotExist()
+            assertEquals(listOf(case.expectedCall(safe = true, username = "First")), h.listCalls.toList())
+            assertPersisted(emptyList(), expectedWatermark = 5L)
+
+            // 2. Upgrade cached filter to full remote preferences with the same safe mode: 0 list requests.
+            h.listCalls.clear()
+            h.settingsMode = "ok"
+            h.remoteSafe = true
+            h.remoteBlocked = ""
+            compose.runOnIdle { h.container.session.onNetworkRecovered() }
+            compose.waitUntil(8_000) {
+                val state = h.container.session.preferences.state.value
+                state.ready && !state.loading && state.origin == FilterPolicyOrigin.REMOTE_CONFIRMED
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText(safeLabel).assertIsDisplayed()
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+            assertPersisted(emptyList(), expectedWatermark = 5L)
+
+            // 3. Blacklist hide and reveal with unchanged safe mode: 0 list requests, Room unchanged.
+            updateRemotePolicy(safe = true, blocked = "comic")
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(safeLabel).fetchSemanticsNodes().isEmpty() }
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+            assertPersisted(emptyList(), expectedWatermark = 5L)
+
+            updateRemotePolicy(safe = true, blocked = "")
+            waitForText(safeLabel)
+            compose.waitForIdle()
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+            assertPersisted(emptyList(), expectedWatermark = 5L)
+
+            // 4. Deliberate open records history (and advances watermark only on Subscriptions);
+            //    relaxing safe mode under PostDetail refreshes once immediately and returning reloads 0 times.
+            compose.onNodeWithText(safeLabel).performSemanticsAction(SemanticsActions.OnClick)
+            waitForText(detailLabel)
+            compose.waitUntil(8_000) { h.libraries.browsingHistory.history.value.singleOrNull()?.postId == case.safeId }
+            val expectedWatermark = if (case.advancesWatermarkOnOpen) case.safeId else 5L
+            if (case.advancesWatermarkOnOpen) {
+                compose.waitUntil(8_000) {
+                    runBlocking { h.libraries.artistSubscriptions.readSnapshot().single().lastSeenPostId == expectedWatermark }
+                }
+            }
+            val historyAfterOpen = runBlocking { h.libraries.browsingHistory.readSnapshot() }
+            assertPersisted(historyAfterOpen, expectedWatermark)
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+
+            updateRemotePolicy(safe = false)
+            compose.waitUntil(8_000) { h.listCalls.size == 1 }
+            compose.waitForIdle()
+            assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
+            compose.onNodeWithContentDescription(targetContext.getString(R.string.back)).performClick()
+            waitForText(explicitLabel)
+            compose.waitForIdle()
+            assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
+            assertPersisted(historyAfterOpen, expectedWatermark)
+
+            // 5. Tighten back to safe, then fail relax refresh (keep safe post + Retry) and recover on Retry.
+            h.listCalls.clear()
+            updateRemotePolicy(safe = true)
+            compose.waitUntil(8_000) { h.listCalls.size == 1 }
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(explicitLabel).fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithText(safeLabel).assertIsDisplayed()
+            assertEquals(listOf(case.expectedCall(safe = true, username = "First")), h.listCalls.toList())
+
+            h.listCalls.clear()
+            h.failNextList.set(true)
+            updateRemotePolicy(safe = false)
+            waitForText(retryLabel)
+            compose.onNodeWithText(safeLabel).assertIsDisplayed()
+            compose.onNodeWithText(explicitLabel).assertDoesNotExist()
+            assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
+
+            h.failNextList.set(false)
+            compose.onNodeWithText(retryLabel).performClick()
+            waitForText(explicitLabel)
+            compose.waitForIdle()
+            assertEquals(
+                listOf(
+                    case.expectedCall(safe = false, username = "First"),
+                    case.expectedCall(safe = false, username = "First"),
+                ),
+                h.listCalls.toList(),
+            )
+            assertPersisted(historyAfterOpen, expectedWatermark)
+
+            // 6. Inactive destination (About): multiple policy changes issue 0 requests, return coalesces to 1.
+            compose.runOnIdle {
+                h.listCalls.clear()
+                nav.openAbout()
+            }
+            waitForText(aboutLabel)
+            compose.runOnIdle { h.container.session.safeOnly.value = true }
+            compose.waitForIdle()
+            compose.runOnIdle { h.container.session.safeOnly.value = false }
+            compose.waitForIdle()
+            compose.runOnIdle { h.container.session.safeOnly.value = true }
+            compose.waitForIdle()
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+
+            compose.runOnIdle { nav.pop() }
+            compose.waitUntil(8_000) { h.listCalls.size == 1 }
+            waitForText(safeLabel)
+            compose.waitUntil(8_000) { compose.onAllNodesWithText(explicitLabel).fetchSemanticsNodes().isEmpty() }
+            compose.waitForIdle()
+            assertEquals(listOf(case.expectedCall(safe = true, username = "First")), h.listCalls.toList())
+            assertPersisted(historyAfterOpen, expectedWatermark)
+
+            // 7. PoolDetail reading overlay keeps destination active: relax sends 1 request, return sends 0.
+            compose.runOnIdle {
+                h.listCalls.clear()
+                nav.openPoolDetail(42)
+            }
+            waitForText("Chapter")
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+            compose.runOnIdle { h.container.session.safeOnly.value = false }
+            compose.waitUntil(8_000) { h.listCalls.size == 1 }
+            compose.waitForIdle()
+            assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
+
+            compose.runOnIdle { nav.pop() }
+            waitForText(explicitLabel)
+            compose.waitForIdle()
+            assertEquals(listOf(case.expectedCall(safe = false, username = "First")), h.listCalls.toList())
+            assertPersisted(historyAfterOpen, expectedWatermark)
+
+            // 8. Account switch under PoolDetail gates requests until Second's policy confirms, then loads once.
+            compose.runOnIdle {
+                h.listCalls.clear()
+                nav.openPoolDetail(42)
+            }
+            waitForText("Chapter")
+            val gate = CompletableDeferred<Unit>()
+            h.allowSecondSettings = gate
+            h.secondSettingsStarted.set(false)
+            compose.runOnIdle { h.container.session.switchAccount(Credentials("Second", "k2", "8")) }
+            compose.waitUntil(8_000) { h.secondSettingsStarted.get() }
+            compose.waitForIdle()
+            assertEquals(emptyList<ListCall>(), h.listCalls.toList())
+            compose.onNodeWithText(safeLabel).assertDoesNotExist()
+            compose.onNodeWithText(explicitLabel).assertDoesNotExist()
+
+            gate.complete(Unit)
+            compose.waitUntil(8_000) { h.listCalls.size == 1 }
+            waitForText(safeLabel)
+            compose.waitForIdle()
+            compose.onNodeWithText(explicitLabel).assertDoesNotExist()
+            assertEquals(listOf(case.expectedCall(safe = true, username = "Second")), h.listCalls.toList())
+            assertPersisted(historyAfterOpen, expectedWatermark)
         }
     }
 }
