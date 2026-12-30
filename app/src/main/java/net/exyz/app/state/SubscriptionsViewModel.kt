@@ -25,6 +25,8 @@ import net.exyz.app.model.ArtistTagValidation
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.Post
+import net.exyz.app.model.SubscriptionUnreadState
+import net.exyz.app.model.computeSubscriptionUnread
 import net.exyz.app.model.baselineSeedsForLoadedFeed
 import net.exyz.app.model.validateArtistTag
 import net.exyz.app.model.eligibleArtistTags
@@ -42,6 +44,7 @@ internal class SubscriptionsViewModel(
     autoLoad: Boolean = false,
     initialActive: Boolean = true,
     coroutineScope: CoroutineScope? = null,
+    initialSelectedArtist: String? = null,
 ) : ViewModel() {
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private var active = initialActive
@@ -51,8 +54,11 @@ internal class SubscriptionsViewModel(
     private val _readFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val readFailures = _readFailures.asSharedFlow()
 
-    private val _observedPosts = MutableStateFlow<Map<Long, Post>>(emptyMap())
-    val observedPosts: StateFlow<Map<Long, Post>> = _observedPosts
+    private val loadedPosts = MutableStateFlow<Map<String?, List<Post>>>(emptyMap())
+    val observedPosts: StateFlow<Map<Long, Post>> = loadedPosts
+        .map { lists -> lists.values.asSequence().flatten().associateBy { it.id } }
+        .stateIn(vmScope, SharingStarted.Eagerly, emptyMap())
+    @Volatile private var resultEpoch = siteSession.epoch.get()
 
     private fun currentPageSize() = GalleryDisplayState(
         settingsRepository.settings.value.galleryDisplay,
@@ -75,6 +81,7 @@ internal class SubscriptionsViewModel(
         ready = siteSession::isFilterPolicyReady,
         autoLoad = autoLoad,
         initialActive = initialActive,
+        initialSelectedArtist = initialSelectedArtist,
         onLoaded = ::onPageLoaded,
     )
 
@@ -101,16 +108,19 @@ internal class SubscriptionsViewModel(
     val artistSuggestionsLoading: StateFlow<Boolean> = suggestionController.loading
 
     init {
-        vmScope.launch { subscriptionRepository.load() }
         vmScope.launch {
+            subscriptionRepository.load()
             subscriptions.collect { items ->
-                feed.onSubscriptionsChanged(items.map { it.artistTag })
+                val tags = items.map { it.artistTag }
+                loadedPosts.update { current -> current.filterKeys { it == null || it in tags } }
+                feed.onSubscriptionsChanged(tags)
             }
         }
         siteSession.observeQueryPolicy(vmScope) { change, safe ->
             if (change == QueryChange.SESSION) {
                 suggestionController.clear()
-                _observedPosts.value = emptyMap()
+                loadedPosts.value = emptyMap()
+                resultEpoch = siteSession.epoch.get()
                 feed.reset()
                 if (active && safe != null) feed.refresh(keepContent = false)
             } else if (change == QueryChange.POLICY) {
@@ -152,8 +162,8 @@ internal class SubscriptionsViewModel(
         }
         if (normalizedNext == current.selectedArtist) return
         val previousArtist = current.selectedArtist
-        if (previousArtist != null && current.hasLoaded && !current.loading) {
-            markArtistsRead(listOf(previousArtist))
+        if (previousArtist != null && resultEpoch == siteSession.epoch.get()) {
+            recordReads(current.posts, listOf(previousArtist))
         }
         feed.selectArtist(artistTag)
     }
@@ -161,14 +171,30 @@ internal class SubscriptionsViewModel(
     fun onLeave() {
         val current = feed.state.value
         val activeArtist = current.selectedArtist
-        if (activeArtist != null && current.hasLoaded && !current.loading) {
-            markArtistsRead(listOf(activeArtist))
+        if (activeArtist != null && resultEpoch == siteSession.epoch.get()) {
+            recordReads(current.posts, listOf(activeArtist))
         }
+        feed.clearSelection()
     }
 
     fun markPostOpened(post: Post) = recordReads(listOf(post), subscriptions.value.map { it.artistTag })
 
-    fun markAllRead() = recordReads(_observedPosts.value.values, subscriptions.value.map { it.artistTag })
+    fun markAllRead() {
+        if (resultEpoch != siteSession.epoch.get()) return
+        val posts = loadedPosts.value.values.asSequence().flatten().associateBy { it.id }
+        recordReads(posts.values, subscriptions.value.map { it.artistTag })
+    }
+
+    fun unreadState(): SubscriptionUnreadState {
+        if (resultEpoch != siteSession.epoch.get()) return SubscriptionUnreadState()
+        val prefs = siteSession.preferences.state.value
+        if (!prefs.filterReady) return SubscriptionUnreadState()
+        val posts = loadedPosts.value.values.asSequence().flatten().associateBy { it.id }
+        return computeSubscriptionUnread(subscriptions.value, posts.values.filter { post ->
+            post.site == siteSession.site && post.id !in siteSession.postCache.revokedIds.value &&
+                post.passesContentFilter(prefs.effectiveSafe(siteSession.safeOnly.value), prefs.value.rules, prefs.value.blockAuthors)
+        })
+    }
 
     fun subscribeArtist(tag: String) {
         vmScope.launch { subscriptionRepository.subscribe(tag) }
@@ -188,10 +214,7 @@ internal class SubscriptionsViewModel(
 
     private fun onPageLoaded(posts: List<Post>) {
         val feedState = feed.state.value
-        val byId = posts.associateBy { it.id }
-        _observedPosts.update { current ->
-            if (feedState.page == 1 && feedState.selectedArtist == null) byId else current + byId
-        }
+        loadedPosts.update { it - feedState.selectedArtist + (feedState.selectedArtist to feedState.posts) }
         val expected = subscriptionRepository.captureReadSubscriptions()
         val seeds = baselineSeedsForLoadedFeed(
             subscriptions = expected,
@@ -202,8 +225,6 @@ internal class SubscriptionsViewModel(
             persist { subscriptionRepository.recordReads(expected, emptyMap(), seeds) }
         }
     }
-
-    private fun markArtistsRead(artists: Collection<String>) = recordReads(_observedPosts.value.values, artists)
 
     private fun recordReads(posts: Collection<Post>, artists: Collection<String>) {
         val expected = subscriptionRepository.captureReadSubscriptions()

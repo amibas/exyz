@@ -38,6 +38,7 @@ internal class SubscriptionsFeed(
     private val ready: () -> Boolean = { true },
     private val autoLoad: Boolean = true,
     initialActive: Boolean = true,
+    initialSelectedArtist: String? = null,
     private val onLoaded: (List<Post>) -> Unit = {},
 ) {
     private class Batch(
@@ -55,7 +56,7 @@ internal class SubscriptionsFeed(
         val buffer: ArrayDeque<Post> = ArrayDeque(batch.buffer),
     )
 
-    private val _state = MutableStateFlow(SubscriptionsFeedUiState())
+    private val _state = MutableStateFlow(SubscriptionsFeedUiState(selectedArtist = initialSelectedArtist))
     val state: StateFlow<SubscriptionsFeedUiState> = _state.asStateFlow()
 
     private var artists: List<String> = emptyList()
@@ -172,6 +173,12 @@ internal class SubscriptionsFeed(
         job = scope.launch { request(token, more = false, keepContent = keep) }
     }
 
+    fun clearSelection() {
+        if (_state.value.selectedArtist == null) return
+        _state.update { it.copy(selectedArtist = null) }
+        markDirty(keepContent = false)
+    }
+
     fun selectArtist(artistTag: String?) {
         val normalized = artistTag?.let { raw ->
             (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
@@ -208,7 +215,7 @@ internal class SubscriptionsFeed(
         resetBatches()
         seenIds.clear()
         dirty = loadingEnabled
-        _state.value = SubscriptionsFeedUiState()
+        _state.value = SubscriptionsFeedUiState(selectedArtist = _state.value.selectedArtist)
     }
 
     fun updateFavorite(postId: Long, favorited: Boolean) {
@@ -283,6 +290,7 @@ internal class SubscriptionsFeed(
                     refreshFailed = !more && retained.isNotEmpty(),
                     hasLoaded = true,
                 )
+                if (retainCollected && collected.isNotEmpty()) onLoaded(emptyList())
             }
         }
     }
