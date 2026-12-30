@@ -356,6 +356,30 @@ class UpdateStatusSectionTest {
         composeRule.onNodeWithText(checkText).assertIsNotEnabled()
         composeRule.onNodeWithText(browserText).assertIsEnabled()
 
+        val saving = context.getString(R.string.update_retry_save)
+        val backoff = context.getString(R.string.update_error_rate_limited, formatTime(futureResetAt))
+        for (step in UpdateSaveStep.entries) {
+            composeRule.runOnIdle {
+                currentStatus = UpdateStatus.Failed(UpdateFailureReason.SaveFailed(step), release, apkFile)
+            }
+            if (step == UpdateSaveStep.ReleaseSnapshot || step == UpdateSaveStep.PendingInstall) {
+                composeRule.onNodeWithText(backoff).performScrollTo().assertIsDisplayed()
+                composeRule.onNodeWithText(saving).assertIsNotEnabled()
+            } else {
+                composeRule.onNodeWithText(backoff).assertDoesNotExist()
+                composeRule.onNodeWithText(saving).assertIsEnabled()
+            }
+        }
+        composeRule.runOnIdle {
+            currentStatus = UpdateStatus.Failed(
+                UpdateFailureReason.SaveFailed(UpdateSaveStep.PendingInstall, requiresCheck = false), release, apkFile,
+            )
+        }
+        composeRule.onNodeWithText(saving).assertIsEnabled()
+        composeRule.runOnIdle { currentStatus = UpdateStatus.ReadyToInstall(release, apkFile) }
+        composeRule.onNodeWithText(installNowText).assertIsEnabled()
+        composeRule.onNodeWithText(checkText).assertIsNotEnabled()
+
         // 3. InvalidRelease: download disabled, browser falls back to the latest release page
         composeRule.runOnIdle {
             rateLimitResetAt = null

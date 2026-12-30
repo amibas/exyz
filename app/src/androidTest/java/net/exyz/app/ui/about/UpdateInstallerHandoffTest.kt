@@ -31,6 +31,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import net.exyz.app.R
 import net.exyz.app.data.APK_MIME_TYPE
 import net.exyz.app.data.AndroidUpdateInstaller
@@ -102,13 +104,15 @@ class UpdateInstallerHandoffTest {
         val cache = AppUpdateDownloader(OkHttpClient(), context.cacheDir, ApkInspector({ null }, { null }))
         val dispatched = AtomicReference<File>()
         try {
-            instrumentation.runOnMainSync {
-                val activity = RecordingActivity()
-                recorder.set(activity)
-                result.set(cache.withInstallerFile(apkFile) { snapshot ->
-                    dispatched.set(snapshot)
-                    installer.launchInstaller(activity, snapshot)
-                })
+            runBlocking {
+                withContext(Dispatchers.Main.immediate) {
+                    val activity = RecordingActivity()
+                    recorder.set(activity)
+                    result.set(cache.withInstallerFile(apkFile) { snapshot ->
+                        dispatched.set(snapshot)
+                        installer.launchInstaller(activity, snapshot)
+                    })
+                }
             }
 
             assertEquals(UpdateLaunchResult.Launched, result.get())

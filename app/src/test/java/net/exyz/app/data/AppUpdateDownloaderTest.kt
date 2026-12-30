@@ -461,7 +461,29 @@ class AppUpdateDownloaderTest {
     }
 
     @Test
-    fun blockedDispatchMarkerReturnsUnavailableWithoutDeletingApkAndAllowsRetry() {
+    fun failedDispatchReleasesOnlyItsOwnProtectionAndEvictionRetiresMarkers() = runBlocking {
+        directory.mkdirs()
+        val apk = File(directory, "Exyz-v1.1.0.apk").apply { writeBytes(payload) }
+        val cache = downloader()
+        cache.withInstallerFile(apk) { UpdateLaunchResult.Unavailable }
+        cache.cleanupStaleFiles("v1.2.0")
+        assertFalse(apk.exists())
+
+        apk.writeBytes(payload)
+        cache.withInstallerFile(apk) { UpdateLaunchResult.Launched }
+        cache.withInstallerFile(apk) { UpdateLaunchResult.Unavailable }
+        cache.cleanupStaleFiles("v1.2.0")
+        assertTrue(apk.isFile)
+        assertTrue(directory.deleteRecursively())
+        cache.cleanupStaleFiles()
+        directory.mkdirs()
+        apk.writeBytes(payload)
+        cache.cleanupStaleFiles("v1.2.0")
+        assertFalse(apk.exists())
+    }
+
+    @Test
+    fun blockedDispatchMarkerReturnsUnavailableWithoutDeletingApkAndAllowsRetry() = runBlocking {
         directory.mkdirs()
         val apk = File(directory, "Exyz-v1.1.0.apk").apply { writeBytes(payload) }
         val markerDir = File(temp.root, "update-dispatched").apply { writeText("blocked") }
@@ -529,5 +551,30 @@ class AppUpdateDownloaderTest {
         assertFalse(partial.exists())
         assertTrue(newerApk.exists())
         assertTrue(targetApk.exists())
+
+        // With a trusted target, non-target higher, foreign, and conflicting same-tag APKs are pruned.
+        val higherApk = File(directory, "Exyz-v1.3.0.apk").apply { writeText("retracted") }
+        val foreignApk = File(directory, "foreign.apk").apply { writeText("foreign") }
+        val staleDigest = "0".repeat(64)
+        val currentDigest = "1".repeat(64)
+        val staleSameTag = File(directory, "Exyz-v1.2.0-sha$staleDigest-old.apk").apply { writeText("stale") }
+        val currentSameTag = File(directory, "Exyz-v1.2.0-sha$currentDigest-new.apk").apply { writeText("current") }
+        val retainedRelease = AppRelease(
+            tag = "v1.2.0",
+            version = checkNotNull(ReleaseVersion.parseStrictTag("v1.2.0")),
+            asset = ReleaseApkAsset(
+                name = "Exyz-v1.2.0.apk",
+                downloadUrl = url,
+                sizeBytes = 7L,
+                sha256 = currentDigest,
+                digestSource = ReleaseDigestSource.NATIVE_DIGEST,
+            ),
+        )
+        downloader.retainRelease(retainedRelease)
+        downloader.cleanupStaleFiles(targetTagName = "v1.2.0")
+        assertFalse(higherApk.exists())
+        assertFalse(foreignApk.exists())
+        assertFalse(staleSameTag.exists())
+        assertTrue(currentSameTag.isFile)
     }
 }

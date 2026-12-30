@@ -36,7 +36,10 @@ import java.io.IOException
 internal enum class UpdateSaveStep { ReleaseSnapshot, PendingInstall, PermissionMarker, PermissionClaim }
 
 internal sealed interface UpdateFailureReason {
-    data class SaveFailed(val step: UpdateSaveStep) : UpdateFailureReason
+    data class SaveFailed(
+        val step: UpdateSaveStep,
+        val requiresCheck: Boolean = step == UpdateSaveStep.ReleaseSnapshot || step == UpdateSaveStep.PendingInstall,
+    ) : UpdateFailureReason
     data object Network : UpdateFailureReason
     data class RateLimited(val retryAtMillis: Long) : UpdateFailureReason
     data object InvalidRelease : UpdateFailureReason
@@ -165,6 +168,7 @@ internal class AppUpdateViewModel(
         cleanupStaleFiles, apkCache,
         canRequestPackageInstalls, installHost, _status, _permissionDenied, actionMutex,
         fetchLatest = ::fetchLatestRelease,
+        onRetryOffer = { release, skipped -> updateNotice(false, release, skipped) },
         clock = clock,
         onChecked = { checkedAt -> _lastCheckedAtMillis.value = checkedAt },
         onRateLimit = { resetAt ->
@@ -355,11 +359,9 @@ internal class AppUpdateViewModel(
             if (isRateLimitBackoffActive(local.updateRateLimitResetAtMillis, now)) {
                 val resetAt = checkNotNull(local.updateRateLimitResetAtMillis)
                 _rateLimitResetAtMillis.value = resetAt
-                if (!startup) {
-                    _status.value = if (awaitingMetadata) {
-                        UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
-                    } else {
-                        UpdateStatus.Failed(UpdateFailureReason.RateLimited(resetAt))
+                if (!startup && !returning) actionMutex.withLock {
+                    if (generation == checkGeneration && _status.value == UpdateStatus.Checking) {
+                        _status.value = if (awaitingMetadata) current else UpdateStatus.Failed(UpdateFailureReason.RateLimited(resetAt))
                     }
                 }
                 return@launch
@@ -369,13 +371,14 @@ internal class AppUpdateViewModel(
             if (startup && isStartupCooldownActive(local.lastUpdateCheckAtMillis, now)) return@launch
             if (startup && !keepStatusAfterStartup(startup)) _status.value = UpdateStatus.Checking
             val result = fetchLatestRelease(local.lastUpdateEtag, local.cachedUpdateReleaseJson)
-            if (generation != checkGeneration || handoff.saveFailure != null) return@launch
+            if (generation != checkGeneration) return@launch
             val release = when (result) {
                 is ReleaseCheckResult.Fetched -> result.release
                 is ReleaseCheckResult.NotModified -> result.release
                 else -> null
             }
             if (release != null) {
+                if (handoff.saveFailure != null && handoff.isCurrentRelease(release)) return@launch
                 val downloading = _status.value
                 val activeRelease = when (downloading) {
                     is UpdateStatus.Downloading -> downloading.release
@@ -391,9 +394,9 @@ internal class AppUpdateViewModel(
                 }
             }
             actionMutex.withLock {
-                if (generation != checkGeneration || handoff.saveFailure != null) return@withLock
-                if (release == null && startup && activeDownloadJob != null) return@withLock
-                handleCheckResult(startup, local, result, awaitingMetadata)
+                if (generation != checkGeneration) return@withLock
+                if (release == null && (handoff.saveFailure != null || startup && activeDownloadJob != null)) return@withLock
+                handleCheckResult(startup, local, result, awaitingMetadata, returning)
             }
         }
     }
@@ -411,9 +414,10 @@ internal class AppUpdateViewModel(
         local: net.exyz.app.data.UpdateCheckState,
         result: ReleaseCheckResult,
         awaitingMetadata: Boolean,
+        returning: Boolean,
     ) {
         val nowAfter = clock()
-        val preservePending = keepStatusAfterStartup(startup) || awaitingMetadata
+        val preservePending = keepStatusAfterStartup(startup || returning) || awaitingMetadata
         if (awaitingMetadata && _status.value == UpdateStatus.Checking &&
             result !is ReleaseCheckResult.Fetched && result !is ReleaseCheckResult.NotModified
         ) {
@@ -486,11 +490,16 @@ internal class AppUpdateViewModel(
         cachedJson: String,
         checkedAtMillis: Long,
     ) {
-        val skipped = local.skippedUpdateVersion?.let(ReleaseVersion::parseStrictTag)
         handoff.applyReleaseCheck(local, release, etag, cachedJson, checkedAtMillis)
         if (!handoff.isCurrentRelease(release)) return
         handoff.reconcileCandidate(release)
         if (!handoff.isCurrentRelease(release)) return
+        updateNotice(startup, release, store.readUpdateCheckState().skippedUpdateVersion)
+    }
+
+    private suspend fun updateNotice(startup: Boolean, release: AppRelease, skippedTag: String?) {
+        if (!handoff.isCurrentRelease(release)) return
+        val skipped = skippedTag?.let(ReleaseVersion::parseStrictTag)
         val keepNotice = (startup || _startupNotice.value != null) &&
             store.currentSettings().checkUpdatesOnStartup
 
@@ -536,11 +545,11 @@ internal class AppUpdateViewModel(
         }
     }
 
-    private fun isPendingInstallStatus(): Boolean = _status.value is UpdateStatus.PermissionRequired ||
-        _status.value is UpdateStatus.ReadyToInstall
-
-    private fun keepStatusAfterStartup(startup: Boolean): Boolean = startup && (
-        isPendingInstallStatus() || _status.value == UpdateStatus.Failed(UpdateFailureReason.MetadataRequired)
-    )
+    private fun keepStatusAfterStartup(startup: Boolean): Boolean = startup && when (val status = _status.value) {
+        is UpdateStatus.PermissionRequired, is UpdateStatus.ReadyToInstall, is UpdateStatus.Verifying -> true
+        is UpdateStatus.Failed -> status.apkFile != null || status.reason == UpdateFailureReason.MetadataRequired ||
+            status.reason == UpdateFailureReason.PackageMissing || status.reason == UpdateFailureReason.IntegrityMismatch
+        else -> false
+    }
 
 }

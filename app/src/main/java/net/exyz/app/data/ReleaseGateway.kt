@@ -93,6 +93,11 @@ internal data class AppRelease(
     val asset: ReleaseApkAsset,
 ) {
     val pageUrl: String get() = htmlUrl.ifBlank { "$PROJECT_URL/releases/tag/$tag" }
+
+    fun matchesPackage(tag: String, bytes: Long, sha256: String): Boolean =
+        this.tag == tag && asset.sizeBytes == bytes && asset.sha256.equals(sha256, ignoreCase = true)
+
+    fun samePackage(other: AppRelease): Boolean = matchesPackage(other.tag, other.asset.sizeBytes, other.asset.sha256)
 }
 
 internal sealed interface ReleaseFailure {

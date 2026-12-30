@@ -2,6 +2,7 @@ package net.exyz.app.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,10 @@ internal const val UPDATE_STORAGE_HEADROOM_BYTES: Long = 16L * 1024L * 1024L
 internal const val UPDATE_CACHE_DIR_NAME: String = "updates"
 private const val DEFAULT_PROGRESS_THROTTLE_MS: Long = 150L
 private const val DOWNLOAD_BUFFER_BYTES: Int = 16 * 1024
+private val EMBEDDED_SHA256_PATTERN = Regex("""-sha([0-9a-f]{64})-[^.]+\.apk$""")
+
+internal fun embeddedCandidateSha256(file: File): String? =
+    EMBEDDED_SHA256_PATTERN.find(file.name)?.groupValues?.get(1)
 
 internal data class UpdateDownloadProgress(
     val bytesRead: Long = 0L,
@@ -60,7 +65,7 @@ internal class AppUpdateDownloader(
     dispatchStateDir: File = cacheDir,
 ) {
     private val updatesDir = File(cacheDir, UPDATE_CACHE_DIR_NAME)
-    private val installerDir = File(updatesDir, "installer")
+    private val dispatchMutex = Mutex()
     private val dispatchDir = File(dispatchStateDir, "update-dispatched")
 
     private val client = httpClient.forUpdates()
@@ -83,8 +88,7 @@ internal class AppUpdateDownloader(
 
     private fun matchesTarget(tag: String, bytes: Long, sha256: String): Boolean {
         val release = retained ?: return true
-        return release.tag == tag && release.asset.sizeBytes == bytes &&
-            release.asset.sha256.equals(sha256, ignoreCase = true)
+        return release.matchesPackage(tag, bytes, sha256)
     }
 
     /** Keep the renamed file out of stale cleanup until its pending record is written. */
@@ -93,21 +97,33 @@ internal class AppUpdateDownloader(
     }
 
     /** Record ownership before dispatch: the installer may open this URI after process death. */
+    suspend fun withInstallerFile(file: File, dispatch: suspend (File) -> UpdateLaunchResult): UpdateLaunchResult =
+        dispatchMutex.withLock {
+            val marker = File(dispatchDir, file.name)
+            var created: Boolean? = null
+            var launched = false
+            try {
+                withContext(Dispatchers.IO) { created = stageInstallerFile(file, marker) }
+                if (created == null) return@withLock UpdateLaunchResult.Unavailable
+                dispatch(file).also { launched = it == UpdateLaunchResult.Launched }
+            } finally {
+                if (created == true && !launched) withContext(NonCancellable + Dispatchers.IO) { discard(marker) }
+            }
+        }
+
     @Synchronized
-    fun withInstallerFile(file: File, dispatch: (File) -> UpdateLaunchResult): UpdateLaunchResult {
+    private fun stageInstallerFile(file: File, marker: File): Boolean? {
         if (file.parentFile != updatesDir || file.attributes() == null || Files.isSymbolicLink(dispatchDir.toPath())) {
-            return UpdateLaunchResult.Unavailable
+            return null
         }
-        val marker = File(dispatchDir, file.name)
-        try {
+        return try {
             Files.createDirectories(dispatchDir.toPath())
-            if (!marker.createNewFile() && !marker.isFile) return UpdateLaunchResult.Unavailable
+            marker.createNewFile().takeIf { it || marker.isFile }
         } catch (_: IOException) {
-            return UpdateLaunchResult.Unavailable
+            null
         } catch (_: SecurityException) {
-            return UpdateLaunchResult.Unavailable
+            null
         }
-        return dispatch(file)
     }
 
     // An unremoved entry is rediscovered and evaluated against fresh metadata on the next sweep.
@@ -152,19 +168,15 @@ internal class AppUpdateDownloader(
     /** Without a trusted target, retire only APKs confirmed obsolete by the installed package. */
     @Synchronized
     fun cleanupStaleFiles(targetTagName: String? = null) {
-        if (!Files.isSymbolicLink(installerDir.toPath())) {
-            for (link in installerDir.listFiles().orEmpty()) {
-                if (link.isFile && !Files.isSymbolicLink(link.toPath()) && inspector.isObsolete(link)) discard(link)
-            }
-        }
         val target = targetTagName?.let(ReleaseVersion::parseStrictTag)
-        val entries = updatesDir.listFiles() ?: return
+        val entries = updatesDir.listFiles().orEmpty()
         for (marker in dispatchDir.listFiles().orEmpty()) {
             if (marker.isFile && entries.none { it.name == marker.name }) discard(marker)
         }
+        val retainedRelease = retained
         for (entry in entries) {
             if (entry == activePartFile.get() || entry == finalizedFile.get() ||
-                entry == inspecting || retained?.let { fileMatchesTag(entry, it.tag) } == true || !entry.isFile
+                entry == inspecting || !entry.isFile
             ) continue
             if (!entry.name.endsWith(".apk")) {
                 discard(entry)
@@ -179,9 +191,18 @@ internal class AppUpdateDownloader(
                 }
                 continue
             }
+            if (retainedRelease != null && fileMatchesTag(entry, retainedRelease.tag)) {
+                if (target != null) {
+                    val hint = embeddedCandidateSha256(entry)
+                    if (hint != null && !hint.equals(retainedRelease.asset.sha256, ignoreCase = true)) {
+                        discard(entry)
+                    }
+                }
+                continue
+            }
             val version = ReleaseVersion.parseStrictTag(entry.nameWithoutExtension.removePrefix("Exyz-").substringBefore('-'))
-            if (target != null && version != null) {
-                if (version < target) discard(entry)
+            if (target != null) {
+                if (version == null || version != target) discard(entry)
             } else if (inspector.isObsolete(entry)) {
                 discard(entry)
             }
@@ -261,7 +282,8 @@ internal class AppUpdateDownloader(
         tagName: String,
         onVerifying: () -> Unit = {},
     ): UpdateDownloadResult {
-        val target = File(updatesDir, "${apkFileName(tagName).removeSuffix(".apk")}-${UUID.randomUUID()}.apk")
+        val digestPrefix = expectedSha256.lowercase(Locale.ROOT).takeIf(HEX_SHA256_PATTERN::matches)?.let { "sha$it-" }.orEmpty()
+        val target = File(updatesDir, "${apkFileName(tagName).removeSuffix(".apk")}-$digestPrefix${UUID.randomUUID()}.apk")
         return try {
             withContext(Dispatchers.IO) {
                 transfer(downloadUrl, expectedBytes, expectedSha256, tagName, target, onVerifying)

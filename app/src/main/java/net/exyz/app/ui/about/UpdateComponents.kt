@@ -86,10 +86,7 @@ private enum class UpdatePhase {
     FailedPackageMissing,
     FailedMetadataRequired,
     FailedIntegrity,
-    FailedSaveSnapshot,
-    FailedSavePending,
-    FailedSavePermission,
-    FailedSaveClaim,
+    FailedSave,
     FailedPermission,
     FailedInstaller,
 }
@@ -112,12 +109,7 @@ private fun UpdateStatus.phase(): UpdatePhase = when (this) {
         UpdateFailureReason.PackageMissing -> UpdatePhase.FailedPackageMissing
         UpdateFailureReason.MetadataRequired -> UpdatePhase.FailedMetadataRequired
         UpdateFailureReason.IntegrityMismatch -> UpdatePhase.FailedIntegrity
-        is UpdateFailureReason.SaveFailed -> when (reason.step) {
-            UpdateSaveStep.ReleaseSnapshot -> UpdatePhase.FailedSaveSnapshot
-            UpdateSaveStep.PendingInstall -> UpdatePhase.FailedSavePending
-            UpdateSaveStep.PermissionMarker -> UpdatePhase.FailedSavePermission
-            UpdateSaveStep.PermissionClaim -> UpdatePhase.FailedSaveClaim
-        }
+        is UpdateFailureReason.SaveFailed -> UpdatePhase.FailedSave
         UpdateFailureReason.InstallPermissionUnavailable -> UpdatePhase.FailedPermission
         UpdateFailureReason.InstallerLaunchFailed -> UpdatePhase.FailedInstaller
     }
@@ -300,7 +292,6 @@ internal fun UpdateStatusSection(
                 UpdateActionRow {
                     Button(
                         onClick = onInstallReady,
-                        enabled = activeBackoffUntil == null,
                         modifier = Modifier.heightIn(min = 48.dp),
                         shape = appFullShape(),
                     ) {
@@ -319,7 +310,9 @@ internal fun UpdateStatusSection(
             }
 
             is UpdateStatus.Failed -> {
-                if (status.reason is UpdateFailureReason.MetadataRequired && activeBackoffUntil != null) {
+                val needsCheck = status.reason is UpdateFailureReason.MetadataRequired ||
+                    (status.reason as? UpdateFailureReason.SaveFailed)?.requiresCheck == true
+                if (needsCheck && activeBackoffUntil != null) {
                     Text(
                         text = stringResource(R.string.update_error_rate_limited, formatTime(activeBackoffUntil)),
                         style = MaterialTheme.typography.bodySmall,
@@ -524,10 +517,17 @@ private fun PhaseAnnouncement(
         UpdatePhase.FailedPackageMissing -> stringResource(R.string.update_package_missing)
         UpdatePhase.FailedMetadataRequired -> stringResource(R.string.update_metadata_required)
         UpdatePhase.FailedIntegrity -> stringResource(R.string.update_error_integrity)
-        UpdatePhase.FailedSaveSnapshot -> stringResource(R.string.update_error_save_snapshot)
-        UpdatePhase.FailedSavePending -> stringResource(R.string.update_error_save_pending)
-        UpdatePhase.FailedSavePermission -> stringResource(R.string.update_error_save_permission)
-        UpdatePhase.FailedSaveClaim -> stringResource(R.string.update_error_save_claim)
+        UpdatePhase.FailedSave -> {
+            val reason = (status as UpdateStatus.Failed).reason as UpdateFailureReason.SaveFailed
+            stringResource(
+                when (reason.step) {
+                    UpdateSaveStep.ReleaseSnapshot -> R.string.update_error_save_snapshot
+                    UpdateSaveStep.PendingInstall -> R.string.update_error_save_pending
+                    UpdateSaveStep.PermissionMarker -> R.string.update_error_save_permission
+                    UpdateSaveStep.PermissionClaim -> R.string.update_error_save_claim
+                },
+            )
+        }
         UpdatePhase.FailedPermission -> stringResource(R.string.update_error_permission)
         UpdatePhase.FailedInstaller -> stringResource(R.string.update_error_installer)
     }
@@ -658,6 +658,7 @@ private fun FailedActions(
             is UpdateFailureReason.InsufficientStorage -> {
                 Button(
                     onClick = onRetry,
+                    enabled = reason !is UpdateFailureReason.SaveFailed || !reason.requiresCheck || activeBackoffUntil == null,
                     modifier = Modifier.heightIn(min = 48.dp),
                     shape = appFullShape(),
                 ) {
