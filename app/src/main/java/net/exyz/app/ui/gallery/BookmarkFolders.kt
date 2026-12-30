@@ -25,6 +25,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import net.exyz.app.R
 import net.exyz.app.model.BookmarkFilter
 import net.exyz.app.model.BookmarkFolder
@@ -46,25 +49,24 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.ui.theme.appFullShape
 
-internal class BookmarkPostsState {
-    var filter by mutableStateOf<BookmarkFilter>(BookmarkFilter.All)
+internal class BookmarkPostsState(initialFilter: BookmarkFilter = BookmarkFilter.All) {
+    var filter by mutableStateOf(initialFilter)
     var selection by mutableStateOf<Set<Long>?>(null)
-
-    fun effectiveFilter(folders: List<BookmarkFolder>): BookmarkFilter {
-        val requested = filter
-        return if (requested is BookmarkFilter.Folder && folders.none { it.folderId == requested.folderId }) {
-            BookmarkFilter.All
-        } else requested
-    }
 }
 
+private val bookmarkPostsSaver = Saver<BookmarkPostsState, String>(
+    save = { Json.encodeToString(BookmarkFilter.serializer(), it.filter) },
+    restore = { BookmarkPostsState(Json.decodeFromString(BookmarkFilter.serializer(), it)) },
+)
+
 @Composable
-internal fun rememberBookmarkPostsState(site: Site): BookmarkPostsState = remember(site) { BookmarkPostsState() }
+internal fun rememberBookmarkPostsState(site: Site): BookmarkPostsState =
+    rememberSaveable(site.id, saver = bookmarkPostsSaver) { BookmarkPostsState() }
 
 @Composable
 internal fun BookmarkPostsContent(
     state: BookmarkPostsState,
-    folders: List<BookmarkFolder>,
+    folders: List<BookmarkFolder>?,
     assignments: Map<Long, String?>,
     posts: List<Post>,
     contentFiltered: Boolean,
@@ -84,12 +86,12 @@ internal fun BookmarkPostsContent(
     bottomBarHeight: Dp = 0.dp,
     interactive: Boolean = true,
 ) {
-    val requested = state.filter
-    val filter = state.effectiveFilter(folders)
+    if (folders == null) return
+    val filter = state.filter
     val selectedFolder = (filter as? BookmarkFilter.Folder)?.let { selected ->
         folders.firstOrNull { it.folderId == selected.folderId }
     }
-    val visible = remember(posts, assignments, filter) { posts.filterByBookmarkFolder(assignments, filter) }
+    val visible = remember(posts, assignments, filter, folders) { posts.filterByBookmarkFolder(assignments, filter, folders) }
     val visibleIds = remember(visible) { visible.mapTo(hashSetOf()) { it.id } }
     val selection = state.selection?.intersect(visibleIds)
     var create by remember { mutableStateOf(false) }
@@ -97,9 +99,9 @@ internal fun BookmarkPostsContent(
     var delete by remember { mutableStateOf<BookmarkFolder?>(null) }
     var move by remember { mutableStateOf<Set<Long>?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(requested, filter, interactive) {
-        if (interactive && requested != filter) {
-            state.filter = filter
+    LaunchedEffect(filter, selectedFolder, interactive) {
+        if (interactive && filter is BookmarkFilter.Folder && selectedFolder == null) {
+            state.filter = BookmarkFilter.All
             grid.reset()
         }
     }

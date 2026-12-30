@@ -1,5 +1,6 @@
 package net.exyz.app.ui.navigation
 
+import net.exyz.app.model.BookmarkFilter
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.state.normalizeSearchQuery
 import net.exyz.app.state.PostVisitJournal
@@ -83,10 +84,11 @@ internal class AppNavigator(
         postId: Long,
         source: PostDetailSource = PostDetailSource.from(activeDestination()),
         profileTab: ProfileTab = ProfileTab.UPLOADS,
+        bookmarkFilter: BookmarkFilter? = null,
     ) {
         if (current.visiblePostId() == postId) return
         val profileEntryId = if (source == PostDetailSource.PROFILE) (current as? AppRoute.UserProfile)?.entryId else null
-        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab)
+        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab, bookmarkFilter = bookmarkFilter)
         visits?.open(next)
         backStack.add(next)
     }

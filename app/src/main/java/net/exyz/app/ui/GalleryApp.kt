@@ -866,6 +866,7 @@ internal fun GalleryApp(
                     },
                 )
             } else if (target == Destination.Bookmarks) {
+                val filter = bookmarkPostsState.filter
                 BookmarkPostsContent(
                     state = bookmarkPostsState,
                     folders = bookmarkFolders,
@@ -878,7 +879,7 @@ internal fun GalleryApp(
                     pendingFavorites = account.pendingFavoriteIds,
                     open = {
                         siteSession.postCache.put(it)
-                        navigator.openPost(it.id, PostDetailSource.BOOKMARKS)
+                        navigator.openPost(it.id, PostDetailSource.BOOKMARKS, bookmarkFilter = filter)
                     },
                     bookmark = libraryVm::toggleBookmark,
                     favorite = { if (account.signedIn) siteSession.toggleFavorite(it) else navigator.openLogin() },
@@ -1589,11 +1590,8 @@ internal fun GalleryApp(
                                             val byId = originPosts.associateBy { it.id }
                                             historyDetailOrder?.mapNotNull(byId::get) ?: originPosts
                                         }
-                                        Destination.Bookmarks -> {
-                                            val filter = bookmarkPostsState.effectiveFilter(bookmarkFolders)
-                                            remember(originPosts, bookmarkAssignments, filter) {
-                                                originPosts.filterByBookmarkFolder(bookmarkAssignments, filter)
-                                            }
+                                        Destination.Bookmarks -> remember(originPosts, bookmarkAssignments, route.bookmarkFilter, bookmarkFolders) {
+                                            originPosts.filterByBookmarkFolder(bookmarkAssignments, route.bookmarkFilter, bookmarkFolders)
                                         }
                                         else -> originPosts
                                     }
@@ -1848,7 +1846,7 @@ internal fun GalleryApp(
 
     bookmarkPickerPost?.let { picked ->
         BookmarkFolderPicker(
-            folders = bookmarkFolders,
+            folders = bookmarkFolders.orEmpty(),
             title = stringResource(if (picked.id in savedIds) R.string.bookmark_move_to_folder else R.string.bookmark_choose_folder),
             dismiss = { bookmarkPickerPost = null },
             createFolder = libraryVm::createBookmarkFolder,

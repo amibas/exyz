@@ -2,6 +2,7 @@ package net.exyz.app.ui.navigation
 
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
+import net.exyz.app.model.BookmarkFilter
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.ui.account.SettingsSection
 
@@ -82,6 +83,7 @@ internal sealed interface AppRoute : NavKey {
         val profileEntryId: String? = null,
         val profileTab: ProfileTab = ProfileTab.UPLOADS,
         val entryId: String = java.util.UUID.randomUUID().toString(),
+        val bookmarkFilter: BookmarkFilter? = null,
     ) : AppRoute
 
     @Serializable data class UserProfile(

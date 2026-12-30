@@ -1,5 +1,6 @@
 package net.exyz.app.model
 
+import kotlinx.serialization.Serializable
 import java.util.Locale
 
 /** A local, Site-scoped named group holding zero or more Post Bookmarks. */
@@ -52,20 +53,25 @@ internal fun validateBookmarkFolderName(
     return BookmarkFolderNameValidation.Valid(name)
 }
 
-/** Selected folder scope on the Bookmarks -> Posts view. */
+/** Lightweight scope shared by the Bookmarks list and details opened from it. */
+@Serializable
 internal sealed interface BookmarkFilter {
-    data object All : BookmarkFilter
-    data object Uncategorized : BookmarkFilter
-    data class Folder(val folderId: String) : BookmarkFilter
+    @Serializable data object All : BookmarkFilter
+    @Serializable data object Uncategorized : BookmarkFilter
+    @Serializable data class Folder(val folderId: String) : BookmarkFilter
 }
 
 internal fun List<Post>.filterByBookmarkFolder(
     folderByPostId: Map<Long, String?>,
-    filter: BookmarkFilter,
+    filter: BookmarkFilter?,
+    folders: List<BookmarkFolder>?,
 ): List<Post> = when (filter) {
+    null -> emptyList()
     BookmarkFilter.All -> this
-    BookmarkFilter.Uncategorized -> filter { folderByPostId[it.id] == null }
-    is BookmarkFilter.Folder -> filter { folderByPostId[it.id] == filter.folderId }
+    BookmarkFilter.Uncategorized -> filter { it.id in folderByPostId && folderByPostId[it.id] == null }
+    is BookmarkFilter.Folder -> if (folders.orEmpty().any { it.folderId == filter.folderId }) {
+        filter { folderByPostId[it.id] == filter.folderId }
+    } else emptyList()
 }
 
 internal val bookmarkFolderOrder = compareBy<BookmarkFolder> { it.createdAt }.thenBy { it.folderId }
