@@ -4,7 +4,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -30,17 +32,60 @@ class AppendRetryTest {
     @Test fun masonryRetainsRetryFocus() = retry(GalleryLayoutMode.MASONRY, narrow = false)
     @Test fun narrowListRetainsRetryFocus() = retry(GalleryLayoutMode.LIST, narrow = true)
 
+    @Test fun backgroundFailureKeepsTheReadingPositionAndDoesNotRestartWhenRevisited() {
+        lateinit var scroll: PostGridScrollStates
+        var waiting by mutableStateOf(false)
+        var error by mutableStateOf<Int?>(null)
+        var requests = 0
+        val posts = List(30) { index -> post(100L + index) }
+        compose.setContent {
+            ExyzTheme {
+                scroll = rememberPostGridScrollStates()
+                PostGrid(
+                    posts = posts, saved = emptySet(), states = scroll,
+                    display = GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST),
+                    loading = false, page = 1, ranked = false, hasMore = true,
+                    error = error, empty = R.string.empty_discovery,
+                    more = { requests++; waiting = true }, previousPage = null,
+                    pageChanging = waiting, refresh = {}, open = {}, bookmark = {},
+                    pendingFavorites = emptySet(), showStats = false, filtered = false, favorite = {},
+                    reserveBottomBar = true, bottomBarHeight = 80.dp, toolbarBottomPadding = 96.dp,
+                )
+            }
+        }
+        compose.runOnIdle { scroll.list.requestScrollToItem(posts.size) }
+        compose.onNodeWithText(context.getString(R.string.append_loading)).assertIsDisplayed()
+        compose.runOnIdle { scroll.list.requestScrollToItem(8, 11) }
+        compose.runOnIdle {
+            assertEquals(1, requests)
+            waiting = false
+            error = R.string.network_error
+        }
+        compose.runOnIdle {
+            assertEquals(8 to 11, scroll.position(GalleryLayoutMode.LIST))
+            scroll.list.requestScrollToItem(posts.size)
+        }
+        val reason = compose.onNodeWithText(context.getString(R.string.append_network)).assertIsDisplayed()
+        val menu = compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).assertIsDisplayed()
+        check(!menu.fetchSemanticsNode().boundsInRoot.overlaps(reason.fetchSemanticsNode().boundsInRoot))
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
+    private fun post(id: Long) = Post(
+        id = id, preview = "", sample = "", original = "", video = "", ext = "png",
+        width = 300, height = 300, score = 0, favorites = 0, rating = "s", artists = emptyList(),
+        tags = emptyList(), description = "", favorited = false,
+    )
+
     private fun retry(layout: GalleryLayoutMode, narrow: Boolean) {
         var requests = 0
         var error by mutableStateOf<Int?>(null)
         var waiting by mutableStateOf(false)
         var complete by mutableStateOf(false)
-        val post = Post(
-            id = 100L, preview = "", sample = "", original = "", video = "", ext = "png",
-            width = 300, height = 300, score = 0, favorites = 0, rating = "s", artists = emptyList(),
-            tags = emptyList(), description = "", favorited = false,
-        )
+        val post = post(100L)
         compose.setContent {
+            val input = LocalInputModeManager.current
+            LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
             val density = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(density.density, if (narrow) 2f else 1f)) {
                 ExyzTheme {
@@ -73,11 +118,17 @@ class AppendRetryTest {
         retry.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
         val bounds = retry.fetchSemanticsNode().boundsInRoot
         retry.performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.mainClock.autoAdvance = false
         retry.performKeyInput { pressKey(Key.Enter) }
+        compose.mainClock.advanceTimeBy(48)
         val busy = compose.onNodeWithContentDescription(context.getString(R.string.retry))
         busy.assertIsFocused().assertIsNotEnabled().performKeyInput { pressKey(Key.Enter) }
         compose.onAllNodes(live).assertCountEquals(1)
         assertEquals(bounds, busy.fetchSemanticsNode().boundsInRoot)
+        compose.mainClock.advanceTimeBy(300)
+        busy.assertIsFocused().assertIsNotEnabled()
+        assertEquals(bounds, busy.fetchSemanticsNode().boundsInRoot)
+        compose.mainClock.autoAdvance = true
         compose.runOnIdle {
             assertEquals(2, requests)
             waiting = false
@@ -97,5 +148,7 @@ class AppendRetryTest {
         compose.onNodeWithText("#100").assertIsDisplayed()
         compose.onNodeWithText("#101").assertIsDisplayed()
         compose.onAllNodes(live).assertCountEquals(0)
+        compose.onRoot().performKeyInput { pressKey(Key.Tab) }
+        compose.onAllNodes(isFocused()).assertCountEquals(1)
     }
 }

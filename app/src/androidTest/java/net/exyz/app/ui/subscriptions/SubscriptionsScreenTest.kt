@@ -226,7 +226,7 @@ class SubscriptionsScreenTest {
                 )
             }
         }
-        composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.append_network)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
         composeRule.runOnIdle { assertEquals(1, retries) }
     }

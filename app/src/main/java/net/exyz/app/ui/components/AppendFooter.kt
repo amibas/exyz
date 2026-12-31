@@ -39,6 +39,8 @@ private val summaries = mapOf(
 @Composable
 internal fun AppendFooter(@StringRes error: Int?, retry: () -> Unit, modifier: Modifier = Modifier) {
     val waiting = error == null
+    // Delay only the visual indicator. The slot, status and interaction guard apply immediately.
+    val showIndicator = rememberDelayedLoading(waiting)
     var retrying by remember { mutableStateOf(false) }
     var expanded by remember(error) { mutableStateOf(false) }
     val retryLabel = stringResource(R.string.retry)
@@ -70,12 +72,19 @@ internal fun AppendFooter(@StringRes error: Int?, retry: () -> Unit, modifier: M
                 }
             Box(
                 Modifier.width(buttonWidth.coerceAtLeast(48.dp)).heightIn(min = 48.dp)
-                    .background(if (waiting) colors.surfaceContainer else colors.secondaryContainer, appFullShape())
+                    .then(if (waiting && !retrying) Modifier else Modifier.background(
+                        if (waiting) colors.surfaceContainer else colors.secondaryContainer, appFullShape(),
+                    ))
                     .then(action),
                 contentAlignment = Alignment.Center,
             ) {
-                if (waiting) ExpressiveLoadingIndicator(Modifier.size(24.dp).clearAndSetSemantics {})
-                else Text(retryLabel, style = labelStyle, color = colors.onSecondaryContainer)
+                when {
+                    showIndicator -> ExpressiveLoadingIndicator(Modifier.size(24.dp).clearAndSetSemantics {})
+                    !waiting -> Text(retryLabel, style = labelStyle, color = colors.onSecondaryContainer)
+                    retrying -> Text(retryLabel, Modifier.clearAndSetSemantics {}, style = labelStyle,
+                        color = colors.onSurfaceVariant)
+                    else -> Spacer(Modifier.size(24.dp))
+                }
             }
             Spacer(Modifier.width(8.dp))
             BoxWithConstraints(Modifier.weight(1f)) {
