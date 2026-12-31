@@ -238,7 +238,7 @@ internal class PoolDetailController(
                 } else {
                     job?.cancel()
                     job = null
-                    _state.value = _state.value.copy(loadingMore = false, appending = false)
+                    restoreInterruptedBatch()
                 }
             }
             val explicitTargetId = if (retryUnresolved) current.startDecision?.unresolvedTarget?.postId
@@ -344,9 +344,19 @@ internal class PoolDetailController(
         job = scope.launch { fetch(token, batch) }
     }
 
+    private fun restoreInterruptedBatch() {
+        val failure = failedBatches.values.firstOrNull()
+        _state.value = _state.value.copy(
+            loading = false,
+            loadingMore = false,
+            error = failure?.message,
+            appending = failure?.append == true,
+        )
+    }
+
     fun retry() {
         val current = _state.value
-        val batch = failedBatches.keys.firstOrNull() ?: return
+        val (batch, failure) = failedBatches.entries.firstOrNull() ?: return
         if (current.pool == null || current.loading || current.loadingMore) return
         if (batch >= batches.size) return
         val token = generation
@@ -355,6 +365,7 @@ internal class PoolDetailController(
             error = null,
             loading = initial,
             loadingMore = !initial,
+            appending = failure.append,
         )
         job = scope.launch { fetch(token, batch) }
     }
@@ -439,7 +450,7 @@ internal class PoolDetailController(
         } catch (error: Throwable) {
             if (error is CancellationException) {
                 if (token == generation && !targeted) {
-                    _state.value = _state.value.copy(loading = false, loadingMore = false, appending = false)
+                    restoreInterruptedBatch()
                 }
                 throw error
             }

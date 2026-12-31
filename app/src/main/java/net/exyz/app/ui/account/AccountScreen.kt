@@ -304,13 +304,14 @@ private fun ThemeSetting(
     val measurer = rememberTextMeasurer()
     val style = MaterialTheme.typography.labelMedium
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val availableWidth = maxWidth
         // Each segment must fit even when selected (6 dp each side, 18 dp icon and 8 dp gap).
         val widest = options.maxOf { (_, label) -> measurer.measure(label, style, softWrap = false).size.width }
         val segmentWidth = (constraints.maxWidth - with(LocalDensity.current) { 32.dp.roundToPx() }) / options.size
         if (widest + with(LocalDensity.current) { 38.dp.roundToPx() } <= segmentWidth) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                ToggleButtonGroup(options, themeMode, onSelect, maxGroupWidth = maxWidth)
+                ToggleButtonGroup(options, themeMode, onSelect, maxGroupWidth = availableWidth)
             }
         } else {
             var show by rememberSaveable { mutableStateOf(false) }
