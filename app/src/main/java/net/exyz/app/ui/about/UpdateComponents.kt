@@ -41,6 +41,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -60,7 +61,7 @@ import net.exyz.app.data.ReleaseNotesParser
 import net.exyz.app.state.UpdateFailureReason
 import net.exyz.app.state.UpdateSaveStep
 import net.exyz.app.state.UpdateStatus
-import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.components.OperationIndicator
 import net.exyz.app.ui.theme.appFullShape
 import java.text.DateFormat
 import java.time.Instant
@@ -180,34 +181,17 @@ internal fun UpdateStatusSection(
             )
         }
 
+        val retryCheck = status is UpdateStatus.Failed && status.reason is UpdateFailureReason.Network && status.release == null
+        val showCheck = when (status) {
+            UpdateStatus.Idle, UpdateStatus.Current, UpdateStatus.NoRelease, UpdateStatus.Checking,
+            is UpdateStatus.PermissionRequired, is UpdateStatus.ReadyToInstall -> true
+            is UpdateStatus.Available -> showCheckOnAvailable
+            is UpdateStatus.Failed -> retryCheck || status.reason is UpdateFailureReason.MetadataRequired ||
+                status.reason is UpdateFailureReason.InvalidRelease || status.reason is UpdateFailureReason.RateLimited
+            else -> false
+        }
         when (status) {
-            UpdateStatus.Idle, UpdateStatus.Current, UpdateStatus.NoRelease -> {
-                CheckButton(
-                    checking = false,
-                    enabled = activeBackoffUntil == null,
-                    onClick = onCheck,
-                )
-                if (lastCheckedAtMillis != null && (status == UpdateStatus.Idle || status == UpdateStatus.Current)) {
-                    Text(
-                        text = stringResource(R.string.update_last_checked, formatDateTime(lastCheckedAtMillis)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-                if (activeBackoffUntil != null) {
-                    Text(
-                        text = stringResource(R.string.update_error_rate_limited, formatTime(activeBackoffUntil)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-
-            UpdateStatus.Checking -> {
-                CheckButton(checking = true, enabled = false, onClick = onCheck)
-            }
+            UpdateStatus.Idle, UpdateStatus.Current, UpdateStatus.NoRelease, UpdateStatus.Checking -> Unit
 
             is UpdateStatus.Available -> {
                 UpdateActionRow {
@@ -234,9 +218,6 @@ internal fun UpdateStatusSection(
                             Text(stringResource(R.string.update_later))
                         }
                     }
-                }
-                if (showCheckOnAvailable) {
-                    CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
                 }
             }
 
@@ -276,7 +257,6 @@ internal fun UpdateStatusSection(
                     ) {
                         Text(stringResource(R.string.update_open_settings))
                     }
-                    CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
                     if (onLater != null) {
                         TextButton(
                             onClick = onLater,
@@ -297,7 +277,6 @@ internal fun UpdateStatusSection(
                     ) {
                         Text(stringResource(R.string.update_install_now))
                     }
-                    CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
                     if (onLater != null) {
                         TextButton(
                             onClick = onLater,
@@ -320,15 +299,41 @@ internal fun UpdateStatusSection(
                         textAlign = TextAlign.Center,
                     )
                 }
-                FailedActions(
+                if (!showCheck || status.reason is UpdateFailureReason.InvalidRelease) FailedActions(
                     reason = status.reason,
                     activeBackoffUntil = activeBackoffUntil,
                     hasVerifiedApk = status.release != null && status.apkFile != null,
                     downloadLabelRes = downloadLabelRes,
-                    onCheck = onCheck,
                     onRetry = onRetry,
                     onInstallReady = onInstallReady,
                     onOpenPermissionSettings = onOpenPermissionSettings,
+                )
+            }
+        }
+
+        // Keep the focus target mounted across checking, failure and retry.
+        if (showCheck) {
+            CheckButton(
+                checking = status == UpdateStatus.Checking,
+                enabled = activeBackoffUntil == null,
+                onClick = if (retryCheck) onRetry else onCheck,
+            )
+        }
+        if (status == UpdateStatus.Idle || status == UpdateStatus.Current || status == UpdateStatus.NoRelease) {
+            if (lastCheckedAtMillis != null && (status == UpdateStatus.Idle || status == UpdateStatus.Current)) {
+                Text(
+                    text = stringResource(R.string.update_last_checked, formatDateTime(lastCheckedAtMillis)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            if (activeBackoffUntil != null) {
+                Text(
+                    text = stringResource(R.string.update_error_rate_limited, formatTime(activeBackoffUntil)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
                 )
             }
         }
@@ -593,20 +598,13 @@ private fun FailedActions(
     activeBackoffUntil: Long?,
     hasVerifiedApk: Boolean,
     @StringRes downloadLabelRes: Int,
-    onCheck: () -> Unit,
     onRetry: () -> Unit,
     onInstallReady: () -> Unit,
     onOpenPermissionSettings: () -> Unit,
 ) {
     UpdateActionRow {
         when (reason) {
-            is UpdateFailureReason.RateLimited -> {
-                CheckButton(
-                    checking = false,
-                    enabled = activeBackoffUntil == null,
-                    onClick = onCheck,
-                )
-            }
+            is UpdateFailureReason.RateLimited -> Unit
             is UpdateFailureReason.InvalidRelease -> {
                 Button(
                     onClick = {},
@@ -616,7 +614,6 @@ private fun FailedActions(
                 ) {
                     Text(stringResource(downloadLabelRes))
                 }
-                CheckTextButton(enabled = activeBackoffUntil == null, onClick = onCheck)
             }
             is UpdateFailureReason.InstallPermissionUnavailable -> {
                 Button(
@@ -636,13 +633,7 @@ private fun FailedActions(
                     Text(stringResource(R.string.update_install_now))
                 }
             }
-            is UpdateFailureReason.MetadataRequired -> {
-                CheckButton(
-                    checking = false,
-                    enabled = activeBackoffUntil == null,
-                    onClick = onCheck,
-                )
-            }
+            is UpdateFailureReason.MetadataRequired -> Unit
             is UpdateFailureReason.PackageMissing,
             is UpdateFailureReason.IntegrityMismatch -> {
                 Button(
@@ -676,29 +667,16 @@ private fun CheckButton(
     onClick: () -> Unit,
 ) {
     FilledTonalButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp),
+        onClick = { if (enabled && !checking) onClick() },
+        enabled = checking || enabled,
+        modifier = Modifier.heightIn(min = 48.dp).semantics { if (checking) disabled() },
         shape = appFullShape(),
     ) {
-        if (checking) {
-            ExpressiveLoadingIndicator(Modifier.size(18.dp), color = LocalContentColor.current)
-        } else {
-            Icon(Icons.Default.Refresh, contentDescription = null)
+        OperationIndicator(checking, 18.dp, LocalContentColor.current) {
+            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
         }
         Spacer(Modifier.width(8.dp))
-        Text(stringResource(if (checking) R.string.update_checking else R.string.update_check))
-    }
-}
-
-@Composable
-private fun CheckTextButton(enabled: Boolean, onClick: () -> Unit) {
-    TextButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.heightIn(min = 48.dp),
-    ) {
-        Text(stringResource(R.string.update_check))
+        Text(stringResource(R.string.update_check), textAlign = TextAlign.Center)
     }
 }
 
