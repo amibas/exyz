@@ -20,7 +20,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -39,7 +38,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.sqrt
 import net.exyz.app.R
 import net.exyz.app.ui.GalleryChrome
 import net.exyz.app.model.ActionPlacement
@@ -98,12 +96,11 @@ internal fun PostCard(
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     val action = rememberPostAction(post.id, enabled, focus, restoreFocus, open)
-    val cardShape = MaterialTheme.shapes.large
     Card(
         modifier = action.modifier,
         onClick = action.open,
         enabled = enabled,
-        shape = cardShape,
+        shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -124,18 +121,6 @@ internal fun PostCard(
             val actionsInFooter = bookmarkInFooter || favoriteInFooter
             val footerPadding = 8.dp
             val footerWidth = cellWidth - footerPadding * 2
-            val bottomPadding = when {
-                !actionsInFooter -> 4.dp
-                compact -> 24.dp
-                else -> with(LocalDensity.current) {
-                    // Keep the outer corner of the square target inside the rounded card.
-                    val radius = cardShape.bottomEnd.toPx(Size.Zero, this)
-                    val horizontal = (radius - footerPadding.roundToPx()).coerceAtLeast(0f)
-                    val inset = radius - sqrt(radius * radius - horizontal * horizontal)
-                    // Leave a pixel for rounding the vertical padding.
-                    maxOf(4.dp, (inset + 1f).toDp())
-                }
-            }
             val bothActions = bookmarkInFooter && favoriteInFooter
             val scoreWidth = if (showStats) 16.dp + with(LocalDensity.current) { 16.sp.toDp() } else 0.dp
             val useActionsMenu = bothActions && footerWidth < ShortcutSize * 2 + 8.dp
@@ -196,7 +181,7 @@ internal fun PostCard(
                 if (hasFooter) Column(
                     Modifier.fillMaxWidth().padding(
                         horizontal = footerPadding,
-                    ).padding(top = 4.dp, bottom = bottomPadding),
+                    ).padding(top = 4.dp, bottom = if (actionsInFooter) 24.dp else 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (compact && title != null) CardTitle(title)
