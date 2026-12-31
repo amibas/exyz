@@ -168,7 +168,7 @@ internal fun PostGrid(
         }
         val target = if (showGallery) 1f else 0f
         if (reveal.value != target) {
-            reveal.animateTo(target, tween(180, easing = ExyzMotion.EmphasizedDecelerate))
+            reveal.animateTo(target, tween(140, easing = ExyzMotion.EmphasizedDecelerate))
         }
     }
     val revealFinished by remember { derivedStateOf { !reveal.isRunning && reveal.value == 1f } }

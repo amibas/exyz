@@ -295,11 +295,11 @@ internal fun SearchScreen(
                                     visible = sidePaneVisible,
                                     modifier = Modifier.fillMaxHeight(),
                                     enter = expandHorizontally(
-                                        tween(260, easing = ExyzMotion.EmphasizedDecelerate),
+                                        tween(220, easing = ExyzMotion.EmphasizedDecelerate),
                                         expandFrom = Alignment.Start,
                                     ) + fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)),
                                     exit = shrinkHorizontally(
-                                        tween(220, easing = ExyzMotion.EmphasizedAccelerate),
+                                        tween(180, easing = ExyzMotion.EmphasizedAccelerate),
                                         shrinkTowards = Alignment.Start,
                                     ) + fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
                                     label = "search side pane",
