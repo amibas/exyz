@@ -2,17 +2,64 @@
   <img src="assets/icon.svg" width="112" alt="Exyz app icon">
 </p>
 
-# Exyz
+<h1 align="center">Exyz</h1>
 
-[简体中文](README.zh-CN.md) · **English**
+<p align="center">
+  <b>Exyz</b> is an unofficial Android client for <a href="https://e621.net/">e621</a>, <a href="https://blep.art/">Blep</a>, and <a href="https://floofgens.net/">Floofgens</a>.<br>
+  Kotlin and Jetpack Compose render a native Material 3 interface, while Rust handles API requests.
+</p>
 
-Exyz is an unofficial Android client for e621, Blep, and Floofgens. Kotlin and Jetpack Compose render the native Material 3 interface, which defaults to the e621 Hexagon dark palette, while Rust handles API requests. You can browse, search by tag and bookmark posts without signing in.
+<p align="center">
+  <a href="README.zh-CN.md">简体中文</a>
+  ·
+  <a href="#download">Download</a>
+  ·
+  <a href="#screenshots">Screenshots</a>
+  ·
+  <a href="#implemented-features">Features</a>
+  ·
+  <a href="#build-locally">Build</a>
+  ·
+  <a href="#roadmap">Roadmap</a>
+  ·
+  <a href="#licensing">License</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/amibas/exyz/releases/latest"><img src="https://img.shields.io/github/v/release/amibas/exyz?label=Release&color=blue" alt="Latest release"></a>
+  <a href="https://github.com/amibas/exyz/actions/workflows/android.yml"><img src="https://img.shields.io/github/actions/workflow/status/amibas/exyz/android.yml?label=CI" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/amibas/exyz?color=green" alt="License"></a>
+  <a href="#build-locally"><img src="https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android" alt="Android 8.0+"></a>
+</p>
+
+## 📥 Download
+
+The latest APK is on the [Releases page](https://github.com/amibas/exyz/releases/latest): download the `.apk` and verify it with the `.sha256` beside it. Exyz requires Android 8.0 (API 26) or newer on ARM64 or x86_64.
+
+You can browse, search by tag and bookmark posts without signing in.
 
 **Switching sites:** Open the drawer and select **e621**, **Blep**, or **Floofgens** at the top. Each site has separate sign-in, bookmarks, downloads and content filters. Signed-in account preferences are synced with the selected site; guest settings remain on this device.
 
 **Network access:** Exyz does not provide VPN, proxy, or any other network-circumvention service or functionality. Access to e621, Blep, and Floofgens depends on your network connection.
 
-## Screenshots
+## Table of contents
+
+**Using Exyz**
+
+- [Download](#download)
+- [Screenshots](#screenshots)
+- [Implemented features](#implemented-features)
+
+**Contributing**
+
+- [Modules and projects used](#modules-and-projects-used)
+- [Build locally](#build-locally)
+- [GitHub Actions](#github-actions)
+- [Roadmap](#roadmap)
+- [Licensing](#licensing)
+- [Acknowledgments](#acknowledgments)
+
+## 📸 Screenshots
 
 | Discover | Search | Popular |
 |---|---|---|
@@ -22,52 +69,55 @@ Exyz is an unofficial Android client for e621, Blep, and Floofgens. Kotlin and J
 |---|---|---|
 | <img src="assets/screenshots/artwork-en.png" width="240" alt="Artwork details with video controls, post information, and a download button"> | <img src="assets/screenshots/downloads-en.png" width="240" alt="Downloads page with a grouped pool, a completed download, and overflow menus"> | <img src="assets/screenshots/settings-en.png" width="240" alt="Settings page with theme mode, color palette, and corner radius controls"> |
 
-## Implemented features
+## ✨ Implemented features
 
-### Browsing and search
+### 🧭 Browsing and search
 
-- Sort Discover by upload date, trending activity, score, or favorite count. Browse the official daily, weekly, and monthly charts in Popular, including past dates.
-- Browse and search **Pools** across e621, Blep, and Floofgens by name or description, filter by series or collection, sort by update time, post count, creation date, or name, and preview content-filtered covers. Open a pool detail screen for its rich-text description, ordered post grid, **Continue reading / Start reading** action, and **Download pool**.
-- Follow artists locally without signing in via **Subscriptions** (drawer and wide-screen rail). Subscribe from artwork details, long-press an artist tag, or manage subscriptions with artist-category autocomplete. Browse an aggregated deduplicated feed with a per-artist filter strip, `NEW` badges, and unread counts.
-- Revisit recently opened artworks in **History** (drawer and wide-screen rail, capped at 500 posts per site, recording artwork detail opens only). Entries are filtered dynamically against active safe mode and blacklist rules without deleting hidden rows; pause/resume recording, delete individual items, or clear history from History or **Settings → General**.
-- Switch galleries (Discover, Search, Popular, Bookmarks, Favorites, Subscriptions, and History) between masonry, aligned grid, and list views. Set a fixed column count and preview height, choose a thumbnail title (post ID, artist, or hidden) and which artwork details to show, including score, bookmark and favorite buttons, and optionally animate GIFs. Each gallery page can follow global display settings or keep its own.
-- Search with tag suggestions and autocomplete for filters such as `order:` and `rating:`. Use Advanced search to filter by sort order, upload date, file type, and more. Save frequently used queries to run again later.
-- Open Pools, Subscriptions, Bookmarks, History, Favorites, Downloads, and Settings from the drawer or wide-screen navigation rail while keeping the compact 3-item bottom bar. Pull down to refresh, or use the floating menu to refresh or jump to the top.
+- Sort Discover by upload date, trending activity, score, or favorites, and browse the daily, weekly, and monthly charts in Popular.
+- Browse, search, filter, and sort **Pools** across all three sites, with rich-text details, an ordered post grid, and one-tap pool downloads.
+- Follow artists locally via **Subscriptions** for a deduplicated feed with a filter strip, `NEW` badges, and unread counts.
+- Revisit recent artworks in **History** (up to 500 per site), filtered live against safe mode and blacklist rules.
+- Switch galleries between masonry, grid, and list views with fixed columns, preview height, and per-page or global display settings.
+- Search with tag suggestions, `order:`/`rating:` autocomplete, Advanced search, and saved queries.
+- Reach every section from the drawer or wide-screen rail while keeping the compact 3-item bottom bar.
 
-### Artwork and reading
+### 🎨 Artwork and reading
 
-- View images, GIFs, videos, and comments in artwork details. Tags are grouped by category, and long groups are collapsed by default. Long-press a tag to look up its meaning, add it to a search, exclude it, or subscribe to an artist.
-- Read community **Image notes** and translations in artwork details, the fullscreen image viewer, and the pool reader. Note boxes stay aligned while zooming and panning; tap any box to open the reading card with formatted markup (`<tn>` translator notes, inline styles, HTML entities), copy text, step prev/next, retry on load failure, and toggle note visibility globally.
-- Swipe through pools in site order, jump to the first or last page, or zoom in on the current image. **Reading progress** is recorded automatically per `(Site, poolId)` across online reading, pool bookmarks, and offline downloads, showing **Continue reading (N/M)** with safe fallback when a saved page is hidden or removed.
-- Open parent or child posts or browse more work by the same artist from artwork details, with inline switching on multi-artist collaborations.
-- Scrub through videos, skip forward or back, change playback speed, or loop playback. Playback position and speed carry over when entering or leaving fullscreen.
+- View images, GIFs, videos, and comments, with category-grouped tags and long-press actions (lookup, search, exclude, subscribe).
+- Vote on posts and comments, see and undo your vote, and quote, edit, or hide your own comments.
+- Read **Image notes** and translations in details, the fullscreen viewer, and the pool reader, with zoom-aligned, tappable boxes.
+- Swipe pools, jump to any page, and zoom; **reading progress** syncs across online reading, pool bookmarks, and offline downloads.
+- Open parent/child posts or more work by the same artist, with inline switching on multi-artist collaborations.
+- Scrub, skip, change speed, or loop videos, with playback position and speed preserved across fullscreen.
 
-### Downloads and offline viewing
+### 📥 Downloads and offline viewing
 
-- Download the original file for a single artwork or download all visible posts in a pool. Each pool appears as one entry in Downloads; tap it to resume at your shared reading progress (or jump directly to a match while filtering).
-- Optionally **Save image notes on download** (enabled by default): notes and original image dimensions are fetched non-blockingly and stored in Room with zero `.notes.json` sidecar files, keeping exported and shared media clean. Offline notes render with zoom/pan alignment in both the Downloads image viewer and offline pool reader, serve as fallback when live note fetches fail on downloaded posts, and can be manually refreshed or backfilled for legacy downloads.
-- Search downloads by filename, artist, tag, pool name or ID. Filter by status, media or grouping. Track progress and real-time speed, cancel tasks, or retry failed downloads. Deleting a download keeps files and offline notes still used by another download.
-- Until your site’s content filters are confirmed, Downloads shows numbered entries and their status. You can cancel or delete entries. Eligible media, search, sharing and export return when your filters are available.
-- View media from its downloaded file, with video thumbnails generated offline. New installs default to app-private storage (with export/share to public folders), and you can switch save locations (`Exyz` under Download, Pictures, or Movies), concurrent download limits, Wi-Fi-only downloads, and completion notifications.
+- Download a single artwork or a whole pool, resuming at your shared reading progress.
+- Optionally save image notes on download (default on), stored in Room with zero `.notes.json` sidecar files.
+- Search, filter, cancel, retry, and track downloads with real-time speed; deleting keeps files still used elsewhere.
+- Downloads show numbered entries until your site's content filters are confirmed.
+- View downloaded media offline and configure storage location, concurrency, Wi-Fi-only downloads, and notifications.
 
-### Accounts and local data
+### 👤 Accounts and local data
 
-- **Post Bookmarks** stay on your device; heart **Favorites** sync with the selected site. Single-tap the bookmark star to save directly to **Uncategorized**, or long-press the star to assign a site-scoped **Bookmark Folder**. Bookmarks includes a top **Posts / Pools** switcher: the **Posts** tab provides an `All / Uncategorized / <folders>` filter strip, folder CRUD (deleting a folder returns bookmarks to Uncategorized), and single or batch moving; the **Pools** tab renders offline-capable **Pool Bookmarks** with reading progress and one-tap **Continue / Start reading**.
-- Sign in with each site’s username and API key to sync supported profile, blacklist, safe-mode and comment preferences. Guest settings stay on the device. Search all online favorites by tag, artist tag or post ID (such as `#12345`), filter by file type or rating, and change sort order.
-- Export and restore a single versioned JSON **Backup** covering all three sites (`e621`, `blep`, and `floofgens`) under **Settings → General → Backup & Restore** using Android’s system file picker (SAF, no broad storage permissions). Backups include settings, saved searches, guest preferences/blacklists, post bookmarks, bookmark folders, pool bookmarks, reading progress, artist subscriptions, optional browsing history, and optional signed-in accounts while excluding downloaded media, download records, recent searches, and offline notes. Including accounts requires a confirmed passphrase and encrypts the entire payload with PBKDF2-HMAC-SHA256 + AES-256-GCM; imports let you preview and clear the loaded backup, support **Merge (default)** and **Replace**, report per-site partial results with only verified changes applied, safely skip already-completed work on in-process retry, prompt again if restore impact changes (or ask you to re-open the backup after process death), re-seal credentials into `AndroidKeyStore`, and refresh live UI state immediately.
-- Backup v1 keeps each artist’s starting point and individual read Posts above it. Merge combines reads for the same Site and artist. Replace uses the file’s records. Omitted Sites and categories keep their local data. Older versions only recognize the starting point, so some read Posts may appear new again and a new export from those versions loses the individual reads.
-- Preferences DataStore holds settings, and Room 3 holds post bookmarks, bookmark folders, pool bookmarks, reading progress, artist subscriptions, browsing history, download records, and offline notes. Existing data migrates automatically during upgrades, and sign-in credentials are stored separately with `AndroidKeyStore` encryption.
+- **Post Bookmarks** stay on-device while **Favorites** sync with the site; organize bookmarks into site-scoped folders.
+- Sign in with a username and API key to sync preferences, and search favorites by tag, artist, or post ID.
+- Browse user profiles with their uploads and public favorites, kept separate from artist galleries.
+- Export and restore a versioned JSON **Backup** for all three sites, with optional passphrase-encrypted accounts.
+- Backup v1 tracks each artist's read position and merges or replaces on restore.
+- Settings live in DataStore, local data in Room 3, and credentials in `AndroidKeyStore`.
 
-### Appearance and updates
+### 🖌️ Appearance and updates
 
-- Choose English or Simplified Chinese, follow the system theme or select light or dark mode, switch palettes, adjust the global corner radius, and configure card shortcuts and tag layout. Android 12+ supports bottom bar backdrop blur.
-- Choose **e621 Hexagon** (blue and gold), **Blep Bloodlust** (charcoal and gold), or **Floofgens Minty** (mint and gold) under **Settings → Appearance → Theme palette**. All three support light and dark mode. Switching sites keeps your chosen palette.
-- Set the default image and video quality and the default fullscreen orientation.
-- Check for updates in About or enable startup checks in Settings. When an update is available, open its GitHub Release page to download it.
+- Pick a language, theme, palette, corner radius, and card/tag layout, with Android 12+ backdrop blur.
+- Choose **e621 Hexagon**, **Blep Bloodlust**, or **Floofgens Minty** palettes (all light and dark).
+- Set default image/video quality and fullscreen orientation.
+- Check for updates in About or on startup.
 
-Tag display and the local safe-mode switch in Content preferences are saved separately for each site and shared by guests and accounts on that site. Upgrades retain your old settings for the last site you used. Other sites start with safe mode on. If either the local or account switch is on, only safe-rated posts are shown. Ratings come from the site. Follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
+> [!IMPORTANT]
+> Tag display and the local safe-mode switch in Content preferences are saved separately for each site and shared by guests and accounts on that site. Upgrades retain your old settings for the last site you used; other sites start with safe mode on. If either the local or account switch is on, only safe-rated posts are shown. Ratings come from the site — follow its terms and local laws. Keep API keys out of logs, screenshots and issue reports.
 
-## Modules and projects used
+## 🧩 Modules and projects used
 
 | Module | Responsibilities and dependencies |
 | --- | --- |
@@ -79,11 +129,11 @@ Tag display and the local safe-mode switch in Content preferences are saved sepa
 
 All three clients use [reqwest](https://github.com/seanmonstar/reqwest) and [rustls](https://github.com/rustls/rustls) for HTTPS, [Serde](https://serde.rs/) for JSON and [thiserror](https://github.com/dtolnay/thiserror) for errors. Run the blocking e621-api and blep-api clients on a worker thread. Floofgens-api supports asynchronous requests only.
 
-## Build locally
+## 🔨 Build locally
 
 Site palettes are pre-generated. Regular builds do not require Bun. After changing the seed colors or tone assignments, run `bun tools/generate-site-palettes.mjs` to regenerate all three sites’ light and dark schemes with Material Color Utilities.
 
-Install JDK 17 (or 21), Android SDK Platform 37.1, Build Tools 36.0.0, NDK 27.2.12479018, stable Rust and rustup. The project uses Gradle 9.9.4, Android Gradle Plugin 9.5.3 and built-in Kotlin support, targeting Android SDK 37 (`compileSdk 37.1`). Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. The app supports Android 8.0+ on ARM64 and x86_64.
+Install JDK 17 (or 21), the Android SDK with Platform and Build Tools, the NDK, stable Rust and rustup. Set `JAVA_HOME` and `ANDROID_HOME` and put Cargo on PATH. Pinned toolchain versions live in [`app/build.gradle.kts`](app/build.gradle.kts) and [`gradle/wrapper/gradle-wrapper.properties`](gradle/wrapper/gradle-wrapper.properties). The app targets Android SDK 37 and supports Android 8.0+ on ARM64 and x86_64.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
@@ -104,7 +154,7 @@ cargo test --locked -p blep-api --test client -- --ignored
 
 For focused JVM and device tests with PowerShell 7, see [verification](docs/verification.md).
 
-## GitHub Actions
+## 🚀 GitHub Actions
 
 Pull requests, `main` pushes, release tags, and manual [Android CI](.github/workflows/android.yml) runs check Rust formatting and tests, run JVM unit tests, Android test compilation, and Android lint, and build and verify a dual-ABI APK (using Gradle build cache and parallel workers; docs-only pull requests take a fast path that skips heavy builds). Download `Exyz-debug` from the run page for 14 days. Debug signing keys may differ between runs.
 
@@ -112,13 +162,9 @@ On code PRs and non-tag builds, `android-smoke` runs the Pool reading tests on a
 
 Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to build the unsigned release APK alongside verification in one Gradle pass, then sign and publish it with its SHA-256 checksum to GitHub Releases in a separate job. Missing signing credentials stop publication.
 
-## Roadmap
+## 🗺️ Roadmap
 
-### Users and community
-
-- [ ] Browse user profiles, uploads and public favorites. Keep artist galleries separate from uploader profiles.
-- [ ] Vote on posts and comments, see your current vote and undo it.
-- [ ] Quote comments in replies and edit or hide your own comments.
+Work is tracked as [GitHub issues](https://github.com/amibas/exyz/issues). The directions below are the user-facing highlights.
 
 ### Tags and search
 
@@ -126,7 +172,7 @@ Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `AND
 - [ ] Browse tags by category, explore aliases and implications, and add tags to a search or blacklist from tag details.
 - [ ] Follow tags and enable new-post notifications for saved searches.
 
-## Licensing
+## ⚖️ Licensing
 
 Licenses apply by module. They are not alternatives for the entire project.
 
@@ -135,7 +181,7 @@ Licenses apply by module. They are not alternatives for the entire project.
 
 Third-party dependencies and tools retain their own licenses. These licenses do not cover artwork hosted on the sites.
 
-## Acknowledgments
+## 🙏 Acknowledgments
 
 Thank you to the maintainers and communities of [e621](https://e621.net/), [Blep](https://blep.art/), and [Floofgens](https://floofgens.net/). Their public APIs and documentation made our standalone Rust clients possible. We also thank the artists who share their work and the contributors who add tags and source information.
 
