@@ -113,6 +113,7 @@ internal class GalleryFeed(
         val state = current.value
         if ((queryRequired && !state.hasSearch) || !ready()) return
         val requestSession = session()
+        if (!reset && state.sessionEpoch != requestSession) return
         val version = cacheVersion()
         val replacePage = paginated()
         var page = when {
@@ -120,7 +121,7 @@ internal class GalleryFeed(
             targetPage != null -> targetPage
             else -> state.page + step
         }
-        val keepContent = reset && state.posts.isNotEmpty()
+        val keepContent = reset && state.sessionEpoch == requestSession && state.posts.isNotEmpty()
         val safe = safeOnly()
         val tags = buildSearchTags(state.query, safe, state.sort, state.rankingPeriod, state.filters, site)
         val auth = credentials()
@@ -173,6 +174,8 @@ internal class GalleryFeed(
                     } else {
                         it.copy(
                             posts = if (wasReset || replacePage) visible else pager.merge(it.posts, visible),
+                            sessionEpoch = requestSession,
+                            refreshed = wasReset && keepContent,
                             page = page,
                             endReached = endReached,
                             loading = false,

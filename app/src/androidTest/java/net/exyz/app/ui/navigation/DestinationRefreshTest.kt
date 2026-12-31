@@ -154,6 +154,7 @@ class DestinationRefreshTest {
         @Volatile var settingsMode: String = "ok"
         @Volatile var remoteSafe: Boolean = true
         @Volatile var remoteBlocked: String = ""
+        @Volatile var allowSearch: CompletableDeferred<Unit>? = null
         @Volatile var allowSecondSettings: CompletableDeferred<Unit>? = null
         val secondSettingsStarted = AtomicBoolean(false)
         private fun post(id: Long, rating: String = "s") =
@@ -179,6 +180,7 @@ class DestinationRefreshTest {
                         if (isListQuery) {
                             searchTags += tags
                             listCalls += ListCall("search", tags, "rating:s" in tags, username)
+                            allowSearch?.let { gate -> runBlocking { withTimeout(15_000) { gate.await() } } }
                         }
                         if (failed) """{"err":{"code":"network"}}"""
                         else """{"ok":[${post(11, "s")},${post(12, "e")}]}"""
@@ -254,6 +256,7 @@ class DestinationRefreshTest {
         }
 
         override fun close() {
+            allowSearch?.complete(Unit)
             allowSecondSettings?.complete(Unit)
             container.release()
             scope.cancel()
@@ -517,6 +520,45 @@ class DestinationRefreshTest {
             badge("subscriptions_unread_artist_a").assertDoesNotExist()
             badge("subscriptions_unread_all").assertDoesNotExist()
             h.assertPersisted(progress, readPostIds = readIds)
+        }
+    }
+
+    @Test fun discoveryShowsOneStatusWhileLoadingAndRefreshing() =
+        verifyLoadingFeedback(DestinationCase.DISCOVERY)
+
+    @Test fun searchShowsOneStatusWhileLoadingAndRefreshing() =
+        verifyLoadingFeedback(DestinationCase.SEARCH)
+
+    private fun verifyLoadingFeedback(case: DestinationCase) {
+        Harness().use { h ->
+            val stack = case.initialStack()
+            val loading = targetContext.getString(R.string.loading_art)
+            fun waitForLoading() {
+                compose.waitUntil(8_000) {
+                    compose.onAllNodesWithContentDescription(loading).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithContentDescription(loading).assertIsDisplayed()
+            }
+            h.allowSearch = CompletableDeferred()
+            compose.setContent {
+                ExyzTheme { GalleryApp(h.container, h.settings, h.downloads, h.updates, {}, stack) {} }
+            }
+            waitForLoading()
+            h.allowSearch?.complete(Unit)
+            waitForText("#11")
+            compose.onNodeWithContentDescription(loading).assertDoesNotExist()
+
+            h.allowSearch = CompletableDeferred()
+            compose.runOnIdle {
+                h.container.session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = ""))
+            }
+            waitForLoading()
+            compose.onNodeWithText("#11").assertIsDisplayed()
+            compose.onNodeWithText("#12").assertDoesNotExist()
+            h.allowSearch?.complete(Unit)
+            waitForText("#12")
+            compose.onNodeWithContentDescription(loading).assertDoesNotExist()
+            assertEquals(listOf(case.safeTags, case.unsafeTags), h.searchTags.toList())
         }
     }
 

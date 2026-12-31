@@ -21,10 +21,10 @@ import net.exyz.app.state.visibleList
 import net.exyz.app.ui.search.FavoriteSearch
 
 @Composable
-internal fun PostGridScrollStates.FollowPage(loading: Boolean, page: Int, display: GalleryDisplaySettings) {
-    LaunchedEffect(loading, page) {
-        if (loading) reset()
-        else if (display.paginated && page > 0) animateScrollToTop(display.layoutMode)
+internal fun PostGridScrollStates.FollowPage(page: Int, display: GalleryDisplaySettings, refreshed: Boolean) {
+    LaunchedEffect(page) {
+        if (page == 0) reset()
+        else if (display.paginated && !refreshed) animateScrollToTop(display.layoutMode)
     }
 }
 
@@ -117,7 +117,9 @@ internal class FeedResults(
             },
         )
     }
-    override val posts = model.siteSession.visibleList(state.posts)
+    override val posts = if (state.sessionEpoch == model.siteSession.epoch.get()) {
+        model.siteSession.visibleList(state.posts)
+    } else emptyList()
     override val loading = state.loading
     override val page = state.page
     override val ranked = !search && state.sort == SortMode.TOP_SCORE
@@ -132,7 +134,7 @@ internal class FeedResults(
     override fun more() = model.loadMore()
     override val previousPage: (() -> Unit)? = if (display.paginated) model::previousPage else null
     override val goToPage: ((Int) -> Unit)? = if (display.paginated) model::goToPage else null
-    override val refresh = model::refresh
+    override val refresh = model::requestRefresh
 }
 
 internal class PopularResults(

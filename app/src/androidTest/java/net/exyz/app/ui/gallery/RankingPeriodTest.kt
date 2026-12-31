@@ -111,6 +111,90 @@ class RankingPeriodTest {
         }
     }
 
+    @Test fun shortLoadsSkipTheIndicatorAndLongLoadsExposeOneStatus() {
+        val description = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.loading_art)
+        var loading by mutableStateOf(false)
+        var posts by mutableStateOf(emptyList<Post>())
+        compose.setContent {
+            ExyzTheme {
+                PostGrid(
+                    posts = posts, saved = emptySet(), states = rememberPostGridScrollStates(),
+                    display = GalleryDisplaySettings(), loading = loading, page = 1, ranked = false,
+                    hasMore = false, error = null, empty = R.string.empty_search,
+                    more = {}, previousPage = null, pageChanging = false, refresh = {},
+                    open = {}, bookmark = {}, pendingFavorites = emptySet(), showStats = false,
+                    filtered = false, favorite = {},
+                )
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { loading = true }
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithContentDescription(description).assertDoesNotExist()
+        compose.runOnIdle { loading = false; posts = listOf(post(1)) }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithContentDescription(description).assertDoesNotExist()
+        compose.runOnIdle { loading = true }
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithContentDescription(description).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithContentDescription(description).assertIsDisplayed()
+        compose.onNodeWithText("#1").assertIsDisplayed()
+        compose.runOnIdle { loading = false }
+        compose.mainClock.advanceTimeBy(48)
+        compose.onNodeWithContentDescription(description).assertDoesNotExist()
+        compose.runOnIdle { loading = true; posts = emptyList() }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithContentDescription(description).assertIsDisplayed()
+    }
+
+    @Test fun refreshKeepsVisiblePostAndFallsBackWhenItDisappears() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val display = GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST, paginated = true)
+        var posts by mutableStateOf((1L..40L).map(::post))
+        var loading by mutableStateOf(false)
+        var error by mutableStateOf<Int?>(null)
+        var page by mutableStateOf(2)
+        var refreshed by mutableStateOf(false)
+        lateinit var grid: PostGridScrollStates
+        compose.setContent {
+            ExyzTheme {
+                grid = rememberPostGridScrollStates()
+                grid.FollowPage(page, display, refreshed)
+                PostGrid(
+                    posts = posts, saved = emptySet(), states = grid, display = display,
+                    loading = loading, page = page, ranked = false, hasMore = true,
+                    error = error, refreshError = error != null, empty = R.string.empty_discovery,
+                    more = { page++ }, previousPage = {}, pageChanging = false,
+                    refresh = { loading = true }, open = {}, bookmark = {}, pendingFavorites = emptySet(),
+                    showStats = false, filtered = false, favorite = {},
+                )
+            }
+        }
+        compose.runOnIdle { grid.list.requestScrollToItem(15, 12) }
+        val anchor = compose.onNodeWithText("#16")
+        val top = anchor.fetchSemanticsNode().boundsInRoot.top
+        compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()
+        compose.onNodeWithText(context.getString(R.string.refresh)).performClick()
+        anchor.assertIsDisplayed()
+        compose.runOnIdle { loading = false; error = R.string.network_error }
+        anchor.assertIsDisplayed()
+        compose.runOnIdle { error = null; loading = true }
+        compose.runOnIdle {
+            posts = listOf(post(100)) + posts
+            page = 1
+            refreshed = true
+            loading = false
+        }
+        assertEquals(top, anchor.fetchSemanticsNode().boundsInRoot.top, 1f)
+        compose.runOnIdle { loading = true }
+        compose.runOnIdle { posts = (41L..50L).map(::post); loading = false }
+        anchor.assertDoesNotExist()
+        compose.onNodeWithText("#50").assertIsDisplayed()
+        compose.runOnIdle { refreshed = false; page++ }
+        compose.onNodeWithText("#41").assertIsDisplayed()
+    }
+
     private fun post(id: Long) = Post(
         id = id, preview = "", sample = "", original = "", video = "", ext = "png",
         width = 300, height = 300, score = 0, favorites = 0, rating = "s", artists = emptyList(),

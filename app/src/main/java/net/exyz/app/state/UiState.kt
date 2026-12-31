@@ -20,6 +20,8 @@ data class GalleryUiState(
     val endReached: Boolean = false,
     val error: Int? = null,
     val refreshFailed: Boolean = false,
+    val refreshed: Boolean = false,
+    val sessionEpoch: Long? = null,
 ) {
     val hasSearch: Boolean get() = query.isNotEmpty() || filters.isNotEmpty()
 }

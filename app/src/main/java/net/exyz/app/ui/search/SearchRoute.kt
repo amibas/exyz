@@ -63,7 +63,7 @@ internal fun SearchRoute(
     val controls = settings.displayControls(Destination.Search)
     val results = rememberFeedResults(model, state, controls.display, viewport.grid, search = true)
     var paneVisible by rememberSaveable { mutableStateOf(route.isBlank) }
-    SideEffect { viewport.present(controls.display, state.page, results.posts) }
+    SideEffect { viewport.present(controls.display, state.page, results.posts, state.refreshed) }
     val active = navigator.current == route
     chrome.TrackScroll(active, viewport.grid, controls.display)
     if (active) {

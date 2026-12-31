@@ -147,6 +147,10 @@ internal class FeedViewModel(
         refresh()
     }
 
+    fun requestRefresh() {
+        if (!feed.state.value.loading) refresh()
+    }
+
     fun refresh() {
         if (active && siteSession.isFilterPolicyReady()) {
             dirty = false
