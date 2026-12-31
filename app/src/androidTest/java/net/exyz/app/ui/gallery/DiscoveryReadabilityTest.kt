@@ -82,6 +82,13 @@ class DiscoveryReadabilityTest {
             check(!layouts.single().hasVisualOverflow) { "Clipped $text at $width dp, scale $scale" }
             return compose.onNodeWithText(text)
         }
+        fun checkChoices(ids: List<Int>, selected: Int) {
+            for (label in ids) {
+                val choice = readable(label).assertHasClickAction()
+                if (label == selected) choice.assertIsSelected() else choice.assertIsNotSelected()
+            }
+            readable(destination.hint(sort, PopularScale.DAY))
+        }
         fun selectAll(ids: List<Int>) {
             val first = readable(ids.first()).assertIsSelected()
             val last = readable(ids.last())
@@ -90,20 +97,21 @@ class DiscoveryReadabilityTest {
             compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
             first.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }.assertIsFocused()
             for ((index, id) in ids.withIndex()) {
-                val option = readable(id).assertHasClickAction()
+                val option = compose.onNodeWithText(resources.getString(id))
                 if (index > 0) {
                     option.performKeyInput { pressKey(Key.Tab) }.assertIsFocused()
                     option.performKeyInput { pressKey(Key.Enter) }
                 }
-                option.assertIsSelected()
-                readable(id)
-                readable(destination.hint(sort, PopularScale.DAY))
+                checkChoices(ids, id)
             }
         }
-        selectAll(listOf(R.string.newest, R.string.hot, R.string.ranking, R.string.most_saved))
+        val sorts = listOf(R.string.newest, R.string.hot, R.string.ranking, R.string.most_saved)
+        selectAll(sorts)
         readable(R.string.ranking).performClick()
+        checkChoices(sorts, R.string.ranking)
         selectAll(listOf(R.string.rank_day, R.string.rank_week, R.string.rank_month, R.string.rank_all_time))
         readable(R.string.newest).performClick()
+        checkChoices(sorts, R.string.newest)
         compose.onNodeWithText(resources.getString(R.string.rank_day)).assertDoesNotExist()
     }
 }
