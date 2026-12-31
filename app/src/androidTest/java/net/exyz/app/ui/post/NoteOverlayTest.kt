@@ -74,7 +74,7 @@ class NoteOverlayTest {
         compose.onNodeWithText("2 / 2").assertIsDisplayed()
         compose.onNodeWithText(context.getString(R.string.copy_note)).assertIsDisplayed()
 
-        compose.onNodeWithText(context.getString(R.string.close)).performClick()
+        compose.onNodeWithText(context.getString(R.string.close_note)).performClick()
         compose.onNodeWithText("Second note").assertDoesNotExist()
 
         compose.onRoot().performTouchInput { doubleClick(Offset(2f, 2f)) }

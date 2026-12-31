@@ -25,7 +25,7 @@ class PolicyVisibilityTest {
     @get:Rule val compose = createComposeRule()
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val note = context.getString(R.string.note_item, 65)
-    private val close = context.getString(R.string.close)
+    private val close = context.getString(R.string.close_image_viewer)
     private val view = hasText(context.getString(R.string.download_view)) and hasAnyAncestor(isPopup())
 
     private fun menu() = compose.onNodeWithContentDescription(context.getString(R.string.more_actions)).performClick()

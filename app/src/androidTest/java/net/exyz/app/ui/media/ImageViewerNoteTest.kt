@@ -48,21 +48,33 @@ class ImageViewerNoteTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val note = Note(1, 7, 100, 100, 120, 120, true, "Translation")
         var showNotes by mutableStateOf(true)
+        var viewing by mutableStateOf(true)
         compose.setContent {
             ImageViewer(
                 post = post(),
                 notes = listOf(note),
                 showNotes = showNotes,
                 onToggleShowNotes = { showNotes = it },
-                close = {},
+                close = { viewing = false },
             )
         }
 
-        compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1)).performClick()
+        val target = compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1))
+        target.performClick()
         compose.onNodeWithText("Translation").assertIsDisplayed()
+        val viewer = compose.onNodeWithContentDescription(context.getString(R.string.close_image_viewer))
+        viewer.assertHasClickAction()
+        compose.onNodeWithText(context.getString(R.string.close_note)).performClick()
+        compose.onNodeWithText("Translation").assertDoesNotExist()
+        compose.runOnIdle { check(viewing) }
+        target.performClick()
         compose.onNodeWithText(context.getString(R.string.hide_notes)).performClick()
         compose.onNodeWithText("Translation").assertDoesNotExist()
         compose.runOnIdle { assertFalse(showNotes) }
+        compose.onNodeWithText(context.getString(R.string.show_notes)).performClick()
+        target.assertExists()
+        viewer.performClick()
+        compose.runOnIdle { assertFalse(viewing) }
     }
 
     @Test

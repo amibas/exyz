@@ -261,10 +261,10 @@ class SharedPoolSmokeTest {
         compose.onNode(SemanticsMatcher("Open downloaded image") {
             it.config.getOrNull(SemanticsActions.OnClick)?.label == openImage
         }).performSemanticsAction(SemanticsActions.OnClick)
-        compose.onNodeWithContentDescription(target.getString(R.string.close)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(target.getString(R.string.close_image_viewer)).assertIsDisplayed()
         compose.onNodeWithText(target.getString(R.string.download_refresh_notes)).assertDoesNotExist()
         compose.onNodeWithText(target.getString(R.string.retry_notes)).assertDoesNotExist()
-        compose.onNodeWithContentDescription(target.getString(R.string.close)).performClick()
+        compose.onNodeWithContentDescription(target.getString(R.string.close_image_viewer)).performClick()
         compose.onNodeWithContentDescription(target.getString(R.string.artwork_previous_page)).performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription(target.getString(R.string.note_item, 12)).fetchSemanticsNodes().isNotEmpty() }
         withTimeout(10_000) {

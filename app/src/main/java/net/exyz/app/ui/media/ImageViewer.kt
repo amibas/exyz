@@ -181,7 +181,7 @@ internal fun ImageViewer(
                 }
             }
             FilledTonalIconButton(close) {
-                Icon(Icons.Default.Close, stringResource(R.string.close))
+                Icon(Icons.Default.Close, stringResource(R.string.close_image_viewer))
             }
         }
         if (showNotes && supportsNotes) selectedNote?.let { note ->

@@ -1,0 +1,8 @@
+<resources>
+    <string name="close_image_viewer">Close image viewer</string>
+    <string name="close_note">Close note</string>
+    <string name="open_reader">Open reader</string>
+    <string name="open_options">Open options</string>
+    <string name="description_expanded">Expanded</string>
+    <string name="description_collapsed">Collapsed</string>
+</resources>

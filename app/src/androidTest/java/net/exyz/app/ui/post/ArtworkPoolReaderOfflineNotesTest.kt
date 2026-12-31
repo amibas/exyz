@@ -338,7 +338,7 @@ class ArtworkPoolReaderOfflineNotesTest {
         compose.waitUntil(5_000) { settled.get() }
         assertTrue(file.delete())
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
-        val close = context.getString(R.string.close)
+        val close = context.getString(R.string.close_image_viewer)
         compose.waitUntil(5_000) { missing.get() || compose.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithContentDescription(close).assertDoesNotExist()
     }
@@ -644,7 +644,7 @@ class ArtworkPoolReaderOfflineNotesTest {
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
         compose.waitForIdle()
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription(context.getString(R.string.close))
+            compose.onAllNodesWithContentDescription(context.getString(R.string.close_image_viewer))
                 .fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText(refreshLabel).assertDoesNotExist()
@@ -797,7 +797,7 @@ class ArtworkPoolReaderOfflineNotesTest {
         }
 
         val refreshLabel = context.getString(R.string.download_refresh_notes)
-        val closeLabel = context.getString(R.string.close)
+        val closeLabel = context.getString(R.string.close_image_viewer)
         val noteLabel = context.getString(R.string.note_item, 1)
         compose.waitUntil(5_000) {
             compose.onAllNodesWithText(refreshLabel).fetchSemanticsNodes().isNotEmpty()

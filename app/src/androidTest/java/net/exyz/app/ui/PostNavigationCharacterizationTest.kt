@@ -682,14 +682,14 @@ class PostNavigationCharacterizationTest {
         assertEquals(visited, g.history())
         assertEquals(readerProgress, g.progress())
         detailControl(label(R.string.view_original)).performClick()
-        awaitOne(hasContentDescription(label(R.string.close))).assertIsDisplayed()
+        awaitOne(hasContentDescription(label(R.string.close_image_viewer))).assertIsDisplayed()
         compose.runOnIdle { g.filter("tag_11") }
         waitText(label(R.string.filtered_post))
-        compose.onNodeWithContentDescription(label(R.string.close)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(label(R.string.close_image_viewer)).assertDoesNotExist()
         evidence("overlay.hidden", "history=${g.history()} progress=${g.progress()}")
         compose.runOnIdle { g.filter("") }
         waitDetail(11)
-        compose.onNodeWithContentDescription(label(R.string.close)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(label(R.string.close_image_viewer)).assertDoesNotExist()
         assertEquals(visited, g.history())
         assertEquals(readerProgress, g.progress())
     }

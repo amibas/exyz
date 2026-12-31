@@ -181,7 +181,7 @@ internal fun NoteReadingCard(
                     OutlinedButton(onPrevious, enabled = index > 0, shape = appFullShape()) { Text(stringResource(R.string.previous_note)) }
                     OutlinedButton(onNext, enabled = index < count - 1, shape = appFullShape()) { Text(stringResource(R.string.next_note)) }
                 }
-                Button(onClick = onClose, shape = appFullShape()) { Text(stringResource(R.string.close)) }
+                Button(onClick = onClose, shape = appFullShape()) { Text(stringResource(R.string.close_note)) }
             }
         }
     }
