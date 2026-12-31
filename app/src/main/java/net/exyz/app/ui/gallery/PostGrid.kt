@@ -60,7 +60,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
 import net.exyz.app.R
+import net.exyz.app.ui.GalleryChrome
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
@@ -151,6 +155,7 @@ internal fun PostGrid(
     selectedPostIds: Set<Long>? = null,
     onRemoveHistory: ((Post) -> Unit)? = null,
     deferLoadMore: Boolean = false,
+    focus: GalleryChrome? = null,
 ) {
     val showGallery = !loading || posts.isNotEmpty()
     val reveal = remember { Animatable(if (showGallery) 1f else 0f) }
@@ -169,6 +174,28 @@ internal fun PostGrid(
     }
     val revealFinished by remember { derivedStateOf { !reveal.isRunning && reveal.value == 1f } }
     val postActionsEnabled = order == null || (!orderChanged && revealFinished)
+    val pending = focus?.keyboardPost
+    val restoreTarget = if (focus != null && pending != null) {
+        val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+        val visible by remember(states, display.layoutMode, pending) {
+            derivedStateOf {
+                when (display.layoutMode) {
+                    GalleryLayoutMode.MASONRY -> states.masonry.layoutInfo.visibleItemsInfo.any { it.key == pending }
+                    GalleryLayoutMode.GRID -> states.grid.layoutInfo.visibleItemsInfo.any { it.key == pending }
+                    GalleryLayoutMode.LIST -> states.list.layoutInfo.visibleItemsInfo.any { it.key == pending }
+                }
+            }
+        }
+        val ready = lifecycle == Lifecycle.State.RESUMED && !loading && postActionsEnabled
+        LaunchedEffect(pending, ready, visible) {
+            if (ready && !visible) {
+                // A restored Search can still be placing its saved anchor on the first frame.
+                withFrameNanos { }
+                if (!visible) focus.rememberKeyboardPost(null)
+            }
+        }
+        pending.takeIf { ready && visible }
+    } else null
     val galleryModifier = Modifier.fillMaxSize().graphicsLayer {
         alpha = if (orderChanged) 0f else reveal.value
     }
@@ -182,6 +209,8 @@ internal fun PostGrid(
         val post = posts[index]
         PostCard(
             post = post,
+            focus = focus,
+            restoreFocus = post.id == restoreTarget,
             saved = post.id in saved,
             rank = if (ranked) rankOffset + index + 1 else null,
             display = display,
@@ -346,6 +375,8 @@ internal fun PostGrid(
                     ) {
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, post ->
                             PostListRow(
+                                focus = focus,
+                                restoreFocus = post.id == restoreTarget,
                                 rank = if (ranked) rankOffset + index + 1 else null,
                                 post = post,
                                 saved = post.id in saved,

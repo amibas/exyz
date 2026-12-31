@@ -7,6 +7,7 @@ import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
+import net.exyz.app.ui.GalleryChrome
 import net.exyz.app.state.FavoritesUiState
 import net.exyz.app.state.FavoritesViewModel
 import net.exyz.app.state.FeedViewModel
@@ -57,9 +58,11 @@ internal sealed class GalleryResults {
         bottomBarHeight: Dp,
         showBottomBar: Boolean,
         restoringSearch: Boolean,
+        focus: GalleryChrome?,
     ) {
         PostGrid(
             posts = posts, saved = saved, states = grid, display = display,
+            focus = focus,
             loading = loading, page = page, ranked = ranked, discoverySort = discoverySort,
             rankingPeriod = rankingPeriod, hasMore = hasMore, error = error, refreshError = refreshError,
             empty = empty, more = ::more, previousPage = previousPage, goToPage = goToPage,

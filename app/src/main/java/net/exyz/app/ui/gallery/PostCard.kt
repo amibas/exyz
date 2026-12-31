@@ -11,6 +11,8 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,6 +20,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -32,6 +39,7 @@ import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import net.exyz.app.R
+import net.exyz.app.ui.GalleryChrome
 import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.displayArtists
@@ -39,6 +47,31 @@ import net.exyz.app.model.Post
 import net.exyz.app.model.ThumbnailTitleMode
 import net.exyz.app.ui.media.ArtworkImage
 import net.exyz.app.ui.media.artworkThumbnail
+
+private class PostAction(val modifier: Modifier, val open: () -> Unit)
+
+@Composable
+private fun rememberPostAction(
+    id: Long, enabled: Boolean, focus: GalleryChrome?, restoreFocus: Boolean, open: () -> Unit,
+): PostAction {
+    if (focus == null) return PostAction(Modifier, open)
+    val input = LocalInputModeManager.current
+    val requester = remember(id) { FocusRequester() }
+    var focused by remember(id) { mutableStateOf(false) }
+    if (restoreFocus && enabled) {
+        LaunchedEffect(id) {
+            // Let the returning scene finish placing its card before requesting keyboard focus.
+            withFrameNanos { }
+            if (input.inputMode == InputMode.Keyboard) requester.requestFocus()
+            focus.rememberKeyboardPost(null)
+        }
+    }
+    return PostAction(Modifier.focusRequester(requester).onFocusChanged { focused = it.isFocused }) {
+        val keyboard = focused && input.inputMode == InputMode.Keyboard
+        open()
+        focus.rememberKeyboardPost(id.takeIf { keyboard })
+    }
+}
 
 @Composable
 internal fun PostCard(
@@ -58,10 +91,14 @@ internal fun PostCard(
     moveBookmark: (() -> Unit)? = null,
     selection: Boolean? = null,
     onRemoveHistory: (() -> Unit)? = null,
+    focus: GalleryChrome? = null,
+    restoreFocus: Boolean = false,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
+    val action = rememberPostAction(post.id, enabled, focus, restoreFocus, open)
     Card(
-        onClick = open,
+        modifier = action.modifier,
+        onClick = action.open,
         enabled = enabled,
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -226,13 +263,16 @@ internal fun PostListRow(
     moveBookmark: (() -> Unit)? = null,
     selection: Boolean? = null,
     onRemoveHistory: (() -> Unit)? = null,
+    focus: GalleryChrome? = null,
+    restoreFocus: Boolean = false,
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     val bookmarkPlacement = display.bookmarkPlacement.outsideSelection(selection)
     val favoritePlacement = display.favoritePlacement.outsideSelection(selection)
     val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE && moveBookmark == null
     val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE && moveBookmark == null
-    Card(onClick = open, enabled = enabled, modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(),
+    val action = rememberPostAction(post.id, enabled, focus, restoreFocus, open)
+    Card(onClick = action.open, enabled = enabled, modifier = action.modifier.widthIn(max = 800.dp).fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {

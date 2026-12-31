@@ -103,8 +103,9 @@ internal val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>>
     },
 )
 
-internal class GalleryBarState {
+internal class GalleryEntryState {
     // Search routes include their entry ID, even when two entries have the same query.
+    val keyboardPosts = mutableStateMapOf<AppRoute, Long>()
     val hidden = mutableStateMapOf<AppRoute, Pair<GalleryLayoutMode, Boolean>>()
 }
 
@@ -117,9 +118,16 @@ internal class GalleryChrome(
     private val barVisible: Boolean,
     val openMenu: () -> Unit,
     private val route: AppRoute,
-    private val bars: GalleryBarState,
+    private val navigator: AppNavigator,
+    private val bars: GalleryEntryState,
     val savedDrawerChanged: (Boolean) -> Unit,
 ) {
+    val keyboardPost get() = bars.keyboardPosts[route]
+    fun rememberKeyboardPost(id: Long?) {
+        if (id == null) bars.keyboardPosts.remove(route)
+        else if ((navigator.current as? AppRoute.PostDetail)?.postId == id) bars.keyboardPosts[route] = id
+    }
+
     val bottomBarHidden get() = route in bars.hidden
     val showBottomBar get() = barVisible && !bottomBarHidden
 
@@ -216,9 +224,10 @@ internal fun NavigationFrame(
     val useRail = layout.useNavigationRail
     val isTopLevel = currentRoute.isTopLevel
     var searchDrawerOpen by remember { mutableStateOf(false) }
-    val bars = remember(session, sessionEpoch, windowSize) { GalleryBarState() }
+    val bars = remember(session, sessionEpoch, windowSize) { GalleryEntryState() }
     LaunchedEffect(bars, currentRoute) {
         bars.hidden.keys.toList().filterNot { it in backStack }.forEach { bars.hidden.remove(it) }
+        bars.keyboardPosts.keys.toList().filterNot { it in backStack }.forEach { bars.keyboardPosts.remove(it) }
     }
     val bottomBarHidden = currentRoute in bars.hidden
     val reserve = !useRail && settings.showBottomBar
@@ -231,12 +240,15 @@ internal fun NavigationFrame(
     }
     fun navigate(target: Destination) {
         onNavigate(target)
-        if (navigator.current != currentRoute) bars.hidden.remove(navigator.current)
+        if (navigator.current != currentRoute) {
+            bars.hidden.remove(navigator.current)
+            bars.keyboardPosts.remove(navigator.current)
+        }
         closeMenu()
     }
     val chrome = GalleryChrome(
         drawer, layout, snacks, appBottomBarHeight(settings.bottomBarShowLabels), reserve,
-        barVisible, openMenu, currentRoute, bars, { searchDrawerOpen = it },
+        barVisible, openMenu, currentRoute, navigator, bars, { searchDrawerOpen = it },
     )
     val bottomBarBlur = settings.bottomBarBlur && backdropBlurSupported
     val immersiveUi = remember { ImmersiveUiState() }

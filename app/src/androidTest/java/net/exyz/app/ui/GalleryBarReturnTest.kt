@@ -1,6 +1,10 @@
 package net.exyz.app.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
@@ -19,12 +23,20 @@ class GalleryBarReturnTest {
 
     @Test fun searchRestoresItsOwnBarAfterAnotherSearch() = roundTrip(AppRoute.Search("fox"))
 
-    private fun roundTrip(origin: AppRoute): Unit = PostNavigationFixture().use { gallery ->
+    @Test fun discoveryRestoresKeyboardFocusOnly() = roundTrip(AppRoute.Browse, keyboard = true)
+
+    @Test fun searchRestoresKeyboardFocusOnly() = roundTrip(AppRoute.Search("fox"), keyboard = true)
+
+    private fun roundTrip(origin: AppRoute, keyboard: Boolean = false): Unit = PostNavigationFixture().use { gallery ->
         gallery.order = (11L..45L).toList()
         gallery.settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(layoutMode = GalleryLayoutMode.GRID, columns = 2)) }
         gallery.pageMode(false)
         gallery.start(origin)
-        compose.setContent { gallery.Show() }
+        lateinit var input: InputModeManager
+        compose.setContent {
+            input = LocalInputModeManager.current
+            gallery.Show()
+        }
         fun card(id: Int) = compose.onNode(hasText("#$id") and hasClickAction())
         fun assertBar(shown: Boolean) {
             val items = compose.onAllNodes(hasText(compose.activity.getString(R.string.popular)) and hasClickAction())
@@ -38,30 +50,45 @@ class GalleryBarReturnTest {
         fun visit(id: Int, shown: Boolean) {
             assertBar(shown)
             val before = card(id).fetchSemanticsNode().boundsInRoot
-            card(id).performSemanticsAction(SemanticsActions.OnClick)
+            if (keyboard) {
+                compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
+                card(id).performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }
+                card(id).assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+            } else {
+                card(id).performTouchInput { click() }
+            }
             val detail = compose.onNodeWithText(compose.activity.getString(R.string.hint_post))
             compose.waitUntil(10_000) { detail.isDisplayed() }
             if (origin is AppRoute.Search && !shown) {
                 val tag = "tag $id"
                 compose.onNode(hasScrollToIndexAction() and SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange))
                     .performScrollToNode(hasText(tag))
-                compose.onNodeWithText(tag).performScrollTo().performClick()
+                val tagAction = compose.onNodeWithText(tag).performScrollTo()
+                if (keyboard) {
+                    tagAction.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }
+                    tagAction.performKeyInput { pressKey(Key.Enter) }
+                } else tagAction.performClick()
                 compose.waitUntil(10_000) { card(11).isDisplayed() }
                 assertBar(true)
                 compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
                 compose.waitUntil(10_000) { detail.isDisplayed() }
             }
-            compose.onNodeWithContentDescription(compose.activity.getString(R.string.back)).performClick()
+            if (keyboard) {
+                compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            } else {
+                compose.onNodeWithContentDescription(compose.activity.getString(R.string.back)).performClick()
+            }
             compose.waitUntil(10_000) { card(id).isDisplayed() }
+            if (keyboard) card(id).assertIsFocused() else card(id).assertIsNotFocused()
             assertBar(shown)
             assertEquals(before, card(id).fetchSemanticsNode().boundsInRoot)
         }
         compose.waitUntil(10_000) { card(11).isDisplayed() }
         assertBar(true)
         scrollTo(12)
-        visit(23, shown = false)
+        visit(25, shown = false)
         // A nonzero anchor can also have a visible bar after scrolling back up.
         scrollTo(6)
-        visit(17, shown = true)
+        visit(19, shown = true)
     }
 }
