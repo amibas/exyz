@@ -8,8 +8,10 @@ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.navigationevent.DirectNavigationEventInput
 import androidx.navigationevent.NavigationEvent
 import androidx.navigationevent.NavigationEventTransitionState
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
+import net.exyz.app.ui.account.SettingsSection
 import net.exyz.app.ui.navigation.AppRoute
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -17,6 +19,50 @@ import org.junit.Test
 
 class PostPredictiveBackCharacterizationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    @SdkSuppress(minSdkVersion = 34)
+    fun appearanceSwitchControlsPreviewWithoutChangingBackStackBehavior(): Unit = PostNavigationFixture().use { g ->
+        g.start(AppRoute.Account)
+        compose.setContent { g.Show() }
+        val appearance = compose.onNodeWithText(compose.activity.getString(R.string.appearance))
+        val toggle = compose.onNodeWithText(compose.activity.getString(R.string.predictive_back_animation))
+        appearance.performScrollTo().performClick()
+        toggle.performScrollTo().assertIsOn()
+        val original = listOf(AppRoute.Browse, AppRoute.Account, AppRoute.Settings(SettingsSection.Appearance))
+        val dispatcher = compose.runOnIdle { compose.activity.navigationEventDispatcher }
+        val input = DirectNavigationEventInput()
+        compose.runOnIdle { dispatcher.addInput(input) }
+        fun dragBack() {
+            compose.runOnIdle { input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT)) }
+            compose.runOnIdle { input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f)) }
+            compose.waitForIdle()
+        }
+        try {
+            toggle.performClick().assertIsOff()
+            val restingBounds = toggle.fetchSemanticsNode().boundsInRoot
+            dragBack()
+            assertEquals(restingBounds, toggle.fetchSemanticsNode().boundsInRoot)
+            compose.onNodeWithText(compose.activity.getString(R.string.gallery_display_settings)).assertDoesNotExist()
+            compose.runOnIdle { input.backCancelled() }
+            toggle.assertIsOff()
+            assertEquals(original, g.stack.toList())
+            dragBack()
+            compose.runOnIdle { input.backCompleted() }
+            appearance.assertIsDisplayed()
+            assertEquals(original.dropLast(1), g.stack.toList())
+            appearance.performClick()
+            toggle.performScrollTo().assertIsOff().performClick().assertIsOn()
+            val left = toggle.fetchSemanticsNode().boundsInRoot.left
+            dragBack()
+            check(toggle.fetchSemanticsNode().boundsInRoot.left > left)
+            compose.runOnIdle { input.backCancelled() }
+            toggle.assertIsOn()
+            assertEquals(original, g.stack.toList())
+        } finally {
+            compose.runOnIdle { dispatcher.removeInput(input) }
+        }
+    }
 
     @Test fun cancelledPreviewKeepsDetailAndReportsDurableWrites(): Unit = PostNavigationFixture().use { g ->
         g.pageMode(false)

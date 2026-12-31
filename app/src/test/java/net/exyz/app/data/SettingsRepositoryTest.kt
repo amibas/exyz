@@ -40,6 +40,21 @@ import java.io.IOException
 
 class SettingsRepositoryTest {
     @Test
+    fun predictiveBackAnimationDefaultsOnAndSurvivesReopening() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = InMemoryPreferencesDataStore()
+            val repo = SettingsRepository(store, scope)
+            assertTrue(repo.currentSettings().predictiveBackAnimation)
+            repo.setPredictiveBackAnimation(false)
+            withTimeout(5_000) { repo.settings.first { !it.predictiveBackAnimation } }
+            assertFalse(SettingsRepository(store, scope).currentSettings().predictiveBackAnimation)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun corruptGuestPreferencesOnOtherSiteDoNotBlockSafeOnlyOrSessionSettings() = runBlocking {
         val fakeStore = InMemoryPreferencesDataStore(
             emptyPreferences().toMutablePreferences().apply {

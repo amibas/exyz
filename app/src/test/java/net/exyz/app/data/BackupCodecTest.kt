@@ -246,7 +246,7 @@ class BackupCodecTest {
         val settings = AppSettings(
             activeSite = Site.BLEP, themeMode = 1, demoTheme = "BLEP", cornerRadiusScale = 0.75f,
             bottomBarBlur = true, bottomBarShowLabels = false, showBottomBar = false, showNotes = false,
-            recordBrowsingHistory = false, checkUpdatesOnStartup = true,
+            predictiveBackAnimation = false, recordBrowsingHistory = false, checkUpdatesOnStartup = true,
             downloadPreferences = DownloadPreferences(5, DownloadLocation.MOVIES, true, false, false),
             mediaPreferences = MediaPreferences(ImageQuality.PREVIEW, VideoQuality.P480, FullscreenOrientation.SYSTEM),
             galleryDisplay = GalleryDisplaySettings(
@@ -370,6 +370,18 @@ class BackupCodecTest {
         for (entry in listOf(account, emptyList<String>())) {
             val raw = plaintextBackup(backupObject("sites" to sites, "accounts" to backupObject("future" to entry)))
             assertThrows(BackupException.PassphraseRequiredForAccounts::class.java) { decodeBackup(raw) }
+        }
+    }
+
+    @Test
+    fun missingPredictiveBackAnimationDefaultsOnButInvalidValuesAreRejected() {
+        val fields = BackupSettings.fromAppSettings(AppSettings()).toBackupJson().entries - "predictiveBackAnimation"
+        fun decode(settings: Map<String, Any?>) = decodeBackup(plaintextBackup(backupObject(
+            "sites" to backupObject(), "settings" to BackupJsonObject(settings),
+        )))
+        assertTrue(checkNotNull(decode(fields).snapshot.settings).predictiveBackAnimation)
+        assertThrows(BackupException.MalformedBackup::class.java) {
+            decode(fields + ("predictiveBackAnimation" to "false"))
         }
     }
 

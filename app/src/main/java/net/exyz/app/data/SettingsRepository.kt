@@ -67,6 +67,7 @@ private val DEMO_THEME = stringPreferencesKey("demo_theme")
 private val CORNER_RADIUS_SCALE = floatPreferencesKey("corner_radius_scale")
 private val BOTTOM_BAR_BLUR = booleanPreferencesKey("bottom_bar_blur")
 private val BOTTOM_BAR_SHOW_LABELS = booleanPreferencesKey("bottom_bar_show_labels")
+private val PREDICTIVE_BACK_ANIMATION = booleanPreferencesKey("predictive_back_animation")
 private val SHOW_BOTTOM_BAR = booleanPreferencesKey("show_bottom_bar")
 private val SHOW_NOTES = booleanPreferencesKey("show_notes")
 private val RECORD_BROWSING_HISTORY = booleanPreferencesKey("record_browsing_history")
@@ -346,6 +347,7 @@ internal fun Preferences.toAppSettings(): AppSettings {
         bottomBarBlur = this[BOTTOM_BAR_BLUR] ?: false,
         bottomBarShowLabels = this[BOTTOM_BAR_SHOW_LABELS] ?: true,
         showBottomBar = this[SHOW_BOTTOM_BAR] ?: true,
+        predictiveBackAnimation = this[PREDICTIVE_BACK_ANIMATION] ?: true,
         showNotes = this[SHOW_NOTES] ?: true,
         recordBrowsingHistory = readRecordBrowsingHistory(),
         siteContent = readSiteContent(),
@@ -404,6 +406,7 @@ internal fun MutablePreferences.writeAppSettings(
     this[CORNER_RADIUS_SCALE] = normalizeCornerRadiusScale(settings.cornerRadiusScale)
     this[BOTTOM_BAR_BLUR] = settings.bottomBarBlur
     this[BOTTOM_BAR_SHOW_LABELS] = settings.bottomBarShowLabels
+    this[PREDICTIVE_BACK_ANIMATION] = settings.predictiveBackAnimation
     this[SHOW_BOTTOM_BAR] = settings.showBottomBar
     this[SHOW_NOTES] = settings.showNotes
     this[RECORD_BROWSING_HISTORY] = settings.recordBrowsingHistory
@@ -640,6 +643,7 @@ internal class SettingsRepository internal constructor(
     fun setBottomBarBlur(enabled: Boolean) = edit { it.copy(bottomBarBlur = enabled) }
     fun setBottomBarShowLabels(enabled: Boolean) = edit { it.copy(bottomBarShowLabels = enabled) }
     fun setShowBottomBar(enabled: Boolean) = edit { it.copy(showBottomBar = enabled) }
+    fun setPredictiveBackAnimation(enabled: Boolean) = edit { it.copy(predictiveBackAnimation = enabled) }
     fun setShowNotes(enabled: Boolean) = edit { it.copy(showNotes = enabled) }
 
     fun setRecordBrowsingHistory(enabled: Boolean) = edit { it.copy(recordBrowsingHistory = enabled) }

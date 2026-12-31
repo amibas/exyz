@@ -215,6 +215,11 @@ class BackupRestorePlanTest {
         assertEquals(BackupImpactStatus.UNCHANGED, selectedDownload.sites.getValue(Site.E621).guestPreferencesImpact)
         assertEquals(BackupImpactStatus.UNCHANGED, selectedDownload.sites.getValue(Site.E621).siteContentImpact)
 
+        val animationOnly = previewSettings(localSettings.copy(predictiveBackAnimation = false))
+        val animationPlan = coordinator.plan(animationOnly, RestoreOptions(RestoreMode.MERGE, applySettings = true))
+        assertEquals(BackupImpactStatus.CHANGE, animationPlan.settings.overall)
+        assertEquals(BackupImpactStatus.UNCHANGED, animationPlan.settings.downloadSettings)
+
         val clearsGuest = localSettings.copy(siteContent = emptyMap(), guestPreferences = emptyMap())
         val guestClearBackup = previewSettings(clearsGuest)
         val guestClearPlan = coordinator.plan(guestClearBackup, RestoreOptions(RestoreMode.REPLACE, applySettings = true))

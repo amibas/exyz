@@ -28,6 +28,8 @@
     <string name="bottom_bar_labels_hint">关闭后仅显示图标。</string>
     <string name="bottom_bar_blur_hint">在支持的设备上为悬浮底栏启用背景模糊。</string>
     <string name="bottom_bar_blur_unsupported">当前设备不支持底栏背景模糊。</string>
+    <string name="predictive_back_animation">预测返回动画</string>
+    <string name="predictive_back_animation_hint">滑动返回时，跟随手势预览上一页。</string>
     <string name="card_shortcuts">作品快捷按钮</string>
     <string name="gallery_display_settings">画廊与缩略图</string>
     <string name="gallery_columns">每行作品数</string>

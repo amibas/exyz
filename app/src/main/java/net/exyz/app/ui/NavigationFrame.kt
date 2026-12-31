@@ -38,7 +38,12 @@ import androidx.lifecycle.viewmodel.navigation3.rememberViewModelStoreNavEntryDe
 import androidx.navigation3.runtime.NavBackStack
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.NavEntryDecorator
+import androidx.navigation3.runtime.rememberDecoratedNavEntries
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
+import androidx.navigation3.scene.NavigationBackHandler
+import androidx.navigation3.scene.SinglePaneSceneStrategy
+import androidx.navigation3.scene.rememberNavigationEventState
+import androidx.navigation3.scene.rememberSceneState
 import androidx.navigation3.ui.NavDisplay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -242,10 +247,21 @@ internal fun NavigationFrame(
                         }
                     },
                 ) {
-                    NavDisplay(
+                    val entries = rememberDecoratedNavEntries(
                         backStack = backStack,
-                        onBack = onBack,
                         entryDecorators = entryDecorators,
+                        entryProvider = routes(chrome),
+                    )
+                    val scenes = rememberSceneState(
+                        entries, sceneStrategies = listOf(SinglePaneSceneStrategy()), onBack = onBack,
+                    )
+                    val backEvents = rememberNavigationEventState(scenes)
+                    NavigationBackHandler(scenes, backEvents, onBackCompleted = onBack)
+                    // An idle state keeps NavDisplay from seeking to the previous scene before a committed back.
+                    NavDisplay(
+                        sceneState = scenes,
+                        navigationEventState = if (settings.predictiveBackAnimation) backEvents
+                            else rememberNavigationEventState(scenes),
                         transitionSpec = {
                             val fromDest = initialState.entries.lastOrNull()?.metadata?.get(DestinationMetadataKey) as? Destination
                             val toDest = targetState.entries.lastOrNull()?.metadata?.get(DestinationMetadataKey) as? Destination
@@ -271,7 +287,6 @@ internal fun NavigationFrame(
                             slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it } togetherWith
                                 slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it }
                         },
-                        entryProvider = routes(chrome),
                     )
                 }
             }

@@ -2,6 +2,7 @@ package net.exyz.app.ui.account
 
 import android.app.Activity
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
@@ -91,6 +92,8 @@ internal fun AccountScreen(
     onSetShowBottomBar: (Boolean) -> Unit,
     bottomBarShowLabels: Boolean,
     onSetBottomBarShowLabels: (Boolean) -> Unit,
+    predictiveBackAnimation: Boolean,
+    onSetPredictiveBackAnimation: (Boolean) -> Unit,
     cornerRadiusScale: Float,
     persistCornerRadiusScale: (Float) -> Unit,
     preferences: PreferenceController,
@@ -150,9 +153,19 @@ internal fun AccountScreen(
                 SettingsSection.Appearance -> {
                     ThemeSetting(themeMode, onSetThemeMode)
                     ThemePaletteSetting(demoTheme, onSetDemoTheme)
-                    BottomBarVisibilitySetting(showBottomBar, onSetShowBottomBar)
+                    AppearanceSwitch(
+                        R.string.bottom_bar_visible, R.string.bottom_bar_visible_hint, showBottomBar, onSetShowBottomBar,
+                    )
                     BottomBarBlurSetting(bottomBarBlur, onSetBottomBarBlur)
-                    BottomBarShowLabelsSetting(bottomBarShowLabels, onSetBottomBarShowLabels)
+                    AppearanceSwitch(
+                        R.string.bottom_bar_labels, R.string.bottom_bar_labels_hint, bottomBarShowLabels, onSetBottomBarShowLabels,
+                    )
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        AppearanceSwitch(
+                            R.string.predictive_back_animation, R.string.predictive_back_animation_hint,
+                            predictiveBackAnimation, onSetPredictiveBackAnimation,
+                        )
+                    }
                     CornerRadiusSetting(cornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
@@ -427,26 +440,15 @@ private fun BottomBarBlurSetting(
 }
 
 @Composable
-private fun BottomBarVisibilitySetting(
+private fun AppearanceSwitch(
+    @StringRes title: Int,
+    @StringRes hint: Int,
     enabled: Boolean,
     onToggle: (Boolean) -> Unit,
 ) {
     ListItem(
-        content = { Text(stringResource(R.string.bottom_bar_visible)) },
-        supportingContent = { Text(stringResource(R.string.bottom_bar_visible_hint)) },
-        trailingContent = { Switch(enabled, onCheckedChange = null) },
-        modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle),
-    )
-}
-
-@Composable
-private fun BottomBarShowLabelsSetting(
-    enabled: Boolean,
-    onToggle: (Boolean) -> Unit,
-) {
-    ListItem(
-        content = { Text(stringResource(R.string.bottom_bar_labels)) },
-        supportingContent = { Text(stringResource(R.string.bottom_bar_labels_hint)) },
+        content = { Text(stringResource(title)) },
+        supportingContent = { Text(stringResource(hint)) },
         trailingContent = { Switch(enabled, onCheckedChange = null) },
         modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle),
     )
