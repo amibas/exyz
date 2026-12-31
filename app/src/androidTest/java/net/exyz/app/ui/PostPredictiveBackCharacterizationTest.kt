@@ -1,6 +1,9 @@
 package net.exyz.app.ui
 
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
@@ -55,13 +58,77 @@ class PostPredictiveBackCharacterizationTest {
             toggle.performScrollTo().assertIsOff().performClick().assertIsOn()
             val left = toggle.fetchSemanticsNode().boundsInRoot.left
             dragBack()
-            check(toggle.fetchSemanticsNode().boundsInRoot.left > left)
+            val displacement = toggle.fetchSemanticsNode().boundsInRoot.left - left
+            val width = compose.activity.window.decorView.width.toFloat()
+            check(kotlin.math.abs(displacement - width * .5f) < 3f) {
+                "Halfway back gesture moved $displacement px, expected ${width * .5f} px"
+            }
             compose.runOnIdle { input.backCancelled() }
             toggle.assertIsOn()
             assertEquals(original, g.stack.toList())
         } finally {
             compose.runOnIdle { dispatcher.removeInput(input) }
         }
+    }
+
+    @Test
+    @SdkSuppress(minSdkVersion = 34)
+    fun systemZeroScalePausesPreviewWithoutOverwritingAppPreference(): Unit = PostNavigationFixture().use { g ->
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val resolver = instrumentation.targetContext.contentResolver
+        val originalScale = Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+        val dispatcher = compose.runOnIdle { compose.activity.navigationEventDispatcher }
+        val input = DirectNavigationEventInput()
+        compose.runOnIdle { dispatcher.addInput(input) }
+        try {
+            setAnimatorDurationScale(1f)
+            g.start(AppRoute.Account)
+            compose.setContent { g.Show() }
+            val appearance = compose.onNodeWithText(compose.activity.getString(R.string.appearance))
+            val toggle = compose.onNodeWithText(compose.activity.getString(R.string.predictive_back_animation))
+            appearance.performScrollTo().performClick()
+            toggle.performScrollTo().assertIsOn()
+            val restingLeft = toggle.fetchSemanticsNode().boundsInRoot.left
+            fun dragBack() {
+                compose.runOnIdle { input.backStarted(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT)) }
+                compose.runOnIdle { input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f)) }
+                compose.waitForIdle()
+            }
+            setAnimatorDurationScale(0f)
+            compose.waitForIdle()
+            dragBack()
+            assertEquals(restingLeft, toggle.fetchSemanticsNode().boundsInRoot.left)
+            compose.runOnIdle { input.backCancelled() }
+            toggle.assertIsOn()
+            toggle.performClick().assertIsOff()
+            setAnimatorDurationScale(1f)
+            compose.waitForIdle()
+            dragBack()
+            assertEquals(restingLeft, toggle.fetchSemanticsNode().boundsInRoot.left)
+            compose.runOnIdle { input.backCancelled() }
+            toggle.assertIsOff()
+            toggle.performClick().assertIsOn()
+            dragBack()
+            check(toggle.fetchSemanticsNode().boundsInRoot.left > restingLeft)
+            compose.runOnIdle { input.backCancelled() }
+            toggle.assertIsOn()
+        } finally {
+            compose.runOnIdle { dispatcher.removeInput(input) }
+            setAnimatorDurationScale(originalScale)
+        }
+    }
+
+    private fun setAnimatorDurationScale(scale: Float) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val command = instrumentation.uiAutomation.executeShellCommand("settings put global animator_duration_scale $scale")
+        ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+        val resolver = instrumentation.targetContext.contentResolver
+        val deadline = SystemClock.uptimeMillis() + 5_000
+        while (Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != scale) {
+            check(SystemClock.uptimeMillis() < deadline) { "Animator duration scale did not become $scale" }
+            Thread.sleep(20)
+        }
+        compose.waitForIdle()
     }
 
     @Test fun cancelledPreviewKeepsDetailAndReportsDurableWrites(): Unit = PostNavigationFixture().use { g ->

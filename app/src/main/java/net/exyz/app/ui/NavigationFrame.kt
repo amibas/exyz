@@ -1,6 +1,7 @@
 package net.exyz.app.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -30,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -163,6 +165,8 @@ internal fun NavigationFrame(
     val sessionEpoch by session.sessionEpoch.collectAsStateWithLifecycle()
     val drawer = key(sessionEpoch) { rememberDrawerState(DrawerValue.Closed) }
     val scope = rememberCoroutineScope()
+    // Reading scaleFactor in composition observes runtime system animation changes.
+    val systemMotionEnabled = scope.coroutineContext[MotionDurationScale]?.scaleFactor != 0f
     val windowSize = LocalWindowInfo.current.containerDpSize
     val layout = remember(windowSize) { AdaptiveLayout(windowSize) }
     val useRail = layout.useNavigationRail
@@ -260,7 +264,7 @@ internal fun NavigationFrame(
                     // An idle state keeps NavDisplay from seeking to the previous scene before a committed back.
                     NavDisplay(
                         sceneState = scenes,
-                        navigationEventState = if (settings.predictiveBackAnimation) backEvents
+                        navigationEventState = if (settings.predictiveBackAnimation && systemMotionEnabled) backEvents
                             else rememberNavigationEventState(scenes),
                         transitionSpec = {
                             val fromDest = initialState.entries.lastOrNull()?.metadata?.get(DestinationMetadataKey) as? Destination
@@ -269,23 +273,23 @@ internal fun NavigationFrame(
                                 fromDest in mainDestinations && toDest in mainDestinations
                             if (useRail && mainSwitch) {
                                 val forward = toDest.ordinal > fromDest.ordinal
-                                slideInVertically(tween(320, easing = ExyzMotion.Emphasized)) {
+                                slideInVertically(tween(260, easing = ExyzMotion.Emphasized)) {
                                     if (forward) it else -it
-                                } togetherWith slideOutVertically(tween(320, easing = ExyzMotion.Emphasized)) {
+                                } togetherWith slideOutVertically(tween(260, easing = ExyzMotion.Emphasized)) {
                                     if (forward) -it else it
                                 }
                             } else {
-                                slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it } togetherWith
-                                    slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it }
+                                slideInHorizontally(tween(260, easing = ExyzMotion.Emphasized)) { it } togetherWith
+                                    slideOutHorizontally(tween(260, easing = ExyzMotion.Emphasized)) { -it }
                             }
                         },
                         popTransitionSpec = {
-                            slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it } togetherWith
-                                slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it }
+                            slideInHorizontally(tween(220, easing = ExyzMotion.Emphasized)) { -it } togetherWith
+                                slideOutHorizontally(tween(220, easing = ExyzMotion.Emphasized)) { it }
                         },
                         predictivePopTransitionSpec = { _ ->
-                            slideInHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { -it } togetherWith
-                                slideOutHorizontally(tween(320, easing = ExyzMotion.Emphasized)) { it }
+                            slideInHorizontally(tween(220, easing = LinearEasing)) { -it } togetherWith
+                                slideOutHorizontally(tween(220, easing = LinearEasing)) { it }
                         },
                     )
                 }
