@@ -82,8 +82,7 @@ class DiscoveryReadabilityTest {
             val layout = layouts.single()
             check(!layout.hasVisualOverflow) {
                 val lines = (0 until layout.lineCount).map { line ->
-                    val content = text.substring(layout.getLineStart(line), layout.getLineEnd(line))
-                    "$content (${layout.getLineWidth(line)} px)"
+                    text.substring(layout.getLineStart(line), layout.getLineEnd(line))
                 }
                 "Clipped $text at $width dp, scale $scale, size ${layout.size}, " +
                     "constraints ${layout.layoutInput.constraints}, paragraph ${layout.multiParagraph.width} x " +
