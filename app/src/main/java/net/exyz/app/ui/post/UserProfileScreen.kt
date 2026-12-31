@@ -76,8 +76,15 @@ internal fun ProfileGrid(
     favorite: (Post) -> Unit,
 ) {
     Column {
-        ProfileGridError(state.error, state.retryAfterMs, vm::retry, login)
-        if (state.error != null && posts.isEmpty()) return@Column
+        val appendError = state.error?.takeIf { error ->
+            state.appendFailed && !display.paginated && !state.filtered && posts.isNotEmpty() &&
+                !state.retryBlocked &&
+                error != R.string.auth_error && error != R.string.denied && error != R.string.limited
+        }
+        if (state.error != null && appendError == null) {
+            ProfileGridError(state.error, state.retryAfterMs, vm::retry, login)
+            if (posts.isEmpty()) return@Column
+        }
         val loading = state.loading || waiting || (state.page == 0 && !state.visibilityDenied)
         if (posts.isEmpty() && loading) {
             PageLoading(R.string.loading_art, Modifier.fillMaxSize())
@@ -86,14 +93,15 @@ internal fun ProfileGrid(
         PostGrid(
             posts = posts, saved = saved, states = scroll, display = display,
             loading = loading,
-            page = state.page, ranked = false, hasMore = !state.endReached && state.error == null, error = null,
+            page = state.page, ranked = false,
+            hasMore = !state.endReached && (state.error == null || appendError != null), error = appendError,
             empty = when {
                 tab == ProfileTab.UPLOADS -> R.string.user_profile_uploads_empty
                 state.visibilityDenied || (state.emptyRaw && favoriteCount != 0L) -> R.string.user_profile_favorites_unavailable
                 state.emptyRaw -> R.string.user_profile_favorites_empty
                 else -> R.string.user_profile_end_page
             },
-            more = vm::loadMore,
+            more = if (appendError != null) vm::retry else vm::loadMore,
             previousPage = if (display.paginated) vm::previousPage else null,
             goToPage = if (display.paginated) vm::goToPage else null,
             pageChanging = state.loadingMore, refresh = if (state.retryBlocked) null else vm::refresh,
@@ -105,8 +113,7 @@ internal fun ProfileGrid(
 }
 
 @Composable
-private fun ProfileGridError(error: Int?, waitMs: Long, retry: () -> Unit, login: () -> Unit) {
-    if (error == null) return
+private fun ProfileGridError(error: Int, waitMs: Long, retry: () -> Unit, login: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (waitMs > 0) retryWaitText(waitMs) else stringResource(error),
             Modifier.weight(1f).semantics { if (waitMs == 0L) liveRegion = LiveRegionMode.Polite })

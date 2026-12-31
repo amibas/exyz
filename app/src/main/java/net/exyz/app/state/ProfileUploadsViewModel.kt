@@ -25,6 +25,7 @@ internal data class ProfileUploadsState(
     val loadingMore: Boolean = false,
     val filtered: Boolean = false,
     val error: Int? = null,
+    val appendFailed: Boolean = false,
     val retryBlocked: Boolean = false,
     val retryAfterMs: Long = 0,
     val visibilityDenied: Boolean = false,
@@ -156,7 +157,7 @@ internal class ProfileUploadsViewModel(
         val auth = session.credentials.get()
         val query = "user_id:$userId order:id_desc" + if (safe) " rating:s" else ""
         pager.load(reset, display.pageSize, { requestEpoch == session.epoch.get() },
-            onStart = { current.update { it.copy(loading = reset, loadingMore = !reset, error = null) } },
+            onStart = { current.update { it.copy(loading = reset, loadingMore = !reset, error = null, appendFailed = false) } },
             fetch = {
                 if (publicFavorites) session.galleryGateway.publicFavorites(userId, page, display.pageSize, auth) { requestEpoch == session.epoch.get() }
                 else Page(session.galleryGateway.search(query, page, display.pageSize, auth) { requestEpoch == session.epoch.get() })
@@ -194,6 +195,7 @@ internal class ProfileUploadsViewModel(
                 failedPage = page
                 val wait = (error as? BridgeException.Limited)?.waitMs ?: 0L
                 current.update { it.copy(loading = false, loadingMore = false,
+                    appendFailed = !reset && !display.paginated && page == it.page + 1,
                     posts = if (publicFavorites && error is BridgeException.Denied) emptyList() else it.posts,
                     filtered = if (publicFavorites && error is BridgeException.Denied) false else it.filtered,
                     endReached = if (publicFavorites && error is BridgeException.Denied) true else it.endReached,
