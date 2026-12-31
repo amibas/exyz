@@ -134,7 +134,7 @@ private fun <T> DiscoveryChoices(
                                 }
                                 Text(
                                     label,
-                                    Modifier.weight(1f, fill = false),
+                                    Modifier.weight(1f),
                                     style = style,
                                     textAlign = TextAlign.Center,
                                 )
