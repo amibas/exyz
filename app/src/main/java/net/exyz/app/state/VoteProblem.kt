@@ -19,13 +19,14 @@ internal fun reconciledVoteProblem(problem: VoteProblem?, requested: VoteDirecti
 }
 
 internal suspend fun retryCountdown(waitMs: Long, tick: (Long) -> Unit) {
-    val started = System.nanoTime()
-    var remaining = waitMs
-    while (remaining > 0) {
+    val deadline = System.nanoTime() + waitMs * 1_000_000L
+    while (true) {
+        val remaining = ((deadline - System.nanoTime()) / 1_000_000L).coerceAtLeast(0)
+        if (remaining == 0L) {
+            tick(0)
+            return
+        }
         kotlinx.coroutines.delay(minOf(remaining, 1000L))
-        val elapsed = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(0)
-        remaining = (waitMs - elapsed).coerceAtLeast(0)
-        tick(remaining)
     }
 }
 
