@@ -156,7 +156,15 @@ class PostCardBoundsTest {
             val node = compose.onNodeWithText(label, useUnmergedTree = true)
             val layouts = mutableListOf<TextLayoutResult>()
             node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            assertTrue("Clipped $label: ${layouts.single().size}", !layouts.single().hasVisualOverflow)
+            val layout = layouts.single()
+            // The paragraph can be wider than the text it contains. Check the visible line itself.
+            val left = layout.getLineLeft(0)
+            val right = layout.getLineRight(0)
+            val bottom = layout.getLineBottom(0)
+            val details = "$label size=${layout.size} line=[$left, $right] bottom=$bottom"
+            assertTrue(details, layout.lineCount == 1 && !layout.isLineEllipsized(0))
+            assertEquals(details, label.length, layout.getLineEnd(0, visibleEnd = true))
+            assertTrue(details, left >= 0f && right <= layout.size.width && bottom <= layout.size.height)
             return node.fetchSemanticsNode().boundsInRoot
         }
         for (value in listOf(1234, -1234)) {
@@ -168,6 +176,8 @@ class PostCardBoundsTest {
             val bounds = "card=$card id=$id score=$points save=$save"
             assertTrue(bounds, id.bottom <= points.top && points.bottom <= save.top)
             assertTrue(bounds, id.right <= card.right && points.right <= card.right)
+            assertEquals(bounds, card.width - 24f, id.width, 0f)
+            assertEquals(bounds, id.width - 24f, points.width, 0f)
             assertTrue(bounds, save.width >= 72f && save.height >= 72f)
         }
     }

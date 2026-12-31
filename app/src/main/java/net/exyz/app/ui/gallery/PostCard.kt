@@ -228,9 +228,13 @@ internal fun PostCard(
                                 CardTitle(title, Modifier.weight(1f))
                                 Score(post.score)
                             }
-                        } else CardTitle(title)
+                        } else CardTitle(title, Modifier.fillMaxWidth())
                     }
-                    if (scoreOnOwnLine) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
+                    if (scoreOnOwnLine) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Score(post.score, Modifier.weight(1f))
+                        }
+                    }
                     if (inlineTitle != null || showStats || actionsInFooter) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -421,9 +425,9 @@ private fun PostThumbnail(post: Post, animateGifs: Boolean) {
 }
 
 @Composable
-private fun Score(score: Int) {
+private fun Score(score: Int, modifier: Modifier = Modifier) {
     Icon(Icons.Default.KeyboardArrowUp, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-    Text(score.toString(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+    Text(score.toString(), modifier, maxLines = 1, overflow = TextOverflow.Ellipsis,
         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
 }
 
