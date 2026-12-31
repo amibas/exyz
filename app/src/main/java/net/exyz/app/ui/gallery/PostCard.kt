@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -145,9 +146,21 @@ internal fun PostCard(
             val scoreWidth = if (showStats) 16.dp + with(LocalDensity.current) { 16.sp.toDp() } else 0.dp
             val useActionsMenu = bothActions && footerWidth < ShortcutSize * 2 + 8.dp
             val actionsWidth = if (bothActions && !useActionsMenu) ShortcutSize * 2 + 8.dp else ShortcutSize
-            val compactHeader = compact && !narrow && display.titleMode == ThumbnailTitleMode.ID &&
-                actionsInFooter && showStats && footerWidth - scoreWidth >= 56.dp
-            val scoreOnOwnLine = showStats && actionsInFooter && footerWidth - actionsWidth < scoreWidth
+            val compactId = title?.takeIf {
+                compact && !narrow && display.titleMode == ThumbnailTitleMode.ID && actionsInFooter && showStats
+            }
+            val compactHeader = if (compactId != null) {
+                val measurer = rememberTextMeasurer()
+                val typography = MaterialTheme.typography
+                val titlePx = measurer.measure(compactId, typography.labelLarge, softWrap = false).size.width
+                val scorePx = measurer.measure(post.score.toString(), typography.labelMedium, softWrap = false).size.width
+                with(LocalDensity.current) {
+                    val available = cellWidth.roundToPx() - 2 * footerPadding.roundToPx()
+                    titlePx + 16.dp.roundToPx() + scorePx <= available
+                }
+            } else false
+            val scoreOnOwnLine = showStats && actionsInFooter && !compactHeader &&
+                (compactId != null || footerWidth - actionsWidth < scoreWidth)
             val frame = if (previewSize != null) Modifier.height(previewSize.height) else {
                 val ratio = if (display.uniformImageHeight) 100f / display.imageHeightPercent
                 else if (post.width > 0 && post.height > 0) (post.width.toFloat() / post.height).coerceIn(.56f, 1.65f)
@@ -217,7 +230,7 @@ internal fun PostCard(
                             }
                         } else CardTitle(title)
                     }
-                    if (scoreOnOwnLine && !compactHeader) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
+                    if (scoreOnOwnLine) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
                     if (inlineTitle != null || showStats || actionsInFooter) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {

@@ -5,9 +5,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
@@ -134,6 +137,39 @@ class PostCardBoundsTest {
         assertTrue(compactLayout, id.right <= points.left && id.top < points.bottom && points.top < id.bottom)
         assertTrue(compactLayout, maxOf(id.bottom, points.bottom) <= save.top && save.bottom <= name.top)
         assertTrue(compactLayout, save.width >= 126f && save.height >= 126f && save.right < favorite.left)
+    }
+
+    @Test fun compactGridKeepsLongIdAndSignedScoreOnSeparateRowsWhenNeeded() {
+        var score by mutableStateOf(1234)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f, 2f)) {
+                ExyzTheme {
+                    Box(Modifier.width(160.dp).testTag("card")) {
+                        PostCard(post.copy(id = 1234567L, score = score), false, null,
+                            GalleryDisplaySettings(titleMode = ThumbnailTitleMode.ID),
+                            DpSize(160.dp, 140.dp), false, true, true, open = {}, bookmark = {}, favorite = {})
+                    }
+                }
+            }
+        }
+        fun textBounds(label: String): Rect {
+            val node = compose.onNodeWithText(label, useUnmergedTree = true)
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertTrue("Clipped $label: ${layouts.single().size}", !layouts.single().hasVisualOverflow)
+            return node.fetchSemanticsNode().boundsInRoot
+        }
+        for (value in listOf(1234, -1234)) {
+            compose.runOnIdle { score = value }
+            val card = compose.onNodeWithTag("card").fetchSemanticsNode().boundsInRoot
+            val id = textBounds("#1234567")
+            val points = textBounds(value.toString())
+            val save = compose.onNodeWithContentDescription("Bookmark on device").fetchSemanticsNode().boundsInRoot
+            val bounds = "card=$card id=$id score=$points save=$save"
+            assertTrue(bounds, id.bottom <= points.top && points.bottom <= save.top)
+            assertTrue(bounds, id.right <= card.right && points.right <= card.right)
+            assertTrue(bounds, save.width >= 72f && save.height >= 72f)
+        }
     }
 
     @Test fun shortHistoryThumbnailSeparatesRemoveAndImageShortcutTouches() {
