@@ -576,6 +576,7 @@ class DestinationViewModelsTest {
         }
         assertFalse(browse.state.value.refreshFailed)
         assertFalse(favorites.state.value.refreshFailed)
+        assertTrue(favorites.state.value.refreshed)
         assertFalse(subscriptions.state.value.refreshFailed)
     }
 

@@ -230,6 +230,7 @@ class PoolDetailControllerTest {
         val saved = ReadingProgress(Site.E621, 1, 3, 2, 3, false, 10)
         assertNull(controller.resolveStart(saved))
         assertEquals(3L, controller.resolveStart(saved, retryUnresolved = true))
+        assertTrue(controller.state.value.appending)
         assertEquals(PoolReadOutcome.PARTIAL, controller.state.value.outcome)
         assertEquals(R.string.network_error, controller.state.value.error)
         controller.retry()
@@ -634,6 +635,7 @@ class PoolDetailControllerTest {
         val recovery = controller.state.value.startDecision
         assertEquals(65L, recovery?.unresolvedTarget?.postId)
         assertEquals(66L, recovery?.alternative?.postId)
+        assertFalse(controller.state.value.appending)
         // Already loaded pages 1..12 remain usable.
         assertEquals((1L..12L).toList() + 66L, controller.state.value.visiblePosts.map(Post::id))
 

@@ -74,6 +74,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.state.PoolDetailController
+import net.exyz.app.ui.components.AppendFooter
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.gallery.galleryColumnCount
 import net.exyz.app.ui.gallery.PostCard
@@ -290,16 +291,20 @@ internal fun PoolDetailScreen(
                             }
                         }
                     }
-                    if (state.loadingMore) {
+                    if (state.appending && visiblePosts.isNotEmpty() && startRecovery == null &&
+                        (state.loadingMore || state.error != null)) {
+                        item(key = "pool_append", span = { GridItemSpan(maxLineSpan) }) {
+                            AppendFooter(state.error, controller::retry)
+                        }
+                    } else if (state.loadingMore) {
                         item(key = "pool_loading_more", span = { GridItemSpan(maxLineSpan) }) {
                             PoolDetailLoading(stringResource(R.string.pool_detail_loading_more))
                         }
-                    }
-                    if (state.error != null && startRecovery == null) {
+                    } else if (state.error != null && startRecovery == null) {
                         item(key = "pool_error", span = { GridItemSpan(maxLineSpan) }) {
                             PoolDetailError(state.error!!, controller::retry, partial = outcome == PoolReadOutcome.PARTIAL)
                         }
-                    } else if (!state.loadingMore && startRecovery == null && outcome != PoolReadOutcome.READY) {
+                    } else if (startRecovery == null && outcome != PoolReadOutcome.READY) {
                         val messageRes = when (outcome) {
                             PoolReadOutcome.EMPTY_POOL -> R.string.pool_detail_empty
                             PoolReadOutcome.OFFLINE_UNAVAILABLE -> R.string.pool_bookmarks_pages_unavailable

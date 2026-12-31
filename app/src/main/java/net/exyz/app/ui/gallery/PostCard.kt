@@ -73,7 +73,8 @@ internal fun PostCard(
             val bookmarkPlacement = display.bookmarkPlacement.outsideSelection(selection)
             val favoritePlacement = display.favoritePlacement.outsideSelection(selection)
             val imagePairFits = cellWidth >= 120.dp
-            val imageSpace = cellWidth >= 80.dp && (moveBookmark == null || cellWidth >= 172.dp)
+            val bottomAction = moveBookmark != null || onRemoveHistory != null
+            val imageSpace = cellWidth >= 80.dp && (!bottomAction || cellWidth >= 172.dp)
             val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE &&
                 imageSpace && (favoritePlacement != ActionPlacement.IMAGE || imagePairFits)
             val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE &&
@@ -101,8 +102,8 @@ internal fun PostCard(
 
             Column {
                 val minimumHeight = when {
-                    moveBookmark != null && (bookmarkOnImage || favoriteOnImage) -> 152.dp
-                    moveBookmark != null -> 80.dp
+                    bottomAction && (bookmarkOnImage || favoriteOnImage) -> 152.dp
+                    bottomAction -> 80.dp
                     bookmarkOnImage || favoriteOnImage -> 72.dp
                     else -> 0.dp
                 }
@@ -276,8 +277,10 @@ internal fun PostListRow(
 
 @Composable
 private fun HistoryRemoveButton(postId: Long, remove: () -> Unit, modifier: Modifier = Modifier) {
-    FilledTonalIconButton(onClick = remove, modifier = modifier) {
-        Icon(Icons.Default.Close, stringResource(R.string.history_remove_entry, postId))
+    Box(modifier.padding(8.dp).size(ShortcutSize)
+        .clickable(role = Role.Button, onClick = remove), contentAlignment = Alignment.Center) {
+        Icon(Icons.Default.Close, stringResource(R.string.history_remove_entry, postId),
+            Modifier.size(36.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape).padding(8.dp))
     }
 }
 

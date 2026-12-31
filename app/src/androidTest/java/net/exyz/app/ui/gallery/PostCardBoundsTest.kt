@@ -75,6 +75,35 @@ class PostCardBoundsTest {
         compose.runOnIdle { assertEquals(4, folders); assertEquals(0, opens) }
     }
 
+    @Test fun shortHistoryThumbnailSeparatesRemoveAndImageShortcutTouches() {
+        val taps = mutableListOf<String>()
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f, 1f)) {
+                ExyzTheme(cornerScale = 1.5f) {
+                    Box(Modifier.width(120.dp)) {
+                        PostCard(post, false, null,
+                            GalleryDisplaySettings(uniformImageHeight = true, imageHeightPercent = 70,
+                                bookmarkPlacement = ActionPlacement.IMAGE, favoritePlacement = ActionPlacement.IMAGE),
+                            null, false, false, true, open = { taps += "open" }, bookmark = { taps += "save" },
+                            favorite = { taps += "favorite" }, onRemoveHistory = { taps += "remove" })
+                    }
+                }
+            }
+        }
+        for ((label, action) in listOf("Remove history entry for post #42" to "remove",
+            "Add to online favorites" to "favorite", "Bookmark on device" to "save")) {
+            val bounds = compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot
+            assertTrue(bounds.width >= 72f && bounds.height >= 72f)
+            for (x in listOf(-23f, 0f, 23f)) for (y in listOf(-23f, 0f, 23f)) {
+                compose.onRoot().performTouchInput { click(bounds.center + Offset(x * 1.5f, y * 1.5f)) }
+            }
+            compose.runOnIdle {
+                assertEquals(List(9) { action }, taps)
+                taps.clear()
+            }
+        }
+    }
+
     @Test fun narrowCardMenuKeepsFolderEntry() {
         var pending by mutableStateOf(true)
         var favorites = 0

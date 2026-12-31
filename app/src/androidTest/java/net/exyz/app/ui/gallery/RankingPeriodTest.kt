@@ -12,6 +12,8 @@ import net.exyz.app.model.ActionPlacement
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.model.Post
+import net.exyz.app.state.FavoriteFilter
+import net.exyz.app.state.FavoritesUiState
 import net.exyz.app.state.RankingPeriod
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.theme.ExyzTheme
@@ -148,7 +150,12 @@ class RankingPeriodTest {
         compose.onNodeWithContentDescription(description).assertIsDisplayed()
     }
 
-    @Test fun refreshKeepsVisiblePostAndFallsBackWhenItDisappears() {
+    @Test fun refreshKeepsVisiblePostAndFallsBackWhenItDisappears() = checkRefresh(false)
+
+    @Test fun favoritesKeepAnchorUntilNavigationOrFilterChange() = checkRefresh(true)
+
+    private fun checkRefresh(favorites: Boolean) {
+        var filter by mutableStateOf(FavoriteFilter())
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val display = GalleryDisplaySettings(layoutMode = GalleryLayoutMode.LIST, paginated = true)
         var posts by mutableStateOf((1L..40L).map(::post))
@@ -160,7 +167,10 @@ class RankingPeriodTest {
         compose.setContent {
             ExyzTheme {
                 grid = rememberPostGridScrollStates()
-                grid.FollowPage(page, display, refreshed)
+                if (favorites) grid.FollowFavorites(
+                    FavoritesUiState(posts = posts, page = page, loading = loading, error = error,
+                        refreshFailed = error != null, refreshed = refreshed, filter = filter), display,
+                ) else grid.FollowPage(page, display, refreshed)
                 PostGrid(
                     posts = posts, saved = emptySet(), states = grid, display = display,
                     loading = loading, page = page, ranked = false, hasMore = true,
@@ -193,6 +203,13 @@ class RankingPeriodTest {
         compose.onNodeWithText("#50").assertIsDisplayed()
         compose.runOnIdle { refreshed = false; page++ }
         compose.onNodeWithText("#41").assertIsDisplayed()
+        if (favorites) {
+            compose.runOnIdle { posts = (41L..80L).map(::post) }
+            compose.runOnIdle { grid.list.requestScrollToItem(15) }
+            compose.onNodeWithText("#56").assertIsDisplayed()
+            compose.runOnIdle { filter = FavoriteFilter(query = "fox") }
+            compose.onNodeWithText("#41").assertIsDisplayed()
+        }
     }
 
     private fun post(id: Long) = Post(

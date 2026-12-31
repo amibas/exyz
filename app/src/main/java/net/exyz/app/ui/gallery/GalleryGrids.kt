@@ -5,8 +5,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
+import net.exyz.app.state.FavoritesUiState
 import net.exyz.app.state.FavoritesViewModel
 import net.exyz.app.state.FeedViewModel
 import net.exyz.app.state.PopularViewModel
@@ -51,16 +53,17 @@ internal fun GalleryGrids.FollowSitePages(
     val display = displays.forPage(GalleryPage.SUBSCRIPTIONS)
     LaunchedEffect(board.period) { popular.reset() }
     browse.FollowPage(feed.page, displays.forPage(GalleryPage.BROWSE), feed.refreshed)
-    LaunchedEffect(favoritesState.loading, favoritesState.page) {
-        val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
-        if (favoritesState.loading) favorites.reset()
-        else if (favoritesDisplay.paginated && favoritesState.page > 0) {
-            favorites.animateScrollToTop(favoritesDisplay.layoutMode)
-        }
-    }
+    favorites.FollowFavorites(favoritesState, displays.forPage(GalleryPage.FAVORITES))
     LaunchedEffect(subscriptionFeed.selectedArtist) { onSelectedArtist(subscriptionFeed.selectedArtist) }
     LaunchedEffect(subscriptionFeed.selectedArtist, subscriptionFeed.loading) {
         if (subscriptionFeed.loading) subscriptions.reset()
         else if (subscriptionFeed.page > 0) subscriptions.animateScrollToTop(display.layoutMode)
     }
+}
+
+@Composable
+internal fun PostGridScrollStates.FollowFavorites(state: FavoritesUiState, display: GalleryDisplaySettings) {
+    // A fast filter replacement can skip the intermediate empty page.
+    LaunchedEffect(state.filter) { reset() }
+    FollowPage(state.page, display, state.refreshed)
 }
