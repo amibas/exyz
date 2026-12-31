@@ -96,20 +96,26 @@ class PostCardBoundsTest {
         assertTrue("Expected at least 31dp saved from the 276dp card", emptyHeight <= 245f * 2.625f)
         compose.runOnIdle { artists = listOf("Mira") }
         assertEquals(emptyHeight, card.fetchSemanticsNode().boundsInRoot.height, 0f)
-        val artist = compose.onNodeWithText("Mira").fetchSemanticsNode().boundsInRoot
-        val title = compose.onNodeWithText("#42").fetchSemanticsNode().boundsInRoot
-        val score = compose.onNodeWithText("42").fetchSemanticsNode().boundsInRoot
+        // The clickable card merges its text into one node with the full card bounds.
+        fun textBounds(label: String) = compose.onNodeWithText(label, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val artist = textBounds("Mira")
+        val title = textBounds("#42")
+        val score = textBounds("42")
         val bookmark = compose.onNodeWithContentDescription("Bookmark on device").fetchSemanticsNode().boundsInRoot
-        assertTrue(title.bottom <= artist.top && artist.right <= bookmark.left && score.right <= bookmark.left)
+        val layout = "title=$title artist=$artist score=$score bookmark=$bookmark"
+        assertTrue("Expected artist below title and both rows left of bookmark. $layout",
+            title.bottom <= artist.top && artist.right <= bookmark.left && score.right <= bookmark.left)
         for (scale in listOf(0f, 1f, 1.5f)) {
             compose.runOnIdle { corner = scale }
             val bounds = card.fetchSemanticsNode().boundsInRoot
             val target = compose.onNodeWithContentDescription("Add to online favorites").fetchSemanticsNode().boundsInRoot
-            assertTrue(target.width >= 126f && target.height >= 126f)
+            val geometry = "corner=$scale card=$bounds favorite=$target"
+            assertTrue("Expected a 48dp square target. $geometry", target.width >= 126f && target.height >= 126f)
             val radius = 28f * scale * 2.625f
             val dx = (radius - (bounds.right - target.right)).coerceAtLeast(0f)
             val dy = (radius - (bounds.bottom - target.bottom)).coerceAtLeast(0f)
-            assertTrue("Clipped target at corner scale $scale", dx * dx + dy * dy <= radius * radius)
+            assertTrue("Clipped target. $geometry radius=$radius dx=$dx dy=$dy", dx * dx + dy * dy <= radius * radius)
         }
     }
 
