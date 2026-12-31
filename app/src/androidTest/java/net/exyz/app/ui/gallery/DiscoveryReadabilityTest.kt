@@ -82,7 +82,7 @@ class DiscoveryReadabilityTest {
         val viewport = compose.onNodeWithTag("discovery").fetchSemanticsNode().boundsInRoot
         val measured = viewport.width
         check(measured == width.toFloat()) { "Expected $width px, measured $measured px" }
-        fun readable(id: Int): SemanticsNodeInteraction {
+        fun layoutOf(id: Int): TextLayoutResult {
             val text = resources.getString(id)
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
@@ -97,7 +97,11 @@ class DiscoveryReadabilityTest {
                     "${layout.multiParagraph.height}, width overflow ${layout.didOverflowWidth}, " +
                     "height overflow ${layout.didOverflowHeight}, lines $lines"
             }
-            return compose.onNodeWithText(text)
+            return layout
+        }
+        fun readable(id: Int): SemanticsNodeInteraction {
+            layoutOf(id)
+            return compose.onNodeWithText(resources.getString(id))
         }
         fun checkChoices(ids: List<Int>, selected: Int) {
             for (label in ids) {
@@ -116,7 +120,14 @@ class DiscoveryReadabilityTest {
             val first = readable(ids.first()).assertIsSelected()
             val buttons = ids.map { readable(it).fetchSemanticsNode().boundsInRoot }
             val rows = buttons.groupBy { it.top }.values
-            val expectedRows = if (width >= 411 && scale == 1f) 1 else 2
+            // At 320 dp the 288 px content area leaves 139 px for four labels after
+            // four check slots and insets (38 px each) and three shared borders.
+            val expectedRows = when {
+                scale == 2f -> 2
+                width >= 411 -> 1
+                ids.sumOf { kotlin.math.ceil(layoutOf(it).multiParagraph.maxIntrinsicWidth).toInt() } <= 139 -> 1
+                else -> 2
+            }
             check(rows.size == expectedRows) { "Unexpected layout at $width dp, scale $scale: $buttons" }
             for (row in rows) {
                 check(row.size == ids.size / expectedRows)
