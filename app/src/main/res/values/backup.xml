@@ -12,6 +12,7 @@
     <string name="backup_choose_location">Choose location</string>
     <string name="backup_unlock">Unlock backup</string>
     <string name="backup_unlock_action">Unlock</string>
+    <string name="backup_unlocking">Unlocking backup…</string>
     <string name="backup_unlock_failed">The passphrase is incorrect or the backup is damaged. Try entering the passphrase again.</string>
     <string name="backup_restore_preview">Restore backup</string>
     <string name="backup_restore_action">Restore</string>
