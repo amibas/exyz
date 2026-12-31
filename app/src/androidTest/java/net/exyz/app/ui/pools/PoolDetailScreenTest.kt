@@ -5,7 +5,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.performSemanticsAction
@@ -376,7 +379,9 @@ class PoolDetailScreenTest {
             }
             listOf(post(query.removePrefix("id:").toLong()))
         }, batchSize = 1)
+        lateinit var input: InputModeManager
         composeRule.setContent {
+            input = LocalInputModeManager.current
             MaterialTheme {
                 PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = { opened = it.id })
             }
@@ -389,7 +394,10 @@ class PoolDetailScreenTest {
         composeRule.runOnIdle { assertEquals(1L, opened) }
         val label = context.getString(R.string.retry)
         val retry = composeRule.onNodeWithText(label)
-        retry.performSemanticsAction(SemanticsActions.RequestFocus).performKeyInput { pressKey(Key.Enter) }
+        composeRule.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
+        retry.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }.assertIsFocused()
+        retry.performKeyInput { pressKey(Key.Enter) }
+        composeRule.runOnIdle { assertEquals(listOf("id:1", "id:2", "id:2"), queries) }
         composeRule.onNodeWithContentDescription(label).assertIsFocused().assertIsNotEnabled()
         composeRule.onNodeWithText(context.getString(R.string.append_loading)).assertIsDisplayed()
         composeRule.runOnIdle { retryResult.complete(Unit) }

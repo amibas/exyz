@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
@@ -27,6 +30,7 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class)
 class AppearanceSettingsTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private lateinit var input: InputModeManager
     private val gallery = PoolGalleryFixture()
     private val context get() = compose.activity
     private fun text(id: Int) = hasText(context.getString(id))
@@ -36,6 +40,7 @@ class AppearanceSettingsTest {
 
     private fun open(width: Int = 411, scale: Float = 1f) {
         compose.setContent {
+            input = LocalInputModeManager.current
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                 Box(Modifier.width(width.dp)) { gallery.Show(AppRoute.Settings(SettingsSection.Appearance)) }
             }
@@ -82,8 +87,9 @@ class AppearanceSettingsTest {
         labels.performTouchInput { click(Offset(width * .9f, centerY)) }.assertIsOn()
         compose.onNode(text(R.string.bottom_bar_visible) and switches).assertIsOn()
         compose.onNode(text(R.string.bottom_bar_blur) and switches).assertIsOff()
-        labels.performKeyInput { pressKey(Key.Tab) }
-        labels.performSemanticsAction(SemanticsActions.RequestFocus)
+        // The edge taps leave Android in touch mode. Switch before requesting focus.
+        compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
+        labels.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }
         labels.assertIsFocused()
         val blur = compose.onNode(text(R.string.bottom_bar_blur) and switches)
         val preview = compose.onNode(text(R.string.predictive_back_animation) and switches)

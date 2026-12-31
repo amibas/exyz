@@ -108,24 +108,32 @@ class PostCardBoundsTest {
         var pending by mutableStateOf(true)
         var favorites = 0
         var folder = 0
+        var bookmarks = 0
         var opens = 0
         compose.setContent {
             ExyzTheme {
                 Box(Modifier.width(68.dp)) {
                     PostCard(post, false, null, GalleryDisplaySettings(), null, pending, true, true,
-                        open = { opens++ }, bookmark = {}, favorite = { favorites++ }, chooseBookmarkFolder = { folder++ })
+                        open = { opens++ }, bookmark = { bookmarks++ }, favorite = { favorites++ }, chooseBookmarkFolder = { folder++ })
                 }
             }
         }
         val more = compose.onNodeWithContentDescription("More actions")
         more.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         val edge = with(compose.density) { 23.dp.toPx() }
-        for (x in listOf(-23, 0, 23)) for (y in listOf(-23, 0, 23)) {
-            more.performTouchInput { click(center + Offset(x * edge, y * edge)) }
+        val offsets = listOf(-edge, 0f, edge)
+        for (x in offsets) for (y in offsets) {
+            more.performTouchInput { click(center + Offset(x, y)) }
             compose.onNodeWithText("Add to online favorites (saving…)").assertIsNotEnabled()
             compose.onNodeWithText("Choose Bookmark Folder").performClick()
         }
-        compose.runOnIdle { pending = false }
+        compose.runOnIdle {
+            assertEquals(9, folder)
+            assertEquals(0, bookmarks)
+            assertEquals(0, favorites)
+            assertEquals(0, opens)
+            pending = false
+        }
         more.performTouchInput { click(center) }
         compose.onNodeWithText("Add to online favorites").performClick()
         compose.runOnIdle { assertEquals(9, folder); assertEquals(1, favorites); assertEquals(0, opens) }

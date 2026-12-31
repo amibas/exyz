@@ -8,9 +8,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -47,13 +51,15 @@ class DiscoveryReadabilityTest {
         val destination = Destination.Browse
         var sort by mutableStateOf(SortMode.NEWEST)
         var period by mutableStateOf(RankingPeriod.DAY)
+        lateinit var input: InputModeManager
         compose.setContent {
+            input = LocalInputModeManager.current
             CompositionLocalProvider(
                 LocalResources provides resources,
                 LocalDensity provides Density(1f, scale),
             ) {
                 ExyzTheme {
-                    Column(Modifier.width(width.dp)) {
+                    Column(Modifier.width(width.dp).testTag("discovery")) {
                         CompactGalleryTopBar(
                             destination, destination.hint(sort, PopularScale.DAY),
                             openDrawer = {}, showMenu = true, today = null, refresh = {},
@@ -65,6 +71,9 @@ class DiscoveryReadabilityTest {
                 }
             }
         }
+        // Density is fixed to 1 px/dp above, independently of the host test rule.
+        val measured = compose.onNodeWithTag("discovery").fetchSemanticsNode().boundsInRoot.width
+        check(measured == width.toFloat()) { "Expected $width px, measured $measured px" }
         fun readable(id: Int): SemanticsNodeInteraction {
             val text = resources.getString(id)
             val layouts = mutableListOf<TextLayoutResult>()
@@ -78,7 +87,8 @@ class DiscoveryReadabilityTest {
             val last = readable(ids.last())
             val sameRow = first.fetchSemanticsNode().boundsInRoot.top == last.fetchSemanticsNode().boundsInRoot.top
             check(sameRow == (scale == 1f))
-            first.performSemanticsAction(SemanticsActions.RequestFocus)
+            compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
+            first.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }.assertIsFocused()
             for ((index, id) in ids.withIndex()) {
                 val option = readable(id).assertHasClickAction()
                 if (index > 0) {
