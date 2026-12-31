@@ -79,7 +79,17 @@ class DiscoveryReadabilityTest {
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-            check(!layouts.single().hasVisualOverflow) { "Clipped $text at $width dp, scale $scale" }
+            val layout = layouts.single()
+            check(!layout.hasVisualOverflow) {
+                val lines = (0 until layout.lineCount).map { line ->
+                    val content = text.substring(layout.getLineStart(line), layout.getLineEnd(line))
+                    "$content (${layout.getLineWidth(line)} px)"
+                }
+                "Clipped $text at $width dp, scale $scale, size ${layout.size}, " +
+                    "constraints ${layout.layoutInput.constraints}, paragraph ${layout.multiParagraph.width} x " +
+                    "${layout.multiParagraph.height}, width overflow ${layout.didOverflowWidth}, " +
+                    "height overflow ${layout.didOverflowHeight}, lines $lines"
+            }
             return compose.onNodeWithText(text)
         }
         fun checkChoices(ids: List<Int>, selected: Int) {
