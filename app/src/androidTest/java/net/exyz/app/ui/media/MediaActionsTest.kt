@@ -54,7 +54,7 @@ class MediaActionsTest {
             val button = ui.onNode(named and role(Role.Button))
             button.assert(state("50%")).performClick()
             val slider = ui.onNode(named and SemanticsMatcher.keyIsDefined(SemanticsActions.SetProgress))
-            slider.assert(state("50%")).performSemanticsAction(SemanticsActions.SetProgress) { it(.75f) }
+            slider.assert(state("50%")).performSemanticsAction(SemanticsActions.SetProgress) { check(it(.75f)) }
             slider.assert(state("75%"))
             button.assert(state("75%"))
             ui.runOnIdle { assertEquals(.75f, player.volume, .001f) }
