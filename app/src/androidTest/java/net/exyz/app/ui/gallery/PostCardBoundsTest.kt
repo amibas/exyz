@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
@@ -30,14 +31,15 @@ class PostCardBoundsTest {
     @Test fun squareShortcutsReceiveCenterAndEdgeTouchesWithoutOpeningPost() {
         var placement by mutableStateOf(ActionPlacement.TITLE)
         var fontScale by mutableStateOf(1f)
+        var cornerScale by mutableStateOf(1.5f)
         var opens = 0
         var bookmarks = 0
         var favorites = 0
         var folders = 0
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(1.5f, fontScale)) {
-                ExyzTheme(cornerScale = 1.5f) {
-                    Box(Modifier.width(184.dp)) {
+                ExyzTheme(cornerScale = cornerScale) {
+                    Box(Modifier.width(184.dp).testTag("card")) {
                         PostCard(
                             post, false, null,
                             GalleryDisplaySettings(titleMode = ThumbnailTitleMode.ID,
@@ -73,6 +75,21 @@ class PostCardBoundsTest {
             compose.onRoot().performTouchInput { longClick(bounds.center) }
         }
         compose.runOnIdle { assertEquals(4, folders); assertEquals(0, opens) }
+        for ((corner, maxHeight) in listOf(0f to 240.dp, 1f to 246.dp, 1.5f to 260.dp)) {
+            compose.runOnIdle {
+                fontScale = 1f
+                placement = ActionPlacement.TITLE
+                cornerScale = corner
+            }
+            val card = compose.onNodeWithTag("card").fetchSemanticsNode().boundsInRoot
+            assertTrue("Card height at corner scale $corner", card.height <= maxHeight.value * 1.5f)
+            val favorite = compose.onNodeWithContentDescription("Add to online favorites")
+            val target = favorite.fetchSemanticsNode().boundsInRoot
+            val radius = 28f * corner * 1.5f
+            val dx = (radius - (card.right - target.right)).coerceAtLeast(0f)
+            val dy = (radius - (card.bottom - target.bottom)).coerceAtLeast(0f)
+            assertTrue("Clipped target at corner scale $corner", dx * dx + dy * dy <= radius * radius)
+        }
     }
 
     @Test fun shortHistoryThumbnailSeparatesRemoveAndImageShortcutTouches() {
