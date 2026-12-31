@@ -34,7 +34,7 @@
     <string name="card_shortcuts">作品快捷按钮</string>
     <string name="gallery_display_settings">画廊与缩略图</string>
     <string name="gallery_columns">每行作品数</string>
-    <string name="gallery_columns_hint">自动按屏幕宽度排列；固定列数在各种屏幕宽度下保持不变。</string>
+    <string name="gallery_columns_hint">自动按屏幕宽度排列；屏幕过窄时临时减少列数，空间恢复后自动恢复。</string>
     <string name="gallery_auto_columns">自动</string>
     <plurals name="gallery_columns_value">
         <item quantity="other">%1$d 列</item>
@@ -242,6 +242,7 @@
     <plurals name="fav_count">
         <item quantity="other">%1$d 次收藏</item>
     </plurals>
+    <string name="card_favorite_pending">%1$s（正在保存…）</string>
     <string name="more_actions">更多操作</string>
     <string name="collapse_actions">收起操作</string>
     <string name="share">分享作品</string>
