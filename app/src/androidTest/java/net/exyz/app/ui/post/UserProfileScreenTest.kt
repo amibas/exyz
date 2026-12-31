@@ -45,6 +45,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -105,32 +112,55 @@ class UserProfileScreenTest {
     }
 
     @Test
-    fun favoritesAppendRetainsRowsAndRetriesOnlyTheFailedPage() {
+    fun favoritesAppendRetainsRowsAndRetriesOnlyTheFailedPage() = appendRetry(ProfileTab.FAVORITES)
+
+    @Test
+    fun uploadsAppendRetainsRowsAndRetriesOnlyTheFailedPage() = appendRetry(ProfileTab.UPLOADS)
+
+    private fun appendRetry(tab: ProfileTab) {
+        val favorites = tab == ProfileTab.FAVORITES
         val release = java.util.concurrent.CountDownLatch(1)
+        val retryRelease = java.util.concurrent.CountDownLatch(1)
         val reads = AtomicInteger()
+        fun response(ids: IntRange): String {
+            val rows = ids.joinToString { """{"id":$it,"rating":"s"}""" }
+            return if (favorites) """{"ok":{"posts":[$rows],"raw_count":${ids.count()}}}"""
+            else """{"ok":[$rows]}"""
+        }
         val native = NativeClient(object : NativeBridgeTransport {
             override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
-                check("public_favorites" in opJson)
+                check((if (favorites) "public_favorites" else "search") in opJson)
                 val attempt = reads.incrementAndGet()
                 if (attempt == 1) {
                     check("\"page\":1" in opJson)
-                    val rows = (1..40).joinToString { """{"id":$it,"rating":"s"}""" }
-                    return """{"ok":{"posts":[$rows],"raw_count":40}}"""
+                    return response(1..40)
                 }
                 check("\"page\":2" in opJson)
-                if (attempt == 2) {
-                    check(release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                if (attempt <= 3) {
+                    val gate = if (attempt == 2) release else retryRelease
+                    check(gate.await(15, java.util.concurrent.TimeUnit.SECONDS))
                     return """{"err":{"code":"network"}}"""
                 }
-                return """{"ok":{"posts":[{"id":41,"rating":"s"}],"raw_count":1}}"""
+                return response(41..41)
             }
             override fun cancel(requestId: Long) = Unit
         }) { it.run() }
         val settings = SettingsRepository(TestPreferencesDataStore(), scope)
         val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
         session.preferences.restoreGuest(SitePreferences())
-        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
-        compose.setContent { MaterialTheme { RealProfileGrid(favorites, ProfileTab.FAVORITES, 41L) {} } }
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = favorites)
+        compose.setContent {
+            val input = LocalInputModeManager.current
+            LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
+            MaterialTheme { RealProfileGrid(vm, tab, 41L) {} }
+        }
+        val retry = context.getString(R.string.retry)
+        val reason = context.getString(R.string.append_network)
+        fun awaitFailure() {
+            compose.waitUntil(5000) { compose.onAllNodes(hasText(reason)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(reason).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.network_error)).assertDoesNotExist()
+        }
         try {
             compose.waitUntil(5000) { compose.onAllNodes(hasText("#1")).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(hasScrollToIndexAction()).performScrollToIndex(39)
@@ -139,19 +169,27 @@ class UserProfileScreenTest {
             val before = last.fetchSemanticsNode().boundsInRoot
             compose.mainClock.advanceTimeBy(400)
             compose.onNodeWithText(context.getString(R.string.append_loading)).assertIsDisplayed()
+            release.countDown()
+            awaitFailure()
             assertEquals(before, last.fetchSemanticsNode().boundsInRoot)
+            val action = compose.onNodeWithText(retry)
+            action.performSemanticsAction(SemanticsActions.RequestFocus)
+            action.performKeyInput { pressKey(Key.Enter) }
+            compose.waitUntil(5000) { reads.get() == 3 }
+            compose.onNodeWithContentDescription(retry).assertIsFocused().assertIsNotEnabled()
+                .performKeyInput { pressKey(Key.Enter) }
+            retryRelease.countDown()
+            awaitFailure()
+            action.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
         } finally {
             release.countDown()
+            retryRelease.countDown()
         }
-        val retry = context.getString(R.string.retry)
-        compose.waitUntil(5000) { compose.onAllNodes(hasText(retry)).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText("#40").assertIsDisplayed()
-        compose.onNodeWithText(retry).performClick()
-        compose.waitUntil(5000) { favorites.state.value.page == 2 }
+        compose.waitUntil(5000) { vm.state.value.page == 2 }
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
         compose.onNodeWithText("#41").assertIsDisplayed()
         compose.onNodeWithText(retry).assertDoesNotExist()
-        assertEquals(3, reads.get())
+        assertEquals(4, reads.get())
     }
 
     @Test
