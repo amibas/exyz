@@ -28,6 +28,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,6 +103,11 @@ internal val AppRouteBackStackSaver: Saver<NavBackStack<AppRoute>, List<String>>
     },
 )
 
+internal class GalleryBarState {
+    // Search routes include their entry ID, even when two entries have the same query.
+    val hidden = mutableStateMapOf<AppRoute, Pair<GalleryLayoutMode, Boolean>>()
+}
+
 internal class GalleryChrome(
     val drawer: DrawerState,
     val layout: AdaptiveLayout,
@@ -110,28 +116,42 @@ internal class GalleryChrome(
     val reserveBottomBar: Boolean,
     private val barVisible: Boolean,
     val openMenu: () -> Unit,
-    val bottomBarHidden: Boolean,
-    private val hideBar: (Boolean) -> Unit,
+    private val route: AppRoute,
+    private val bars: GalleryBarState,
     val savedDrawerChanged: (Boolean) -> Unit,
 ) {
+    val bottomBarHidden get() = route in bars.hidden
     val showBottomBar get() = barVisible && !bottomBarHidden
 
     @Composable
     fun TrackScroll(active: Boolean, grid: PostGridScrollStates?, display: GalleryDisplaySettings) {
         if (!active) return
-        LaunchedEffect(grid, display.layoutMode, display.autoHideHeader) {
-            hideBar(false)
-            if (grid != null) track(grid, display.layoutMode)
-        }
-    }
+        val mode = display.layoutMode
+        LaunchedEffect(bars, route, grid, mode, display.autoHideHeader) {
+            val layoutKey = mode to display.autoHideHeader
+            if (grid == null || bars.hidden[route] != layoutKey) bars.hidden.remove(route)
+            if (grid == null) return@LaunchedEffect
 
-    private suspend fun track(grid: PostGridScrollStates, mode: GalleryLayoutMode) {
-        var (previousIndex, previousOffset) = grid.position(mode)
-        snapshotFlow { grid.position(mode) }.collect { (index, offset) ->
-            if (index != previousIndex) hideBar(index > previousIndex)
-            else if (offset != previousOffset) hideBar(offset > previousOffset)
-            previousIndex = index
-            previousOffset = offset
+            // A restored Search requests its anchor before the first populated layout. That
+            // layout establishes a baseline, not a scroll in either direction.
+            var previous: Pair<Int, Int>? = null
+            snapshotFlow {
+                val populated = when (mode) {
+                    GalleryLayoutMode.MASONRY -> grid.masonry.layoutInfo.visibleItemsInfo.isNotEmpty()
+                    GalleryLayoutMode.GRID -> grid.grid.layoutInfo.visibleItemsInfo.isNotEmpty()
+                    GalleryLayoutMode.LIST -> grid.list.layoutInfo.visibleItemsInfo.isNotEmpty()
+                }
+                if (populated) grid.position(mode) else null
+            }.collect { position ->
+                val before = previous
+                previous = position
+                if (before != null && position == null) bars.hidden.remove(route)
+                if (before != null && position != null) {
+                    val forward = if (position.first != before.first) position.first > before.first
+                        else position.second > before.second
+                    if (forward) bars.hidden[route] = layoutKey else bars.hidden.remove(route)
+                }
+            }
         }
     }
 }
@@ -196,8 +216,11 @@ internal fun NavigationFrame(
     val useRail = layout.useNavigationRail
     val isTopLevel = currentRoute.isTopLevel
     var searchDrawerOpen by remember { mutableStateOf(false) }
-    var bottomBarHidden by remember { mutableStateOf(false) }
-    LaunchedEffect(currentRoute) { bottomBarHidden = false }
+    val bars = remember(session, sessionEpoch, windowSize) { GalleryBarState() }
+    LaunchedEffect(bars, currentRoute) {
+        bars.hidden.keys.toList().filterNot { it in backStack }.forEach { bars.hidden.remove(it) }
+    }
+    val bottomBarHidden = currentRoute in bars.hidden
     val reserve = !useRail && settings.showBottomBar
     val barVisible = reserve && isTopLevel && !searchDrawerOpen &&
         activeDestination != Destination.Account && activeDestination != Destination.Downloads &&
@@ -208,11 +231,12 @@ internal fun NavigationFrame(
     }
     fun navigate(target: Destination) {
         onNavigate(target)
+        if (navigator.current != currentRoute) bars.hidden.remove(navigator.current)
         closeMenu()
     }
     val chrome = GalleryChrome(
         drawer, layout, snacks, appBottomBarHeight(settings.bottomBarShowLabels), reserve,
-        barVisible, openMenu, bottomBarHidden, { bottomBarHidden = it }, { searchDrawerOpen = it },
+        barVisible, openMenu, currentRoute, bars, { searchDrawerOpen = it },
     )
     val bottomBarBlur = settings.bottomBarBlur && backdropBlurSupported
     val immersiveUi = remember { ImmersiveUiState() }
