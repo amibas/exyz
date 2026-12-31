@@ -1,0 +1,99 @@
+package net.exyz.app.ui.gallery
+
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.platform.app.InstrumentationRegistry
+import net.exyz.app.R
+import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.PopularScale
+import net.exyz.app.state.RankingPeriod
+import net.exyz.app.state.SortMode
+import net.exyz.app.ui.navigation.CompactGalleryTopBar
+import net.exyz.app.ui.navigation.Destination
+import net.exyz.app.ui.navigation.hint
+import net.exyz.app.ui.theme.ExyzTheme
+import org.junit.Rule
+import org.junit.Test
+import java.util.Locale
+
+@OptIn(ExperimentalTestApi::class)
+class DiscoveryReadabilityTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun narrowEnglish() = checkFilters(Locale.ENGLISH, 320, 2f)
+    @Test fun narrowChinese() = checkFilters(Locale.SIMPLIFIED_CHINESE, 320, 2f)
+    @Test fun ordinaryEnglish() = checkFilters(Locale.ENGLISH, 496, 1f)
+    @Test fun ordinaryChinese() = checkFilters(Locale.SIMPLIFIED_CHINESE, 496, 1f)
+
+    private fun checkFilters(locale: Locale, width: Int, scale: Float) {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val config = Configuration(context.resources.configuration).apply { setLocale(locale) }
+        val resources = context.createConfigurationContext(config).resources
+        val destination = Destination.Browse
+        var sort by mutableStateOf(SortMode.NEWEST)
+        var period by mutableStateOf(RankingPeriod.DAY)
+        compose.setContent {
+            CompositionLocalProvider(
+                LocalResources provides resources,
+                LocalDensity provides Density(1f, scale),
+            ) {
+                ExyzTheme {
+                    Column(Modifier.width(width.dp)) {
+                        CompactGalleryTopBar(
+                            destination, destination.hint(sort, PopularScale.DAY),
+                            openDrawer = {}, showMenu = true, today = null, refresh = {},
+                            manageSubscriptions = null, display = GalleryDisplaySettings(),
+                            useGlobal = true, updateDisplay = {}, updateUseGlobal = {},
+                        )
+                        DiscoveryFilters(sort, period, { sort = it }, { period = it })
+                    }
+                }
+            }
+        }
+        fun readable(id: Int): SemanticsNodeInteraction {
+            val text = resources.getString(id)
+            val layouts = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            check(!layouts.single().hasVisualOverflow) { "Clipped $text at $width dp, scale $scale" }
+            return compose.onNodeWithText(text)
+        }
+        fun selectAll(ids: List<Int>) {
+            val first = readable(ids.first()).assertIsSelected()
+            val last = readable(ids.last())
+            val sameRow = first.fetchSemanticsNode().boundsInRoot.top == last.fetchSemanticsNode().boundsInRoot.top
+            check(sameRow == (scale == 1f))
+            first.performSemanticsAction(SemanticsActions.RequestFocus)
+            for ((index, id) in ids.withIndex()) {
+                val option = readable(id).assertHasClickAction()
+                if (index > 0) {
+                    option.performKeyInput { pressKey(Key.Tab) }.assertIsFocused()
+                    option.performKeyInput { pressKey(Key.Enter) }
+                }
+                option.assertIsSelected()
+                readable(id)
+                readable(destination.hint(sort, PopularScale.DAY))
+            }
+        }
+        selectAll(listOf(R.string.newest, R.string.hot, R.string.ranking, R.string.most_saved))
+        readable(R.string.ranking).performClick()
+        selectAll(listOf(R.string.rank_day, R.string.rank_week, R.string.rank_month, R.string.rank_all_time))
+        readable(R.string.newest).performClick()
+        compose.onNodeWithText(resources.getString(R.string.rank_day)).assertDoesNotExist()
+    }
+}

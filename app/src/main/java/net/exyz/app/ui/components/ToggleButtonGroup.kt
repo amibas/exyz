@@ -25,6 +25,7 @@ internal fun <T> ToggleButtonGroup(
     modifier: Modifier = Modifier,
     alignment: Alignment.Horizontal = Alignment.CenterHorizontally,
     maxGroupWidth: Dp = (options.size * 116).dp,
+    wrapLabels: Boolean = false,
 ) {
     val contentAlignment = when (alignment) {
         Alignment.Start -> Alignment.CenterStart
@@ -51,8 +52,8 @@ internal fun <T> ToggleButtonGroup(
                     label = {
                         Text(
                             label,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            maxLines = if (wrapLabels) Int.MAX_VALUE else 1,
+                            overflow = if (wrapLabels) TextOverflow.Clip else TextOverflow.Ellipsis,
                             style = MaterialTheme.typography.labelMedium,
                         )
                     },
