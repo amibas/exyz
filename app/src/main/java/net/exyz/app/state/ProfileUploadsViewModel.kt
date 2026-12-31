@@ -88,7 +88,8 @@ internal class ProfileUploadsViewModel(
     }
 
     fun permits(post: Post, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean =
-        post.id !in session.postCache.revokedIds.value && post.passesContentFilter(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
+        accountGeneration == session.accountGeneration && post.site == session.site &&
+            post.id !in session.postCache.revokedIds.value && post.passesContentFilter(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
 
     fun listedPost(postId: Long): Post? {
         val prefs = session.preferences.state.value
@@ -119,9 +120,11 @@ internal class ProfileUploadsViewModel(
         val pageSize: Int, val paginated: Boolean,
     )
 
-    fun refresh() = load(true)
+    fun refresh() {
+        if (!current.value.loading) load(true)
+    }
     fun retry() {
-        if (epoch != session.epoch.get()) return
+        if (epoch != session.epoch.get() || current.value.loading || current.value.loadingMore) return
         if (!session.isFilterPolicyReady()) session.preferences.refresh() else load(failedRefresh, failedPage)
     }
     fun loadMore() {

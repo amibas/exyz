@@ -1,4 +1,5 @@
 <resources>
+    <string name="user_profile_loading">正在加载用户资料</string>
     <string name="user_profile">用户资料</string>
     <string name="user_profile_unavailable">无法查看此用户资料。</string>
     <string name="user_profile_open">查看%1$s的用户资料</string>

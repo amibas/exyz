@@ -1,4 +1,5 @@
 <resources>
+    <string name="user_profile_loading">Loading profile</string>
     <string name="user_profile">User Profile</string>
     <string name="user_profile_unavailable">This profile is unavailable.</string>
     <string name="user_profile_open">Open %1$s’s profile</string>
