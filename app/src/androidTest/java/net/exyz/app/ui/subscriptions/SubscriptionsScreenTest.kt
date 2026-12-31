@@ -9,7 +9,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -227,7 +230,14 @@ class SubscriptionsScreenTest {
             }
         }
         composeRule.onNodeWithText(context.getString(R.string.append_network)).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
+        val imageLabel = context.getString(R.string.retry_image)
+        val pageRetry = composeRule.onNode(hasText(context.getString(R.string.retry)) and !hasContentDescription(imageLabel))
+        composeRule.waitUntil(5_000) {
+            composeRule.onAllNodesWithContentDescription(imageLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription(imageLabel).assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(0, retries) }
+        pageRetry.assertIsDisplayed().performClick()
         composeRule.runOnIdle { assertEquals(1, retries) }
     }
 
