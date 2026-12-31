@@ -13,7 +13,7 @@
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
     <string name="demo_theme">Theme palette</string>
-    <string name="demo_theme_hint">Choose a color palette</string>
+    <string name="navigation_and_gestures">Navigation and gestures</string>
     <string name="demo_theme_aurora">Aurora Iris</string>
     <string name="demo_theme_peach">Peach Bloom</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
@@ -28,7 +28,8 @@
     <string name="bottom_bar_visible_hint">Controls the bottom bar. The side navigation rail shows automatically when the window has room.</string>
     <string name="bottom_bar_labels_hint">Turn off to show icons only.</string>
     <string name="bottom_bar_blur_hint">Enable backdrop blur behind the floating bottom bar on supported devices.</string>
-    <string name="bottom_bar_blur_unsupported">Backdrop blur is not supported on this device.</string>
+    <string name="bottom_bar_blur_unsupported">Requires Android 12 or later.</string>
+    <string name="predictive_back_unsupported">Requires Android 14 or later.</string>
     <string name="predictive_back_animation">Predictive back animation</string>
     <string name="predictive_back_animation_hint">Preview the previous screen as you swipe back.</string>
     <string name="card_shortcuts">Artwork shortcuts</string>

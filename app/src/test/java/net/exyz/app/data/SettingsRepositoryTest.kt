@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -39,6 +40,39 @@ import org.junit.Test
 import java.io.IOException
 
 class SettingsRepositoryTest {
+    @Test
+    fun appearanceChangesSurviveReopeningAfterBlurChange() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val store = InMemoryPreferencesDataStore()
+            val repo = SettingsRepository(store, scope)
+            repo.setThemeMode(AppCompatDelegate.MODE_NIGHT_NO)
+            repo.setDemoTheme("AURORA")
+            repo.setShowBottomBar(false)
+            repo.setBottomBarShowLabels(false)
+            repo.setPredictiveBackAnimation(false)
+            repo.setCornerRadiusScale(.5f)
+            repo.setBottomBarBlur(true)
+            withTimeout(5_000) {
+                repo.settings.first {
+                    it.themeMode == AppCompatDelegate.MODE_NIGHT_NO && it.demoTheme == "AURORA" &&
+                        !it.showBottomBar && !it.bottomBarShowLabels && !it.predictiveBackAnimation &&
+                        it.cornerRadiusScale == .5f && it.bottomBarBlur
+                }
+            }
+            val restored = SettingsRepository(store, scope).currentSettings()
+            assertEquals(AppCompatDelegate.MODE_NIGHT_NO, restored.themeMode)
+            assertEquals("AURORA", restored.demoTheme)
+            assertFalse(restored.showBottomBar)
+            assertFalse(restored.bottomBarShowLabels)
+            assertFalse(restored.predictiveBackAnimation)
+            assertEquals(.5f, restored.cornerRadiusScale, 0f)
+            assertTrue(restored.bottomBarBlur)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
     fun predictiveBackAnimationDefaultsOnAndSurvivesReopening() = runBlocking {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
