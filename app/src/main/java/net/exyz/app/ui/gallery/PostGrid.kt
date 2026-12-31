@@ -48,7 +48,10 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -66,6 +69,7 @@ import net.exyz.app.state.SortMode
 import net.exyz.app.ui.components.ContainedExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
+import net.exyz.app.ui.components.rememberDelayedLoading
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
@@ -78,14 +82,6 @@ internal class PostGridScrollStates(
         GalleryLayoutMode.MASONRY -> masonry.firstVisibleItemIndex to masonry.firstVisibleItemScrollOffset
         GalleryLayoutMode.GRID -> grid.firstVisibleItemIndex to grid.firstVisibleItemScrollOffset
         GalleryLayoutMode.LIST -> list.firstVisibleItemIndex to list.firstVisibleItemScrollOffset
-    }
-
-    suspend fun scrollToTop(mode: GalleryLayoutMode) {
-        when (mode) {
-            GalleryLayoutMode.MASONRY -> masonry.scrollToItem(0)
-            GalleryLayoutMode.GRID -> grid.scrollToItem(0)
-            GalleryLayoutMode.LIST -> list.scrollToItem(0)
-        }
     }
 
     suspend fun animateScrollToTop(mode: GalleryLayoutMode) {
@@ -176,6 +172,7 @@ internal fun PostGrid(
     val galleryModifier = Modifier.fillMaxSize().graphicsLayer {
         alpha = if (orderChanged) 0f else reveal.value
     }
+    val showLoading = rememberDelayedLoading(loading || (pageChanging && posts.isEmpty()))
     var refreshRequested by remember { mutableStateOf(false) }
     val rankOffset = if (ranked && previousPage != null && display.paginated) {
         (page - 1).coerceAtLeast(0) * display.pageSize
@@ -244,7 +241,7 @@ internal fun PostGrid(
                 }
                 Box(surface, contentAlignment = Alignment.Center) {
                     when {
-                        (loading || pageChanging) && !refreshRequested -> LoadingGallery(display)
+                        loading || pageChanging -> LoadingGallery(display, showLoading)
                         error != null && (previousPage == null || page == 0) ->
                             GridMessage(error, if (page > 0 && infiniteMore) more else retry)
                         filtered && infiniteMore -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -395,7 +392,7 @@ internal fun PostGrid(
                 index > 0 || offset > threshold
             }
         }
-        LaunchedEffect(loading) { if (!loading) refreshRequested = false }
+        LaunchedEffect(loading, refreshRequested) { if (!loading) refreshRequested = false }
         fun requestRefresh() {
             if (loading || refreshRequested) return
             refreshRequested = true
@@ -403,11 +400,8 @@ internal fun PostGrid(
         }
         val refreshLabel = stringResource(R.string.refresh)
         val pullState = rememberPullToRefreshState()
-        val isRefreshing = loading && refreshRequested
-        val pullScale = {
-            if (isRefreshing) 1f
-            else LinearOutSlowInEasing.transform(pullState.distanceFraction).coerceIn(0f, 1f)
-        }
+        val isRefreshing = loading && posts.isNotEmpty()
+        val description = stringResource(R.string.loading_art)
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = ::requestRefresh,
@@ -419,18 +413,22 @@ internal fun PostGrid(
                 })
             },
             indicator = {
-                Box(
-                    Modifier.align(Alignment.TopCenter).graphicsLayer {
-                        val scale = pullScale()
+                if (isRefreshing && showLoading) {
+                    Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp).semantics {
+                        contentDescription = description
+                        liveRegion = LiveRegionMode.Polite
+                    }) {
+                        ContainedExpressiveLoadingIndicator(Modifier.clearAndSetSemantics {})
+                    }
+                } else if (!loading) {
+                    Box(Modifier.align(Alignment.TopCenter).clearAndSetSemantics {}.graphicsLayer {
+                        val scale = LinearOutSlowInEasing.transform(pullState.distanceFraction).coerceIn(0f, 1f)
                         scaleX = scale
                         scaleY = scale
                         alpha = scale
-                    },
-                ) {
-                    PullToRefreshDefaults.LoadingIndicator(
-                        state = pullState,
-                        isRefreshing = isRefreshing,
-                    )
+                    }) {
+                        PullToRefreshDefaults.LoadingIndicator(state = pullState, isRefreshing = false)
+                    }
                 }
             },
         ) {
@@ -445,12 +443,7 @@ internal fun PostGrid(
             ) {
                 GridActionToolbar(
                     backToTop = { scope.launch { states.animateScrollToTop(display.layoutMode) } },
-                    refresh = {
-                        scope.launch {
-                            states.scrollToTop(display.layoutMode)
-                            requestRefresh()
-                        }
-                    },
+                    refresh = ::requestRefresh,
                 )
             }
         }
@@ -687,7 +680,7 @@ private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit, 
 }
 
 @Composable
-private fun LoadingGallery(display: GalleryDisplaySettings) {
+private fun LoadingGallery(display: GalleryDisplaySettings, showIndicator: Boolean) {
     val pulse = rememberInfiniteTransition(label = "loading artwork").animateFloat(
         initialValue = 0.78f, targetValue = 0.9f,
         animationSpec = infiniteRepeatable(tween(1800, easing = ExyzMotion.Emphasized), RepeatMode.Reverse),
@@ -695,7 +688,12 @@ private fun LoadingGallery(display: GalleryDisplaySettings) {
     )
     val uniformRatio = 100f / display.imageHeightPercent
     val description = stringResource(R.string.loading_art)
-    Box(Modifier.fillMaxSize().semantics { contentDescription = description }) {
+    Box(Modifier.fillMaxSize().clearAndSetSemantics {
+        if (showIndicator) {
+            contentDescription = description
+            liveRegion = LiveRegionMode.Polite
+        }
+    }) {
         when (display.layoutMode) {
             GalleryLayoutMode.MASONRY -> LazyVerticalStaggeredGrid(
                 columns = staggeredCells(display),
@@ -742,7 +740,7 @@ private fun LoadingGallery(display: GalleryDisplaySettings) {
                 }
             }
         }
-        ContainedExpressiveLoadingIndicator(Modifier.align(Alignment.Center).size(56.dp))
+        if (showIndicator) ContainedExpressiveLoadingIndicator(Modifier.align(Alignment.Center).size(56.dp))
     }
 }
 

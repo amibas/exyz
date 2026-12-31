@@ -50,8 +50,14 @@ internal fun GalleryGrids.FollowSitePages(
     val subscriptionFeed by subscriptionsVm.state.collectAsStateWithLifecycle()
     val display = displays.forPage(GalleryPage.SUBSCRIPTIONS)
     LaunchedEffect(board.period) { popular.reset() }
-    browse.FollowPage(feed.loading, feed.page, displays.forPage(GalleryPage.BROWSE))
-    favorites.FollowPage(favoritesState.loading, favoritesState.page, displays.forPage(GalleryPage.FAVORITES))
+    browse.FollowPage(feed.page, displays.forPage(GalleryPage.BROWSE), feed.refreshed)
+    LaunchedEffect(favoritesState.loading, favoritesState.page) {
+        val favoritesDisplay = displays.forPage(GalleryPage.FAVORITES)
+        if (favoritesState.loading) favorites.reset()
+        else if (favoritesDisplay.paginated && favoritesState.page > 0) {
+            favorites.animateScrollToTop(favoritesDisplay.layoutMode)
+        }
+    }
     LaunchedEffect(subscriptionFeed.selectedArtist) { onSelectedArtist(subscriptionFeed.selectedArtist) }
     LaunchedEffect(subscriptionFeed.selectedArtist, subscriptionFeed.loading) {
         if (subscriptionFeed.loading) subscriptions.reset()

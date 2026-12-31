@@ -77,7 +77,8 @@ internal fun rememberFeedResults(
     val prefs by session.preferences.state.collectAsStateWithLifecycle()
     val safeOnly by session.safeOnly.collectAsStateWithLifecycle()
     val revoked by session.postCache.revokedIds.collectAsStateWithLifecycle()
-    return remember(model, state, display, grid, search, prefs, safeOnly, revoked) {
+    val epoch by session.sessionEpoch.collectAsStateWithLifecycle()
+    return remember(model, state, display, grid, search, prefs, safeOnly, revoked, epoch) {
         FeedResults(model, state, display, search, grid)
     }
 }

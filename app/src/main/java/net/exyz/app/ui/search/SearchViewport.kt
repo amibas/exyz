@@ -68,11 +68,11 @@ internal class SearchViewport(
         grid.reset()
     }
 
-    fun present(display: GalleryDisplaySettings, loadedPage: Int, posts: List<Post>) {
+    fun present(display: GalleryDisplaySettings, loadedPage: Int, posts: List<Post>, refreshed: Boolean) {
         if (loadedPage == 0) return
         val nextPage = if (display.paginated) loadedPage else 1
         if (nextPage != page) {
-            if (pendingPost == null) {
+            if (pendingPost == null && !refreshed) {
                 lastPost = null
                 lastOffset = 0
                 grid.reset()
