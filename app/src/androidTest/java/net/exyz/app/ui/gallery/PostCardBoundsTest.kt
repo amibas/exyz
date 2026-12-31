@@ -1,0 +1,225 @@
+package net.exyz.app.ui.gallery
+
+import android.util.Log
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import net.exyz.app.R
+import net.exyz.app.model.*
+import net.exyz.app.ui.theme.ExyzTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+
+class PostCardBoundsTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val post = Post(
+        id = 42, preview = "", sample = "", original = "", video = "", ext = "png",
+        width = 300, height = 300, score = 42, favorites = 0, rating = "s", artists = emptyList(),
+        tags = emptyList(), description = "", favorited = false,
+    )
+
+    @Test fun squareShortcutsReceiveCenterAndEdgeTouchesWithoutOpeningPost() {
+        var placement by mutableStateOf(ActionPlacement.TITLE)
+        var fontScale by mutableStateOf(1f)
+        var opens = 0
+        var bookmarks = 0
+        var favorites = 0
+        var folders = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f, fontScale)) {
+                ExyzTheme(cornerScale = 1.5f) {
+                    Box(Modifier.width(184.dp)) {
+                        PostCard(
+                            post, false, null,
+                            GalleryDisplaySettings(titleMode = ThumbnailTitleMode.ID,
+                                bookmarkPlacement = placement, favoritePlacement = placement),
+                            previewSize = null, favoritePending = false, showStats = true, enabled = true,
+                            open = { opens++ }, bookmark = { bookmarks++ }, favorite = { favorites++ },
+                            chooseBookmarkFolder = { folders++ },
+                        )
+                    }
+                }
+            }
+        }
+        for (scale in listOf(1f, 2f)) for (place in listOf(ActionPlacement.TITLE, ActionPlacement.IMAGE)) {
+            compose.runOnIdle { fontScale = scale; placement = place }
+            for ((label, expectedBookmark) in listOf("Bookmark on device" to true, "Add to online favorites" to false)) {
+                val bounds = compose.onNodeWithContentDescription(label).fetchSemanticsNode().boundsInRoot
+                assertTrue("$label must be at least 48dp wide", bounds.width >= 72f)
+                assertTrue("$label must be at least 48dp high", bounds.height >= 72f)
+                val beforeBookmark = bookmarks
+                val beforeFavorite = favorites
+                for (x in listOf(-23f, 0f, 23f)) for (y in listOf(-23f, 0f, 23f)) {
+                    compose.onRoot().performTouchInput {
+                        click(Offset(bounds.center.x + x * 1.5f, bounds.center.y + y * 1.5f))
+                    }
+                }
+                compose.runOnIdle {
+                    assertEquals(beforeBookmark + if (expectedBookmark) 9 else 0, bookmarks)
+                    assertEquals(beforeFavorite + if (expectedBookmark) 0 else 9, favorites)
+                    assertEquals(0, opens)
+                }
+            }
+            val bounds = compose.onNodeWithContentDescription("Bookmark on device").fetchSemanticsNode().boundsInRoot
+            compose.onRoot().performTouchInput { longClick(bounds.center) }
+        }
+        compose.runOnIdle { assertEquals(4, folders); assertEquals(0, opens) }
+    }
+
+    @Test fun narrowCardMenuKeepsFolderEntry() {
+        var pending by mutableStateOf(true)
+        var favorites = 0
+        var folder = 0
+        var opens = 0
+        compose.setContent {
+            ExyzTheme {
+                Box(Modifier.width(68.dp)) {
+                    PostCard(post, false, null, GalleryDisplaySettings(), null, pending, true, true,
+                        open = { opens++ }, bookmark = {}, favorite = { favorites++ }, chooseBookmarkFolder = { folder++ })
+                }
+            }
+        }
+        val more = compose.onNodeWithContentDescription("More actions")
+        more.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        val edge = with(compose.density) { 23.dp.toPx() }
+        for (x in listOf(-23, 0, 23)) for (y in listOf(-23, 0, 23)) {
+            more.performTouchInput { click(center + Offset(x * edge, y * edge)) }
+            compose.onNodeWithText("Add to online favorites (saving…)").assertIsNotEnabled()
+            compose.onNodeWithText("Choose Bookmark Folder").performClick()
+        }
+        compose.runOnIdle { pending = false }
+        more.performTouchInput { click(center) }
+        compose.onNodeWithText("Add to online favorites").performClick()
+        compose.runOnIdle { assertEquals(9, folder); assertEquals(1, favorites); assertEquals(0, opens) }
+    }
+
+    @Test fun moveTargetUsesItsWholeSquareAndDoesNotOpenPost() {
+        var moves = 0
+        var opens = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f, 2f)) {
+                ExyzTheme(cornerScale = 1.5f) {
+                    Box(Modifier.width(92.dp)) {
+                        PostCard(post, false, null, GalleryDisplaySettings(), null, false, true, true,
+                            open = { opens++ }, bookmark = {}, favorite = {}, moveBookmark = { moves++ })
+                    }
+                }
+            }
+        }
+        val bounds = compose.onNodeWithContentDescription("Move to folder").fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.width >= 72f && bounds.height >= 72f)
+        for (x in listOf(-23f, 0f, 23f)) for (y in listOf(-23f, 0f, 23f)) {
+            compose.onRoot().performTouchInput {
+                click(Offset(bounds.center.x + x * 1.5f, bounds.center.y + y * 1.5f))
+            }
+        }
+        compose.runOnIdle { assertEquals(9, moves); assertEquals(0, opens) }
+    }
+
+    @Test fun hiddenActionsStayHiddenOnNarrowCard() {
+        compose.setContent {
+            ExyzTheme {
+                Box(Modifier.width(68.dp)) {
+                    PostCard(post, false, null,
+                        GalleryDisplaySettings(bookmarkPlacement = ActionPlacement.HIDDEN,
+                            favoritePlacement = ActionPlacement.HIDDEN),
+                        null, false, true, true, open = {}, bookmark = {}, favorite = {})
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("More actions").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Bookmark on device").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Add to online favorites").assertDoesNotExist()
+    }
+
+    @Test fun adjacentNarrowCardsOpenOnlyTheTouchedPost() {
+        val opened = mutableListOf<Long>()
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f, 2f)) {
+                ExyzTheme(cornerScale = 1.5f) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (id in listOf(101L, 102L)) Box(Modifier.width(68.dp)) {
+                            PostCard(post.copy(id = id), false, null,
+                                GalleryDisplaySettings(titleMode = ThumbnailTitleMode.ID,
+                                    bookmarkPlacement = ActionPlacement.HIDDEN,
+                                    favoritePlacement = ActionPlacement.HIDDEN),
+                                null, false, false, true, open = { opened += id }, bookmark = {}, favorite = {})
+                        }
+                    }
+                }
+            }
+        }
+        for (id in listOf(101L, 102L)) {
+            val card = compose.onNodeWithText("#$id")
+            card.performTouchInput { click(center + Offset(if (id == 101L) 34f else -34f, 0f)) }
+        }
+        compose.runOnIdle { assertEquals(listOf(101L, 102L), opened) }
+    }
+
+    @Test fun fixedColumnsAdaptWithoutLosingTheBrowsingPosition() {
+        val posts = List(160) { post.copy(id = 101L + it, height = 180 + it % 4 * 100) }
+        var width by mutableStateOf(411)
+        var scale by mutableStateOf(1f)
+        var mode by mutableStateOf(GalleryLayoutMode.GRID)
+        var columns by mutableStateOf(2)
+        lateinit var states: PostGridScrollStates
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1.5f, scale)) {
+                ExyzTheme {
+                    states = rememberPostGridScrollStates()
+                    Box(Modifier.requiredSize(width.dp, 640.dp)) {
+                        PostGrid(
+                            posts, emptySet(), states, GalleryDisplaySettings(layoutMode = mode, columns = columns),
+                            loading = false, page = 1, ranked = false, hasMore = false, error = null,
+                            empty = R.string.filtered_page, more = {}, previousPage = null, pageChanging = false,
+                            refresh = null, open = {}, bookmark = {}, pendingFavorites = emptySet(),
+                            showStats = true, filtered = false, favorite = {},
+                        )
+                    }
+                }
+            }
+        }
+        fun measure(): Int = compose.runOnIdle {
+            val positions = if (mode == GalleryLayoutMode.GRID) with(states.grid.layoutInfo) {
+                visibleItemsInfo.filter { it.offset.y >= viewportStartOffset && it.offset.y + it.size.height <= viewportEndOffset }
+                    .map { it.index to it.offset }
+            } else with(states.masonry.layoutInfo) {
+                visibleItemsInfo.filter { it.offset.y >= viewportStartOffset && it.offset.y + it.size.height <= viewportEndOffset }
+                    .map { it.index to it.offset }
+            }
+            val rows = positions.groupBy { it.second.y }.values.count { it.size == columns }
+            Log.i("CardCapacity", "$mode $width $scale $columns rows=$rows items=${positions.size} $positions")
+            positions.distinctBy { it.second.x }.size
+        }
+        for (layout in listOf(GalleryLayoutMode.GRID, GalleryLayoutMode.MASONRY)) {
+            for (font in listOf(1f, 2f)) for (window in listOf(411, 320)) {
+                compose.runOnIdle { mode = layout; scale = font; width = window; columns = 2 }
+                assertEquals(2, measure())
+            }
+        }
+        for (layout in listOf(GalleryLayoutMode.GRID, GalleryLayoutMode.MASONRY)) {
+            compose.runOnIdle { mode = layout; columns = 8; width = 640 }
+            assertEquals(8, measure())
+            compose.runOnIdle { states.restorePosition(layout, 32, 17) }
+            for (window in listOf(320, 411, 640)) {
+                compose.runOnIdle { width = window }
+                assertEquals(if (window == 320) 4 else if (window == 411) 5 else 8, measure())
+                compose.runOnIdle {
+                    val visible = if (layout == GalleryLayoutMode.GRID) states.grid.layoutInfo.visibleItemsInfo.map { it.index }
+                    else states.masonry.layoutInfo.visibleItemsInfo.map { it.index }
+                    assertTrue("Anchor missing from $visible", 32 in visible)
+                    assertEquals(8, columns)
+                }
+            }
+        }
+    }
+}

@@ -14,7 +14,6 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -95,24 +94,18 @@ internal fun IconActionToggle(
             }
         }
     }
-    if (onLongClick == null) {
-        IconToggleButton(checked, { onCheckedChange() }, modifier.size(touchSize), enabled && !pending) {
-            content()
-        }
-    } else {
-        Box(
-            modifier.size(touchSize)
-                .combinedClickable(
-                    enabled = enabled && !pending,
-                    role = Role.Checkbox,
-                    onClick = onCheckedChange,
-                    onLongClick = onLongClick,
-                    onLongClickLabel = onLongClickLabel,
-                )
-                .semantics { toggleableState = ToggleableState(checked) },
-            contentAlignment = Alignment.Center,
-        ) { content() }
-    }
+    Box(
+        modifier.size(touchSize)
+            .combinedClickable(
+                enabled = enabled && !pending,
+                role = Role.Checkbox,
+                onClick = onCheckedChange,
+                onLongClick = onLongClick,
+                onLongClickLabel = onLongClickLabel,
+            )
+            .semantics { toggleableState = ToggleableState(checked) },
+        contentAlignment = Alignment.Center,
+    ) { content() }
 }
 
 @Composable

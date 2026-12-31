@@ -284,10 +284,11 @@ internal fun PostGrid(
                     label = "gallery layout transition",
                 ) { mode ->
                     when (mode) {
-                    GalleryLayoutMode.MASONRY -> LazyVerticalStaggeredGrid(
-                        columns = staggeredCells(display),
+                    GalleryLayoutMode.MASONRY -> BoxWithConstraints(galleryModifier) {
+                      LazyVerticalStaggeredGrid(
+                        columns = staggeredCells(display, maxWidth),
                         state = states.masonry,
-                        modifier = galleryModifier,
+                        modifier = Modifier.fillMaxSize(),
                         contentPadding = padding,
                         verticalItemSpacing = 12.dp,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -311,6 +312,7 @@ internal fun PostGrid(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }
+                    }
                     }
                     GalleryLayoutMode.GRID -> AlignedGrid(
                         display = display,
@@ -457,9 +459,17 @@ internal fun PostGrid(
     }
 }
 
-private fun staggeredCells(display: GalleryDisplaySettings): StaggeredGridCells =
-    if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) StaggeredGridCells.Adaptive(152.dp)
-    else StaggeredGridCells.Fixed(display.columns)
+internal fun galleryColumnCount(display: GalleryDisplaySettings, width: Dp): Int {
+    val available = (width - 24.dp).coerceAtLeast(0.dp)
+    val minimumCellWidth = 68.dp // A 48 dp action, two 8 dp insets and the Pool selection border.
+    val maxColumns = ((available + 8.dp) / (minimumCellWidth + 8.dp)).toInt().coerceAtLeast(1)
+    return if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS)
+        ((available + 8.dp) / 160.dp).toInt().coerceAtLeast(1)
+    else display.columns.coerceIn(1, maxColumns)
+}
+
+private fun staggeredCells(display: GalleryDisplaySettings, width: Dp): StaggeredGridCells =
+    StaggeredGridCells.Fixed(galleryColumnCount(display, width))
 
 @Composable
 private fun AlignedGrid(
@@ -475,9 +485,7 @@ private fun AlignedGrid(
         val (columns, previewSize) = with(density) {
             val width = (constraints.maxWidth - 2 * 12.dp.roundToPx()).coerceAtLeast(0)
             val spacing = 8.dp.roundToPx()
-            val count = if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) {
-                ((width + spacing) / (152.dp.roundToPx() + spacing)).coerceAtLeast(1)
-            } else display.columns
+            val count = galleryColumnCount(display, maxWidth)
             val cellWidth = ((width - spacing * (count - 1)) / count).coerceAtLeast(1)
             count to DpSize(cellWidth.toDp(), (cellWidth * (display.imageHeightPercent / 100f)).toDp())
         }
@@ -697,8 +705,9 @@ private fun LoadingGallery(display: GalleryDisplaySettings) {
     val description = stringResource(R.string.loading_art)
     Box(Modifier.fillMaxSize().semantics { contentDescription = description }) {
         when (display.layoutMode) {
-            GalleryLayoutMode.MASONRY -> LazyVerticalStaggeredGrid(
-                columns = staggeredCells(display),
+            GalleryLayoutMode.MASONRY -> BoxWithConstraints(Modifier.fillMaxSize()) {
+              LazyVerticalStaggeredGrid(
+                columns = staggeredCells(display, maxWidth),
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(12.dp),
                 verticalItemSpacing = 12.dp,
@@ -713,6 +722,7 @@ private fun LoadingGallery(display: GalleryDisplaySettings) {
                     }
                     LoadingTile(Modifier.fillMaxWidth().aspectRatio(ratio), pulse)
                 }
+            }
             }
             GalleryLayoutMode.GRID -> AlignedGrid(
                 display = display,

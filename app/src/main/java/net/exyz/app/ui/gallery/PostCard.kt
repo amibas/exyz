@@ -1,6 +1,8 @@
 package net.exyz.app.ui.gallery
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -20,6 +22,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,26 +67,26 @@ internal fun PostCard(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val cellWidth = previewSize?.width ?: maxWidth
+            val cellWidth = maxWidth
             val compact = cellWidth < 164.dp
             val narrow = cellWidth < 116.dp
             val bookmarkPlacement = display.bookmarkPlacement.outsideSelection(selection)
             val favoritePlacement = display.favoritePlacement.outsideSelection(selection)
-            val bookmarkOnImage = !compact && bookmarkPlacement == ActionPlacement.IMAGE
-            val favoriteOnImage = !compact && favoritePlacement == ActionPlacement.IMAGE
+            val imagePairFits = cellWidth >= 120.dp
+            val imageSpace = cellWidth >= 80.dp && (moveBookmark == null || cellWidth >= 172.dp)
+            val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE &&
+                imageSpace && (favoritePlacement != ActionPlacement.IMAGE || imagePairFits)
+            val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE &&
+                imageSpace && (bookmarkPlacement != ActionPlacement.IMAGE || imagePairFits)
             val bookmarkInFooter = !bookmarkOnImage && bookmarkPlacement != ActionPlacement.HIDDEN
             val favoriteInFooter = !favoriteOnImage && favoritePlacement != ActionPlacement.HIDDEN
             val actionsInFooter = bookmarkInFooter || favoriteInFooter
-            val footerPadding = when {
-                narrow -> 4.dp
-                compact -> 6.dp
-                else -> 10.dp
-            }
+            val footerPadding = 8.dp
             val footerWidth = cellWidth - footerPadding * 2
             val bothActions = bookmarkInFooter && favoriteInFooter
             val scoreWidth = if (showStats) 16.dp + with(LocalDensity.current) { 16.sp.toDp() } else 0.dp
-            val useActionsMenu = bothActions && footerWidth < ShortcutSize * 2 + scoreWidth
-            val actionsWidth = if (bothActions && !useActionsMenu) ShortcutSize * 2 else ShortcutSize
+            val useActionsMenu = bothActions && footerWidth < ShortcutSize * 2 + 8.dp
+            val actionsWidth = if (bothActions && !useActionsMenu) ShortcutSize * 2 + 8.dp else ShortcutSize
             val scoreOnOwnLine = showStats && actionsInFooter && footerWidth - actionsWidth < scoreWidth
             val frame = if (previewSize != null) Modifier.height(previewSize.height) else {
                 val ratio = if (display.uniformImageHeight) 100f / display.imageHeightPercent
@@ -97,7 +100,14 @@ internal fun PostCard(
             val hasFooter = title != null || showStats || actionsInFooter || hasMetadata
 
             Column {
-                Box(Modifier.fillMaxWidth().then(frame).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                val minimumHeight = when {
+                    moveBookmark != null && (bookmarkOnImage || favoriteOnImage) -> 152.dp
+                    moveBookmark != null -> 80.dp
+                    bookmarkOnImage || favoriteOnImage -> 72.dp
+                    else -> 0.dp
+                }
+                Box(Modifier.fillMaxWidth().heightIn(min = minimumHeight).then(frame)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)) {
                     PostThumbnail(post, display.animateGifs)
                     ThumbnailBottomActions(post, moveBookmark, selection, open, onRemoveHistory)
                     val showFormat = !narrow && (post.video.isNotEmpty() || post.ext == "gif")
@@ -121,14 +131,19 @@ internal fun PostCard(
                     }
                     if (rank != null) RankBadge(rank, Modifier.align(Alignment.BottomStart).padding(8.dp))
                     if (bookmarkOnImage || favoriteOnImage) {
-                        Row(Modifier.align(Alignment.TopEnd)) {
+                        Row(
+                            Modifier.align(Alignment.TopEnd).padding(start = 8.dp, end = 8.dp, top = 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             Shortcuts(bookmarkOnImage, favoriteOnImage, saved, post.favorited,
                                 favoritePending, true, enabled, bookmark, favorite, chooseBookmarkFolder)
                         }
                     }
                 }
                 if (hasFooter) Column(
-                    Modifier.fillMaxWidth().padding(horizontal = footerPadding, vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(
+                        horizontal = footerPadding,
+                    ).padding(top = 4.dp, bottom = if (actionsInFooter) 24.dp else 4.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (compact && title != null) CardTitle(title)
@@ -142,7 +157,7 @@ internal fun PostCard(
                             if (useActionsMenu) {
                                 ThumbnailActionsMenu(saved, post.favorited, favoritePending, enabled, bookmark, favorite, chooseBookmarkFolder)
                             } else if (actionsInFooter) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Shortcuts(bookmarkInFooter, favoriteInFooter, saved, post.favorited,
                                         favoritePending, false, enabled, bookmark, favorite, chooseBookmarkFolder)
                                 }
@@ -214,19 +229,19 @@ internal fun PostListRow(
     val title = thumbnailTitle(post, display.titleMode)
     val bookmarkPlacement = display.bookmarkPlacement.outsideSelection(selection)
     val favoritePlacement = display.favoritePlacement.outsideSelection(selection)
-    val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE
-    val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE
+    val bookmarkOnImage = bookmarkPlacement == ActionPlacement.IMAGE && moveBookmark == null
+    val favoriteOnImage = favoritePlacement == ActionPlacement.IMAGE && moveBookmark == null
     Card(onClick = open, enabled = enabled, modifier = Modifier.widthIn(max = 800.dp).fillMaxWidth(),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
         Row(Modifier.fillMaxWidth().padding(8.dp), verticalAlignment = Alignment.Top) {
-            Box(Modifier.size(112.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
+            Box(Modifier.size(if (bookmarkOnImage && favoriteOnImage) 120.dp else 112.dp).background(MaterialTheme.colorScheme.surfaceVariant)) {
                 PostThumbnail(post, display.animateGifs)
                 ThumbnailBottomActions(post, moveBookmark, selection, open, onRemoveHistory)
                 if (isNew) NewBadge(Modifier.align(Alignment.TopStart).padding(6.dp).testTag("post_new_badge_${post.id}"))
                 if (rank != null) RankBadge(rank, Modifier.align(Alignment.BottomStart).padding(6.dp))
                 if (bookmarkOnImage || favoriteOnImage) {
-                    Row(Modifier.align(Alignment.TopEnd)) {
+                    Row(Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Shortcuts(bookmarkOnImage, favoriteOnImage, saved, post.favorited,
                             favoritePending, true, enabled, bookmark, favorite, chooseBookmarkFolder)
                     }
@@ -242,12 +257,16 @@ internal fun PostListRow(
                     if (showStats) Score(post.score)
                 }
                 ThumbnailMetadata(post, display, tagLimit = 10)
-                val showBookmarkTitle = bookmarkPlacement == ActionPlacement.TITLE
-                val showFavoriteTitle = favoritePlacement == ActionPlacement.TITLE
+                val showBookmarkTitle = bookmarkPlacement != ActionPlacement.HIDDEN && !bookmarkOnImage
+                val showFavoriteTitle = favoritePlacement != ActionPlacement.HIDDEN && !favoriteOnImage
                 if (showBookmarkTitle || showFavoriteTitle) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Shortcuts(showBookmarkTitle, showFavoriteTitle,
-                            saved, post.favorited, favoritePending, false, enabled, bookmark, favorite, chooseBookmarkFolder)
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        if (showBookmarkTitle && showFavoriteTitle && maxWidth < 104.dp) {
+                            ThumbnailActionsMenu(saved, post.favorited, favoritePending, enabled, bookmark, favorite, chooseBookmarkFolder)
+                        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Shortcuts(showBookmarkTitle, showFavoriteTitle,
+                                saved, post.favorited, favoritePending, false, enabled, bookmark, favorite, chooseBookmarkFolder)
+                        }
                     }
                 }
             }
@@ -311,7 +330,7 @@ private fun Score(score: Int) {
         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
 }
 
-private val ShortcutSize = 36.dp
+private val ShortcutSize = 48.dp
 
 private fun ActionPlacement.outsideSelection(selected: Boolean?): ActionPlacement =
     if (selected == null) this else ActionPlacement.HIDDEN
@@ -333,8 +352,10 @@ private fun BoxScope.ThumbnailBottomActions(
             modifier = modifier.testTag("bookmark_select_${post.id}").semantics { contentDescription = description },
         )
     } else if (move != null) {
-        FilledTonalIconButton(move, modifier.padding(4.dp).size(ShortcutSize).testTag("bookmark_move_${post.id}")) {
-            Icon(Icons.Default.Edit, stringResource(R.string.bookmark_move_to_folder), Modifier.size(16.dp))
+        Box(modifier.padding(start = 8.dp, end = 8.dp, bottom = 24.dp).size(ShortcutSize).testTag("bookmark_move_${post.id}")
+            .clickable(role = Role.Button, onClick = move), contentAlignment = Alignment.Center) {
+            Icon(Icons.Default.Edit, stringResource(R.string.bookmark_move_to_folder),
+                Modifier.size(36.dp).background(MaterialTheme.colorScheme.secondaryContainer, CircleShape).padding(10.dp))
         }
     }
     if (removeHistory != null) HistoryRemoveButton(post.id, removeHistory, modifier)
@@ -352,21 +373,27 @@ private fun ThumbnailActionsMenu(
 ) {
     var expanded by remember(enabled) { mutableStateOf(false) }
     Box {
-        IconButton({ expanded = true }, Modifier.size(ShortcutSize), enabled = enabled) {
+        Box(Modifier.size(ShortcutSize).clickable(enabled = enabled, role = Role.Button) { expanded = true },
+            contentAlignment = Alignment.Center) {
             Icon(Icons.Default.MoreVert, stringResource(R.string.more_actions), Modifier.size(18.dp).rotate(90f))
         }
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text(stringResource(if (saved) R.string.unsave else R.string.save)) },
+                enabled = enabled,
                 onClick = { expanded = false; bookmark() },
             )
             if (chooseBookmarkFolder != null) DropdownMenuItem(
                 text = { Text(stringResource(R.string.bookmark_choose_folder)) },
+                enabled = enabled,
                 onClick = { expanded = false; chooseBookmarkFolder() },
             )
             DropdownMenuItem(
-                text = { Text(stringResource(if (favorited) R.string.unfavorite else R.string.favorite)) },
-                enabled = !pending,
+                text = {
+                    val action = stringResource(if (favorited) R.string.unfavorite else R.string.favorite)
+                    Text(if (pending) stringResource(R.string.card_favorite_pending, action) else action)
+                },
+                enabled = enabled && !pending,
                 onClick = { expanded = false; favorite() },
             )
         }

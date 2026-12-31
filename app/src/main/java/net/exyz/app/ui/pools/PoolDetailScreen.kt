@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -71,6 +72,7 @@ import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.state.PoolDetailController
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.gallery.galleryColumnCount
 import net.exyz.app.ui.gallery.PostCard
 import net.exyz.app.ui.post.PoolDownloadAction
 import net.exyz.app.ui.post.RichText
@@ -174,14 +176,11 @@ internal fun PoolDetailScreen(
             )
         },
     ) { padding ->
+        BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
         LazyVerticalGrid(
-            columns = if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) {
-                GridCells.Adaptive(152.dp)
-            } else {
-                GridCells.Fixed(display.columns.coerceAtLeast(1))
-            },
+            columns = GridCells.Fixed(galleryColumnCount(display, maxWidth)),
             state = gridState,
-            modifier = Modifier.padding(padding).fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -315,6 +314,7 @@ internal fun PoolDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 }
