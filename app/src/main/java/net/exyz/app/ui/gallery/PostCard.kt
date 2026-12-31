@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -38,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.sqrt
 import net.exyz.app.R
 import net.exyz.app.ui.GalleryChrome
 import net.exyz.app.model.ActionPlacement
@@ -96,11 +98,12 @@ internal fun PostCard(
 ) {
     val title = thumbnailTitle(post, display.titleMode)
     val action = rememberPostAction(post.id, enabled, focus, restoreFocus, open)
+    val cardShape = MaterialTheme.shapes.large
     Card(
         modifier = action.modifier,
         onClick = action.open,
         enabled = enabled,
-        shape = MaterialTheme.shapes.large,
+        shape = cardShape,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
     ) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -121,6 +124,19 @@ internal fun PostCard(
             val actionsInFooter = bookmarkInFooter || favoriteInFooter
             val footerPadding = 8.dp
             val footerWidth = cellWidth - footerPadding * 2
+            val bottomPadding = when {
+                !actionsInFooter -> 4.dp
+                compact -> 24.dp
+                else -> with(LocalDensity.current) {
+                    // A square as wide as the card bounds percentage corners even for short cards.
+                    val size = Size(cellWidth.toPx(), cellWidth.toPx())
+                    val radius = maxOf(cardShape.bottomStart.toPx(size, this), cardShape.bottomEnd.toPx(size, this))
+                    // Fit the outer corner of the square target inside the arc, allowing for rounding.
+                    val dx = (radius - footerPadding.roundToPx()).coerceAtLeast(0f)
+                    val inset = radius - sqrt(radius * radius - dx * dx)
+                    maxOf(4.dp, (inset + 1f).toDp())
+                }
+            }
             val bothActions = bookmarkInFooter && favoriteInFooter
             val scoreWidth = if (showStats) 16.dp + with(LocalDensity.current) { 16.sp.toDp() } else 0.dp
             val useActionsMenu = bothActions && footerWidth < ShortcutSize * 2 + 8.dp
@@ -133,7 +149,10 @@ internal fun PostCard(
                 Modifier.aspectRatio(ratio)
             }
             val inlineTitle = title?.takeUnless { compact }
-            val hasMetadata = display.showArtist && display.titleMode == ThumbnailTitleMode.ID ||
+            val showArtist = display.showArtist && display.titleMode == ThumbnailTitleMode.ID
+            val inlineArtist = showArtist && !compact && actionsInFooter && !scoreOnOwnLine &&
+                footerWidth - actionsWidth >= 56.dp
+            val hasMetadata = showArtist ||
                 display.showUploader || display.showTags
             val hasFooter = title != null || showStats || actionsInFooter || hasMetadata
 
@@ -181,16 +200,21 @@ internal fun PostCard(
                 if (hasFooter) Column(
                     Modifier.fillMaxWidth().padding(
                         horizontal = footerPadding,
-                    ).padding(top = 4.dp, bottom = if (actionsInFooter) 24.dp else 4.dp),
+                    ).padding(top = 4.dp, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     if (compact && title != null) CardTitle(title)
                     if (scoreOnOwnLine) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
                     if (inlineTitle != null || showStats || actionsInFooter) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                                if (inlineTitle != null) CardTitle(inlineTitle, Modifier.weight(1f))
-                                if (showStats && !scoreOnOwnLine) Score(post.score)
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (inlineTitle != null) CardTitle(inlineTitle, Modifier.weight(1f))
+                                    if (showStats && !scoreOnOwnLine) Score(post.score)
+                                }
+                                if (inlineArtist) {
+                                    ThumbnailDetail(displayArtists(post.artists).joinToString(", "), 1, previewSize != null)
+                                }
                             }
                             if (useActionsMenu) {
                                 ThumbnailActionsMenu(saved, post.favorited, favoritePending, enabled, bookmark, favorite, chooseBookmarkFolder)
@@ -202,7 +226,8 @@ internal fun PostCard(
                             }
                         }
                     }
-                    ThumbnailMetadata(post, display, tagLimit = 4, alignRows = previewSize != null)
+                    ThumbnailMetadata(post, display, tagLimit = 4, alignRows = previewSize != null,
+                        showArtist = showArtist && !inlineArtist)
                 }
             }
         }
@@ -325,8 +350,11 @@ private fun HistoryRemoveButton(postId: Long, remove: () -> Unit, modifier: Modi
 }
 
 @Composable
-private fun ThumbnailMetadata(post: Post, display: GalleryDisplaySettings, tagLimit: Int, alignRows: Boolean = false) {
-    if (display.showArtist && display.titleMode == ThumbnailTitleMode.ID) {
+private fun ThumbnailMetadata(
+    post: Post, display: GalleryDisplaySettings, tagLimit: Int, alignRows: Boolean = false,
+    showArtist: Boolean = display.showArtist && display.titleMode == ThumbnailTitleMode.ID,
+) {
+    if (showArtist) {
         ThumbnailDetail(displayArtists(post.artists).joinToString(", "), 1, alignRows)
     }
     if (display.showUploader) ThumbnailDetail(post.uploaderName, 1, alignRows)

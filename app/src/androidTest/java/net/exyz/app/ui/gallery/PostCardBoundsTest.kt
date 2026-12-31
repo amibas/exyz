@@ -6,9 +6,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.*
@@ -73,6 +75,42 @@ class PostCardBoundsTest {
             compose.onRoot().performTouchInput { longClick(bounds.center) }
         }
         compose.runOnIdle { assertEquals(4, folders); assertEquals(0, opens) }
+    }
+
+    @Test fun gridArtistSlotSharesShortcutHeightAndKeepsNamesAndScore() {
+        var artists by mutableStateOf(emptyList<String>())
+        var corner by mutableStateOf(1f)
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(2.625f, 1f)) {
+                ExyzTheme(cornerScale = corner) {
+                    Box(Modifier.width(188.dp).testTag("card")) {
+                        PostCard(post.copy(artists = artists), false, null,
+                            GalleryDisplaySettings(titleMode = ThumbnailTitleMode.ID, showArtist = true),
+                            DpSize(188.dp, 180.dp), false, true, true, open = {}, bookmark = {}, favorite = {})
+                    }
+                }
+            }
+        }
+        val card = compose.onNodeWithTag("card")
+        val emptyHeight = card.fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Expected at least 31dp saved from the 276dp card", emptyHeight <= 245f * 2.625f)
+        compose.runOnIdle { artists = listOf("Mira") }
+        assertEquals(emptyHeight, card.fetchSemanticsNode().boundsInRoot.height, 0f)
+        val artist = compose.onNodeWithText("Mira").fetchSemanticsNode().boundsInRoot
+        val title = compose.onNodeWithText("#42").fetchSemanticsNode().boundsInRoot
+        val score = compose.onNodeWithText("42").fetchSemanticsNode().boundsInRoot
+        val bookmark = compose.onNodeWithContentDescription("Bookmark on device").fetchSemanticsNode().boundsInRoot
+        assertTrue(title.bottom <= artist.top && artist.right <= bookmark.left && score.right <= bookmark.left)
+        for (scale in listOf(0f, 1f, 1.5f)) {
+            compose.runOnIdle { corner = scale }
+            val bounds = card.fetchSemanticsNode().boundsInRoot
+            val target = compose.onNodeWithContentDescription("Add to online favorites").fetchSemanticsNode().boundsInRoot
+            assertTrue(target.width >= 126f && target.height >= 126f)
+            val radius = 28f * scale * 2.625f
+            val dx = (radius - (bounds.right - target.right)).coerceAtLeast(0f)
+            val dy = (radius - (bounds.bottom - target.bottom)).coerceAtLeast(0f)
+            assertTrue("Clipped target at corner scale $scale", dx * dx + dy * dy <= radius * radius)
+        }
     }
 
     @Test fun shortHistoryThumbnailSeparatesRemoveAndImageShortcutTouches() {
