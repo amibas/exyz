@@ -80,13 +80,14 @@ class PostCardBoundsTest {
     @Test fun gridArtistSlotSharesShortcutHeightAndKeepsNamesAndScore() {
         var artists by mutableStateOf(emptyList<String>())
         var corner by mutableStateOf(1f)
+        var width by mutableStateOf(188.dp)
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(2.625f, 1f)) {
                 ExyzTheme(cornerScale = corner) {
-                    Box(Modifier.width(188.dp).testTag("card")) {
+                    Box(Modifier.width(width).testTag("card")) {
                         PostCard(post.copy(artists = artists), false, null,
                             GalleryDisplaySettings(titleMode = ThumbnailTitleMode.ID, showArtist = true),
-                            DpSize(188.dp, 180.dp), false, true, true, open = {}, bookmark = {}, favorite = {})
+                            DpSize(width, 180.dp), false, true, true, open = {}, bookmark = {}, favorite = {})
                     }
                 }
             }
@@ -106,17 +107,33 @@ class PostCardBoundsTest {
         val layout = "title=$title artist=$artist score=$score bookmark=$bookmark"
         assertTrue("Expected artist below title and both rows left of bookmark. $layout",
             title.bottom <= artist.top && artist.right <= bookmark.left && score.right <= bookmark.left)
-        for (scale in listOf(0f, 1f, 1.5f)) {
-            compose.runOnIdle { corner = scale }
+        for (cell in listOf(188.dp, 144.dp)) for (scale in listOf(0f, 1f, 1.5f)) {
+            compose.runOnIdle { width = cell; corner = scale }
+
             val bounds = card.fetchSemanticsNode().boundsInRoot
             val target = compose.onNodeWithContentDescription("Add to online favorites").fetchSemanticsNode().boundsInRoot
-            val geometry = "corner=$scale card=$bounds favorite=$target"
+            val geometry = "width=$cell corner=$scale card=$bounds favorite=$target"
             assertTrue("Expected a 48dp square target. $geometry", target.width >= 126f && target.height >= 126f)
             val radius = 28f * scale * 2.625f
             val dx = (radius - (bounds.right - target.right)).coerceAtLeast(0f)
             val dy = (radius - (bounds.bottom - target.bottom)).coerceAtLeast(0f)
             assertTrue("Clipped target. $geometry radius=$radius dx=$dx dy=$dy", dx * dx + dy * dy <= radius * radius)
         }
+
+        compose.runOnIdle { corner = 1f; artists = emptyList() }
+        val compactHeight = card.fetchSemanticsNode().boundsInRoot.height
+        assertTrue("Expected compact card under 285dp, got ${compactHeight / 2.625f}dp", compactHeight <= 285f * 2.625f)
+        compose.runOnIdle { artists = listOf("Mira") }
+        assertEquals(compactHeight, card.fetchSemanticsNode().boundsInRoot.height, 0f)
+        val id = textBounds("#42")
+        val points = textBounds("42")
+        val name = textBounds("Mira")
+        val save = compose.onNodeWithContentDescription("Bookmark on device").fetchSemanticsNode().boundsInRoot
+        val favorite = compose.onNodeWithContentDescription("Add to online favorites").fetchSemanticsNode().boundsInRoot
+        val compactLayout = "id=$id score=$points save=$save favorite=$favorite artist=$name"
+        assertTrue(compactLayout, id.right <= points.left && id.top < points.bottom && points.top < id.bottom)
+        assertTrue(compactLayout, maxOf(id.bottom, points.bottom) <= save.top && save.bottom <= name.top)
+        assertTrue(compactLayout, save.width >= 126f && save.height >= 126f && save.right < favorite.left)
     }
 
     @Test fun shortHistoryThumbnailSeparatesRemoveAndImageShortcutTouches() {

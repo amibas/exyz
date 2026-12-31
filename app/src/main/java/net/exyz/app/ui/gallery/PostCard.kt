@@ -126,7 +126,7 @@ internal fun PostCard(
             val footerWidth = cellWidth - footerPadding * 2
             val bottomPadding = when {
                 !actionsInFooter -> 4.dp
-                compact -> 24.dp
+                narrow -> 24.dp
                 else -> with(LocalDensity.current) {
                     // A square as wide as the card bounds percentage corners even for short cards.
                     val size = Size(cellWidth.toPx(), cellWidth.toPx())
@@ -141,6 +141,8 @@ internal fun PostCard(
             val scoreWidth = if (showStats) 16.dp + with(LocalDensity.current) { 16.sp.toDp() } else 0.dp
             val useActionsMenu = bothActions && footerWidth < ShortcutSize * 2 + 8.dp
             val actionsWidth = if (bothActions && !useActionsMenu) ShortcutSize * 2 + 8.dp else ShortcutSize
+            val compactHeader = compact && !narrow && display.titleMode == ThumbnailTitleMode.ID &&
+                actionsInFooter && showStats && footerWidth - scoreWidth >= 56.dp
             val scoreOnOwnLine = showStats && actionsInFooter && footerWidth - actionsWidth < scoreWidth
             val frame = if (previewSize != null) Modifier.height(previewSize.height) else {
                 val ratio = if (display.uniformImageHeight) 100f / display.imageHeightPercent
@@ -203,14 +205,21 @@ internal fun PostCard(
                     ).padding(top = 4.dp, bottom = bottomPadding),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    if (compact && title != null) CardTitle(title)
-                    if (scoreOnOwnLine) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
+                    if (compact && title != null) {
+                        if (compactHeader) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CardTitle(title, Modifier.weight(1f))
+                                Score(post.score)
+                            }
+                        } else CardTitle(title)
+                    }
+                    if (scoreOnOwnLine && !compactHeader) Row(verticalAlignment = Alignment.CenterVertically) { Score(post.score) }
                     if (inlineTitle != null || showStats || actionsInFooter) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     if (inlineTitle != null) CardTitle(inlineTitle, Modifier.weight(1f))
-                                    if (showStats && !scoreOnOwnLine) Score(post.score)
+                                    if (showStats && !scoreOnOwnLine && !compactHeader) Score(post.score)
                                 }
                                 if (inlineArtist) {
                                     ThumbnailDetail(displayArtists(post.artists).joinToString(", "), 1, previewSize != null)
