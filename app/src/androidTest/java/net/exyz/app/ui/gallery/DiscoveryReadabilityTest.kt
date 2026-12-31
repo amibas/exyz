@@ -44,6 +44,13 @@ class DiscoveryReadabilityTest {
     @Test fun ordinaryEnglish() = checkFilters(Locale.ENGLISH, 496, 1f)
     @Test fun ordinaryChinese() = checkFilters(Locale.SIMPLIFIED_CHINESE, 496, 1f)
 
+    @Test fun phoneEnglish() = checkFilters(Locale.ENGLISH, 411, 1f)
+    @Test fun phoneChinese() = checkFilters(Locale.SIMPLIFIED_CHINESE, 411, 1f)
+    @Test fun phoneLargeEnglish() = checkFilters(Locale.ENGLISH, 411, 2f)
+    @Test fun phoneLargeChinese() = checkFilters(Locale.SIMPLIFIED_CHINESE, 411, 2f)
+    @Test fun compactEnglish() = checkFilters(Locale.ENGLISH, 320, 1f)
+    @Test fun compactChinese() = checkFilters(Locale.SIMPLIFIED_CHINESE, 320, 1f)
+
     private fun checkFilters(locale: Locale, width: Int, scale: Float) {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val config = Configuration(context.resources.configuration).apply { setLocale(locale) }
@@ -72,7 +79,8 @@ class DiscoveryReadabilityTest {
             }
         }
         // Density is fixed to 1 px/dp above, independently of the host test rule.
-        val measured = compose.onNodeWithTag("discovery").fetchSemanticsNode().boundsInRoot.width
+        val viewport = compose.onNodeWithTag("discovery").fetchSemanticsNode().boundsInRoot
+        val measured = viewport.width
         check(measured == width.toFloat()) { "Expected $width px, measured $measured px" }
         fun readable(id: Int): SemanticsNodeInteraction {
             val text = resources.getString(id)
@@ -95,14 +103,26 @@ class DiscoveryReadabilityTest {
             for (label in ids) {
                 val choice = readable(label).assertHasClickAction()
                 if (label == selected) choice.assertIsSelected() else choice.assertIsNotSelected()
+                val button = choice.fetchSemanticsNode().boundsInRoot
+                check(button.width >= 48 && button.height >= 48) { "Small target for $label: $button" }
+                val text = compose.onNodeWithText(resources.getString(label), useUnmergedTree = true)
+                    .fetchSemanticsNode().boundsInRoot
+                val expectedCenter = button.center.x + if (label == selected) 13 else 0
+                check(kotlin.math.abs(text.center.x - expectedCenter) <= 1f) { "Off-center $text in $button" }
             }
             readable(destination.hint(sort, PopularScale.DAY))
         }
         fun selectAll(ids: List<Int>) {
             val first = readable(ids.first()).assertIsSelected()
-            val last = readable(ids.last())
-            val sameRow = first.fetchSemanticsNode().boundsInRoot.top == last.fetchSemanticsNode().boundsInRoot.top
-            check(sameRow == (scale == 1f))
+            val buttons = ids.map { readable(it).fetchSemanticsNode().boundsInRoot }
+            val rows = buttons.groupBy { it.top }.values
+            val expectedRows = if (width >= 411 && scale == 1f) 1 else 2
+            check(rows.size == expectedRows) { "Unexpected layout at $width dp, scale $scale: $buttons" }
+            for (row in rows) {
+                check(row.size == ids.size / expectedRows)
+                check(row.zipWithNext().all { (left, right) -> left.right <= right.left + 1f })
+                check(kotlin.math.abs((row.first().left + row.last().right) / 2 - viewport.center.x) <= 1f)
+            }
             compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
             first.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }.assertIsFocused()
             for ((index, id) in ids.withIndex()) {

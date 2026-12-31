@@ -89,13 +89,22 @@ private fun <T> DiscoveryChoices(
     BoxWithConstraints(modifier) {
         val style = MaterialTheme.typography.labelMedium
         val measurer = rememberTextMeasurer()
-        val widest = options.maxOf { (_, label) -> measurer.measure(label, style, softWrap = false).size.width }
-        // Reserve both 6 dp insets, the 18 dp check and its 8 dp gap for every selection.
         val groupWidth = maxWidth.coerceAtMost((options.size * 116).dp)
-        val split = with(LocalDensity.current) {
-            widest + 38.dp.roundToPx() > groupWidth.roundToPx() / options.size
+        val density = LocalDensity.current
+        val overlap = 1.dp
+        val available = with(density) { groupWidth.roundToPx() }
+        val overlapPx = with(density) { overlap.roundToPx() }
+        val widths = with(density) {
+            // Keep each segment stable across selection changes, including the check and its gap.
+            val insets = 2 * 6.dp.roundToPx() + 18.dp.roundToPx() + 8.dp.roundToPx()
+            options.associate { (value, label) ->
+                val textWidth = measurer.measure(label, style, softWrap = false).size.width
+                value to (textWidth + insets).coerceAtLeast(48.dp.roundToPx())
+            }
         }
-        val rows = if (split) options.chunked(2) else listOf(options)
+        fun required(row: List<Pair<T, String>>) =
+            row.sumOf { (value, _) -> widths.getValue(value) } - (row.size - 1) * overlapPx
+        val rows = if (required(options) <= available) listOf(options) else options.chunked(2)
         val colors = SegmentedButtonDefaults.colors()
         val shape = appFullCorner()
         Column(
@@ -104,16 +113,18 @@ private fun <T> DiscoveryChoices(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             for (row in rows) {
+                val extra = (available - required(row)) / row.size.toFloat()
                 Row(
                     Modifier.widthIn(max = groupWidth).fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy((-1).dp),
+                    horizontalArrangement = Arrangement.spacedBy(-overlap),
                 ) {
                     row.forEachIndexed { index, (value, label) ->
                         val checked = selected == value
+                        val weight = if (extra >= 0f) widths.getValue(value) + extra else 1f
                         Surface(
                             selected = checked,
                             onClick = { onSelect(value) },
-                            modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                            modifier = Modifier.weight(weight).semantics { role = Role.RadioButton },
                             shape = SegmentedButtonDefaults.itemShape(index, row.size, shape),
                             color = if (checked) colors.activeContainerColor else colors.inactiveContainerColor,
                             contentColor = if (checked) colors.activeContentColor else colors.inactiveContentColor,
