@@ -242,6 +242,7 @@ class PoolBrowserControllerTest {
         assertEquals(listOf(1L, 2L), controller.state.value.pools.map { it.id })
         controller.loadMore()
         assertEquals(R.string.network_error, controller.state.value.error)
+        assertTrue(controller.state.value.appendFailed)
         assertFalse(controller.state.value.loadingMore)
         assertEquals(1, controller.state.value.page)
         assertEquals(2, pages.size)
@@ -255,6 +256,46 @@ class PoolBrowserControllerTest {
         assertNull(controller.state.value.error)
         assertTrue(controller.state.value.endReached)
         assertEquals(listOf(1, 2, 2), pages)
+    }
+
+    @Test
+    fun repeatedAppendFailureWaitsForRetryAndSiteResetDiscardsPendingPage() {
+        val pages = mutableListOf<Int>()
+        val gate = CompletableDeferred<Unit>()
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined), pageLimit = 1,
+            loadPools = { _, page, _ ->
+                pages += page
+                when (pages.size) {
+                    1 -> listOf(pool)
+                    2 -> throw IOException("denied")
+                    3 -> throw IOException("limited")
+                    else -> {
+                        withContext(NonCancellable) { gate.await() }
+                        listOf(pool.copy(id = 2))
+                    }
+                }
+            },
+        )
+        controller.load()
+        controller.loadMore()
+        assertEquals(R.string.denied, controller.state.value.error)
+        controller.retry()
+        controller.loadMore()
+        assertEquals(R.string.limited, controller.state.value.error)
+        assertEquals(listOf(pool), controller.state.value.pools)
+        assertEquals(listOf(1, 2, 2), pages)
+        controller.retry()
+        controller.retry()
+        assertTrue(controller.state.value.loadingMore)
+        assertEquals(listOf(1, 2, 2, 2), pages)
+        controller.resetForSite()
+        gate.complete(Unit)
+        controller.retry()
+        assertTrue(controller.state.value.pools.isEmpty())
+        assertFalse(controller.state.value.appendFailed)
+        assertNull(controller.state.value.error)
+        assertEquals(listOf(1, 2, 2, 2), pages)
     }
 
     @Test
@@ -308,6 +349,7 @@ class PoolBrowserControllerTest {
         controller.refresh()
         assertEquals(listOf(1L), controller.state.value.pools.map { it.id })
         assertEquals(R.string.limited, controller.state.value.error)
+        assertFalse(controller.state.value.appendFailed)
         assertFalse(controller.state.value.loading)
 
         controller.retry()

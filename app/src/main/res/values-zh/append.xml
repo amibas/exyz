@@ -1,0 +1,17 @@
+<resources>
+    <string name="append_loading">正在加载更多…</string>
+    <string name="append_network">连接失败</string>
+    <string name="append_denied">访问被拒绝</string>
+    <string name="append_auth">登录失败</string>
+    <string name="append_limited">请求过于频繁</string>
+    <string name="append_page_limit">达到页数上限</string>
+    <string name="append_not_found">内容不可用</string>
+    <string name="append_bad_request">请求无效</string>
+    <string name="append_storage">存储失败</string>
+    <string name="append_decode">响应解析失败</string>
+    <string name="append_generic">加载失败</string>
+    <string name="append_expand">展开详情</string>
+    <string name="append_collapse">收起详情</string>
+    <string name="append_expanded">已展开</string>
+    <string name="append_collapsed">已收起</string>
+</resources>

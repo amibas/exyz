@@ -167,11 +167,43 @@ class PoolBrowserScreenTest {
         )
         composeRule.setContent { PoolBrowserScreen(controller) {} }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
+        val reason = composeRule.onNodeWithText(context.getString(R.string.append_network))
+        val detail = composeRule.onNodeWithText(context.getString(R.string.network_error))
+        detail.assertDoesNotExist()
+        reason.assertIsDisplayed().performClick()
+        detail.assertIsDisplayed()
+        reason.performClick()
+        detail.assertDoesNotExist()
+        assertEquals(1, pageTwoRequests)
         composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("chapter two").assertIsDisplayed()
         assertEquals(2, pageTwoRequests)
+    }
+
+    @Test
+    fun retainedPoolsStillRetryARefreshFromPageOne() {
+        val pages = mutableListOf<Int>()
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { _, page, _ ->
+                pages += page
+                when (pages.size) {
+                    1 -> listOf(pool(1, "chapter_one", emptyList()))
+                    2 -> throw IOException("limited")
+                    else -> listOf(pool(2, "chapter_two", emptyList()))
+                }
+            },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.onNodeWithText("chapter one").assertIsDisplayed()
+        composeRule.runOnIdle { controller.refresh() }
+        composeRule.onNodeWithText("chapter one").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.append_limited)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.limited)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
+        composeRule.onNodeWithText("chapter two").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(listOf(1, 1, 1), pages) }
     }
 
     @Test
