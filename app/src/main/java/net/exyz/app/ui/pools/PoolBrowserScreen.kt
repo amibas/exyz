@@ -69,6 +69,7 @@ import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.state.PoolBrowserController
+import net.exyz.app.ui.components.AppendFooter
 import net.exyz.app.ui.gallery.BookmarkIcon
 import net.exyz.app.ui.gallery.IconActionToggle
 import net.exyz.app.ui.gallery.SavedStarColor
@@ -130,8 +131,11 @@ internal fun PoolBrowserScreen(
                             },
                         )
                     }
-                    if (state.loadingMore) item(key = "loading") { LoadingFooter() }
-                    if (state.error != null) item(key = "error") { PoolMessage(state.error!!, controller::retry) }
+                    if (state.loadingMore || state.appendFailed) {
+                        item(key = "append_${state.page}") { AppendFooter(state.error, controller::retry) }
+                    } else if (state.error != null) {
+                        item(key = "error") { PoolMessage(state.error!!, controller::retry) }
+                    }
                     if (state.endReached) item(key = "end") { Text(stringResource(R.string.pools_end), Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                 }
             }
@@ -362,9 +366,4 @@ private fun PoolMessage(messageRes: Int, retry: (() -> Unit)?) {
             Text(stringResource(R.string.retry))
         }
     }
-}
-
-@Composable
-private fun LoadingFooter() {
-    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }

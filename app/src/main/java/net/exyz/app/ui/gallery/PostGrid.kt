@@ -64,7 +64,7 @@ import net.exyz.app.model.Post
 import net.exyz.app.state.RankingPeriod
 import net.exyz.app.state.SortMode
 import net.exyz.app.ui.components.ContainedExpressiveLoadingIndicator
-import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.components.AppendFooter
 import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
@@ -211,6 +211,10 @@ internal fun PostGrid(
         GalleryLayoutMode.GRID -> states.grid
         GalleryLayoutMode.LIST -> states.list
     }
+    val append: @Composable () -> Unit = {
+        LoadMoreFooter(page, pageChanging, error, more, waitForScroll, scrolling.isScrollInProgress,
+            reserveActions = refresh != null)
+    }
     val bottomPageVisible by remember(states, display.layoutMode) {
         derivedStateOf {
             when (display.layoutMode) {
@@ -293,9 +297,7 @@ internal fun PostGrid(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, null) }
-                        if (infiniteMore) item(span = StaggeredGridItemSpan.FullLine) {
-                            LoadMoreFooter(page, error, more, waitForScroll, scrolling.isScrollInProgress)
-                        }
+                        if (infiniteMore) item(key = "load_more", span = StaggeredGridItemSpan.FullLine) { append() }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
                             span = StaggeredGridItemSpan.FullLine,
@@ -319,9 +321,7 @@ internal fun PostGrid(
                         padding = padding,
                     ) { previewSize ->
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
-                        if (infiniteMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                            LoadMoreFooter(page, error, more, waitForScroll, scrolling.isScrollInProgress)
-                        }
+                        if (infiniteMore) item(key = "load_more", span = { GridItemSpan(maxLineSpan) }) { append() }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
                             span = { GridItemSpan(maxLineSpan) },
@@ -364,7 +364,7 @@ internal fun PostGrid(
                                 onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
                             )
                         }
-                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more, waitForScroll, scrolling.isScrollInProgress) }
+                        if (infiniteMore) item(key = "load_more") { append() }
                         if (previousPage != null && page > 0) {
                             item(key = "page_controls_bottom") {
                                 PageControlsSection(
@@ -673,15 +673,28 @@ private fun PageControls(
 }
 
 @Composable
-private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit, waitForScroll: Boolean, scrolling: Boolean) {
+private fun LoadMoreFooter(
+    page: Int,
+    changing: Boolean,
+    @StringRes error: Int?,
+    more: () -> Unit,
+    waitForScroll: Boolean,
+    scrolling: Boolean,
+    reserveActions: Boolean,
+) {
     // Filtering and restoring a position can bring the footer into view without a scroll.
     val manual = remember(page, waitForScroll) { waitForScroll && !scrolling }
-    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-        if (error != null) GridMessage(error, more)
-        else if (manual) TextButton(more) { Text(stringResource(R.string.filtered_more)) }
-        else {
-            LaunchedEffect(page) { more() }
-            ExpressiveLoadingIndicator(Modifier.size(24.dp))
+    LaunchedEffect(page, manual) {
+        if (!manual && !changing && error == null) more()
+    }
+    if (manual && !changing && error == null) {
+        Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+            TextButton(more) { Text(stringResource(R.string.filtered_more)) }
+        }
+    } else {
+        // Leave the end lane clear for the floating action button, including while scrolling.
+        key(page) {
+            AppendFooter(error, more, Modifier.padding(end = if (reserveActions) 64.dp else 0.dp))
         }
     }
 }

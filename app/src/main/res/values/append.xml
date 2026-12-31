@@ -1,0 +1,17 @@
+<resources>
+    <string name="append_loading">Loading more…</string>
+    <string name="append_network">Connection failed</string>
+    <string name="append_denied">Access denied</string>
+    <string name="append_auth">Sign-in failed</string>
+    <string name="append_limited">Rate limited</string>
+    <string name="append_page_limit">Page limit</string>
+    <string name="append_not_found">Unavailable</string>
+    <string name="append_bad_request">Invalid request</string>
+    <string name="append_storage">Storage error</string>
+    <string name="append_decode">Invalid response</string>
+    <string name="append_generic">Load failed</string>
+    <string name="append_expand">Show details</string>
+    <string name="append_collapse">Hide details</string>
+    <string name="append_expanded">Expanded</string>
+    <string name="append_collapsed">Collapsed</string>
+</resources>
