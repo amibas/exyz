@@ -878,6 +878,33 @@ class Ticket97ViewModelsTest {
     }
 
     @Test
+    fun profileReloadRetainsSameSessionHeaderOnlyUntilDenied(): Unit = runBlocking {
+        val reads = AtomicInteger()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (session, _) = newSession(fakeTransport {
+            if (reads.incrementAndGet() == 1) """{"ok":{"id":17,"name":"Reader"}}"""
+            else {
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                """{"err":{"code":"denied","http_status":403}}"""
+            }
+        })
+        val vm = UserProfileViewModel(session, 17, scope)
+        withTimeout(5000) { vm.state.first { !it.loading } }
+        try {
+            vm.reload()
+            vm.reload()
+            assertTrue(vm.state.value.loading)
+            assertEquals("Reader", vm.state.value.profile?.name)
+        } finally {
+            release.countDown()
+        }
+        val denied = withTimeout(5000) { vm.state.first { !it.loading } }
+        assertNull(denied.profile)
+        assertNotNull(denied.error)
+        assertEquals(2, reads.get())
+    }
+
+    @Test
     fun unauthorizedProfileOffersSignInAndWaitsForRateLimitBeforeRetry(): Unit = runBlocking {
         val (authSession, _) = newSession(fakeTransport { """{"err":{"code":"auth"}}""" })
         val auth = UserProfileViewModel(authSession, 17, scope)

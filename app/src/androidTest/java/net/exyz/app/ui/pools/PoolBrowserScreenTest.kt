@@ -40,6 +40,36 @@ class PoolBrowserScreenTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun poolWaitIsDelayedAndRefreshKeepsTheCardInPlace() {
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val next = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var reads = 0
+        val controller = PoolBrowserController(CoroutineScope(Dispatchers.Unconfined), loadPools = { _, _, _ ->
+            if (++reads == 1) first.await() else next.await()
+            listOf(pool(1, "chapter_one", emptyList()))
+        })
+        val label = context.getString(R.string.pools_loading)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.mainClock.advanceTimeBy(64)
+        composeRule.onNodeWithContentDescription(label).assertDoesNotExist()
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onAllNodesWithContentDescription(label).assertCountEquals(1)
+        composeRule.runOnIdle { first.complete(Unit) }
+        composeRule.mainClock.advanceTimeBy(300)
+        val card = composeRule.onNodeWithText("chapter one")
+        val before = card.fetchSemanticsNode().boundsInRoot
+        composeRule.runOnIdle { controller.refresh() }
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onNodeWithContentDescription(label).assertIsDisplayed()
+        assertEquals(before, card.fetchSemanticsNode().boundsInRoot)
+        composeRule.runOnIdle { next.complete(Unit) }
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onNodeWithContentDescription(label).assertDoesNotExist()
+        assertEquals(before, card.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
     fun rendersFormattedPoolCardAndMetadata() {
         val controller = PoolBrowserController(
             CoroutineScope(Dispatchers.Unconfined),

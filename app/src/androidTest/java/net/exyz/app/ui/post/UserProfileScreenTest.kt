@@ -79,6 +79,82 @@ class UserProfileScreenTest {
     @After fun close() = scope.cancel()
 
     @Test
+    fun profileWaitIsDelayedAndReloadKeepsTheSelectedTab() {
+        var header by mutableStateOf(UserProfileState())
+        val label = context.getString(R.string.user_profile_loading)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            UserProfileScreen(header, "Old", Site.E621, back = {}, retry = {}, login = {},
+                tab = ProfileTab.FAVORITES, favorites = { Text("Favorites grid") })
+        }
+        compose.mainClock.advanceTimeBy(64)
+        compose.onNodeWithContentDescription(label).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithContentDescription(label).assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        compose.runOnIdle { header = UserProfileState(UserProfile(17, "Reader"), loading = false) }
+        compose.mainClock.advanceTimeBy(300)
+        val grid = compose.onNodeWithText("Favorites grid")
+        val before = grid.fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { header = header.copy(loading = true) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Reader").assertIsDisplayed()
+        compose.onNodeWithText("Old").assertDoesNotExist()
+        compose.onNodeWithContentDescription(label).assertIsDisplayed()
+        assertEquals(before, grid.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
+    fun favoritesAppendRetainsRowsAndRetriesOnlyTheFailedPage() {
+        val release = java.util.concurrent.CountDownLatch(1)
+        val reads = AtomicInteger()
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                check("public_favorites" in opJson)
+                val attempt = reads.incrementAndGet()
+                if (attempt == 1) {
+                    check("\"page\":1" in opJson)
+                    val rows = (1..40).joinToString { """{"id":$it,"rating":"s"}""" }
+                    return """{"ok":{"posts":[$rows],"raw_count":40}}"""
+                }
+                check("\"page\":2" in opJson)
+                if (attempt == 2) {
+                    check(release.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                    return """{"err":{"code":"network"}}"""
+                }
+                return """{"ok":{"posts":[{"id":41,"rating":"s"}],"raw_count":1}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        }) { it.run() }
+        val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.preferences.restoreGuest(SitePreferences())
+        val favorites = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
+        compose.setContent { MaterialTheme { RealProfileGrid(favorites, ProfileTab.FAVORITES, 41L) {} } }
+        try {
+            compose.waitUntil(5000) { compose.onAllNodes(hasText("#1")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(39)
+            compose.waitUntil(5000) { reads.get() == 2 }
+            val last = compose.onNodeWithText("#40").assertIsDisplayed()
+            val before = last.fetchSemanticsNode().boundsInRoot
+            compose.mainClock.advanceTimeBy(400)
+            compose.onNodeWithText(context.getString(R.string.append_loading)).assertIsDisplayed()
+            assertEquals(before, last.fetchSemanticsNode().boundsInRoot)
+        } finally {
+            release.countDown()
+        }
+        val retry = context.getString(R.string.retry)
+        compose.waitUntil(5000) { compose.onAllNodes(hasText(retry)).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("#40").assertIsDisplayed()
+        compose.onNodeWithText(retry).performClick()
+        compose.waitUntil(5000) { favorites.state.value.page == 2 }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.onNodeWithText("#41").assertIsDisplayed()
+        compose.onNodeWithText(retry).assertDoesNotExist()
+        assertEquals(3, reads.get())
+    }
+
+    @Test
     fun realProfileGridsNavigateBothTabsAndReturnWithoutWrites() {
         val writes = AtomicInteger()
         fun rows(base: Int) = (1..20).joinToString { """{"id":${base + it},"rating":"s"}""" }

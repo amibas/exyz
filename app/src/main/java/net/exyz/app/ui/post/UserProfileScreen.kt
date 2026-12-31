@@ -16,7 +16,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -46,6 +45,7 @@ import net.exyz.app.model.Post
 import net.exyz.app.state.ProfileUploadsState
 import net.exyz.app.state.ProfileUploadsViewModel
 import net.exyz.app.ui.account.retryWaitText
+import net.exyz.app.ui.components.PageLoading
 import net.exyz.app.ui.gallery.PostGrid
 import net.exyz.app.ui.gallery.PostGridScrollStates
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -78,9 +78,14 @@ internal fun ProfileGrid(
     Column {
         ProfileGridError(state.error, state.retryAfterMs, vm::retry, login)
         if (state.error != null && posts.isEmpty()) return@Column
+        val loading = state.loading || waiting || (state.page == 0 && !state.visibilityDenied)
+        if (posts.isEmpty() && loading) {
+            PageLoading(R.string.loading_art, Modifier.fillMaxSize())
+            return@Column
+        }
         PostGrid(
             posts = posts, saved = saved, states = scroll, display = display,
-            loading = state.loading || waiting || (state.page == 0 && !state.visibilityDenied),
+            loading = loading,
             page = state.page, ranked = false, hasMore = !state.endReached && state.error == null, error = null,
             empty = when {
                 tab == ProfileTab.UPLOADS -> R.string.user_profile_uploads_empty
@@ -104,7 +109,7 @@ private fun ProfileGridError(error: Int?, waitMs: Long, retry: () -> Unit, login
     if (error == null) return
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(if (waitMs > 0) retryWaitText(waitMs) else stringResource(error),
-            Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite })
+            Modifier.weight(1f).semantics { if (waitMs == 0L) liveRegion = LiveRegionMode.Polite })
         TextButton(onClick = if (error == R.string.auth_error) login else retry, enabled = waitMs == 0L,
             modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
             Text(stringResource(if (error == R.string.auth_error) R.string.sign_in else R.string.retry))
@@ -147,8 +152,13 @@ internal fun UserProfileScreen(
     Scaffold(topBar = {
         TopAppBar(
             title = {
-                val title = placeholder?.takeIf { state.loading && it.isNotBlank() } ?: stringResource(R.string.user_profile)
+                val title = placeholder?.takeIf { state.loading && state.profile == null && it.isNotBlank() } ?: stringResource(R.string.user_profile)
                 Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+            actions = {
+                if (state.loading && state.profile != null) {
+                    PageLoading(R.string.user_profile_loading, Modifier.padding(end = 8.dp), refreshing = true)
+                }
             },
             navigationIcon = {
                 IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) }
@@ -158,16 +168,16 @@ internal fun UserProfileScreen(
         val content = Modifier.fillMaxSize().padding(padding)
         val profile = state.profile
         when {
-            state.loading -> Box(content, contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            state.loading && profile == null -> PageLoading(R.string.user_profile_loading, content)
             profile == null -> Column(
                 content.verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    if (state.retryAfterMs > 0) stringResource(R.string.vote_wait, 1 + (state.retryAfterMs - 1) / 1000)
+                    if (state.retryAfterMs > 0) retryWaitText(state.retryAfterMs)
                     else stringResource(state.error ?: R.string.user_profile_unavailable),
-                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    Modifier.semantics { if (!state.retryBlocked) liveRegion = LiveRegionMode.Polite },
                 )
                 if (state.error == R.string.auth_error) {
                     Button(onClick = login) { Text(stringResource(R.string.sign_in)) }
