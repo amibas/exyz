@@ -1,0 +1,8 @@
+<resources>
+    <string name="close_image_viewer">关闭图片查看器</string>
+    <string name="close_note">关闭注释</string>
+    <string name="open_reader">打开阅读器</string>
+    <string name="open_options">打开选项</string>
+    <string name="description_expanded">已展开</string>
+    <string name="description_collapsed">已收起</string>
+</resources>

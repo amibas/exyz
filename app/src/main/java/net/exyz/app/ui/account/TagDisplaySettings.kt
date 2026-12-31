@@ -24,7 +24,7 @@ internal fun TagDisplaySettings(display: TagDisplay, update: (TagDisplay) -> Uni
     ListItem(
         content = { Text(stringResource(R.string.tag_settings)) },
         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null) },
-        modifier = Modifier.clickable { show = true },
+        modifier = Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.open_options)) { show = true },
     )
     if (show) TagDisplayDialog(display, update) { show = false }
 }

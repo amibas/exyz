@@ -61,7 +61,7 @@ private fun PlacementRow(icon: ImageVector, title: String, value: ActionPlacemen
     Row(
         Modifier.fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
-            .clickable(role = Role.Button) { dialog = true }
+            .clickable(role = Role.Button, onClickLabel = stringResource(R.string.open_options)) { dialog = true }
             .heightIn(min = 56.dp)
             .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -50,6 +50,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -441,6 +444,8 @@ private fun PoolHeaderCard(
 @Composable
 private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
     var expanded by rememberSaveable(pool.id, site.id) { mutableStateOf(true) }
+    val action = stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand)
+    val status = stringResource(if (expanded) R.string.description_expanded else R.string.description_collapsed)
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -448,7 +453,8 @@ private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = action) { expanded = !expanded }
+                    .semantics { stateDescription = status }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -458,7 +464,8 @@ private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand),
+                    action,
+                    Modifier.clearAndSetSemantics {},
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )

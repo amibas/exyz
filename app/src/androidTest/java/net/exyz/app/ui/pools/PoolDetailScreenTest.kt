@@ -2,6 +2,10 @@ package net.exyz.app.ui.pools
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -222,9 +226,18 @@ class PoolDetailScreenTest {
         composeRule.onNodeWithText("Notes").assertIsDisplayed()
         composeRule.onNodeWithText("Section body").assertIsDisplayed()
 
-        composeRule.onNodeWithText(context.getString(R.string.tag_collapse)).performClick()
+        fun toggle(state: Int, action: Int) {
+            val title = context.getString(R.string.description_title)
+            val header = composeRule.onNodeWithText(title).assertTextEquals(title)
+            val config = header.fetchSemanticsNode().config
+            assertEquals(Role.Button, config[SemanticsProperties.Role])
+            assertEquals(context.getString(state), config[SemanticsProperties.StateDescription])
+            assertEquals(context.getString(action), config[SemanticsActions.OnClick].label)
+            header.performClick()
+        }
+        toggle(R.string.description_expanded, R.string.tag_collapse)
         composeRule.onNodeWithText("Intro paragraph").assertDoesNotExist()
-        composeRule.onNodeWithText(context.getString(R.string.tag_expand)).performClick()
+        toggle(R.string.description_collapsed, R.string.tag_expand)
         composeRule.onNodeWithText("Intro paragraph").assertIsDisplayed()
     }
 
