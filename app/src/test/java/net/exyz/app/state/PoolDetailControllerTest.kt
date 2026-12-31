@@ -218,6 +218,43 @@ class PoolDetailControllerTest {
     }
 
     @Test
+    fun lateCancellationCannotOverwriteANewerRetry() = runBlocking {
+        val releaseCancellation = CompletableDeferred<Unit>()
+        val cancelled = CompletableDeferred<Unit>()
+        val retry = CompletableDeferred<List<Post>>()
+        var attempts = 0
+        val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), postBatch { query ->
+            if (query != "id:2") listOf(post(query.removePrefix("id:").toLong()))
+            else when (++attempts) {
+                1 -> throw IOException("timeout")
+                2 -> try {
+                    CompletableDeferred<List<Post>>().await()
+                } catch (error: CancellationException) {
+                    cancelled.complete(Unit)
+                    withContext(NonCancellable) { releaseCancellation.await() }
+                    throw error
+                }
+                else -> retry.await()
+            }
+        }, batchSize = 1)
+        controller.open(pool(listOf(1, 2, 3)), Site.E621)
+        controller.loadMore()
+        controller.retry()
+        assertEquals(3L, controller.resolveStart(ReadingProgress(Site.E621, 1, 3, 2, 3, false, 10)))
+        assertTrue(cancelled.isCompleted)
+        controller.retry()
+        releaseCancellation.complete(Unit)
+        assertTrue(controller.state.value.loadingMore)
+        assertTrue(controller.state.value.appending)
+        assertNull(controller.state.value.error)
+        controller.retry()
+        assertEquals(3, attempts)
+        retry.complete(listOf(post(2)))
+        assertEquals(listOf(1L, 2L, 3L), controller.state.value.visiblePosts.map(Post::id))
+        assertFalse(controller.state.value.loadingMore)
+    }
+
+    @Test
     fun readingJumpRestoresInterruptedAppendFailureAndKeepsItsRetryInTheFooter() = runBlocking {
         val queries = mutableListOf<String>()
         val result = CompletableDeferred<List<Post>>()
