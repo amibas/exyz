@@ -185,7 +185,7 @@ class PostCardBoundsTest {
         val offsets = listOf(-edge, 0f, edge)
         for (x in offsets) for (y in offsets) {
             more.performTouchInput { click(center + Offset(x, y)) }
-            compose.onNodeWithText("Add to online favorites (saving鈥?").assertIsNotEnabled()
+            compose.onNodeWithText("Add to online favorites (saving…)").assertIsNotEnabled()
             compose.onNodeWithText("Choose Bookmark Folder").performClick()
         }
         compose.runOnIdle {
