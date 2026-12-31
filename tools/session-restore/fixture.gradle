@@ -1,0 +1,13 @@
+// Applied only by the session restoration driver.
+beforeProject { project ->
+    if (project.path != ':app') return
+    def fixture = project.rootProject.file('tools/session-restore')
+    project.layout.buildDirectory.set(new File(project.property('sessionRestoreBuild')))
+    project.pluginManager.withPlugin('com.android.application') {
+        project.androidComponents.finalizeDsl { android ->
+            android.buildTypes.debug.applicationIdSuffix = '.sessionrestore'
+            android.sourceSets.debug.kotlin.srcDir(new File(fixture, 'src'))
+            android.sourceSets.debug.manifest.srcFile(new File(fixture, 'AndroidManifest.xml'))
+        }
+    }
+}

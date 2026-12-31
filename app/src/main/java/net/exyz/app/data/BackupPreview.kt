@@ -34,7 +34,7 @@ internal fun summarizeBackup(payload: BackupPayload): BackupPreviewSummary {
             bookmarkFolders = data.bookmarks.folders.size,
             poolBookmarks = data.poolBookmarks.size,
             readingProgress = data.readingProgress.size,
-            artistSubscriptions = data.artistSubscriptions.size,
+            artistSubscriptions = data.artistSubscriptions.orEmpty().size,
             browsingHistory = data.browsingHistory.orEmpty().size,
             savedSearches = data.savedSearches.size,
             accounts = if (snapshot.accounts?.containsKey(site) == true) 1 else 0,

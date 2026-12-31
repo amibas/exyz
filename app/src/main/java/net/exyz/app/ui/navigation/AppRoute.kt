@@ -2,6 +2,7 @@ package net.exyz.app.ui.navigation
 
 import androidx.navigation3.runtime.NavKey
 import kotlinx.serialization.Serializable
+import net.exyz.app.model.BookmarkFilter
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.ui.account.SettingsSection
 
@@ -17,18 +18,6 @@ internal enum class PostDetailSource {
     FAVORITES,
     DOWNLOADS,
     PROFILE;
-
-    fun toDestination(): Destination = when (this) {
-        BROWSE -> Destination.Browse
-        SEARCH -> Destination.Search
-        POPULAR -> Destination.Popular
-        SUBSCRIPTIONS -> Destination.Subscriptions
-        BOOKMARKS -> Destination.Bookmarks
-        HISTORY -> Destination.History
-        FAVORITES -> Destination.Favorites
-        DOWNLOADS -> Destination.Downloads
-        PROFILE -> Destination.Browse
-    }
 
     companion object {
         fun from(destination: Destination): PostDetailSource = when (destination) {
@@ -48,6 +37,9 @@ internal enum class PostDetailSource {
 @Serializable
 internal enum class ProfileTab { UPLOADS, FAVORITES }
 
+@Serializable
+internal data class SubscriptionScope(val artist: String?)
+
 /**
  * Lightweight, serializable Navigation 3 route keys for the entire app.
  *
@@ -61,7 +53,11 @@ internal sealed interface AppRoute : NavKey {
         val query: String = "",
         val filters: Map<String, String> = emptyMap(),
         val entryId: String = java.util.UUID.randomUUID().toString(),
-    ) : AppRoute
+        val sort: net.exyz.app.state.SortMode = net.exyz.app.state.SortMode.NEWEST,
+        val rankingPeriod: net.exyz.app.state.RankingPeriod = net.exyz.app.state.RankingPeriod.DAY,
+    ) : AppRoute {
+        val isBlank: Boolean get() = query.isBlank() && filters.isEmpty()
+    }
     @Serializable data object Popular : AppRoute
     @Serializable data object Pools : AppRoute
     @Serializable data object Subscriptions : AppRoute
@@ -77,12 +73,17 @@ internal sealed interface AppRoute : NavKey {
         val source: PostDetailSource = PostDetailSource.BROWSE,
         val profileEntryId: String? = null,
         val profileTab: ProfileTab = ProfileTab.UPLOADS,
+        val entryId: String = java.util.UUID.randomUUID().toString(),
+        val bookmarkFilter: BookmarkFilter? = null,
+        val sequenceId: String? = null,
+        val subscriptionScope: SubscriptionScope? = null,
     ) : AppRoute
 
     @Serializable data class UserProfile(
         val userId: Long,
         @kotlinx.serialization.Transient val displayName: String? = null,
         val entryId: String = java.util.UUID.randomUUID().toString(),
+        val initialTab: ProfileTab = ProfileTab.UPLOADS,
     ) : AppRoute
 
     @Serializable data class PoolDetail(

@@ -63,6 +63,8 @@ import net.exyz.app.ui.navigation.rememberEndDrawerState
 import net.exyz.app.ui.theme.ExyzMotion
 import net.exyz.app.ui.theme.appFullShape
 
+private enum class SearchInput { Submitted, Editing, RetainedDraft }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SearchScreen(
@@ -82,42 +84,43 @@ internal fun SearchScreen(
     snackbarHost: @Composable () -> Unit,
     results: @Composable () -> Unit,
     onSavedDrawerOpen: (Boolean) -> Unit,
-    onBeforeSearch: () -> Unit = {},
-    onSearchSubmit: ((String) -> Unit)? = null,
-    onFiltersSubmit: ((String, Map<String, String>) -> Unit)? = null,
+    onSearchSubmit: (String, Map<String, String>) -> Boolean = { terms, filters ->
+        model.submit(terms, filters)
+        true
+    },
 ) {
     val searches by model.savedSearches.collectAsStateWithLifecycle()
     val site = model.siteSession.site
     val query = searchState.query
-    var showAdvanced by rememberSaveable { mutableStateOf(false) }
-    var quickSettings by remember { mutableStateOf(false) }
+    val sessionEpoch by model.siteSession.sessionEpoch.collectAsStateWithLifecycle()
+    var showAdvanced by key(sessionEpoch) { rememberSaveable { mutableStateOf(false) } }
+    var quickSettings by remember(sessionEpoch) { mutableStateOf(false) }
     var twoPane by remember { mutableStateOf(false) }
     val textFieldState = rememberTextFieldState(query)
-    var editing by rememberSaveable { mutableStateOf(false) }
-    var lastObservedText by remember { mutableStateOf(query) }
+    var input by rememberSaveable { mutableStateOf(SearchInput.Submitted) }
+    var lastObservedText by remember {
+        mutableStateOf(if (input == SearchInput.RetainedDraft) textFieldState.text.toString() else query)
+    }
     val focus = LocalFocusManager.current
     val inputFocus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val direction = LocalLayoutDirection.current
-    val drawer = rememberEndDrawerState()
+    val drawer = key(sessionEpoch) { rememberEndDrawerState() }
     val scope = rememberCoroutineScope()
     val draftText = textFieldState.text.toString()
     val currentQuery = remember(draftText) { normalizeSearchQuery(draftText) }
 
-    LaunchedEffect(query, searchState.loading, searchState.page, searchState.error) {
-        if (!editing && textFieldState.text.toString() != query) {
+    LaunchedEffect(query) {
+        if (input == SearchInput.Submitted && textFieldState.text.toString() != query) {
             lastObservedText = query
             textFieldState.setTextAndPlaceCursorAtEnd(query)
-        }
-        if (currentQuery == query && (searchState.loading || searchState.page > 0 || searchState.error != null)) {
-            editing = false
         }
     }
     LaunchedEffect(textFieldState) {
         snapshotFlow { textFieldState.text.toString() }.collect { text ->
             if (text != lastObservedText) {
                 lastObservedText = text
-                editing = true
+                input = SearchInput.Editing
                 model.onQueryChange(text)
             }
         }
@@ -127,21 +130,22 @@ internal fun SearchScreen(
         drawer.close(scope)
     }
 
-    fun finishEditing(text: String) {
-        focus.clearFocus()
-        lastObservedText = text
-        if (textFieldState.text.toString() != text) {
-            textFieldState.setTextAndPlaceCursorAtEnd(text)
-        }
-        editing = false
-    }
-
-    fun search(text: String) {
+    fun search(text: String, filters: Map<String, String> = searchState.filters) {
         val submitted = normalizeSearchQuery(text)
-        onBeforeSearch()
-        finishEditing(submitted)
-        if (onSearchSubmit != null) onSearchSubmit(submitted) else model.submit(submitted)
-        onSidePaneVisibleChange(submitted.isEmpty())
+        val inPlace = onSearchSubmit(submitted, filters)
+        focus.clearFocus()
+        if (inPlace) {
+            onSidePaneVisibleChange(submitted.isEmpty() && filters.isEmpty())
+            input = SearchInput.Submitted
+            lastObservedText = submitted
+            if (textFieldState.text.toString() != submitted) {
+                textFieldState.setTextAndPlaceCursorAtEnd(submitted)
+            }
+        } else {
+            // Back should show this entry's results alongside the draft left in its field.
+            input = SearchInput.RetainedDraft
+            lastObservedText = textFieldState.text.toString()
+        }
     }
 
     fun complete(tag: String) {
@@ -152,7 +156,7 @@ internal fun SearchScreen(
         if (isMetatagPrefix(tag, site)) {
             lastObservedText = completed
             textFieldState.setTextAndPlaceCursorAtEnd(completed)
-            editing = true
+            input = SearchInput.Editing
             model.onQueryChange(completed)
             inputFocus.requestFocus()
             keyboard?.show()
@@ -168,11 +172,7 @@ internal fun SearchScreen(
     }
     if (showAdvanced) AdvancedSearchSheet(searchState.filters, safeOnly, site, dismiss = { showAdvanced = false }) { filters ->
         showAdvanced = false
-        finishEditing(currentQuery)
-        onBeforeSearch()
-        if (onFiltersSubmit != null) onFiltersSubmit(currentQuery, filters)
-        else model.submit(currentQuery, filters)
-        onSidePaneVisibleChange(currentQuery.isEmpty() && filters.isEmpty())
+        search(textFieldState.text.toString(), filters)
     }
     if (quickSettings) GalleryQuickSettingsDialog(
         page = GalleryPage.SEARCH,
@@ -283,7 +283,7 @@ internal fun SearchScreen(
                         }
                     }
                     val suggestions: @Composable () -> Unit = {
-                        SearchSuggestions(model, site, ::complete, ::search)
+                        SearchSuggestions(model, site, ::complete) { search(it) }
                     }
                     BoxWithConstraints(contentModifier.consumeWindowInsets(padding)) {
                         val useTwoPaneLayout = adaptiveLayout.usesTwoPaneLayout(maxWidth)
@@ -331,7 +331,7 @@ internal fun SearchScreen(
                                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
                                 )
                                 advancedButton()
-                                if (editing || !searchState.hasSearch) {
+                                if (input == SearchInput.Editing || !searchState.hasSearch) {
                                     Box(Modifier.weight(1f).fillMaxWidth()) { suggestions() }
                                 } else {
                                     Box(Modifier.weight(1f).fillMaxWidth()) { results() }

@@ -154,6 +154,7 @@ internal fun PostGrid(
     moveBookmark: ((Post) -> Unit)? = null,
     selectedPostIds: Set<Long>? = null,
     onRemoveHistory: ((Post) -> Unit)? = null,
+    deferLoadMore: Boolean = false,
 ) {
     val showGallery = !loading || posts.isNotEmpty()
     val reveal = remember { Animatable(if (showGallery) 1f else 0f) }
@@ -204,6 +205,7 @@ internal fun PostGrid(
     val padding = galleryContentPadding(reserveBottomBar, bottomBarHeight)
     // Retained rows belong to the previous query until the refresh succeeds.
     val infiniteMore = previousPage == null && hasMore && !loading && !refreshError
+    val waitForScroll = filtered || deferLoadMore
     val scrolling: ScrollableState = when (display.layoutMode) {
         GalleryLayoutMode.MASONRY -> states.masonry
         GalleryLayoutMode.GRID -> states.grid
@@ -292,7 +294,7 @@ internal fun PostGrid(
                     ) {
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, null) }
                         if (infiniteMore) item(span = StaggeredGridItemSpan.FullLine) {
-                            LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress)
+                            LoadMoreFooter(page, error, more, waitForScroll, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -318,7 +320,7 @@ internal fun PostGrid(
                     ) { previewSize ->
                         itemsIndexed(posts, key = { _, post -> post.id }) { index, _ -> card(index, previewSize) }
                         if (infiniteMore) item(span = { GridItemSpan(maxLineSpan) }) {
-                            LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress)
+                            LoadMoreFooter(page, error, more, waitForScroll, scrolling.isScrollInProgress)
                         }
                         if (previousPage != null && page > 0) item(
                             key = "page_controls_bottom",
@@ -362,7 +364,7 @@ internal fun PostGrid(
                                 onRemoveHistory = onRemoveHistory?.let { remove -> { remove(post) } },
                             )
                         }
-                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more, filtered, scrolling.isScrollInProgress) }
+                        if (infiniteMore) item(key = "load_more") { LoadMoreFooter(page, error, more, waitForScroll, scrolling.isScrollInProgress) }
                         if (previousPage != null && page > 0) {
                             item(key = "page_controls_bottom") {
                                 PageControlsSection(
@@ -671,9 +673,9 @@ private fun PageControls(
 }
 
 @Composable
-private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit, filtered: Boolean, scrolling: Boolean) {
-    // Shrinking the list can bring the footer into view without a scroll.
-    val manual = remember(page, filtered) { filtered && !scrolling }
+private fun LoadMoreFooter(page: Int, @StringRes error: Int?, more: () -> Unit, waitForScroll: Boolean, scrolling: Boolean) {
+    // Filtering and restoring a position can bring the footer into view without a scroll.
+    val manual = remember(page, waitForScroll) { waitForScroll && !scrolling }
     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
         if (error != null) GridMessage(error, more)
         else if (manual) TextButton(more) { Text(stringResource(R.string.filtered_more)) }

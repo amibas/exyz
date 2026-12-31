@@ -10,6 +10,7 @@ internal class BackupJsonObject(val entries: Map<String, Any?>) {
     fun objectField(key: String) = field(key).asBackupObject()
     fun optionalObject(key: String) = entries[key]?.asBackupObject()
     fun array(key: String) = field(key).asBackupArray()
+    fun optionalArray(key: String) = if (key in entries) array(key) else null
     fun string(key: String) = field(key).asBackupString()
     fun nullableString(key: String) = field(key)?.asBackupString()
     fun long(key: String) = field(key).asBackupLong()

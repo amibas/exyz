@@ -8,10 +8,11 @@ internal class SiteLibraryRepositories(
     context: Context,
     database: AppDatabase,
     site: Site,
+    historyNow: () -> Long = System::currentTimeMillis,
 ) {
     val bookmarks = BookmarkRepository.create(context, database, site)
     val poolBookmarks = PoolBookmarkRepository(RoomPoolBookmarkStore(database.poolBookmarkDao()), site)
     val readingProgress = ReadingProgressRepository(RoomReadingProgressStore(database.readingProgressDao()), site)
     val artistSubscriptions = ArtistSubscriptionRepository(RoomArtistSubscriptionStore(database.artistSubscriptionDao()), site)
-    val browsingHistory = BrowsingHistoryRepository(RoomBrowsingHistoryStore(database.browsingHistoryDao()), site)
+    val browsingHistory = BrowsingHistoryRepository(RoomBrowsingHistoryStore(database.browsingHistoryDao()), site, historyNow)
 }

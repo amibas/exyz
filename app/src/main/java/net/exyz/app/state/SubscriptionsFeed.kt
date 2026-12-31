@@ -38,6 +38,7 @@ internal class SubscriptionsFeed(
     private val ready: () -> Boolean = { true },
     private val autoLoad: Boolean = true,
     initialActive: Boolean = true,
+    initialSelectedArtist: String? = null,
     private val onLoaded: (List<Post>) -> Unit = {},
 ) {
     private class Batch(
@@ -55,10 +56,11 @@ internal class SubscriptionsFeed(
         val buffer: ArrayDeque<Post> = ArrayDeque(batch.buffer),
     )
 
-    private val _state = MutableStateFlow(SubscriptionsFeedUiState())
+    private val _state = MutableStateFlow(SubscriptionsFeedUiState(selectedArtist = initialSelectedArtist))
     val state: StateFlow<SubscriptionsFeedUiState> = _state.asStateFlow()
 
     private var artists: List<String> = emptyList()
+    private var subscriptionsLoaded = false
     private var batches: List<Batch> = emptyList()
     private var seenIds: MutableSet<Long> = emptySet<Long>().toMutableSet()
     private var generation = 0L
@@ -69,12 +71,14 @@ internal class SubscriptionsFeed(
     private var dirty = false
 
     fun onSubscriptionsChanged(subscribed: List<String>) {
+        val firstLoad = !subscriptionsLoaded
+        subscriptionsLoaded = true
         val normalized = subscribed.mapNotNull { raw ->
             (validateArtistTag(raw) as? ArtistTagValidation.Valid)?.tag
         }.distinct().sorted()
         val previousSelected = _state.value.selectedArtist
         val selected = previousSelected?.takeIf { it in normalized }
-        val changed = normalized != artists || selected != previousSelected
+        val changed = firstLoad || normalized != artists || selected != previousSelected
         artists = normalized
         if (!changed) return
         if (normalized.isEmpty()) {
@@ -135,6 +139,7 @@ internal class SubscriptionsFeed(
     }
 
     fun refresh(keepContent: Boolean = _state.value.posts.isNotEmpty()) {
+        if (!subscriptionsLoaded) return
         val token = ++generation
         job?.cancel()
         resetBatches()
@@ -170,6 +175,12 @@ internal class SubscriptionsFeed(
         }
         batches = buildBatches(_state.value.selectedArtist)
         job = scope.launch { request(token, more = false, keepContent = keep) }
+    }
+
+    fun clearSelection() {
+        if (_state.value.selectedArtist == null) return
+        _state.update { it.copy(selectedArtist = null) }
+        markDirty(keepContent = false)
     }
 
     fun selectArtist(artistTag: String?) {
@@ -208,7 +219,7 @@ internal class SubscriptionsFeed(
         resetBatches()
         seenIds.clear()
         dirty = loadingEnabled
-        _state.value = SubscriptionsFeedUiState()
+        _state.value = SubscriptionsFeedUiState(selectedArtist = _state.value.selectedArtist)
     }
 
     fun updateFavorite(postId: Long, favorited: Boolean) {
@@ -283,6 +294,7 @@ internal class SubscriptionsFeed(
                     refreshFailed = !more && retained.isNotEmpty(),
                     hasLoaded = true,
                 )
+                if (retainCollected && collected.isNotEmpty()) onLoaded(emptyList())
             }
         }
     }

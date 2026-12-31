@@ -8,7 +8,11 @@ data class ArtistSubscription(
     val artistTag: String,
     val createdAt: Long,
     val lastSeenPostId: Long? = null,
-)
+    val readPostIds: Set<Long> = emptySet(),
+) {
+    // Local write identity only. Backup content and UI equality are independent of this token.
+    internal var generation: String = ""
+}
 
 /** Unread Post IDs and per-artist unread counts derived from currently visible subscription Posts. */
 data class SubscriptionUnreadState(
@@ -59,7 +63,8 @@ internal fun mergeArtistSubscriptionSnapshots(items: Sequence<ArtistSubscription
             val watermark = previous.lastSeenPostId
             val candidate = item.lastSeenPostId
             val latest = if (watermark == null || candidate != null && candidate > watermark) candidate else watermark
-            previous.copy(createdAt = minOf(previous.createdAt, item.createdAt), lastSeenPostId = latest)
+            previous.copy(createdAt = minOf(previous.createdAt, item.createdAt), lastSeenPostId = latest,
+                readPostIds = (previous.readPostIds + item.readPostIds).filterTo(mutableSetOf()) { latest == null || it > latest })
         }
         byTag[tag] = next
     }
@@ -92,30 +97,23 @@ fun displayArtists(artists: List<String>): List<String> =
 fun formatUnreadCount(count: Int): String = if (count > 99) "99+" else count.toString()
 
 /**
- * Computes unseen Posts and per-artist unread counts against persisted [ArtistSubscription.lastSeenPostId]
- * watermarks. Subscriptions without an established baseline (`lastSeenPostId == null`) never mark backlog
- * Posts as unread.
+ * Computes unread Posts and per-artist counts from the persisted baseline and individual read IDs.
+ * Subscriptions without an established baseline never mark backlog Posts as unread.
  */
 fun computeSubscriptionUnread(
     subscriptions: List<ArtistSubscription>,
     visiblePosts: List<Post>,
-    seenPostIds: Set<Long> = emptySet(),
 ): SubscriptionUnreadState {
     if (subscriptions.isEmpty() || visiblePosts.isEmpty()) return SubscriptionUnreadState()
-    val watermarks = HashMap<String, Long>(subscriptions.size)
-    for (sub in subscriptions) {
-        val lastSeen = sub.lastSeenPostId ?: continue
-        watermarks[sub.artistTag] = lastSeen
-    }
-    if (watermarks.isEmpty()) return SubscriptionUnreadState()
+    val records = subscriptions.associateBy { it.artistTag }
 
     val newPosts = LinkedHashSet<Long>()
     val counts = HashMap<String, Int>()
     for (post in visiblePosts) {
-        if (post.id in seenPostIds) continue
         for (artist in eligibleArtistTags(post.artists)) {
-            val lastSeen = watermarks[artist] ?: continue
-            if (post.id > lastSeen) {
+            val record = records[artist] ?: continue
+            val lastSeen = record.lastSeenPostId ?: continue
+            if (post.site == record.site && post.id > lastSeen && post.id !in record.readPostIds) {
                 newPosts.add(post.id)
                 counts[artist] = (counts[artist] ?: 0) + 1
             }
@@ -151,64 +149,6 @@ fun baselineSeedsForLoadedFeed(
         seeds[sub.artistTag] = maxByArtist[sub.artistTag] ?: feedMaxId
     }
     return seeds
-}
-
-/**
- * Advances each matching artist's persisted watermark as far as possible across contiguous seen Posts
- * above `lastSeenPostId`, leaving still-unopened newer Posts marked NEW.
- */
-fun watermarksForOpenedPost(
-    post: Post,
-    subscriptions: List<ArtistSubscription>,
-    loadedPosts: List<Post>,
-    seenPostIds: Set<Long>,
-): Map<String, Long> {
-    val subByTag = subscriptions.associateBy { it.artistTag }
-    val postArtists = eligibleArtistTags(post.artists).filter { it in subByTag }
-    if (postArtists.isEmpty()) return emptyMap()
-
-    val effectiveSeen = seenPostIds + post.id
-    val updates = LinkedHashMap<String, Long>()
-    for (artist in postArtists) {
-        val lastSeen = subByTag[artist]?.lastSeenPostId ?: continue
-        val above = loadedPosts.asSequence()
-            .filter { it.id > lastSeen && artist in eligibleArtistTags(it.artists) }
-            .map { it.id }
-            .distinct()
-            .sorted()
-            .toList()
-        var candidate = lastSeen
-        if (above.isEmpty()) {
-            if (post.id > candidate) candidate = post.id
-        } else {
-            for (id in above) {
-                if (id in effectiveSeen) candidate = id else break
-            }
-        }
-        if (candidate > lastSeen) updates[artist] = candidate
-    }
-    return updates
-}
-
-/** Advances the given subscribed artists' watermarks to their highest observed Post ID. */
-fun watermarksForArtistsRead(
-    artists: Collection<String>,
-    subscriptions: List<ArtistSubscription>,
-    loadedPosts: List<Post>,
-): Map<String, Long> {
-    if (artists.isEmpty() || loadedPosts.isEmpty()) return emptyMap()
-    val targetSet = artists.toSet()
-    val maxByArtist = maxPostIdByArtist(loadedPosts)
-    val updates = LinkedHashMap<String, Long>()
-    for (sub in subscriptions) {
-        if (sub.artistTag !in targetSet) continue
-        val maxId = maxByArtist[sub.artistTag] ?: continue
-        val current = sub.lastSeenPostId
-        if (current == null || maxId > current) {
-            updates[sub.artistTag] = maxId
-        }
-    }
-    return updates
 }
 
 private fun maxPostIdByArtist(posts: List<Post>): Map<String, Long> {

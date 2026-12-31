@@ -21,10 +21,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +39,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import net.exyz.app.R
 import net.exyz.app.model.BookmarkFilter
 import net.exyz.app.model.BookmarkFolder
@@ -44,27 +49,75 @@ import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
 import net.exyz.app.model.filterByBookmarkFolder
+import net.exyz.app.model.passesContentFilter
+import net.exyz.app.state.LibraryViewModel
+import net.exyz.app.state.PreferenceState
 import net.exyz.app.ui.theme.appFullShape
 
-internal class BookmarkPostsState {
-    var filter by mutableStateOf<BookmarkFilter>(BookmarkFilter.All)
-    var selection by mutableStateOf<Set<Long>?>(null)
+internal class BookmarkPickerState {
+    var post by mutableStateOf<Post?>(null)
+        private set
 
-    fun effectiveFilter(folders: List<BookmarkFolder>): BookmarkFilter {
-        val requested = filter
-        return if (requested is BookmarkFilter.Folder && folders.none { it.folderId == requested.folderId }) {
-            BookmarkFilter.All
-        } else requested
+    var uploadOwner: Long? = null
+        private set
+
+    fun open(post: Post) = open(post, null)
+    fun open(post: Post, uploadOwner: Long?) {
+        this.post = post
+        this.uploadOwner = uploadOwner
     }
+    fun dismiss() { post = null; uploadOwner = null }
 }
 
 @Composable
-internal fun rememberBookmarkPostsState(site: Site): BookmarkPostsState = remember(site) { BookmarkPostsState() }
+internal fun rememberBookmarkPickerState(model: LibraryViewModel, epoch: Long): BookmarkPickerState =
+    remember(model, epoch) { BookmarkPickerState() }
+
+@Composable
+internal fun BookmarkPickerOverlay(state: BookmarkPickerState, model: LibraryViewModel) {
+    val picked = state.post ?: return
+    val session = model.siteSession
+    val prefs by session.preferences.state.collectAsStateWithLifecycle()
+    val safeOnly by session.safeOnly.collectAsStateWithLifecycle()
+    val revoked by session.postCache.revokedIds.collectAsStateWithLifecycle()
+    val folders by model.bookmarkFolders.collectAsStateWithLifecycle()
+    val bookmarks by model.bookmarks.collectAsStateWithLifecycle()
+    fun permitted(current: PreferenceState, safe: Boolean, denied: Set<Long>): Boolean =
+        current.filterReady && picked.site == session.site && picked.id !in denied &&
+            picked.passesContentFilter(current.effectiveSafe(safe), current.value.rules, current.value.blockAuthors, state.uploadOwner)
+    val allowed = permitted(prefs, safeOnly, revoked)
+    if (!allowed) {
+        SideEffect { if (state.post === picked) state.dismiss() }
+    } else BookmarkFolderPicker(
+        folders = folders.orEmpty(),
+        title = stringResource(if (bookmarks.any { it.id == picked.id }) R.string.bookmark_move_to_folder else R.string.bookmark_choose_folder),
+        dismiss = state::dismiss,
+        createFolder = model::createBookmarkFolder,
+        choose = {
+            if (permitted(session.preferences.state.value, session.safeOnly.value, session.postCache.revokedIds.value))
+                model.assignBookmarkToFolder(picked, it) else false
+        },
+    )
+}
+
+internal class BookmarkPostsState(initialFilter: BookmarkFilter = BookmarkFilter.All) {
+    var filter by mutableStateOf(initialFilter)
+    var selection by mutableStateOf<Set<Long>?>(null)
+}
+
+private val bookmarkPostsSaver = Saver<BookmarkPostsState, String>(
+    save = { Json.encodeToString(BookmarkFilter.serializer(), it.filter) },
+    restore = { BookmarkPostsState(Json.decodeFromString(BookmarkFilter.serializer(), it)) },
+)
+
+@Composable
+internal fun rememberBookmarkPostsState(site: Site): BookmarkPostsState =
+    rememberSaveable(site.id, saver = bookmarkPostsSaver) { BookmarkPostsState() }
 
 @Composable
 internal fun BookmarkPostsContent(
     state: BookmarkPostsState,
-    folders: List<BookmarkFolder>,
+    folders: List<BookmarkFolder>?,
     assignments: Map<Long, String?>,
     posts: List<Post>,
     contentFiltered: Boolean,
@@ -84,12 +137,12 @@ internal fun BookmarkPostsContent(
     bottomBarHeight: Dp = 0.dp,
     interactive: Boolean = true,
 ) {
-    val requested = state.filter
-    val filter = state.effectiveFilter(folders)
+    if (folders == null) return
+    val filter = state.filter
     val selectedFolder = (filter as? BookmarkFilter.Folder)?.let { selected ->
         folders.firstOrNull { it.folderId == selected.folderId }
     }
-    val visible = remember(posts, assignments, filter) { posts.filterByBookmarkFolder(assignments, filter) }
+    val visible = remember(posts, assignments, filter, folders) { posts.filterByBookmarkFolder(assignments, filter, folders) }
     val visibleIds = remember(visible) { visible.mapTo(hashSetOf()) { it.id } }
     val selection = state.selection?.intersect(visibleIds)
     var create by remember { mutableStateOf(false) }
@@ -97,9 +150,9 @@ internal fun BookmarkPostsContent(
     var delete by remember { mutableStateOf<BookmarkFolder?>(null) }
     var move by remember { mutableStateOf<Set<Long>?>(null) }
     val scope = rememberCoroutineScope()
-    LaunchedEffect(requested, filter, interactive) {
-        if (interactive && requested != filter) {
-            state.filter = filter
+    LaunchedEffect(filter, selectedFolder, interactive) {
+        if (interactive && filter is BookmarkFilter.Folder && selectedFolder == null) {
+            state.filter = BookmarkFilter.All
             grid.reset()
         }
     }
@@ -204,7 +257,9 @@ internal fun BookmarkPostsContent(
         )
     }
     move?.let { ids ->
-        BookmarkFolderPicker(
+        if (!visibleIds.containsAll(ids)) {
+            LaunchedEffect(ids, visibleIds) { if (move == ids) move = null }
+        } else BookmarkFolderPicker(
             folders, title = stringResource(R.string.bookmark_move_to_folder), dismiss = { move = null },
             choose = { folderId ->
                 if (moveBookmarks(ids, folderId) == 0) false else {

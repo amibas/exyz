@@ -1,12 +1,16 @@
 package net.exyz.app.state
 
+import android.database.sqlite.SQLiteException
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
@@ -17,6 +21,8 @@ import net.exyz.app.data.PoolBookmarkRepository
 import net.exyz.app.data.ReadingProgressRepository
 import net.exyz.app.data.SettingsRepository
 import net.exyz.app.data.SiteLibraryRepositories
+import net.exyz.app.model.BookmarkFilter
+import net.exyz.app.model.filterByBookmarkFolder
 import net.exyz.app.model.BookmarkFolder
 import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.PoolBookmark
@@ -24,9 +30,10 @@ import net.exyz.app.model.PoolPageRequest
 import net.exyz.app.model.PoolPageSettlement
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.model.Post
+import java.io.IOException
 
 /**
- * Pure Navigation 3 entry-scoped [ViewModel] owning Local Library state:
+ * Site-scoped [ViewModel] owning Local Library state:
  * **Post Bookmarks** / **Bookmark Folders**, **Browsing History**, **Pool Bookmarks**,
  * and **Reading Progress**, with reactive [SiteSession.favoriteOverrides] overlay.
  */
@@ -57,6 +64,8 @@ internal class LibraryViewModel(
     private val vmScope: CoroutineScope = coroutineScope ?: viewModelScope
     private val site = siteSession.site
 
+    private val _historyWriteFailures = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    val historyWriteFailures = _historyWriteFailures.asSharedFlow()
     private val browsingHistoryRecorder = BrowsingHistoryRecorder(
         browsingHistoryRepository,
         site,
@@ -69,7 +78,10 @@ internal class LibraryViewModel(
         posts.withFavoriteOverrides(overrides)
     }.stateIn(vmScope, SharingStarted.Eagerly, bookmarkRepository.bookmarks.value)
 
-    val bookmarkFolders: StateFlow<List<BookmarkFolder>> = bookmarkRepository.folders
+    // The initial empty repository has not yet confirmed whether a restored folder still exists.
+    val bookmarkFolders: StateFlow<List<BookmarkFolder>?> = bookmarkRepository.folders
+        .onStart { bookmarkRepository.load() }
+        .stateIn(vmScope, SharingStarted.Eagerly, null)
     val bookmarkFolderByPostId: StateFlow<Map<Long, String?>> = bookmarkRepository.folderByPostId
 
     val browsingHistory: StateFlow<List<BrowsingHistoryEntry>> = browsingHistoryRepository.history
@@ -85,9 +97,13 @@ internal class LibraryViewModel(
         .stateIn(vmScope, SharingStarted.Eagerly, settingsRepository.settings.value.recordBrowsingHistory)
 
     init {
-        vmScope.launch { bookmarkRepository.load() }
         vmScope.launch { browsingHistoryRepository.load() }
         vmScope.launch { poolBookmarkRepository.load() }
+    }
+
+    fun bookmarkNeighbors(id: Long, filter: BookmarkFilter?): Pair<Post?, Post?> {
+        val posts = bookmarks.value.filterByBookmarkFolder(bookmarkFolderByPostId.value, filter, bookmarkFolders.value)
+        return siteSession.listNeighbors(posts, id)
     }
 
     fun toggleBookmark(post: Post) {
@@ -114,7 +130,15 @@ internal class LibraryViewModel(
 
     fun recordBrowsingHistory(post: Post) {
         siteSession.postCache.put(post)
-        vmScope.launch { browsingHistoryRecorder.postOpened(post) }
+        vmScope.launch {
+            try {
+                browsingHistoryRecorder.postOpened(post)
+            } catch (_: SQLiteException) {
+                _historyWriteFailures.emit(Unit)
+            } catch (_: IOException) {
+                _historyWriteFailures.emit(Unit)
+            }
+        }
     }
 
     fun removeBrowsingHistory(postId: Long) {

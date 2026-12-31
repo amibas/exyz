@@ -77,6 +77,10 @@ class PoolBookmarksScreenTest {
             compose.waitUntil(8000) { compose.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
             org.junit.Assert.assertEquals(1, confirmations())
             org.junit.Assert.assertEquals(1L, gallery.progress().updatedAt)
+            tap(label(R.string.bookmarks_posts_tab))
+            compose.onNodeWithText(message).assertDoesNotExist()
+            tap(label(R.string.pools))
+            compose.onNodeWithText(message).assertIsDisplayed()
             gallery.timeout = true
             tap(label(R.string.retry))
             val failed = context.getString(R.string.pool_detail_target_failed, 65)

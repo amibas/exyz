@@ -90,6 +90,19 @@ internal class ProfileUploadsViewModel(
     fun permits(post: Post, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean =
         post.id !in session.postCache.revokedIds.value && post.passesContentFilter(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
 
+    fun listedPost(postId: Long): Post? {
+        val prefs = session.preferences.state.value
+        if (!prefs.filterReady || accountGeneration != session.accountGeneration) return null
+        return state.value.posts.firstOrNull { it.id == postId &&
+            permits(it, prefs.effectiveSafe(session.safeOnly.value), prefs.value.rules, prefs.value.blockAuthors) }
+    }
+
+    fun neighbors(postId: Long): Pair<Post?, Post?> {
+        val prefs = session.preferences.state.value
+        if (!prefs.filterReady || accountGeneration != session.accountGeneration) return null to null
+        return session.listNeighbors(state.value.posts, postId, userId.takeUnless { publicFavorites })
+    }
+
     fun applyDetail(id: Long, post: Post?) {
         if (epoch != session.epoch.get()) return
         val prefs = session.preferences.state.value.value

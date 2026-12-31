@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <application android:label="Exyz Session Restore" tools:replace="android:label">
+        <activity android:name="net.exyz.app.SessionRestoreActivity"
+            android:exported="true" android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

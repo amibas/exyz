@@ -130,6 +130,9 @@ internal class FavoritesViewModel(
         }
     }
 
+    fun neighbors(postId: Long) = siteSession.listNeighbors(state.value.posts, postId)
+    fun contains(postId: Long) = state.value.posts.any { it.id == postId }
+
     fun loadMore() {
         val ui = current.value
         if (ui.loading || ui.loadingMore || ui.endReached || ui.page == 0) return

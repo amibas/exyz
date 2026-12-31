@@ -309,6 +309,7 @@ private class RecreationBackupStore : BackupRestoreStore {
         category: RestoreCategory,
         before: BackupSiteSnapshot,
         after: BackupSiteSnapshot,
+        mode: RestoreMode,
         onCommitted: () -> Unit,
     ) {
         writes += "library:${after.site.id}:$category"

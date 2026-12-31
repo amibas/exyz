@@ -1,7 +1,9 @@
 package net.exyz.app.ui.navigation
 
+import net.exyz.app.model.BookmarkFilter
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.state.normalizeSearchQuery
+import net.exyz.app.state.PostVisitJournal
 import net.exyz.app.ui.account.SettingsSection
 
 /**
@@ -12,6 +14,7 @@ import net.exyz.app.ui.account.SettingsSection
  */
 internal class AppNavigator(
     private val backStack: MutableList<AppRoute>,
+    private val visits: PostVisitJournal? = null,
 ) {
     val current: AppRoute
         get() = backStack.lastOrNull() ?: AppRoute.Browse
@@ -43,6 +46,9 @@ internal class AppNavigator(
     }
 
     fun openDestination(target: Destination) {
+        if (target == Destination.Search && backStack.size == 2 && backStack[0] == AppRoute.Browse &&
+            (current as? AppRoute.Search)?.isBlank == true
+        ) return
         val route = target.toTopLevelRoute()
         if (route == AppRoute.Browse) {
             if (backStack.size == 1 && backStack[0] == AppRoute.Browse) return
@@ -56,37 +62,53 @@ internal class AppNavigator(
         }
     }
 
-    fun openSearch(rawQuery: String, filters: Map<String, String> = emptyMap()) {
+    /** A tag starts a fresh Search above its origin. A refinement keeps the current entry. */
+    fun openSearch(
+        rawQuery: String,
+        filters: Map<String, String> = (current as? AppRoute.Search)?.filters.orEmpty(),
+    ): AppRoute.Search {
         val query = normalizeSearchQuery(rawQuery)
-        val top = current
-        when {
-            top is AppRoute.Search && top.query == query && top.filters == filters -> return
-            top is AppRoute.Search && top.query.isEmpty() && top.filters.isEmpty() -> {
-                backStack[backStack.lastIndex] = AppRoute.Search(query, filters)
-            }
-            else -> backStack.add(AppRoute.Search(query, filters))
+        val top = current as? AppRoute.Search
+        if (top != null && normalizeSearchQuery(top.query) == query) {
+            if (top.query == query && top.filters == filters) return top
+            return top.copy(query = query, filters = filters).also { backStack[backStack.lastIndex] = it }
         }
-    }
-
-    fun updateSearch(entryId: String, query: String, filters: Map<String, String>) {
-        val index = backStack.indexOfLast { it is AppRoute.Search && it.entryId == entryId }
-        if (index < 0) return
-        val current = backStack[index] as AppRoute.Search
-        if (current.query != query || current.filters != filters) {
-            backStack[index] = current.copy(query = query, filters = filters)
+        val next = if (top == null) AppRoute.Search(query, filters) else {
+            AppRoute.Search(query, filters, sort = top.sort, rankingPeriod = top.rankingPeriod)
         }
+        if (top?.isBlank == true) backStack[backStack.lastIndex] = next else backStack.add(next)
+        return next
     }
 
     fun openPost(
         postId: Long,
         source: PostDetailSource = PostDetailSource.from(activeDestination()),
         profileTab: ProfileTab = ProfileTab.UPLOADS,
+        bookmarkFilter: BookmarkFilter? = null,
+        sequenceId: String? = null,
+        subscriptionScope: SubscriptionScope? = null,
     ) {
+        if (current.visiblePostId() == postId) return
         val profileEntryId = if (source == PostDetailSource.PROFILE) (current as? AppRoute.UserProfile)?.entryId else null
-        val next = AppRoute.PostDetail(postId, source, profileEntryId, profileTab)
-        if (current != next) {
-            backStack.add(next)
-        }
+        val next = AppRoute.PostDetail(
+            postId, source, profileEntryId, profileTab,
+            bookmarkFilter = bookmarkFilter, sequenceId = sequenceId, subscriptionScope = subscriptionScope,
+        )
+        visits?.open(next)
+        backStack.add(next)
+    }
+
+    fun hasLiveOrigin(route: AppRoute.PostDetail): Boolean = when (route.source) {
+        PostDetailSource.BROWSE -> AppRoute.Browse in backStack
+        PostDetailSource.POPULAR -> AppRoute.Popular in backStack
+        PostDetailSource.FAVORITES -> AppRoute.Favorites in backStack
+        PostDetailSource.SUBSCRIPTIONS -> AppRoute.Subscriptions in backStack
+        PostDetailSource.BOOKMARKS -> AppRoute.Bookmarks in backStack
+        PostDetailSource.PROFILE -> route.profileEntryId?.let { id ->
+            backStack.any { it is AppRoute.UserProfile && it.entryId == id }
+        } == true
+        PostDetailSource.SEARCH, PostDetailSource.HISTORY -> true
+        PostDetailSource.DOWNLOADS -> false
     }
 
     fun uploadOwner(route: AppRoute.PostDetail): Long? {
@@ -97,28 +119,28 @@ internal class AppNavigator(
     }
 
     fun openRelatedPost(postId: Long) {
-        val trailingStart = trailingPostDetailStartIndex()
-        if (trailingStart >= 0) {
-            for (i in trailingStart..backStack.lastIndex) {
-                val entry = backStack[i] as AppRoute.PostDetail
-                if (entry.postId == postId) {
-                    while (backStack.lastIndex > i) {
-                        backStack.removeAt(backStack.lastIndex)
-                    }
-                    return
-                }
+        val origin = current as? AppRoute.PostDetail ?: return openPost(postId)
+        if (origin.postId == postId) return
+        for (index in backStack.lastIndex - 1 downTo 0) {
+            val entry = backStack[index] as? AppRoute.PostDetail ?: break
+            if (entry.postId == postId) {
+                visits?.open(entry)
+                while (backStack.lastIndex > index) backStack.removeAt(backStack.lastIndex)
+                return
             }
         }
-        val origin = current as? AppRoute.PostDetail
-        val source = origin?.source ?: PostDetailSource.from(activeDestination())
-        backStack.add(AppRoute.PostDetail(postId, source, origin?.profileEntryId, origin?.profileTab ?: ProfileTab.UPLOADS))
+        val next = origin.copy(postId = postId, entryId = java.util.UUID.randomUUID().toString())
+        visits?.open(next)
+        backStack.add(next)
     }
 
     fun replaceTopPost(postId: Long) {
         val top = current
         if (top is AppRoute.PostDetail) {
             if (top.postId != postId) {
-                backStack[backStack.lastIndex] = top.copy(postId = postId)
+                val next = top.copy(postId = postId)
+                visits?.open(next)
+                backStack[backStack.lastIndex] = next
             }
         } else {
             openPost(postId)
@@ -182,31 +204,36 @@ internal class AppNavigator(
         }
     }
 
-    fun onAccountChanged(signedIn: Boolean, switched: Boolean) {
-        if (!switched) {
-            if (signedIn) onSignedIn()
-            return
+    /** Return the one Post that needs revalidation, without opening a new Visit. */
+    fun onAccountChanged(signedIn: Boolean, switched: Boolean, fromLogin: Boolean = false): AppRoute.PostDetail? {
+        val returning = if (fromLogin && current == AppRoute.Login) {
+            backStack.getOrNull(backStack.lastIndex - 1) as? AppRoute.PostDetail
+        } else null
+        if (signedIn) onSignedIn()
+        if (!switched) return returning
+
+        // Keep every Search key so its draft and submitted criteria survive removal of intervening details.
+        val profile = returning?.profileEntryId?.let { id ->
+            backStack.lastOrNull { it is AppRoute.UserProfile && it.entryId == id } as? AppRoute.UserProfile
         }
-        val top = current
-        val dest = activeDestination()
-        val communityStart = backStack.indexOfFirst {
-            it is AppRoute.PostDetail || it is AppRoute.UserProfile || it is AppRoute.PoolDetail || it is AppRoute.PoolReader
+        val directProfilePost = profile != null && backStack.getOrNull(backStack.lastIndex - 1) == profile
+        for (index in backStack.indices.reversed()) {
+            val route = backStack[index]
+            if (route.isReadingOverlay || route is AppRoute.UserProfile ||
+                (!signedIn && route == AppRoute.Favorites)
+            ) backStack.removeAt(index)
         }
-        if (communityStart >= 0) {
-            val keepLogin = top == AppRoute.Login && !signedIn
-            val root = backStack.lastOrNull { it is AppRoute.Search }
-                ?: backStack.subList(0, communityStart).lastOrNull { it.isTopLevel }
-                ?: AppRoute.Browse
-            backStack.clear()
-            backStack.add(AppRoute.Browse)
-            if (root != AppRoute.Browse && (signedIn || root != AppRoute.Favorites)) backStack.add(root)
-            if (keepLogin) openLogin()
-            return
-        }
-        if (!signedIn) {
-            if (top == AppRoute.Login) return
-            if (dest == Destination.Favorites) openDestination(Destination.Browse)
-        } else if (top == AppRoute.Login) onSignedIn()
+        if (returning == null) return null
+        // New entry keys release the previous viewer's ViewModels and saved overlays.
+        val origin = profile?.let { AppRoute.UserProfile(it.userId, initialTab = returning.profileTab).also(backStack::add) }
+        return returning.copy(
+            entryId = java.util.UUID.randomUUID().toString(),
+            profileEntryId = if (directProfilePost) origin?.entryId else null,
+        ).also(backStack::add)
+    }
+
+    fun rejectLoginReturn() {
+        while (current is AppRoute.PostDetail && canPop) pop()
     }
 
     fun pop(): Boolean {
@@ -218,15 +245,6 @@ internal class AppNavigator(
     fun resetForSite() {
         backStack.clear()
         backStack.add(AppRoute.Browse)
-    }
-
-    private fun trailingPostDetailStartIndex(): Int {
-        var idx = backStack.lastIndex
-        if (idx < 0 || backStack[idx] !is AppRoute.PostDetail) return -1
-        while (idx > 0 && backStack[idx - 1] is AppRoute.PostDetail) {
-            idx -= 1
-        }
-        return idx
     }
 
 }

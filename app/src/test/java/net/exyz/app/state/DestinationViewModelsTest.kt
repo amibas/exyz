@@ -15,6 +15,7 @@ import net.exyz.app.NativeClient
 import net.exyz.app.data.ArtistSubscriptionRepository
 import net.exyz.app.data.ArtistSubscriptionEntity
 import net.exyz.app.data.ArtistSubscriptionStore
+import net.exyz.app.data.SubscriptionReadChange
 import net.exyz.app.data.BrowsingHistoryRepository
 import net.exyz.app.data.BrowsingHistoryStore
 import net.exyz.app.data.Credentials
@@ -49,7 +50,6 @@ private class FakeSubscriptionStore(
     private val items = initial.associateBy { it.artistTag }.mapValues { (_, s) ->
         ArtistSubscriptionEntity(s.site.id, s.artistTag, s.createdAt, s.lastSeenPostId)
     }.toMutableMap()
-    val updatedWatermarks = mutableMapOf<String, Long>()
 
     override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> =
         items.values.filter { it.site == site }
@@ -62,10 +62,8 @@ private class FakeSubscriptionStore(
         items.remove(artistTag)
     }
 
-    override suspend fun updateLastSeen(site: String, artistTag: String, postId: Long) {
-        updatedWatermarks[artistTag] = postId
-        items[artistTag]?.let { items[artistTag] = it.copy(lastSeenPostId = postId) }
-    }
+    override suspend fun updateCoverage(site: String, change: SubscriptionReadChange): List<ArtistSubscriptionEntity> =
+        loadAll(site).map(change::applyTo).also { rows -> rows.forEach { items[it.artistTag] = it } }
 
     override suspend fun replaceAll(site: String, items: List<ArtistSubscriptionEntity>) {
         this.items.entries.removeAll { it.value.site == site }
@@ -204,6 +202,33 @@ class DestinationViewModelsTest {
         } finally {
             workerScope.cancel()
         }
+    }
+
+    @Test
+    fun restoredSearchWaitsForPolicyAndFallsBackOnlyWhenItsPageDisappears() = runBlocking {
+        val pages = CopyOnWriteArrayList<Int>()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                val page = opJson.substringAfter("\"page\":").takeWhile(Char::isDigit).toInt()
+                pages += page
+                return if (page == 3) """{"ok":[]}""" else """{"ok":[${postJson(page.toLong())}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(paginated = true)) }
+        settings.setRecentSearches(Site.E621, queries = listOf("bear", "fox"))
+        session.preferences.clear()
+        val search = FeedViewModel(session, settings, page = GalleryPage.SEARCH, coroutineScope = scope)
+        search.restoreSearch("fox", emptyMap(), SortMode.NEWEST, RankingPeriod.DAY, 2)
+        assertTrue(pages.isEmpty())
+        session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = ""))
+        withTimeout(2_000) { search.state.first { it.page == 2 } }
+        assertEquals(listOf(2), pages)
+        search.restoreSearch("fox", emptyMap(), SortMode.NEWEST, RankingPeriod.DAY, 3)
+        val first = withTimeout(2_000) { search.state.first { it.page == 1 } }
+        assertEquals(1L, first.posts.single().id)
+        assertEquals(listOf(2, 3, 1), pages)
+        assertEquals(listOf("bear", "fox"), settings.recentSearches(Site.E621))
     }
 
     @Test
@@ -583,7 +608,7 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun refreshFilteringHideRevealAndReturnKeepHistoryProgressAndExistingWatermarks() = runBlocking {
+    fun refreshFilteringHideRevealAndReturnPreserveHistoryProgressAndSubscriptionReads() = runBlocking {
         var now = 1_000L
         val historyStore = object : BrowsingHistoryStore {
             val entries = mutableListOf<BrowsingHistoryEntry>()
@@ -639,12 +664,12 @@ class DestinationViewModelsTest {
         vm.ensureLoaded()
         withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
 
-        // First activation seeds ONLY the uninitialized baseline; existing watermark stays untouched.
-        withTimeout(2_000) { while (subStore.updatedWatermarks["artist_uninit"] != 41L) kotlinx.coroutines.delay(5) }
-        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
-        assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_uninit" }.lastSeenPostId)
-
-        // Safe tighten/relax, inactive return, and refresh never touch history, progress, or existing watermark.
+        // First activation seeds only the uninitialized baseline.
+        withTimeout(2_000) { subRepo.subscriptions.first { rows -> rows.any { it.artistTag == "artist_uninit" && it.lastSeenPostId == 41L } } }
+        val seeded = subRepo.readSnapshot().associateBy { it.artistTag }
+        assertEquals(10L, seeded.getValue("artist_a").lastSeenPostId)
+        assertEquals(41L, seeded.getValue("artist_uninit").lastSeenPostId)
+        assertTrue(seeded.values.all { it.readPostIds.isEmpty() })
         session.safeOnly.value = true
         withTimeout(2_000) { vm.state.first { it.posts.map { p -> p.id } == listOf(40L) } }
         vm.setActive(false)
@@ -654,15 +679,21 @@ class DestinationViewModelsTest {
 
         assertEquals(1_000L, historyRepo.load().single().viewedAt)
         assertEquals(1_000L, progressRepo.load(42L)!!.updatedAt)
-        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        assertEquals(seeded, subRepo.readSnapshot().associateBy { it.artistTag })
 
-        // Intentional leaving of a selected artist list preserves the mark-read behavior.
         vm.selectArtist("artist_a")
         withTimeout(2_000) { vm.state.first { it.selectedArtist == "artist_a" && it.hasLoaded && !it.loading } }
-        assertEquals(10L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        assertEquals(seeded, subRepo.readSnapshot().associateBy { it.artistTag })
+        val presented = setOf(40L, 41L)
+        assertEquals(presented, vm.unreadState().newPostIds)
+        vm.presented("artist_a", vm.state.value.posts)
         vm.onLeave()
-        withTimeout(2_000) { while (subStore.updatedWatermarks["artist_a"] != 41L) kotlinx.coroutines.delay(5) }
-        assertEquals(41L, subRepo.subscriptions.value.first { it.artistTag == "artist_a" }.lastSeenPostId)
+        withTimeout(2_000) { subRepo.subscriptions.first { rows -> rows.any { it.artistTag == "artist_a" && it.readPostIds == presented } } }
+        val read = seeded.getValue("artist_a").copy(readPostIds = presented)
+        assertEquals(seeded + ("artist_a" to read), subRepo.readSnapshot().associateBy { it.artistTag })
+        assertTrue(vm.unreadState().newPostIds.isEmpty())
+        assertEquals(1_000L, historyRepo.load().single().viewedAt)
+        assertEquals(1_000L, progressRepo.load(42L)!!.updatedAt)
     }
 
     @Test
@@ -788,7 +819,7 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun subscriptionsViewModelLoadsOverlaysFavoritesUpdatesWatermarksAndRefreshesOnPageSizeChange() = runBlocking {
+    fun subscriptionsViewModelLoadsOverlaysFavoritesMarksPostsReadAndRefreshesOnPageSizeChange() = runBlocking {
         val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
             val searchCalls = AtomicInteger(0)
@@ -834,11 +865,14 @@ class DestinationViewModelsTest {
             val overlaid = withTimeout(2_000) { vm.state.first { it.posts.firstOrNull()?.favorited == true } }
             assertTrue(overlaid.posts.first().favorited)
 
+            val before = repo.readSnapshot().single()
+            assertEquals(0L, before.lastSeenPostId)
+            assertTrue(before.readPostIds.isEmpty())
+            val read = before.copy(readPostIds = setOf(40L))
             vm.markAllRead()
-            withTimeout(2_000) {
-                while (store.updatedWatermarks["artist_a"] != 40L) kotlinx.coroutines.delay(10)
-            }
-            assertEquals(40L, store.updatedWatermarks["artist_a"])
+            withTimeout(2_000) { repo.subscriptions.first { it.single() == read } }
+            assertEquals(read, repo.readSnapshot().single())
+            assertTrue(vm.unreadState().newPostIds.isEmpty())
 
             val callsBefore = searchCalls.get()
             settings.edit {
@@ -854,7 +888,69 @@ class DestinationViewModelsTest {
     }
 
     @Test
-    fun switchingUnderSearchDropsTheLatePageAndRepeatsOnlyTheLatestFilteredDraft() = runBlocking {
+    fun restoredArtistSurvivesPolicyReadinessBeforeMembershipLoads() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val backing = FakeSubscriptionStore(listOf(ArtistSubscription(Site.E621, "artist_a", 1L, 10L)))
+        val store = object : ArtistSubscriptionStore by backing {
+            override suspend fun loadAll(site: String): List<ArtistSubscriptionEntity> {
+                started.complete(Unit)
+                release.await()
+                return backing.loadAll(site)
+            }
+        }
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String =
+                if ("\"op\":\"search\"" in opJson) """{"ok":[${postJson(40L)}]}""" else """{"ok":{}}"""
+            override fun cancel(requestId: Long) = Unit
+        })
+        session.preferences.clear()
+        val repo = ArtistSubscriptionRepository(store, Site.E621)
+        val vm = SubscriptionsViewModel(session, settings, repo, autoLoad = true, coroutineScope = scope, initialSelectedArtist = "artist_a")
+        withTimeout(2_000) { started.await() }
+        session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = ""))
+        assertEquals("artist_a", vm.state.value.selectedArtist)
+        release.complete(Unit)
+        val loaded = withTimeout(2_000) { vm.state.first { it.hasLoaded && !it.loading && it.posts.isNotEmpty() } }
+        assertEquals("artist_a", loaded.selectedArtist)
+        assertEquals(listOf(40L), loaded.posts.map { it.id })
+        assertTrue(repo.readSnapshot().single().readPostIds.isEmpty())
+    }
+
+    @Test
+    fun deletedArtistCannotTurnAnExistingDetailIntoTheAllArtistsFeed() = runBlocking {
+        val calls = AtomicInteger()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                if ("\"op\":\"search\"" in opJson) {
+                    calls.incrementAndGet()
+                    return """{"ok":[${postJson(40)},${postJson(41)}]}"""
+                }
+                return """{"ok":{}}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        val store = FakeSubscriptionStore(listOf(
+            ArtistSubscription(Site.E621, "artist_a", 1L, 0L),
+            ArtistSubscription(Site.E621, "artist_b", 2L, 0L),
+        ))
+        val repo = ArtistSubscriptionRepository(store, Site.E621).also { it.load() }
+        val vm = SubscriptionsViewModel(session, settings, repo, autoLoad = true, coroutineScope = scope)
+        withTimeout(2_000) { vm.state.first { it.hasLoaded && it.posts.size == 2 } }
+        vm.selectArtist("artist_a")
+        withTimeout(2_000) { vm.state.first { it.selectedArtist == "artist_a" && it.hasLoaded && !it.loading } }
+        val origin = checkNotNull(vm.scopeFor(40))
+        assertEquals(41L, vm.neighbors(40, origin).first?.id)
+        repo.unsubscribe("artist_a")
+        withTimeout(2_000) { vm.state.first { calls.get() >= 3 && it.selectedArtist == null && it.hasLoaded && !it.loading && it.posts.size == 2 } }
+        assertEquals(null to null, vm.neighbors(40, origin))
+        assertEquals(41L, vm.neighbors(40, vm.scopeFor(40)).first?.id)
+        session.preferences.restoreGuest(SitePreferences(1, "guest", safe = false, blocked = "tag_41"))
+        assertEquals(null to null, vm.neighbors(40, vm.scopeFor(40)))
+    }
+
+    @Test
+    fun switchingUnderSearchDropsTheLatePageAndRepeatsOnlySubmittedCriteria() = runBlocking {
         val pending = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         val returned = CompletableDeferred<Unit>()
@@ -911,6 +1007,7 @@ class DestinationViewModelsTest {
             assertEquals(listOf("recent_b"), vm.recentSearches.value)
             vm.onQueryChange("dog")
             vm.onQueryChange("blue  fox")
+            assertEquals("cat", vm.state.value.query)
             release.complete(Unit)
             withTimeout(2_000) { returned.await() }
             assertTrue(vm.state.value.posts.isEmpty())
@@ -919,9 +1016,10 @@ class DestinationViewModelsTest {
             allowBob.complete(Unit)
             val result = withTimeout(2_000) { vm.state.first { it.posts.isNotEmpty() } }
             assertEquals(listOf(23L), result.posts.map { it.id })
-            assertEquals("blue fox", result.query)
+            assertEquals("cat", result.query)
             assertEquals(filters, result.filters)
-            assertTrue(searches.single().contains("blue fox type:png"))
+            assertTrue(searches.single().contains("cat type:png"))
+            assertEquals(listOf("recent_b"), settings.recentSearches(Site.E621, "bob"))
             assertEquals(listOf("cat"), settings.recentSearches(Site.E621, "alice"))
             assertEquals(listOf("alice_private"), settings.savedSearches(Site.E621, "alice"))
         } finally {

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import net.exyz.app.data.BridgeException
 import net.exyz.app.data.Credentials
 import net.exyz.app.data.GalleryGateway
 import net.exyz.app.data.Page
@@ -27,6 +28,7 @@ internal class GalleryFeed(
     private val queryRequired: Boolean,
 ) {
     private val pager = Paginator<Post>(scope) { it.id }
+    private var restoredPage = 1
     private val current = MutableStateFlow(GalleryUiState())
     val state = current.asStateFlow()
 
@@ -37,9 +39,15 @@ internal class GalleryFeed(
         current.value = state.copy(loading = false, loadingMore = false)
     }
 
-    fun setQuery(query: String, filters: Map<String, String> = current.value.filters) {
+    fun setQuery(query: String, filters: Map<String, String>, sort: SortMode, rankingPeriod: RankingPeriod, restoredPage: Int = 1) {
         pager.invalidate()
-        current.update { GalleryUiState(query = query, filters = filters, sort = it.sort, rankingPeriod = it.rankingPeriod) }
+        this.restoredPage = restoredPage
+        current.value = GalleryUiState(query = query, filters = filters, sort = sort, rankingPeriod = rankingPeriod)
+    }
+
+    fun resetResults() {
+        val state = current.value
+        setQuery(state.query, state.filters, state.sort, state.rankingPeriod)
     }
 
     fun cancelInFlight() {
@@ -89,8 +97,8 @@ internal class GalleryFeed(
     }
 
     private fun reloadWithSort(sort: SortMode, period: RankingPeriod) {
-        pager.invalidate()
-        current.update { GalleryUiState(query = it.query, filters = it.filters, sort = sort, rankingPeriod = period) }
+        val state = current.value
+        setQuery(state.query, state.filters, sort, period)
         refresh()
     }
 
@@ -106,13 +114,13 @@ internal class GalleryFeed(
         if ((queryRequired && !state.hasSearch) || !ready()) return
         val requestSession = session()
         val version = cacheVersion()
-        val page = when {
-            reset -> 1
+        val replacePage = paginated()
+        var page = when {
+            reset -> if (replacePage) restoredPage else 1
             targetPage != null -> targetPage
             else -> state.page + step
         }
         val keepContent = reset && state.posts.isNotEmpty()
-        val replacePage = paginated()
         val safe = safeOnly()
         val tags = buildSearchTags(state.query, safe, state.sort, state.rankingPeriod, state.filters, site)
         val auth = credentials()
@@ -137,10 +145,27 @@ internal class GalleryFeed(
                 }
             },
             fetch = {
-                if (requestSession != session() || !ready()) throw CancellationException()
-                Page(gateway.search(tags, page, limit, auth) { requestSession == session() })
+                suspend fun request(): List<Post> {
+                    if (requestSession != session() || !ready()) throw CancellationException()
+                    return gateway.search(tags, page, limit, auth) { requestSession == session() }
+                }
+                if (reset && page > 1) {
+                    // Only a missing raw page warrants fallback. Filtering and network failures do not.
+                    val rows = try {
+                        request()
+                    } catch (_: BridgeException.NotFound) {
+                        emptyList()
+                    } catch (_: BridgeException.PageLimit) {
+                        emptyList()
+                    }
+                    if (rows.isNotEmpty()) Page(rows) else {
+                        page = 1
+                        Page(request())
+                    }
+                } else Page(request())
             },
             onSuccess = { loaded, endReached, wasReset ->
+                restoredPage = 1
                 val visible = loaded.items.filterBySafety(safe)
                 current.update {
                     if (replacePage && !wasReset && targetPage == null && step > 0 && loaded.rawCount == 0) {

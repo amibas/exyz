@@ -32,7 +32,6 @@ import net.exyz.app.state.ProfileUploadsViewModel
 import net.exyz.app.state.SiteSession
 import net.exyz.app.state.UserProfileViewModel
 import net.exyz.app.ui.about.TestPreferencesDataStore
-import net.exyz.app.ui.ProfileGrid
 import net.exyz.app.ui.gallery.rememberPostGridScrollStates
 import net.exyz.app.ui.gallery.PostGridScrollStates
 import net.exyz.app.ui.navigation.AppNavigator

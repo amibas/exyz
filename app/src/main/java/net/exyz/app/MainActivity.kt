@@ -158,10 +158,8 @@ class MainActivity : AppCompatActivity() {
                                     siteSessionHost.sessionFor(displayedSite)
                                 }
                                 GalleryApp(
-                                    site = displayedSite,
                                     session = session,
                                     settingsStore = appContainer.settingsRepository,
-                                    database = appContainer.database,
                                     downloads = appContainer.downloadCoordinator,
                                     updates = updates,
                                     backupActions = { BackupSettingsSection(backup) },

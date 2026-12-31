@@ -37,6 +37,33 @@ import java.util.Base64
 
 class BackupCodecTest {
     @Test
+    fun individualReadsRoundTripWithoutAdvancingTheLegacyBaselineOrExportingMembership() {
+        val artist = ArtistSubscription(Site.E621, "artist", 30, 100, setOf(103L, 101L)).apply {
+            generation = "local-generation"
+        }
+        val sites = Site.entries.associateWith { site ->
+            BackupSiteSnapshot(site, artistSubscriptions = listOfNotNull(artist.takeIf { it.site == site }))
+        }
+        val payload = BackupPayload(123, BackupSnapshot(sites))
+        val raw = encodeBackup(payload)
+        assertEquals(payload, decodeBackup(raw))
+        assertFalse(raw.contains(artist.generation))
+        val password = "test phrase".toCharArray()
+        try {
+            val encrypted = encodeBackup(payload, password)
+            assertFalse(encrypted.contains("readPostIds"))
+            assertEquals(payload.copy(encrypted = true), decodeBackup(encrypted, password))
+        } finally {
+            password.fill('\u0000')
+        }
+        for (invalid in listOf("null", "{}", "[0]", "[99]", "[101.5]", "[\"102\"]", "[9223372036854775808]")) {
+            assertThrows(BackupException.MalformedBackup::class.java) {
+                decodeBackup(raw.replace("[101,103]", invalid))
+            }
+        }
+    }
+
+    @Test
     fun twoSiteReaderSkipsFloofgensAcrossEveryV1Field() {
         val known = setOf(Site.E621, Site.BLEP)
         val sites = Site.entries.associateWith { BackupSiteSnapshot(it, savedSearches = listOf(it.id)) }
@@ -254,7 +281,7 @@ class BackupCodecTest {
                 bookmarks = BookmarkLibrarySnapshot(site, listOf(folder), listOf(PostBookmark(post, folder.folderId))),
                 poolBookmarks = listOf(PoolBookmark(site, 1, "Pool", "Description", "series", 32, null, 100, 300, "safe")),
                 readingProgress = listOf(ReadingProgress(site, 1, post.id, 4, 32, false, 500)),
-                artistSubscriptions = listOf(ArtistSubscription(site, "artist", 30, post.id)),
+                artistSubscriptions = listOf(ArtistSubscription(site, "artist", 30, post.id, setOf(post.id + 2, Long.MAX_VALUE))),
                 browsingHistory = listOf(BrowsingHistoryEntry(site, post, 900)),
                 savedSearches = listOf("query " + site.id),
             )

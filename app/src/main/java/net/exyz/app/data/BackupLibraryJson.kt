@@ -25,9 +25,16 @@ internal fun encodeSiteSnapshot(site: Site, snapshot: BackupSiteSnapshot): Backu
         })
         put("poolBookmarks", snapshot.poolBookmarks.map { it.toBackupJson() })
         put("readingProgress", snapshot.readingProgress.map { it.toBackupJson() })
-        put("artistSubscriptions", snapshot.artistSubscriptions.map { item ->
-            backupObject("artistTag" to item.artistTag, "createdAt" to item.createdAt, "lastSeenPostId" to item.lastSeenPostId)
-        })
+        snapshot.artistSubscriptions?.let { artists ->
+            put("artistSubscriptions", artists.map { item ->
+                BackupJsonObject(buildMap {
+                    put("artistTag", item.artistTag)
+                    put("createdAt", item.createdAt)
+                    put("lastSeenPostId", item.lastSeenPostId)
+                    if (item.readPostIds.isNotEmpty()) put("readPostIds", item.readPostIds.sorted())
+                })
+            })
+        }
         snapshot.browsingHistory?.let { entries ->
             put("browsingHistory", entries.map { entry ->
                 backupObject("post" to entry.post.toBackupJson(), "viewedAt" to entry.viewedAt)
@@ -52,9 +59,10 @@ internal fun decodeSiteSnapshot(site: Site, value: BackupJsonObject): BackupSite
     ),
     poolBookmarks = value.array("poolBookmarks").map { it.asBackupObject().toPoolBookmark(site) },
     readingProgress = value.array("readingProgress").map { it.asBackupObject().toReadingProgress(site) },
-    artistSubscriptions = value.array("artistSubscriptions").map { entry ->
+    artistSubscriptions = value.optionalArray("artistSubscriptions")?.map { entry ->
         val item = entry.asBackupObject()
-        ArtistSubscription(site, item.string("artistTag"), item.long("createdAt"), item.nullableLong("lastSeenPostId"))
+        val reads = item.optionalArray("readPostIds")?.mapTo(mutableSetOf()) { it.asBackupLong() }.orEmpty()
+        ArtistSubscription(site, item.string("artistTag"), item.long("createdAt"), item.nullableLong("lastSeenPostId"), reads)
     },
     browsingHistory = value.entries["browsingHistory"]?.asBackupArray()?.map { entry ->
         val item = entry.asBackupObject()
@@ -73,7 +81,10 @@ private fun validateSiteSnapshot(site: Site, snapshot: BackupSiteSnapshot) {
         library.bookmarks.any { it.post.site != site || (it.folderId != null && it.folderId !in folderIds) } ||
         library.bookmarks.mapTo(HashSet()) { it.post.id }.size != library.bookmarks.size ||
         snapshot.poolBookmarks.any { it.site != site } || snapshot.readingProgress.any { it.site != site } ||
-        snapshot.artistSubscriptions.any { it.site != site || validateArtistTag(it.artistTag) !is ArtistTagValidation.Valid } ||
+        snapshot.artistSubscriptions.orEmpty().any { artist ->
+            artist.site != site || validateArtistTag(artist.artistTag) !is ArtistTagValidation.Valid ||
+                artist.readPostIds.any { it <= (artist.lastSeenPostId ?: 0L).coerceAtLeast(0L) }
+        } ||
         snapshot.browsingHistory?.any { it.site != site } == true
     ) malformedBackup()
 }

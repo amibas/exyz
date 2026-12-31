@@ -192,7 +192,7 @@ class PreferenceReadinessUiTest {
         val updates = AppUpdateViewModel(settings, gateway = { _, _ -> error("Unexpected") }, coroutineScope = scope)
         compose.setContent {
             MaterialTheme {
-                GalleryApp(site, container, settings, db, downloads, updates, backupActions = {}, backStack = stack, selectSite = {})
+                GalleryApp(container, settings, downloads, updates, backupActions = {}, backStack = stack, selectSite = {})
             }
         }
     }

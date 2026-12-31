@@ -54,9 +54,9 @@ internal fun reconcileSite(local: BackupSiteSnapshot, incoming: BackupSiteSnapsh
         readingProgress = mergeBy(seed?.readingProgress.orEmpty(), incoming.readingProgress, { it.poolId }) { current, candidate ->
             if (candidate.updatedAt > current.updatedAt) candidate else current
         },
-        artistSubscriptions = mergeArtistSubscriptionSnapshots(
-            seed?.artistSubscriptions.orEmpty().asSequence() + incoming.artistSubscriptions.asSequence(),
-        ),
+        artistSubscriptions = incoming.artistSubscriptions?.let { artists ->
+            mergeArtistSubscriptionSnapshots(seed?.artistSubscriptions.orEmpty().asSequence() + artists.asSequence())
+        } ?: local.artistSubscriptions,
         browsingHistory = incoming.browsingHistory?.let { history ->
             boundedBrowsingHistory(seed?.browsingHistory.orEmpty().asSequence() + history.asSequence())
         } ?: local.browsingHistory,
