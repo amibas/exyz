@@ -1,5 +1,7 @@
 package net.exyz.app.ui.account
 
+import android.os.Build
+import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,10 +13,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.test.platform.app.InstrumentationRegistry
 import net.exyz.app.R
 import net.exyz.app.ui.PoolGalleryFixture
 import net.exyz.app.ui.navigation.AppRoute
@@ -25,9 +26,9 @@ import org.junit.Test
 
 @OptIn(ExperimentalTestApi::class)
 class AppearanceSettingsTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val gallery = PoolGalleryFixture()
-    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+    private val context get() = compose.activity
     private fun text(id: Int) = hasText(context.getString(id))
     private fun role(role: Role) = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)
 
@@ -83,8 +84,22 @@ class AppearanceSettingsTest {
         compose.onNode(text(R.string.bottom_bar_blur) and switches).assertIsOff()
         labels.performKeyInput { pressKey(Key.Tab) }
         labels.performSemanticsAction(SemanticsActions.RequestFocus)
+        labels.assertIsFocused()
+        val blur = compose.onNode(text(R.string.bottom_bar_blur) and switches)
+        val preview = compose.onNode(text(R.string.predictive_back_animation) and switches)
+        val slider = compose.onNodeWithContentDescription(context.getString(R.string.corner_radius))
         labels.performKeyInput { pressKey(Key.Tab) }
-        compose.onNode(text(R.string.bottom_bar_blur) and switches).assertIsFocused()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            blur.assertIsFocused().performKeyInput { pressKey(Key.Tab) }
+        } else {
+            blur.assertIsNotEnabled().assert(!isFocused())
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            preview.assertIsFocused().performKeyInput { pressKey(Key.Tab) }
+        } else {
+            preview.assertIsNotEnabled().assert(!isFocused())
+        }
+        slider.assertIsFocused()
     }
 
     @Test fun simulatedApiBoundariesKeepStoredChoicesWhileExplainingDisabledRows() {
