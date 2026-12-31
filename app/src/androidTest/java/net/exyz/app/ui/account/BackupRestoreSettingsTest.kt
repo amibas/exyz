@@ -878,6 +878,8 @@ class BackupRestoreSettingsTest {
                         onSetShowBottomBar = {},
                         bottomBarShowLabels = appSettings.bottomBarShowLabels,
                         onSetBottomBarShowLabels = {},
+                        predictiveBackAnimation = appSettings.predictiveBackAnimation,
+                        onSetPredictiveBackAnimation = {},
                         cornerRadiusScale = corner, persistCornerRadiusScale = {}, preferences = model.session.preferences, galleryDisplays = display,
                         galleryPage = null, openGalleryPage = {}, updateGlobalGalleryDisplay = {},
                         saveGalleryPageDisplay = { _, _, _ -> }, checkOnStartup = false, setCheckOnStartup = {},

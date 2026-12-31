@@ -19,6 +19,7 @@ internal data class AppSettings(
     val bottomBarBlur: Boolean = false,
     val bottomBarShowLabels: Boolean = true,
     val showBottomBar: Boolean = true,
+    val predictiveBackAnimation: Boolean = true,
     val showNotes: Boolean = true,
     val recordBrowsingHistory: Boolean = true,
     val siteContent: Map<Site, SiteContentSettings> = emptyMap(),

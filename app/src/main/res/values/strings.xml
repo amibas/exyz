@@ -29,6 +29,8 @@
     <string name="bottom_bar_labels_hint">Turn off to show icons only.</string>
     <string name="bottom_bar_blur_hint">Enable backdrop blur behind the floating bottom bar on supported devices.</string>
     <string name="bottom_bar_blur_unsupported">Backdrop blur is not supported on this device.</string>
+    <string name="predictive_back_animation">Predictive back animation</string>
+    <string name="predictive_back_animation_hint">Preview the previous screen as you swipe back.</string>
     <string name="card_shortcuts">Artwork shortcuts</string>
     <string name="gallery_display_settings">Gallery and thumbnails</string>
     <string name="gallery_columns">Columns per row</string>

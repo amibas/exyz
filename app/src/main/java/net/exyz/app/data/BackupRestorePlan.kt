@@ -515,6 +515,7 @@ private fun sameNonDownloadSettings(local: BackupSettings, desired: BackupSettin
         local.bottomBarBlur == desired.bottomBarBlur &&
         local.bottomBarShowLabels == desired.bottomBarShowLabels &&
         local.showBottomBar == desired.showBottomBar &&
+        local.predictiveBackAnimation == desired.predictiveBackAnimation &&
         local.showNotes == desired.showNotes &&
         local.recordBrowsingHistory == desired.recordBrowsingHistory &&
         local.checkUpdatesOnStartup == desired.checkUpdatesOnStartup &&

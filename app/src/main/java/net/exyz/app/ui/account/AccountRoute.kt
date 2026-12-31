@@ -118,6 +118,8 @@ internal fun AccountRoute(
         onSetShowBottomBar = settingsStore::setShowBottomBar,
         bottomBarShowLabels = appSettings.bottomBarShowLabels,
         onSetBottomBarShowLabels = settingsStore::setBottomBarShowLabels,
+        predictiveBackAnimation = appSettings.predictiveBackAnimation,
+        onSetPredictiveBackAnimation = settingsStore::setPredictiveBackAnimation,
         cornerRadiusScale = appSettings.cornerRadiusScale,
         persistCornerRadiusScale = { scale -> settingsStore.setCornerRadiusScale(normalizeCornerRadiusScale(scale)) },
         preferences = siteSession.preferences,
