@@ -57,7 +57,8 @@ class GalleryBarReturnTest {
         val grid = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("#", substring = true)))
         val target = card(115)
         val anchor = card(113)
-        grid.performScrollToIndex(12)
+        grid.performScrollToIndex(14)
+        compose.waitUntil(10_000) { target.isDisplayed() }
         compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
         target.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }
         target.assertIsFocused()
@@ -66,6 +67,7 @@ class GalleryBarReturnTest {
         grid.performSemanticsAction(SemanticsActions.ScrollBy) { check(it(0f, 73f)) }
         fun offset() = anchor.fetchSemanticsNode().positionInRoot.y - grid.fetchSemanticsNode().positionInRoot.y
         val before = offset()
+        anchor.assertIsDisplayed()
         check(before < 0f) { "Expected a clipped leading row, got $before" }
         val position = target.fetchSemanticsNode().positionInRoot
         target.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
