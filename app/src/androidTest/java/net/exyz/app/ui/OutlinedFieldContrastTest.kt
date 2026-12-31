@@ -23,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.test.platform.app.InstrumentationRegistry
+import net.exyz.app.R
 import net.exyz.app.state.DownloadFilter
 import net.exyz.app.ui.gallery.BookmarkFolderPicker
 import net.exyz.app.ui.search.DownloadSearch
