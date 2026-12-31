@@ -64,8 +64,12 @@ private fun rememberPostAction(
         LaunchedEffect(id) {
             // Let the returning scene finish placing its card before requesting keyboard focus.
             withFrameNanos { }
-            if (input.inputMode == InputMode.Keyboard) requester.requestFocus()
-            focus.rememberKeyboardPost(null)
+            if (focus.keyboardPost != id) return@LaunchedEffect
+            if (input.inputMode == InputMode.Keyboard && requester.requestFocus()) {
+                // Keep the anchor policy active through the focus system's relocation request.
+                withFrameNanos { }
+            }
+            if (focus.keyboardPost == id) focus.rememberKeyboardPost(null)
         }
     }
     return PostAction(Modifier.focusRequester(requester).onFocusChanged { focused = it.isFocused }) {

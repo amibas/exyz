@@ -1,14 +1,21 @@
 package net.exyz.app.ui
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import net.exyz.app.R
 import net.exyz.app.model.GalleryLayoutMode
 import net.exyz.app.ui.navigation.AppRoute
@@ -26,6 +33,50 @@ class GalleryBarReturnTest {
     @Test fun discoveryRestoresKeyboardFocusOnly() = roundTrip(AppRoute.Browse, keyboard = true)
 
     @Test fun searchRestoresKeyboardFocusOnly() = roundTrip(AppRoute.Search("fox"), keyboard = true)
+
+    @Test fun narrowLargeTextKeepsClippedAnchorWhenKeyboardFocusReturns() =
+        clippedAnchor(AppRoute.Browse, paginated = false)
+
+    @Test fun narrowLargeTextKeepsManualSearchAnchorWhenKeyboardFocusReturns() =
+        clippedAnchor(AppRoute.Search("fox"), paginated = true)
+
+    private fun clippedAnchor(origin: AppRoute, paginated: Boolean): Unit = PostNavigationFixture().use { gallery ->
+        gallery.order = (101L..135L).toList()
+        gallery.settings.edit { it.copy(galleryDisplay = it.galleryDisplay.copy(layoutMode = GalleryLayoutMode.GRID, columns = 2)) }
+        gallery.pageMode(paginated)
+        gallery.start(origin)
+        lateinit var input: InputModeManager
+        compose.setContent {
+            input = LocalInputModeManager.current
+            CompositionLocalProvider(LocalDensity provides Density(2.625f, 2f)) {
+                Box(Modifier.requiredSize(320.dp, 891.dp)) { gallery.Show() }
+            }
+        }
+        fun card(id: Int) = compose.onNode(hasText("#$id") and hasClickAction())
+        compose.waitUntil(10_000) { card(101).isDisplayed() }
+        val grid = compose.onNode(hasScrollToIndexAction() and hasAnyDescendant(hasText("#", substring = true)))
+        val target = card(115)
+        val anchor = card(113)
+        grid.performScrollToIndex(12)
+        compose.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
+        target.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }
+        target.assertIsFocused()
+        // Place the focused card near the lower edge, inside the grid's reserved bottom padding.
+        grid.performScrollToIndex(12)
+        grid.performSemanticsAction(SemanticsActions.ScrollBy) { check(it(0f, 73f)) }
+        fun offset() = anchor.fetchSemanticsNode().positionInRoot.y - grid.fetchSemanticsNode().positionInRoot.y
+        val before = offset()
+        check(before < 0f) { "Expected a clipped leading row, got $before" }
+        val position = target.fetchSemanticsNode().positionInRoot
+        target.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        val detail = compose.onNodeWithText(compose.activity.getString(R.string.hint_post))
+        compose.waitUntil(10_000) { detail.isDisplayed() }
+        compose.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        compose.waitUntil(10_000) { target.isDisplayed() }
+        target.assertIsFocused()
+        assertEquals(before, offset())
+        assertEquals(position, target.fetchSemanticsNode().positionInRoot)
+    }
 
     private fun roundTrip(origin: AppRoute, keyboard: Boolean = false): Unit = PostNavigationFixture().use { gallery ->
         gallery.order = (11L..45L).toList()

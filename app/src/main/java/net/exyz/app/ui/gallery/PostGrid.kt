@@ -15,7 +15,10 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.foundation.gestures.rememberScrollableState
@@ -119,7 +122,14 @@ internal fun rememberPostGridScrollStates(): PostGridScrollStates {
     return remember(masonry, grid, list) { PostGridScrollStates(masonry, grid, list) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
+// A visible card may overlap the lazy layout's reserved bottom padding. Returning keyboard
+// focus to it must not move the restored viewport to clear that padding.
+@OptIn(ExperimentalFoundationApi::class)
+private object KeepGalleryAnchor : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = 0f
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PostGrid(
     posts: List<Post>,
@@ -191,7 +201,7 @@ internal fun PostGrid(
             if (ready && !visible) {
                 // A restored Search can still be placing its saved anchor on the first frame.
                 withFrameNanos { }
-                if (!visible) focus.rememberKeyboardPost(null)
+                if (!visible && focus.keyboardPost == pending) focus.rememberKeyboardPost(null)
             }
         }
         pending.takeIf { ready && visible }
@@ -253,7 +263,7 @@ internal fun PostGrid(
             }
         }
     }
-    val content: @Composable ((() -> Unit)?) -> Unit = { retry ->
+    val galleryContent: @Composable ((() -> Unit)?) -> Unit = { retry ->
         Column(Modifier.fillMaxSize()) {
             if (previousPage != null && page > 0 && !bottomPageVisible) {
                 PageControlsSection(
@@ -416,6 +426,10 @@ internal fun PostGrid(
         }
     }
 
+    val content: @Composable ((() -> Unit)?) -> Unit = { retry ->
+        val scrollSpec = if (restoreTarget != null) KeepGalleryAnchor else LocalBringIntoViewSpec.current
+        CompositionLocalProvider(LocalBringIntoViewSpec provides scrollSpec) { galleryContent(retry) }
+    }
     if (refresh == null) content(null) else {
         val scope = rememberCoroutineScope()
         val threshold = with(LocalDensity.current) { 320.dp.roundToPx() }
