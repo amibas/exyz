@@ -10,6 +10,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -23,6 +24,7 @@ internal fun <T> ToggleButtonGroup(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     alignment: Alignment.Horizontal = Alignment.CenterHorizontally,
+    maxGroupWidth: Dp = (options.size * 116).dp,
 ) {
     val contentAlignment = when (alignment) {
         Alignment.Start -> Alignment.CenterStart
@@ -32,7 +34,7 @@ internal fun <T> ToggleButtonGroup(
     val baseShape = appFullCorner()
     Box(modifier = modifier.fillMaxWidth(), contentAlignment = contentAlignment) {
         SingleChoiceSegmentedButtonRow(
-            modifier = Modifier.widthIn(max = (options.size * 116).dp).fillMaxWidth(),
+            modifier = Modifier.widthIn(max = maxGroupWidth).fillMaxWidth(),
         ) {
             options.forEachIndexed { index, (value, label) ->
                 val checked = value == selected
