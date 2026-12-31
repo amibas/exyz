@@ -1,6 +1,5 @@
 package net.exyz.app.ui.gallery
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -10,21 +9,24 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.Dp
@@ -35,13 +37,7 @@ import net.exyz.app.R
 internal val SavedStarColor = Color(0xFFFFD400)
 internal val FavoriteHeartColor = Color(0xFFFF4D7D)
 
-/**
- * Shared bookmark/favorite toggle for cards and details.
- *
- * [onMedia] keeps the dark translucent backplate used by the star overlay on artwork thumbnails;
- * otherwise an inactive icon stays transparent and a selected icon gets a dark backplate so the
- * bright yellow/pink tints keep contrast on light surfaces.
- */
+/** Only online favorites have an in-flight state. Local bookmarks remain available independently. */
 @Composable
 internal fun IconActionToggle(
     checked: Boolean,
@@ -63,35 +59,39 @@ internal fun IconActionToggle(
         spring(dampingRatio = 0.72f),
         label = "action scale",
     )
-    val background = animateColorAsState(
-        when {
-            onMedia -> Color.Black.copy(alpha = if (checked) 0.68f else 0.5f)
-            checked -> Color.Black.copy(alpha = 0.72f)
-            else -> Color.Transparent
-        },
-        label = "action tone",
-    )
-    val inactive = if (onMedia) Color.White else LocalContentColor.current
-    val tint = when {
-        checked -> activeColor
-        pending -> inactive.copy(alpha = 0.45f)
-        else -> inactive
-    }
+    // Keep contrast from the first frame, including when switching on over a white image.
+    val plated = onMedia || checked || pending || !enabled
+    val background = if (plated) Color.Black.copy(alpha = 0.82f) else Color.Transparent
+    val inactive = if (plated) Color.White else LocalContentColor.current
+    val tint = if (checked) activeColor else inactive
     val content: @Composable () -> Unit = {
         Box(
-            Modifier.size(visualSize).background(background.value, CircleShape),
+            Modifier.size(visualSize).background(background, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            icon(
-                checked,
-                tint,
-                Modifier.size(iconSize).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
-            )
             if (pending) {
+                val action = favoriteActionLabel(checked)
+                val processing = stringResource(R.string.post_action_pending)
                 ExpressiveLoadingIndicator(
-                    modifier = Modifier.size(iconSize),
-                    color = inactive,
+                    modifier = Modifier.size(iconSize).clearAndSetSemantics {
+                        contentDescription = action
+                        stateDescription = processing
+                    },
+                    color = Color.White,
                 )
+            } else {
+                icon(
+                    checked,
+                    if (enabled) tint else tint.copy(alpha = 0.5f),
+                    Modifier.size(iconSize).graphicsLayer { scaleX = scale.value; scaleY = scale.value },
+                )
+                if (!enabled) {
+                    Icon(
+                        Icons.Filled.Lock, null,
+                        Modifier.align(Alignment.BottomEnd).size(12.dp).background(Color.Black, CircleShape),
+                        tint = Color.White,
+                    )
+                }
             }
         }
     }
@@ -122,19 +122,22 @@ internal fun BookmarkIcon(
     tint: Color = LocalContentColor.current,
     description: String = stringResource(if (saved) R.string.unsave else R.string.save),
 ) {
-    Icon(
-        if (saved) Icons.Filled.Star else Icons.Outlined.Star,
-        description,
-        modifier = modifier,
-        tint = tint,
-    )
+    if (saved) {
+        Icon(Icons.Filled.Star, description, modifier, tint)
+    } else {
+        Icon(painterResource(R.drawable.bookmark_outline), description, modifier, tint)
+    }
 }
+
+@Composable
+private fun favoriteActionLabel(favorited: Boolean) =
+    stringResource(if (favorited) R.string.unfavorite else R.string.favorite)
 
 @Composable
 internal fun FavoriteIcon(favorited: Boolean, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
     Icon(
         if (favorited) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-        stringResource(if (favorited) R.string.unfavorite else R.string.favorite),
+        favoriteActionLabel(favorited),
         modifier = modifier,
         tint = tint,
     )

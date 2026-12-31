@@ -232,6 +232,7 @@
     <string name="back">返回</string>
     <string name="save">保存到本机书签</string>
     <string name="unsave">移除本机书签</string>
+    <string name="post_action_pending">处理中</string>
     <string name="favorite">添加到在线收藏</string>
     <string name="unfavorite">取消在线收藏</string>
     <string name="post">作品 #%1$d</string>
