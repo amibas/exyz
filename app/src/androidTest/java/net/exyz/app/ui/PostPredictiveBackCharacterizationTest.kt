@@ -1,8 +1,10 @@
 package net.exyz.app.ui
 
+import android.database.ContentObserver
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
-import android.os.SystemClock
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -19,6 +21,8 @@ import net.exyz.app.ui.navigation.AppRoute
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class PostPredictiveBackCharacterizationTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
@@ -94,39 +98,60 @@ class PostPredictiveBackCharacterizationTest {
                 compose.runOnIdle { input.backProgressed(NavigationEvent(swipeEdge = NavigationEvent.EDGE_LEFT, progress = .5f)) }
                 compose.waitForIdle()
             }
+            val previousPage = compose.onNodeWithText(compose.activity.getString(R.string.gallery_display_settings))
+            fun assertPreview(enabled: Boolean) {
+                dragBack()
+                if (enabled) {
+                    check(toggle.fetchSemanticsNode().boundsInRoot.left > restingLeft)
+                } else {
+                    assertEquals(restingLeft, toggle.fetchSemanticsNode().boundsInRoot.left)
+                    previousPage.assertDoesNotExist()
+                }
+                compose.runOnIdle { input.backCancelled() }
+                assertEquals(restingLeft, toggle.fetchSemanticsNode().boundsInRoot.left)
+            }
+            assertPreview(true)
             setAnimatorDurationScale(0f)
-            compose.waitForIdle()
-            dragBack()
-            assertEquals(restingLeft, toggle.fetchSemanticsNode().boundsInRoot.left)
-            compose.runOnIdle { input.backCancelled() }
+            assertPreview(false)
             toggle.assertIsOn()
-            toggle.performClick().assertIsOff()
             setAnimatorDurationScale(1f)
-            compose.waitForIdle()
-            dragBack()
-            assertEquals(restingLeft, toggle.fetchSemanticsNode().boundsInRoot.left)
-            compose.runOnIdle { input.backCancelled() }
-            toggle.assertIsOff()
-            toggle.performClick().assertIsOn()
-            dragBack()
-            check(toggle.fetchSemanticsNode().boundsInRoot.left > restingLeft)
-            compose.runOnIdle { input.backCancelled() }
+            assertPreview(true)
+            toggle.assertIsOn().performClick().assertIsOff()
+            setAnimatorDurationScale(0f)
+            assertPreview(false)
+            setAnimatorDurationScale(1f)
+            assertPreview(false)
+            toggle.assertIsOff().performClick().assertIsOn()
+            assertPreview(true)
             toggle.assertIsOn()
         } finally {
-            compose.runOnIdle { dispatcher.removeInput(input) }
-            setAnimatorDurationScale(originalScale)
+            try {
+                compose.runOnIdle { dispatcher.removeInput(input) }
+            } finally {
+                setAnimatorDurationScale(originalScale)
+            }
         }
     }
 
     private fun setAnimatorDurationScale(scale: Float) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val command = instrumentation.uiAutomation.executeShellCommand("settings put global animator_duration_scale $scale")
-        ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
         val resolver = instrumentation.targetContext.contentResolver
-        val deadline = SystemClock.uptimeMillis() + 5_000
-        while (Settings.Global.getFloat(resolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) != scale) {
-            check(SystemClock.uptimeMillis() < deadline) { "Animator duration scale did not become $scale" }
-            Thread.sleep(20)
+        val key = Settings.Global.ANIMATOR_DURATION_SCALE
+        if (Settings.Global.getFloat(resolver, key, 1f) == scale) return
+        // Wait for the main-thread change notification before draining Compose work.
+        val changed = CountDownLatch(1)
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                if (Settings.Global.getFloat(resolver, key, 1f) == scale) changed.countDown()
+            }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(key), false, observer)
+        try {
+            val command = instrumentation.uiAutomation.executeShellCommand("settings put global $key $scale")
+            ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+            check(changed.await(5, TimeUnit.SECONDS)) { "No animator scale notification for $scale" }
+        } finally {
+            resolver.unregisterContentObserver(observer)
         }
         compose.waitForIdle()
     }

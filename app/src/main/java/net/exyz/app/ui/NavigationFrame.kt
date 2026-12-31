@@ -1,5 +1,9 @@
 package net.exyz.app.ui
 
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -20,6 +24,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -31,7 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -143,6 +148,26 @@ internal fun rememberGalleryEntryDecorators(): List<NavEntryDecorator<AppRoute>>
     }
 }
 
+// Gesture seeking bypasses timed animations and may have no MotionDurationScale in its host.
+@Composable
+private fun systemAnimationsEnabled(): Boolean {
+    val resolver = LocalContext.current.contentResolver
+    val key = Settings.Global.ANIMATOR_DURATION_SCALE
+    fun enabled() = Settings.Global.getFloat(resolver, key, 1f) != 0f
+    var animationsEnabled by remember(resolver) { mutableStateOf(enabled()) }
+    DisposableEffect(resolver) {
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                animationsEnabled = enabled()
+            }
+        }
+        resolver.registerContentObserver(Settings.Global.getUriFor(key), false, observer)
+        animationsEnabled = enabled()
+        onDispose { resolver.unregisterContentObserver(observer) }
+    }
+    return animationsEnabled
+}
+
 @Composable
 internal fun NavigationFrame(
     session: SiteSession,
@@ -165,8 +190,7 @@ internal fun NavigationFrame(
     val sessionEpoch by session.sessionEpoch.collectAsStateWithLifecycle()
     val drawer = key(sessionEpoch) { rememberDrawerState(DrawerValue.Closed) }
     val scope = rememberCoroutineScope()
-    // Reading scaleFactor in composition observes runtime system animation changes.
-    val systemMotionEnabled = scope.coroutineContext[MotionDurationScale]?.scaleFactor != 0f
+    val systemMotionEnabled = systemAnimationsEnabled()
     val windowSize = LocalWindowInfo.current.containerDpSize
     val layout = remember(windowSize) { AdaptiveLayout(windowSize) }
     val useRail = layout.useNavigationRail
