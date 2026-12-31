@@ -2,6 +2,13 @@ package net.exyz.app.ui.post
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +33,33 @@ import org.junit.Test
 class NoteOverlayTest {
     @get:Rule
     val compose = createComposeRule()
+
+    @Test
+    fun tinyNotesKeepExpandedHitsAndSelectionDoesNotReorderOverlappingTargets() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val notes = listOf(
+            Note(1, 1, 79, 99, 2, 2, true, "First"),
+            Note(2, 1, 99, 99, 2, 2, true, "Second"),
+        )
+        compose.setContent {
+            var selected by remember { mutableStateOf<Long?>(null) }
+            NoteOverlay(
+                postWidth = 200, postHeight = 200, notes = notes, selectedId = selected,
+                onSelect = { selected = it.id }, onOutside = { selected = null },
+                modifier = Modifier.size(200.dp).testTag("image"),
+            )
+        }
+        val image = compose.onNodeWithTag("image")
+        val first = compose.onNodeWithContentDescription(context.getString(R.string.note_item, 1))
+        val second = compose.onNodeWithContentDescription(context.getString(R.string.note_item, 2))
+        first.assertIsNotSelected()
+        image.performTouchInput { click(Offset(width * 0.30f, center.y)) }
+        first.assertIsSelected()
+        second.assertIsNotSelected()
+        image.performTouchInput { click(Offset(width * 0.45f, center.y)) }
+        second.assertIsSelected()
+        first.assertIsNotSelected()
+    }
 
     @Test
     fun tappingNoteOpensReadingCardStepsCopiesAndResetsFeedback() {

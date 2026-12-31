@@ -235,6 +235,7 @@
     <string name="back">Back</string>
     <string name="save">Bookmark on device</string>
     <string name="unsave">Remove bookmark</string>
+    <string name="post_action_pending">Processing</string>
     <string name="favorite">Add to online favorites</string>
     <string name="unfavorite">Remove from online favorites</string>
     <string name="post">Post #%1$d</string>
