@@ -18,6 +18,7 @@ if (requestedAbis.isEmpty() || uniqueAbis.size != requestedAbis.size || !targets
     throw GradleException("Invalid -PrustAbis='$rustAbis'. Use a unique comma-separated subset of $supportedAbis.")
 }
 val selectedTargets = targets.filterKeys { it in uniqueAbis }
+val splitApks = providers.gradleProperty("splitApks").orNull.toBoolean()
 
 val rustProfile = providers.gradleProperty("rustProfile").orElse("release").get()
 if (rustProfile != "debug" && rustProfile != "release") {
@@ -40,9 +41,20 @@ android {
         targetSdk = 37
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
         versionName = appVersion.get()
-        ndk {
-            if ("arm64-v8a" in selectedTargets) abiFilters += "arm64-v8a"
-            if ("x86_64" in selectedTargets) abiFilters += "x86_64"
+        if (!splitApks) {
+            ndk {
+                if ("arm64-v8a" in selectedTargets) abiFilters += "arm64-v8a"
+                if ("x86_64" in selectedTargets) abiFilters += "x86_64"
+            }
+        }
+    }
+
+    if (splitApks) {
+        splits.abi {
+            isEnable = true
+            reset()
+            include(*selectedTargets.keys.toTypedArray())
+            isUniversalApk = true
         }
     }
     buildFeatures {

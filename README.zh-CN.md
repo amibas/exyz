@@ -34,7 +34,11 @@
 
 ## 📥 下载
 
-最新 APK 发布在 [Releases 页面](https://github.com/amibas/exyz/releases/latest)：下载 `.apk` 并用旁边的 `.sha256` 校验。Exyz 需要 Android 8.0（API 26）或更高版本，支持 ARM64 与 x86_64。
+Exyz 需要 Android 8.0（API 26）或更高版本。在 [Releases 页面](https://github.com/amibas/exyz/releases/latest) 选择一个 APK，下载后用同名的 `.sha256` 文件校验。
+
+- 大多数安卓手机和平板选 `Exyz-<tag>-arm64-v8a.apk`。
+- x86_64 设备和对应的模拟器选 `Exyz-<tag>-x86_64.apk`。
+- 不确定架构时选 `Exyz-<tag>.apk`。通用包支持上述两种架构，并保留原文件名，供旧版应用内更新器使用。
 
 无需登录就能浏览作品、按标签搜索和保存本地书签。
 
@@ -144,6 +148,8 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 Windows 使用 `./gradlew.bat` 替代 `./gradlew`。Gradle 自动编译 Rust 动态库。调试包输出到 `app/build/outputs/apk/debug/app-debug.apk`。
 
+运行 `./gradlew :app:assembleDebug -PsplitApks=true` 可在同一目录生成两个分架构调试包和一个通用调试包，均使用调试签名。
+
 ### 验证
 
 第二条命令会访问 Blep 的公开接口，不会修改账号。仅使用 Rust 库时无需 Android SDK。
@@ -162,7 +168,7 @@ cargo test --locked -p blep-api --test client -- --ignored
 
 包含代码的 PR 和非标签构建会通过 `android-smoke` 在 API 35 模拟器上运行 Pool 阅读测试，复用构建任务生成的两个 APK。
 
-正式发布前，在仓库 **Settings → Secrets and variables → Actions** 配置 `ANDROID_KEYSTORE_BASE64`（签名库的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。请单独备份签名库，切勿提交。推送 `v1.2.3` 格式的版本标签后，工作流在单次 Gradle 调用中完成验证与未签名正式包构建，再由独立发布任务签名并上传正式 APK 与 SHA-256 校验文件至 GitHub Releases。缺少签名配置时不会发布。
+正式发布前，在仓库 **Settings → Secrets and variables → Actions** 配置 `ANDROID_KEYSTORE_BASE64`（签名库的 Base64）、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS` 和 `ANDROID_KEY_PASSWORD`。请单独备份签名库，切勿提交。推送 `v1.2.3` 格式的版本标签后，工作流完成验证后单独运行 `:app:assembleRelease -PsplitApks=true`。独立发布任务使用同一密钥签署三个版本号相同的 APK，并将它们和各自的 SHA-256 校验文件上传至 GitHub Releases。缺少签名配置时不会发布。
 
 ## 🗺️ 开发计划
 
