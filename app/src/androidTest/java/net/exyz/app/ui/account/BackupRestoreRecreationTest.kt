@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
@@ -129,7 +131,10 @@ class BackupRestoreRecreationTest {
         compose.onNodeWithText(context.getString(R.string.backup_import)).performClick()
         waitForText(R.string.backup_unlock)
         compose.onNodeWithTag("backup_unlock_password").performTextInput("recreate-password")
-        compose.onNodeWithText(context.getString(R.string.backup_unlock_action)).performClick()
+        waitForEnabled(R.string.backup_unlock_action)
+        // The keyboard can move the dialog between locating the button and injecting a tap.
+        compose.onNodeWithText(context.getString(R.string.backup_unlock_action))
+            .assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         waitForText(R.string.backup_restore_preview)
 
         compose.onNodeWithText(context.getString(R.string.backup_merge)).assertIsSelected()
