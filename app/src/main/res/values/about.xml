@@ -10,7 +10,6 @@
     <string name="update_check_on_startup_hint">Notify me when a new version is available on GitHub Releases.</string>
     <string name="update_current">You’re up to date.</string>
     <string name="update_no_release">No stable release is available on GitHub yet.</string>
-    <string name="update_failed">Couldn’t check for updates on GitHub. Try again.</string>
     <string name="update_available">Version %1$s is available.</string>
     <string name="update_now">Update now</string>
     <string name="update_download_and_install">Download and install</string>

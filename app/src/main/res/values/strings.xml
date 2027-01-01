@@ -220,7 +220,6 @@
     <string name="empty_favorites">No favorites match your filters.</string>
     <string name="empty_bookmarks">Tap the star on an artwork to save it here.</string>
     <string name="missing_login">Enter your username and API key.</string>
-    <string name="sign_in_first">Sign in to sync favorites.</string>
     <string name="auth_error">Check your username and API key.</string>
     <string name="denied">Access denied. Check your permissions or connection.</string>
     <string name="not_found">This item is unavailable.</string>
@@ -308,5 +307,8 @@
     <string name="vote_up">Upvoted</string>
     <string name="vote_down">Downvoted</string>
     <string name="vote_neutral">No vote</string>
-    <string name="vote_wait">Wait %1$d seconds before trying again.</string>
+    <plurals name="vote_wait">
+        <item quantity="one">Wait %1$d second before trying again.</item>
+        <item quantity="other">Wait %1$d seconds before trying again.</item>
+    </plurals>
 </resources>

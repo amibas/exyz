@@ -1,6 +1,7 @@
 package net.exyz.app
 
 import android.app.Application
+import android.os.storage.StorageManager
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -142,6 +143,7 @@ internal class DefaultAppContainer(
             cacheDir = application.cacheDir,
             inspector = apkInspector,
             dispatchStateDir = application.filesDir,
+            storageManager = application.getSystemService(StorageManager::class.java),
         )
     }
 
