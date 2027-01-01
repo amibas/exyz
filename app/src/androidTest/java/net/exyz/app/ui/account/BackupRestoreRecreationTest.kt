@@ -21,7 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
@@ -130,11 +130,12 @@ class BackupRestoreRecreationTest {
 
         compose.onNodeWithText(context.getString(R.string.backup_import)).performClick()
         waitForText(R.string.backup_unlock)
-        compose.onNodeWithTag("backup_unlock_password").performTextReplacement("recreate-password")
+        compose.onNodeWithTag("backup_unlock_password").performTextInput("recreate-password")
         waitForEnabled(R.string.backup_unlock_action)
         compose.onNodeWithText(context.getString(R.string.backup_unlock_action)).performClick()
+        // Decrypting the backup and planning the restore can outlast the UI timeout on a cold emulator.
         val unlocked = runBlocking {
-            withTimeout(10_000) { model.screen.first { it !is BackupScreen.Unlock || !it.checking } }
+            withTimeout(30_000) { model.screen.first { it !is BackupScreen.Unlock || !it.checking } }
         }
         assertTrue("Expected preview after unlock, got ${unlocked.javaClass.simpleName}", unlocked is BackupScreen.Preview)
         waitForText(R.string.backup_restore_preview)
