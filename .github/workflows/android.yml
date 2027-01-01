@@ -143,6 +143,10 @@ jobs:
   android-smoke:
     needs: build
     if: needs.build.outputs.smoke == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Pool, Session, Backup, Update]
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -154,9 +158,10 @@ jobs:
           pattern: Exyz-*
           merge-multiple: true
           path: ${{ runner.temp }}/apks
-      - name: Test Pool reading, Site sessions, Backup recovery and App Update on one API 35 emulator
+      - name: Test ${{ matrix.suite }} on an API 35 emulator
         env:
           EXYZ_REQUIRE_CLEAN: '1'
+          SMOKE_SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -205,16 +210,16 @@ jobs:
           verify() {
             pwsh -NoLogo -NoProfile -NonInteractive -File "$@" -Serial "$ANDROID_SERIAL" -ApkDirectory "$RUNNER_TEMP/apks" || status=1
           }
-          for suite in PoolSmoke SessionSmoke BackupSmoke UpdateSmoke; do
-            verify tools/verify.ps1 "-$suite"
-          done
-          verify tools/backup-restore/verify.ps1
-          verify tools/update-restore/verify.ps1
+          verify tools/verify.ps1 "-${SMOKE_SUITE}Smoke"
+          case "$SMOKE_SUITE" in
+            Backup) verify tools/backup-restore/verify.ps1 ;;
+            Update) verify tools/update-restore/verify.ps1 ;;
+          esac
           exit "$status"
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: instrumentation-report
+          name: instrumentation-report-${{ matrix.suite }}
           path: build/reports/verification/
           retention-days: 3
 
