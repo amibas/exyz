@@ -483,10 +483,10 @@ internal fun PostGrid(
             AnimatedVisibility(
                 visible = pastTop && posts.isNotEmpty() && !loading,
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = toolbarBottomPadding),
-                enter = fadeIn(tween(180, easing = ExyzMotion.EmphasizedDecelerate)) +
-                    scaleIn(tween(220, easing = ExyzMotion.EmphasizedDecelerate), initialScale = 0.9f),
-                exit = fadeOut(tween(140, easing = ExyzMotion.EmphasizedAccelerate)) +
-                    scaleOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate), targetScale = 0.9f),
+                enter = fadeIn(tween(160, easing = ExyzMotion.EmphasizedDecelerate)) +
+                    scaleIn(tween(160, easing = ExyzMotion.EmphasizedDecelerate), initialScale = 0.9f),
+                exit = fadeOut(tween(120, easing = ExyzMotion.EmphasizedAccelerate)) +
+                    scaleOut(tween(120, easing = ExyzMotion.EmphasizedAccelerate), targetScale = 0.9f),
             ) {
                 GridActionToolbar(
                     backToTop = { scope.launch { states.animateScrollToTop(display.layoutMode) } },

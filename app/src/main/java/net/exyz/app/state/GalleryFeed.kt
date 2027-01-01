@@ -64,7 +64,7 @@ internal class GalleryFeed(
         }
     }
 
-    fun refresh() = load(reset = true)
+    fun refresh(keepPage: Boolean = false) = load(reset = true, keepPage = keepPage)
 
     fun loadMore() {
         val state = current.value
@@ -109,7 +109,7 @@ internal class GalleryFeed(
         }
     }
 
-    private fun load(reset: Boolean, step: Int = 1, targetPage: Int? = null) {
+    private fun load(reset: Boolean, step: Int = 1, targetPage: Int? = null, keepPage: Boolean = false) {
         val state = current.value
         if ((queryRequired && !state.hasSearch) || !ready()) return
         val requestSession = session()
@@ -117,6 +117,7 @@ internal class GalleryFeed(
         val version = cacheVersion()
         val replacePage = paginated()
         var page = when {
+            reset && keepPage && replacePage && state.sessionEpoch == requestSession && state.page > 0 -> state.page
             reset -> if (replacePage) restoredPage else 1
             targetPage != null -> targetPage
             else -> state.page + step
@@ -150,7 +151,7 @@ internal class GalleryFeed(
                     if (requestSession != session() || !ready()) throw CancellationException()
                     return gateway.search(tags, page, limit, auth) { requestSession == session() }
                 }
-                if (reset && page > 1) {
+                if (reset && state.page == 0 && page > 1) {
                     // Only a missing raw page warrants fallback. Filtering and network failures do not.
                     val rows = try {
                         request()
