@@ -19,6 +19,9 @@ if (requestedAbis.isEmpty() || uniqueAbis.size != requestedAbis.size || !targets
 }
 val selectedTargets = targets.filterKeys { it in uniqueAbis }
 val splitApks = providers.gradleProperty("splitApks").orNull.toBoolean()
+if (splitApks && selectedTargets.size != targets.size) {
+    throw GradleException("-PsplitApks=true requires both Rust targets. Use -PrustAbis=$supportedAbis.")
+}
 
 val rustProfile = providers.gradleProperty("rustProfile").orElse("release").get()
 if (rustProfile != "debug" && rustProfile != "release") {
@@ -55,7 +58,7 @@ android {
         splits.abi {
             isEnable = true
             reset()
-            include(*selectedTargets.keys.toTypedArray())
+            include("arm64-v8a", "x86_64")
             isUniversalApk = true
         }
     }
