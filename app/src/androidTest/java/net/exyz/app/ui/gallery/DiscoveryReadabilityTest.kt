@@ -86,7 +86,7 @@ class DiscoveryReadabilityTest {
             val text = resources.getString(id)
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(text, useUnmergedTree = true).assertIsDisplayed()
-                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val layout = layouts.single()
             check(!layout.hasVisualOverflow) {
                 val lines = (0 until layout.lineCount).map { line ->

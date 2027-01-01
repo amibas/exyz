@@ -148,7 +148,7 @@ class PostPredictiveBackCharacterizationTest {
         resolver.registerContentObserver(Settings.Global.getUriFor(key), false, observer)
         try {
             val command = instrumentation.uiAutomation.executeShellCommand("settings put global $key $scale")
-            ParcelFileDescriptor.AutoCloseInputStream(command).use { it.readBytes() }
+            ParcelFileDescriptor.AutoCloseInputStream(command).use { check(it.readBytes().isEmpty()) { "Unexpected output from settings put" } }
             check(changed.await(5, TimeUnit.SECONDS)) { "No animator scale notification for $scale" }
         } finally {
             resolver.unregisterContentObserver(observer)

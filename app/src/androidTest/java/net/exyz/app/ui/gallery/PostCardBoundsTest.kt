@@ -155,7 +155,7 @@ class PostCardBoundsTest {
         fun textBounds(label: String): Rect {
             val node = compose.onNodeWithText(label, useUnmergedTree = true)
             val layouts = mutableListOf<TextLayoutResult>()
-            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { check(it(layouts)) }
             val layout = layouts.single()
             // The paragraph can be wider than the text it contains. Check the visible line itself.
             val left = layout.getLineLeft(0)

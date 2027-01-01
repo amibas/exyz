@@ -131,10 +131,10 @@ class AppearanceSettingsTest {
     @Test fun cornerRadiusReportsPercentageOfDefaultInsteadOfFractionOfRange() {
         open(320, 2f)
         val slider = compose.onNodeWithContentDescription(context.getString(R.string.corner_radius)).performScrollTo()
-        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { check(it(.5f)) }
         slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "50%"))
         compose.onNodeWithText("50%").assertIsDisplayed()
-        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(1.5f) }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { check(it(1.5f)) }
         slider.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "150%"))
         compose.onNodeWithText("150%").assertIsDisplayed()
     }
