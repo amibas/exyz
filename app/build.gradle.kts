@@ -50,6 +50,8 @@ android {
     }
 
     if (splitApks) {
+        // The universal output also includes native libraries from dependencies.
+        packaging.jniLibs.excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**")
         splits.abi {
             isEnable = true
             reset()
