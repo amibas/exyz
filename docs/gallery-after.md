@@ -82,7 +82,7 @@ GalleryApp owns the navigation table, Site-scoped models and actions that span e
 
 - Add a destination through `ui/navigation/Destination`, `AppRoute`, `AppNavigator` and GalleryApp registration and chrome. Add a feature screen and model. Extend `GalleryPageUi` only for a gallery page with display settings.
 - Add a browsing source through `PostDetailSource`, its opening context, `AppNavigator.hasLiveOrigin` and `ui/gallery/PostTraversal`. The source model supplies membership. Use `PostBrowsingSequences` only for frozen order. A new origin needs an explicit decision about subscription reads.
-- Change Search criteria in `state/SearchQuery`, `GalleryFeed`, `FeedViewModel` and the Search controls. Change route serialization only for new saved inputs. Shared eligibility belongs to the Site policy and `passesContentFilter`. Check lists, detail, downloads and Pool consumers together.
+- Change Search criteria in `state/gallery/SearchQuery`, `GalleryFeed`, `FeedViewModel` and the Search controls. Change route serialization only for new saved inputs. Shared eligibility belongs to the Site policy and `passesContentFilter`. Check lists, detail, downloads and Pool consumers together.
 - Change paging in the relevant feed or destination model and its `GalleryResults` presenter. Search restoration also touches `SearchViewport`. Popular has a calendar and no page controls. Neither History recency nor Pool settlement controls feed pagination.
 - Change read eligibility in `SubscriptionsViewModel` and `model/ArtistSubscription`. Change coverage storage in `ArtistSubscriptionRepository`, Room migrations and Backup compatibility together. A History setting belongs to `BrowsingHistoryRecorder`. A Pool progress change belongs to the settlement path.
 
