@@ -164,6 +164,5 @@ internal class PoolDetailViewModel(
 
     override fun onCleared() {
         controller.close()
-        super.onCleared()
     }
 }

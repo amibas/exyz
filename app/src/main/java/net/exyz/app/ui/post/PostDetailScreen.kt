@@ -440,8 +440,8 @@ internal fun PostDetailScreen(
         snackbarHost = { SnackbarHost(snacks) }, floatingActionButton = {
         AnimatedVisibility(
             visible = pastMedia && selectedNote == null,
-            enter = fadeIn(tween(200, easing = ExyzMotion.EmphasizedDecelerate)),
-            exit = fadeOut(tween(160, easing = ExyzMotion.EmphasizedAccelerate)),
+            enter = fadeIn(tween(160, easing = ExyzMotion.EmphasizedDecelerate)),
+            exit = fadeOut(tween(120, easing = ExyzMotion.EmphasizedAccelerate)),
         ) {
             FloatingActionButton(onClick = { scope.launch { list.animateScrollToItem(0) } }) {
                 Icon(Icons.Default.KeyboardArrowUp, stringResource(R.string.back_to_top))

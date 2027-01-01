@@ -29,6 +29,31 @@ class ArtistSubscriptionTriggersTest {
     private val tagDisplay = TagDisplay(grouped = false, expanded = true, counts = false, actions = true, colors = false)
 
     @Test
+    fun compactTagsDescribeOnlyKnownCategoriesEvenWithColorsOff() {
+        compose.setContent {
+            MaterialTheme {
+                TagSections(
+                    sections = listOf(
+                        TagSection("artist", listOf("artist_one")),
+                        TagSection("", listOf("plain_tag")),
+                        TagSection("unrecognized", listOf("other_tag")),
+                    ),
+                    subscribedArtists = emptySet(),
+                    onToggleArtistSubscription = {},
+                )
+            }
+        }
+        val category = context.getString(R.string.tag_artist)
+        compose.onNodeWithText("artist one").assert(hasContentDescription(category, substring = true))
+            .assertHasClickAction()
+        compose.onNodeWithText(category).assertDoesNotExist()
+        for (name in listOf("plain tag", "other tag")) {
+            compose.onNodeWithText(name).assertHasClickAction()
+                .assert(SemanticsMatcher.keyNotDefined(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription))
+        }
+    }
+
+    @Test
     fun artworkArtistSectionTogglesSubscriptionState() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val cache = ArtworkConnectionsCache(scope)

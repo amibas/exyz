@@ -45,6 +45,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -77,6 +84,113 @@ class UserProfileScreenTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     @After fun close() = scope.cancel()
+
+    @Test
+    fun profileWaitIsDelayedAndReloadKeepsTheSelectedTab() {
+        var header by mutableStateOf(UserProfileState())
+        val label = context.getString(R.string.user_profile_loading)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            UserProfileScreen(header, "Old", Site.E621, back = {}, retry = {}, login = {},
+                tab = ProfileTab.FAVORITES, favorites = { Text("Favorites grid") })
+        }
+        compose.mainClock.advanceTimeBy(64)
+        compose.onNodeWithContentDescription(label).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithContentDescription(label).assertIsDisplayed()
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion))
+        compose.runOnIdle { header = UserProfileState(UserProfile(17, "Reader"), loading = false) }
+        compose.mainClock.advanceTimeBy(300)
+        val grid = compose.onNodeWithText("Favorites grid")
+        val before = grid.fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { header = header.copy(loading = true) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Reader").assertIsDisplayed()
+        compose.onNodeWithText("Old").assertDoesNotExist()
+        compose.onNodeWithContentDescription(label).assertIsDisplayed()
+        assertEquals(before, grid.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
+    fun favoritesAppendRetainsRowsAndRetriesOnlyTheFailedPage() = appendRetry(ProfileTab.FAVORITES)
+
+    @Test
+    fun uploadsAppendRetainsRowsAndRetriesOnlyTheFailedPage() = appendRetry(ProfileTab.UPLOADS)
+
+    private fun appendRetry(tab: ProfileTab) {
+        val favorites = tab == ProfileTab.FAVORITES
+        val release = java.util.concurrent.CountDownLatch(1)
+        val retryRelease = java.util.concurrent.CountDownLatch(1)
+        val reads = AtomicInteger()
+        fun response(ids: IntRange): String {
+            val rows = ids.joinToString { """{"id":$it,"rating":"s"}""" }
+            return if (favorites) """{"ok":{"posts":[$rows],"raw_count":${ids.count()}}}"""
+            else """{"ok":[$rows]}"""
+        }
+        val native = NativeClient(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                check((if (favorites) "public_favorites" else "search") in opJson)
+                val attempt = reads.incrementAndGet()
+                if (attempt == 1) {
+                    check("\"page\":1" in opJson)
+                    return response(1..40)
+                }
+                check("\"page\":2" in opJson)
+                if (attempt <= 3) {
+                    val gate = if (attempt == 2) release else retryRelease
+                    check(gate.await(15, java.util.concurrent.TimeUnit.SECONDS))
+                    return """{"err":{"code":"network"}}"""
+                }
+                return response(41..41)
+            }
+            override fun cancel(requestId: Long) = Unit
+        }) { it.run() }
+        val settings = SettingsRepository(TestPreferencesDataStore(), scope)
+        val session = SiteSession(Site.E621, scope, GalleryGateway(Site.E621, native), PreferencesGateway(Site.E621, settings, native))
+        session.preferences.restoreGuest(SitePreferences())
+        val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = favorites)
+        compose.setContent {
+            val input = LocalInputModeManager.current
+            LaunchedEffect(input) { input.requestInputMode(InputMode.Keyboard) }
+            MaterialTheme { RealProfileGrid(vm, tab, 41L) {} }
+        }
+        val retry = context.getString(R.string.retry)
+        val reason = context.getString(R.string.append_network)
+        fun awaitFailure() {
+            compose.waitUntil(5000) { compose.onAllNodes(hasText(reason)).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText(reason).assertIsDisplayed()
+            compose.onNodeWithText(context.getString(R.string.network_error)).assertDoesNotExist()
+        }
+        try {
+            compose.waitUntil(5000) { compose.onAllNodes(hasText("#1")).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(39)
+            compose.waitUntil(5000) { reads.get() == 2 }
+            val last = compose.onNodeWithText("#40").assertIsDisplayed()
+            val before = last.fetchSemanticsNode().boundsInRoot
+            compose.mainClock.advanceTimeBy(400)
+            compose.onNodeWithText(context.getString(R.string.append_loading)).assertIsDisplayed()
+            release.countDown()
+            awaitFailure()
+            assertEquals(before, last.fetchSemanticsNode().boundsInRoot)
+            val action = compose.onNodeWithText(retry)
+            action.performSemanticsAction(SemanticsActions.RequestFocus)
+            action.performKeyInput { pressKey(Key.Enter) }
+            compose.waitUntil(5000) { reads.get() == 3 }
+            compose.onNodeWithContentDescription(retry).assertIsFocused().assertIsNotEnabled()
+                .performKeyInput { pressKey(Key.Enter) }
+            retryRelease.countDown()
+            awaitFailure()
+            action.assertIsFocused().performKeyInput { pressKey(Key.Enter) }
+        } finally {
+            release.countDown()
+            retryRelease.countDown()
+        }
+        compose.waitUntil(5000) { vm.state.value.page == 2 }
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(40)
+        compose.onNodeWithText("#41").assertIsDisplayed()
+        compose.onNodeWithText(retry).assertDoesNotExist()
+        assertEquals(4, reads.get())
+    }
 
     @Test
     fun realProfileGridsNavigateBothTabsAndReturnWithoutWrites() {

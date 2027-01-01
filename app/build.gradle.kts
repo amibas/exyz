@@ -18,6 +18,10 @@ if (requestedAbis.isEmpty() || uniqueAbis.size != requestedAbis.size || !targets
     throw GradleException("Invalid -PrustAbis='$rustAbis'. Use a unique comma-separated subset of $supportedAbis.")
 }
 val selectedTargets = targets.filterKeys { it in uniqueAbis }
+val splitApks = providers.gradleProperty("splitApks").orNull.toBoolean()
+if (splitApks && selectedTargets.size != targets.size) {
+    throw GradleException("-PsplitApks=true requires both Rust targets. Use -PrustAbis=$supportedAbis.")
+}
 
 val rustProfile = providers.gradleProperty("rustProfile").orElse("release").get()
 if (rustProfile != "debug" && rustProfile != "release") {
@@ -40,7 +44,23 @@ android {
         targetSdk = 37
         versionCode = providers.gradleProperty("appVersionCode").orNull?.toInt() ?: 1
         versionName = appVersion.get()
-        ndk { abiFilters += selectedTargets.keys }
+        if (!splitApks) {
+            ndk {
+                if ("arm64-v8a" in selectedTargets) abiFilters += "arm64-v8a"
+                if ("x86_64" in selectedTargets) abiFilters += "x86_64"
+            }
+        }
+    }
+
+    if (splitApks) {
+        // The universal output also includes native libraries from dependencies.
+        packaging.jniLibs.excludes += setOf("lib/armeabi-v7a/**", "lib/x86/**")
+        splits.abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "x86_64")
+            isUniversalApk = true
+        }
     }
     buildFeatures {
         compose = true
@@ -183,11 +203,11 @@ dependencies {
     implementation("androidx.media3:media3-ui-compose-material3:$media3Version")
     implementation("androidx.datastore:datastore-preferences:1.3.0")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
-    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
     implementation("androidx.room3:room3-runtime:3.0.3")
     ksp("androidx.room3:room3-compiler:3.0.3")
     testImplementation("junit:junit:4.13.2")
-    testRuntimeOnly("org.json:json:20250517")
+    testRuntimeOnly("org.json:json:20261213")
     androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     androidTestImplementation("androidx.test:runner:1.7.0")

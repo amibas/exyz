@@ -6,7 +6,9 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
@@ -18,15 +20,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertHeightIsAtLeast
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
@@ -34,7 +38,15 @@ import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.File
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -55,10 +67,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import java.io.File
-import java.text.DateFormat
-import java.util.Date
-import java.util.Locale
 
 class UpdateStatusSectionTest {
     @get:Rule
@@ -134,11 +142,13 @@ class UpdateStatusSectionTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val release = sampleRelease(tag = "v9.0.0", name = "Major Update")
         var checkCalls = 0
+        val releaseReady = CompletableDeferred<Unit>()
         val store = SettingsRepository(TestPreferencesDataStore(), scope)
         val viewModel = AppUpdateViewModel(
             store = store,
             gateway = { _, _ ->
                 checkCalls++
+                releaseReady.await()
                 ReleaseCheckResult.Fetched(
                     release = release,
                     etag = "etag-9",
@@ -163,7 +173,14 @@ class UpdateStatusSectionTest {
                 .assertIsDisplayed()
                 .performClick()
 
-            composeRule.runOnIdle { assertEquals(1, checkCalls) }
+            composeRule.onNodeWithText(context.getString(R.string.update_check))
+                .assertIsNotEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.onNode(hasText(context.getString(R.string.update_checking)) and isPoliteLiveRegion)
+                .performScrollTo().assertIsDisplayed()
+            composeRule.runOnIdle {
+                assertEquals(1, checkCalls)
+                releaseReady.complete(Unit)
+            }
             composeRule.onNodeWithText(context.getString(R.string.update_available, "v9.0.0"))
                 .performScrollTo()
                 .assertIsDisplayed()
@@ -177,6 +194,53 @@ class UpdateStatusSectionTest {
                 .assertIsEnabled()
         } finally {
             scope.cancel()
+        }
+    }
+
+    @Test
+    fun narrowLargeTextCheckKeepsFocusAndRejectsRepeatActivationUntilRetry() {
+        var status by mutableStateOf<UpdateStatus>(UpdateStatus.Idle)
+        var submissions = 0
+        val submit = {
+            submissions++
+            status = UpdateStatus.Checking
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                MaterialTheme {
+                    Column(Modifier.width(320.dp).verticalScroll(rememberScrollState())) {
+                        UpdateStatusSection(
+                            status = status,
+                            lastCheckedAtMillis = null,
+                            rateLimitResetAtMillis = null,
+                            permissionDenied = false,
+                            onCheck = submit,
+                            onRetry = submit,
+                            onDownload = {},
+                            onCancelDownload = {},
+                            onInstallReady = {},
+                            onOpenPermissionSettings = {},
+                            onOpenBrowser = {},
+                        )
+                    }
+                }
+            }
+        }
+        val check = composeRule.onNodeWithText(context.getString(R.string.update_check))
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        check.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+        val size = check.fetchSemanticsNode().size
+        for (attempt in 1..2) {
+            check.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            check.assertIsFocused().assertIsNotEnabled().performSemanticsAction(SemanticsActions.OnClick)
+            composeRule.onAllNodes(hasAnyLiveRegion).assertCountEquals(1)
+            assertEquals(size, check.fetchSemanticsNode().size)
+            composeRule.runOnIdle {
+                assertEquals(attempt, submissions)
+                status = if (attempt == 1) UpdateStatus.Failed(UpdateFailureReason.Network) else UpdateStatus.Current
+            }
+            check.assertIsEnabled().assertIsFocused().assertIsDisplayed()
+            composeRule.onAllNodes(hasAnyLiveRegion).assertCountEquals(1)
         }
     }
 
@@ -269,9 +333,10 @@ class UpdateStatusSectionTest {
         for ((state, expectedText, expectedUrl) in cases) {
             composeRule.runOnIdle { currentStatus = state }
             if (state == UpdateStatus.Checking) {
-                composeRule.onNode(hasText(checkingText) and hasClickAction())
+                composeRule.onNode(hasText(context.getString(R.string.update_check)) and hasClickAction())
                     .performScrollTo()
-                    .assertIsDisplayed()
+                    .assertIsDisplayed().assertIsNotEnabled()
+                composeRule.onAllNodes(hasText(checkingText)).assertCountEquals(1)
                 composeRule.onNode(hasText(checkingText) and !hasClickAction())
                     .assertIsDisplayed()
             } else {
@@ -342,7 +407,7 @@ class UpdateStatusSectionTest {
 
         // 1. Network
         composeRule.onNodeWithText(context.getString(R.string.update_error_network)).assertIsDisplayed()
-        composeRule.onNodeWithText(retryText).assertIsEnabled().performClick()
+        composeRule.onNodeWithText(checkText).assertIsEnabled().performClick()
         composeRule.onNodeWithText(browserText).assertIsEnabled()
         composeRule.runOnIdle { assertEquals(1, retryCalls) }
 

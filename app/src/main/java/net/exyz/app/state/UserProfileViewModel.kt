@@ -93,7 +93,8 @@ internal class UserProfileViewModel(
             header.value = UserProfileState(loading = false, error = R.string.user_profile_unavailable)
             return
         }
-        header.value = UserProfileState()
+        // Session changes clear the header before reload. Never retain a derived avatar URL.
+        header.value = UserProfileState(profile = header.value.profile)
         val requestEpoch = epoch
         request = scope.launch {
             try {

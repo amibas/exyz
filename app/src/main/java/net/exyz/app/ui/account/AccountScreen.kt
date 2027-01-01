@@ -1,51 +1,57 @@
 package net.exyz.app.ui.account
 
-import android.app.Activity
 import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.StringRes
 import androidx.appcompat.app.AppCompatDelegate
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.foundation.clickable
-import net.exyz.app.data.SettingsRepository
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.core.os.LocaleListCompat
+import kotlin.math.roundToInt
 import net.exyz.app.R
 import net.exyz.app.model.GalleryDisplaySettings
 import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.GalleryPageDisplay
 import net.exyz.app.model.MAX_CORNER_RADIUS_SCALE
-import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.MIN_CORNER_RADIUS_SCALE
+import net.exyz.app.model.MediaPreferences
 import net.exyz.app.model.Post
 import net.exyz.app.model.Site
-import kotlin.math.roundToInt
 import net.exyz.app.model.TagDisplay
 import net.exyz.app.state.AccountUiState
 import net.exyz.app.state.PreferenceController
@@ -53,8 +59,8 @@ import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.components.ToggleButtonGroup
 import net.exyz.app.ui.history.HistorySettings
 import net.exyz.app.ui.theme.DemoTheme
-import net.exyz.app.ui.theme.paletteFor
 import net.exyz.app.ui.theme.appFullShape
+import net.exyz.app.ui.theme.paletteFor
 
 @kotlinx.serialization.Serializable
 internal enum class SettingsSection(val title: Int) {
@@ -152,20 +158,12 @@ internal fun AccountScreen(
                 }
                 SettingsSection.Appearance -> {
                     ThemeSetting(themeMode, onSetThemeMode)
-                    ThemePaletteSetting(demoTheme, onSetDemoTheme)
-                    AppearanceSwitch(
-                        R.string.bottom_bar_visible, R.string.bottom_bar_visible_hint, showBottomBar, onSetShowBottomBar,
+                    ThemePaletteSetting(demoTheme, themeMode, onSetDemoTheme)
+                    NavigationSettings(
+                        showBottomBar, onSetShowBottomBar, bottomBarShowLabels, onSetBottomBarShowLabels,
+                        bottomBarBlur, onSetBottomBarBlur, predictiveBackAnimation, onSetPredictiveBackAnimation,
                     )
-                    BottomBarBlurSetting(bottomBarBlur, onSetBottomBarBlur)
-                    AppearanceSwitch(
-                        R.string.bottom_bar_labels, R.string.bottom_bar_labels_hint, bottomBarShowLabels, onSetBottomBarShowLabels,
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                        AppearanceSwitch(
-                            R.string.predictive_back_animation, R.string.predictive_back_animation_hint,
-                            predictiveBackAnimation, onSetPredictiveBackAnimation,
-                        )
-                    }
+                    HorizontalDivider()
                     CornerRadiusSetting(cornerRadiusScale, persistCornerRadiusScale)
                 }
                 SettingsSection.Content -> {
@@ -302,113 +300,132 @@ private fun ThemeSetting(
         AppCompatDelegate.MODE_NIGHT_NO to stringResource(R.string.theme_light),
         AppCompatDelegate.MODE_NIGHT_YES to stringResource(R.string.theme_dark),
     )
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            stringResource(R.string.theme),
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.primary,
-        )
-        ToggleButtonGroup(
-            options = options,
-            selected = themeMode,
-            onSelect = onSelect,
-        )
+    val title = stringResource(R.string.theme)
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelMedium
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val availableWidth = maxWidth
+        // Each segment must fit even when selected (6 dp each side, 18 dp icon and 8 dp gap).
+        val widest = options.maxOf { (_, label) -> measurer.measure(label, style, softWrap = false).size.width }
+        val segmentWidth = (constraints.maxWidth - with(LocalDensity.current) { 32.dp.roundToPx() }) / options.size
+        if (widest + with(LocalDensity.current) { 38.dp.roundToPx() } <= segmentWidth) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                ToggleButtonGroup(options, themeMode, onSelect, maxGroupWidth = availableWidth)
+            }
+        } else {
+            var show by rememberSaveable { mutableStateOf(false) }
+            val current = options.firstOrNull { it.first == themeMode } ?: options.first()
+            ListItem(
+                content = { Text(title) },
+                supportingContent = { Text(current.second) },
+                trailingContent = { Icon(Icons.Filled.ArrowDropDown, null) },
+                modifier = Modifier.clickable(role = Role.Button) { show = true },
+            )
+            if (show) AlertDialog(
+                onDismissRequest = { show = false },
+                title = { Text(title) },
+                text = {
+                    Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
+                        for ((mode, label) in options) {
+                            val selected = mode == current.first
+                            Row(
+                                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                    .selectable(selected, role = Role.RadioButton) {
+                                        show = false
+                                        onSelect(mode)
+                                    }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                RadioButton(selected, onClick = null)
+                                Text(label)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton({ show = false }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
     }
 }
-
 
 @Composable
 private fun ThemePaletteSetting(
     demoTheme: String,
+    themeMode: Int,
     onSelect: (String) -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    var show by remember { mutableStateOf(false) }
-    val current = DemoTheme.entries.firstOrNull { it.name == demoTheme } ?: DemoTheme.E621
-    Row(
-        modifier = Modifier.fillMaxWidth().clickable { show = true }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.demo_theme), style = MaterialTheme.typography.bodyLarge)
-            Text(
-                stringResource(R.string.demo_theme_hint),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        Text(
-            text = stringResource(current.label),
-            color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.labelLarge,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.End,
-            modifier = Modifier.widthIn(max = 128.dp),
-        )
+    val dark = when (themeMode) {
+        AppCompatDelegate.MODE_NIGHT_YES -> true
+        AppCompatDelegate.MODE_NIGHT_NO -> false
+        else -> isSystemInDarkTheme()
     }
-    if (show) AlertDialog(
-        onDismissRequest = { show = false },
-        title = { Text(stringResource(R.string.demo_theme)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                for (theme in DemoTheme.entries) {
-                    val colors = paletteFor(theme, dark)
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(theme == current, role = Role.RadioButton) {
-                        show = false
-                        onSelect(theme.name)
-                    }, verticalAlignment = Alignment.CenterVertically) {
-                        RadioButton(theme == current, onClick = null)
-                        Text(stringResource(theme.label), Modifier.weight(1f).padding(horizontal = 12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Spacer(Modifier.size(16.dp).background(colors.primary, CircleShape))
-                            Spacer(Modifier.size(16.dp).background(colors.secondary, CircleShape))
-                            Spacer(Modifier.size(16.dp).background(colors.tertiary, CircleShape))
-                        }
+    val current = DemoTheme.entries.firstOrNull { it.name == demoTheme } ?: DemoTheme.E621
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+        Text(stringResource(R.string.demo_theme), style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary)
+        Text(stringResource(current.label), style = MaterialTheme.typography.bodyLarge)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp).selectableGroup(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            for (theme in DemoTheme.entries) {
+                val name = stringResource(theme.label)
+                val selected = theme == current
+                val colors = paletteFor(theme, dark)
+                Box(
+                    Modifier.size(48.dp).selectable(selected, role = Role.RadioButton) { onSelect(theme.name) }
+                        .semantics { contentDescription = name },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (selected) Spacer(Modifier.fillMaxSize().border(2.dp, MaterialTheme.colorScheme.onSurface, CircleShape))
+                    Row(Modifier.size(40.dp).clip(CircleShape)) {
+                        Spacer(Modifier.weight(1f).fillMaxHeight().background(colors.primary))
+                        Spacer(Modifier.weight(1f).fillMaxHeight().background(colors.tertiary))
                     }
+                    if (selected) Icon(
+                        Icons.Filled.Check, null,
+                        Modifier.size(24.dp).background(MaterialTheme.colorScheme.surface, CircleShape).padding(2.dp),
+                        tint = MaterialTheme.colorScheme.onSurface,
+                    )
                 }
             }
-        },
-        confirmButton = { TextButton({ show = false }) { Text(stringResource(R.string.cancel)) } },
-    )
+        }
+    }
 }
 
 @Composable
-private fun CornerRadiusSetting(scale: Float, onCommit: (Float) -> Unit) {
-    var preview by remember(scale) { mutableFloatStateOf(scale) }
+internal fun CornerRadiusSetting(scale: Float, onCommit: (Float) -> Unit) {
+    val title = stringResource(R.string.corner_radius)
+    val sliderState = rememberSliderState(
+        value = scale,
+        steps = 14,
+        trackRange = MIN_CORNER_RADIUS_SCALE..MAX_CORNER_RADIUS_SCALE,
+    )
+    LaunchedEffect(scale) { sliderState.value = scale }
+    val percent = stringResource(R.string.corner_radius_value, (sliderState.value * 100f).roundToInt())
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                stringResource(R.string.corner_radius),
+                title,
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyLarge,
             )
             Text(
-                stringResource(R.string.corner_radius_value, (preview * 100f).roundToInt()),
+                percent,
                 color = MaterialTheme.colorScheme.primary,
                 style = MaterialTheme.typography.labelLarge,
             )
         }
-        val sliderState = rememberSliderState(
-            value = preview,
-            steps = 14,
-            trackRange = MIN_CORNER_RADIUS_SCALE..MAX_CORNER_RADIUS_SCALE,
-        )
-        LaunchedEffect(scale) {
-            preview = scale
-            if (sliderState.value != scale) sliderState.value = scale
-        }
         Slider(
             state = sliderState,
-            onValueChange = {
-                sliderState.value = it
-                preview = it
+            modifier = Modifier.semantics {
+                contentDescription = title
+                stateDescription = percent
             },
-            onValueChangeFinished = { onCommit(preview) },
+            onValueChange = { sliderState.value = it },
+            onValueChangeFinished = { onCommit(sliderState.value) },
         )
         Text(
             stringResource(R.string.corner_radius_hint),
@@ -419,23 +436,36 @@ private fun CornerRadiusSetting(scale: Float, onCommit: (Float) -> Unit) {
 }
 
 @Composable
-private fun BottomBarBlurSetting(
-    blurEnabled: Boolean,
-    onToggle: (Boolean) -> Unit,
+internal fun NavigationSettings(
+    showBottomBar: Boolean, onSetShowBottomBar: (Boolean) -> Unit,
+    showLabels: Boolean, onSetShowLabels: (Boolean) -> Unit,
+    blur: Boolean, onSetBlur: (Boolean) -> Unit,
+    predictiveBack: Boolean, onSetPredictiveBack: (Boolean) -> Unit,
+    sdk: Int = Build.VERSION.SDK_INT,
 ) {
-    val context = LocalContext.current
-    val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val enabled = blurEnabled && supported
-    ListItem(
-        content = { Text(stringResource(R.string.bottom_bar_blur)) },
-        supportingContent = {
-            Text(stringResource(if (supported) R.string.bottom_bar_blur_hint else R.string.bottom_bar_blur_unsupported))
-        },
-        trailingContent = { Switch(enabled, onCheckedChange = null, enabled = supported) },
-        modifier = Modifier.toggleable(value = enabled, enabled = supported, role = Role.Switch) {
-            onToggle(it)
-            (context as? Activity)?.recreate()
-        },
+    val activity = LocalActivity.current
+    val canBlur = sdk >= Build.VERSION_CODES.S
+    val canPreview = sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+    Text(
+        stringResource(R.string.navigation_and_gestures),
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.primary,
+    )
+    AppearanceSwitch(R.string.bottom_bar_visible, R.string.bottom_bar_visible_hint, showBottomBar, onSetShowBottomBar)
+    AppearanceSwitch(R.string.bottom_bar_labels, R.string.bottom_bar_labels_hint, showLabels, onSetShowLabels)
+    AppearanceSwitch(
+        R.string.bottom_bar_blur,
+        if (canBlur) R.string.bottom_bar_blur_hint else R.string.bottom_bar_blur_unsupported,
+        blur, onToggle = {
+            onSetBlur(it)
+            activity?.recreate()
+        }, supported = canBlur,
+    )
+    AppearanceSwitch(
+        R.string.predictive_back_animation,
+        if (canPreview) R.string.predictive_back_animation_hint else R.string.predictive_back_unsupported,
+        predictiveBack, onSetPredictiveBack, supported = canPreview,
     )
 }
 
@@ -443,14 +473,16 @@ private fun BottomBarBlurSetting(
 private fun AppearanceSwitch(
     @StringRes title: Int,
     @StringRes hint: Int,
-    enabled: Boolean,
+    checked: Boolean,
     onToggle: (Boolean) -> Unit,
+    supported: Boolean = true,
 ) {
+    val active = checked && supported
     ListItem(
         content = { Text(stringResource(title)) },
         supportingContent = { Text(stringResource(hint)) },
-        trailingContent = { Switch(enabled, onCheckedChange = null) },
-        modifier = Modifier.toggleable(value = enabled, role = Role.Switch, onValueChange = onToggle),
+        trailingContent = { Switch(active, onCheckedChange = null, enabled = supported) },
+        modifier = Modifier.toggleable(active, enabled = supported, role = Role.Switch, onValueChange = onToggle),
     )
 }
 

@@ -2,6 +2,18 @@ package net.exyz.app.ui.pools
 
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.pressKey
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -222,9 +234,18 @@ class PoolDetailScreenTest {
         composeRule.onNodeWithText("Notes").assertIsDisplayed()
         composeRule.onNodeWithText("Section body").assertIsDisplayed()
 
-        composeRule.onNodeWithText(context.getString(R.string.tag_collapse)).performClick()
+        fun toggle(state: Int, action: Int) {
+            val title = context.getString(R.string.description_title)
+            val header = composeRule.onNodeWithText(title).assertTextEquals(title)
+            val config = header.fetchSemanticsNode().config
+            assertEquals(Role.Button, config[SemanticsProperties.Role])
+            assertEquals(context.getString(state), config[SemanticsProperties.StateDescription])
+            assertEquals(context.getString(action), config[SemanticsActions.OnClick].label)
+            header.performClick()
+        }
+        toggle(R.string.description_expanded, R.string.tag_collapse)
         composeRule.onNodeWithText("Intro paragraph").assertDoesNotExist()
-        composeRule.onNodeWithText(context.getString(R.string.tag_expand)).performClick()
+        toggle(R.string.description_collapsed, R.string.tag_expand)
         composeRule.onNodeWithText("Intro paragraph").assertIsDisplayed()
     }
 
@@ -348,24 +369,42 @@ class PoolDetailScreenTest {
         val pool = PoolSummary(13, "chapters", "", "series", true, 2, listOf(1, 2))
         val queries = mutableListOf<String>()
         var opened: Long? = null
+        val retryResult = CompletableDeferred<Unit>()
         val controller = PoolDetailController(CoroutineScope(Dispatchers.Unconfined), postBatch { query ->
             queries += query
-            if (query == "id:2" && queries.size == 2) throw IOException("timeout")
+            if (queries.size == 2) throw IOException("timeout")
+            if (queries.size == 3) {
+                retryResult.await()
+                throw IOException("denied")
+            }
             listOf(post(query.removePrefix("id:").toLong()))
         }, batchSize = 1)
+        lateinit var input: InputModeManager
         composeRule.setContent {
+            input = LocalInputModeManager.current
             MaterialTheme {
                 PoolDetailScreen(pool, Site.E621, controller, downloadAction(), back = {}, openPost = { opened = it.id })
             }
         }
-        val partial = context.getString(R.string.pool_detail_partial)
-        composeRule.onNodeWithText(partial).assertIsDisplayed()
+        val summary = composeRule.onNodeWithText(context.getString(R.string.append_network))
+        summary.assertIsDisplayed().performClick()
+        composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
+        summary.performClick()
         composeRule.onNodeWithText("Artist 1").performClick()
         composeRule.runOnIdle { assertEquals(1L, opened) }
-        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
-        composeRule.onNodeWithText(partial).assertDoesNotExist()
-        composeRule.onNodeWithText("Artist 2").assertIsDisplayed()
+        val label = context.getString(R.string.retry)
+        val retry = composeRule.onNodeWithText(label)
+        composeRule.runOnIdle { check(input.requestInputMode(InputMode.Keyboard)) }
+        retry.performSemanticsAction(SemanticsActions.RequestFocus) { check(it()) }.assertIsFocused()
+        retry.performKeyInput { pressKey(Key.Enter) }
         composeRule.runOnIdle { assertEquals(listOf("id:1", "id:2", "id:2"), queries) }
+        composeRule.onNodeWithContentDescription(label).assertIsFocused().assertIsNotEnabled()
+        composeRule.onNodeWithText(context.getString(R.string.append_loading)).assertIsDisplayed()
+        composeRule.runOnIdle { retryResult.complete(Unit) }
+        composeRule.onNodeWithText(context.getString(R.string.append_denied)).assertIsDisplayed()
+        retry.assertIsFocused().assertIsEnabled().performClick()
+        composeRule.onNodeWithText("Artist 2").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(listOf("id:1", "id:2", "id:2", "id:2"), queries) }
     }
     @Test
     fun showsRetryOnBatchErrorAndRetriesFailedBatch() {

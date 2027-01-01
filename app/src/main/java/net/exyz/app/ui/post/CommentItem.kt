@@ -53,6 +53,7 @@ import net.exyz.app.model.Comment
 import net.exyz.app.model.Site
 import net.exyz.app.model.VoteDirection
 import net.exyz.app.state.VoteState
+import net.exyz.app.ui.account.retryWaitText
 import net.exyz.app.ui.media.LocalMediaCacheScope
 import net.exyz.app.ui.media.scopedMedia
 import java.time.DateTimeException
@@ -208,7 +209,7 @@ private fun CommentVoteControls(id: Long, undoOnly: Boolean, vote: VoteState, on
             }
         }
         if (vote.waiting && vote.problem != null) {
-            Text(stringResource(R.string.vote_wait, 1 + (vote.problem.retryAfterMs - 1) / 1000), style = MaterialTheme.typography.labelSmall)
+            Text(retryWaitText(vote.problem.retryAfterMs), style = MaterialTheme.typography.labelSmall)
         }
         if (vote.direction == VoteDirection.Unknown && !vote.checking) {
             TextButton(onClick = retry, enabled = !vote.waiting, modifier = Modifier.sizeIn(minHeight = 48.dp)) {

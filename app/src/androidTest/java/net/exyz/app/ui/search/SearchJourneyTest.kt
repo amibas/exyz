@@ -232,6 +232,31 @@ class SearchJourneyTest {
         }
     }
 
+    @Test fun toolbarRefreshKeepsThirdPageAndScrollOffset() {
+        PoolGalleryFixture().use { gallery ->
+            show(gallery)
+            field().performTextReplacement("fox")
+            applyScore(10)
+            val tags = "fox score:>=10 rating:s"
+            expectPage(tags, 101)
+            text(R.string.gallery_next_page).performClick()
+            expectPage(tags, 141, page = 2)
+            text(R.string.gallery_next_page).performClick()
+            expectPage(tags, 181, page = 3)
+            scrollFrom(181, 12)
+            val anchor = compose.onNodeWithText("#193")
+            val before = anchor.fetchSemanticsNode().positionInRoot.y
+            icon(R.string.more_actions).performClick()
+            text(R.string.refresh).performClick()
+            compose.waitUntil(8_000) { requests.isNotEmpty() }
+            assertEquals(tags to 3, requests.remove())
+            compose.waitForIdle()
+            assertEquals(193, visibleAnchor())
+            assertEquals(before, anchor.fetchSemanticsNode().positionInRoot.y)
+            assertTrue(requests.toString(), requests.isEmpty())
+        }
+    }
+
     @Test fun activityRecreationRetainsPageAndViewportWithoutWritingRecents() {
         PoolGalleryFixture().use { gallery ->
             val content = show(gallery)

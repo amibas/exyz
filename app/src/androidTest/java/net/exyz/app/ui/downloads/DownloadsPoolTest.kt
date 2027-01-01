@@ -11,6 +11,8 @@ import net.exyz.app.state.DownloadGrouping
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
@@ -64,7 +66,7 @@ class DownloadsPoolTest {
             }
             compose.waitUntil(8_000) { compose.onAllNodes(open).fetchSemanticsNodes().size == 1 }
             compose.onNode(open).performSemanticsAction(SemanticsActions.OnClick)
-            val close = context.getString(R.string.close)
+            val close = context.getString(R.string.close_image_viewer)
             compose.waitUntil(8_000) { compose.onAllNodesWithContentDescription(close).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(context.getString(R.string.retry_notes)).assertDoesNotExist()
             compose.onNodeWithText(context.getString(R.string.download_refresh_notes)).assertDoesNotExist()
@@ -128,6 +130,7 @@ class DownloadsPoolTest {
                 DownloadPoolRow(
                     group = group,
                     speed = 0L,
+                    canRead = true,
                     onOpen = { opened++ },
                     onViewDetails = { details++ },
                     onRetryFailed = { retried++ },
@@ -139,8 +142,10 @@ class DownloadsPoolTest {
             }
         }
 
-        compose.onNodeWithText(context.resources.getQuantityString(R.plurals.download_pool_summary_failed, 1, 2, 3, 1))
-            .assertIsDisplayed()
+        val summary = context.resources.getQuantityString(R.plurals.download_pool_summary_failed, 1, 2, 3, 1)
+        compose.onNode(hasText("Forest Walk") and hasText(summary)).assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
+        compose.onAllNodes(hasClickAction()).assertCountEquals(4)
         compose.onNodeWithText(context.getString(R.string.download_pool_retry_failed, 1)).performClick()
         compose.runOnIdle { assertEquals(1, retried) }
         compose.onNodeWithText(context.getString(R.string.download_view_details)).performClick()
@@ -182,7 +187,7 @@ class DownloadsPoolTest {
         compose.setContent {
             ExyzTheme {
                 DownloadPoolRow(
-                    group, 0L, onOpen = {}, onViewDetails = {}, onRetryFailed = {},
+                    group, 0L, canRead = true, onOpen = {}, onViewDetails = {}, onRetryFailed = {},
                     onExport = {}, exportEnabled = true, onDelete = {},
                     mediaAllowed = { true },
                 )
@@ -225,13 +230,21 @@ class DownloadsPoolTest {
                 )
             }
         }
-        compose.onNodeWithText("Forest Walk").performClick()
+        fun openWithAction(label: Int) {
+            val action = context.getString(label)
+            val row = hasText("Forest Walk") and SemanticsMatcher(action) {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == action
+            }
+            compose.waitUntil(5_000) { compose.onAllNodes(row).fetchSemanticsNodes().size == 1 }
+            compose.onNode(row).performClick()
+        }
+        openWithAction(R.string.open_reader)
         compose.waitUntil(5_000) { opened.isNotEmpty() }
         compose.runOnIdle {
             assertEquals(listOf(48L to 103L), opened)
             revoked = setOf(103L)
         }
-        compose.onNodeWithText("Forest Walk").performClick()
+        openWithAction(R.string.download_view_details)
         compose.waitUntil(5_000) { compose.onAllNodesWithText(context.getString(R.string.download_pool_read)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(context.getString(R.string.download_pool_read)).assertIsNotEnabled()
         compose.runOnIdle { assertEquals(listOf(48L to 103L), opened) }
@@ -499,6 +512,7 @@ class DownloadsPoolTest {
                     DownloadPoolRow(
                         group = group,
                         speed = 0L,
+                        canRead = group.records.any { it.state == DownloadState.DONE },
                         onOpen = {},
                         onViewDetails = {},
                         onRetryFailed = {},
@@ -600,6 +614,7 @@ class DownloadsPoolTest {
                     DownloadPoolRow(
                         group = group,
                         speed = 0L,
+                        canRead = group.records.any { it.state == DownloadState.DONE },
                         onOpen = {},
                         onViewDetails = {},
                         onRetryFailed = {},

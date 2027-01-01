@@ -78,6 +78,8 @@ internal data class PoolDetailUiState(
     val policy: PoolReadingPolicy? = null,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
+    // True while loading or retrying a later grid batch, including its failed state.
+    val appending: Boolean = false,
     val resolvingStart: Boolean = false,
     val error: Int? = null,
     val endReached: Boolean = false,
@@ -128,13 +130,20 @@ internal class PoolDetailController(
     private var generation = 0L
     private var nextOrderVersion = 0L
     private var job: Job? = null
+    private sealed interface Request {
+        object Targeted : Request
+        class Grid : Request
+    }
+
+    private var gridRequest: Request.Grid? = null
     private var currentPool: PoolSummary? = null
     private var currentSite: Site? = null
     private var currentLocalPosts: List<Post>? = null
     private var orderSnapshot: PoolOrderSnapshot? = null
     private var batches: List<List<Long>> = emptyList()
     private var nextBatch = 0
-    private val failedBatches = linkedMapOf<Int, Int>()
+    private data class BatchFailure(val message: Int, val append: Boolean)
+    private val failedBatches = linkedMapOf<Int, BatchFailure>()
     private val fetched = LinkedHashMap<Long, Post>()
     private val omitted = HashSet<Long>()
     private val failed = HashSet<Long>()
@@ -162,6 +171,7 @@ internal class PoolDetailController(
         if (sameTarget && keepFrozenOrder && currentPool?.orderKnown == true && pool.orderKnown) return
 
         val token = ++generation
+        gridRequest = null
         job?.cancel()
         currentPool = pool
         currentSite = site
@@ -210,7 +220,7 @@ internal class PoolDetailController(
             if (empty) {
                 publish()
             } else {
-                job = scope.launch { fetch(token, batchIndex = 0) }
+                launchGridBatch(token, 0)
             }
         }
     }
@@ -233,9 +243,10 @@ internal class PoolDetailController(
                     job?.join()
                     if (generation != token) return null
                 } else {
+                    gridRequest = null
                     job?.cancel()
                     job = null
-                    _state.value = _state.value.copy(loadingMore = false)
+                    restoreInterruptedBatch()
                 }
             }
             val explicitTargetId = if (retryUnresolved) current.startDecision?.unresolvedTarget?.postId
@@ -244,12 +255,12 @@ internal class PoolDetailController(
                 val pending = current.startDecision
                 val unresolved = pending?.unresolvedTarget
                 if (unresolved != null && pending.decisionFor(unresolved.postId)?.reason != PoolPageReason.OMITTED_IN_BATCH) {
-                    fetch(token, checkNotNull(pending.targetBatch).first / batchSize, targeted = true)
+                    fetch(token, checkNotNull(pending.targetBatch).first / batchSize, Request.Targeted)
                     if (generation != token) return null
                 }
             }
             if (failed.isNotEmpty()) {
-                refreshLocalEvidence(token, failed.toSet())
+                refreshLocalEvidence(token, failed.toSet(), Request.Targeted)
                 if (generation != token) return null
                 publish(keepFlags = true)
             }
@@ -257,7 +268,7 @@ internal class PoolDetailController(
                 explicitTargetId = explicitTargetId,
                 decide = { readingDecision(snapshot, progress, localPositions) },
                 fetch = { range ->
-                    fetch(token, range.first / batchSize, targeted = true)
+                    fetch(token, range.first / batchSize, Request.Targeted)
                     if (generation != token) return null
                 },
                 confirmSingle = { postId ->
@@ -337,13 +348,23 @@ internal class PoolDetailController(
             return
         }
         val token = generation
-        _state.value = current.copy(loadingMore = true)
-        job = scope.launch { fetch(token, batch) }
+        _state.value = current.copy(loadingMore = true, appending = current.visiblePosts.isNotEmpty())
+        launchGridBatch(token, batch)
+    }
+
+    private fun restoreInterruptedBatch() {
+        val failure = failedBatches.values.firstOrNull()
+        _state.value = _state.value.copy(
+            loading = false,
+            loadingMore = false,
+            error = failure?.message,
+            appending = failure?.append == true,
+        )
     }
 
     fun retry() {
         val current = _state.value
-        val batch = failedBatches.keys.firstOrNull() ?: return
+        val (batch, failure) = failedBatches.entries.firstOrNull() ?: return
         if (current.pool == null || current.loading || current.loadingMore) return
         if (batch >= batches.size) return
         val token = generation
@@ -352,8 +373,9 @@ internal class PoolDetailController(
             error = null,
             loading = initial,
             loadingMore = !initial,
+            appending = failure.append,
         )
-        job = scope.launch { fetch(token, batch) }
+        launchGridBatch(token, batch)
     }
 
     fun setPolicy(nextPolicy: PoolReadingPolicy) {
@@ -368,6 +390,7 @@ internal class PoolDetailController(
 
     fun close() {
         generation++
+        gridRequest = null
         job?.cancel()
         job = null
         currentPool = null
@@ -389,14 +412,43 @@ internal class PoolDetailController(
         _state.value = PoolDetailUiState()
     }
 
-    private suspend fun fetch(token: Long, batchIndex: Int, targeted: Boolean = false) {
+    private fun launchGridBatch(token: Long, batch: Int) {
+        val request = Request.Grid()
+        gridRequest = request
+        job = scope.launch { fetch(token, batch, request) }
+    }
+
+    private fun isCurrent(token: Long, request: Request): Boolean =
+        token == generation && (request === Request.Targeted || request === gridRequest)
+
+    private suspend fun fetch(token: Long, batchIndex: Int, request: Request) {
+        if (!isCurrent(token, request)) return
+        val targeted = request === Request.Targeted
         val batchIds = batches[batchIndex]
+        // A reading jump can fail alongside an earlier grid request. Keep each retry's origin.
+        val append = failedBatches[batchIndex]?.append ?: (!targeted && _state.value.appending)
         val requestedSet = batchIds.toHashSet()
         val activeSite = currentSite
         val activeOrderVersion = orderSnapshot?.orderVersion
+
+        suspend fun recordFailure(error: Throwable, isFailed: (Long) -> Boolean) {
+            if (!isCurrent(token, request)) return
+            val onlineError = error.toPoolOnlineErrorEvidence(singlePost = false)
+            for (id in requestedSet) {
+                if (id !in fetched && isFailed(id)) {
+                    failed += id
+                    if (failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) failedEvidence[id] = onlineError
+                }
+            }
+            refreshLocalEvidence(token, requestedSet, request)
+            if (!isCurrent(token, request)) return
+            failedBatches[batchIndex] = BatchFailure(userMessage(error), append)
+            publish()
+        }
+
         try {
             val result = loadBatch(batchIds, checkNotNull(activeOrderVersion))
-            if (token != generation) return
+            if (!isCurrent(token, request)) return
             for ((id, post) in result.postsById) {
                 if (id in requestedSet && (activeSite == null || post.site == activeSite)) {
                     fetched.putIfAbsent(id, post)
@@ -414,53 +466,32 @@ internal class PoolDetailController(
             }
             val batchError = result.error
             if (batchError != null) {
-                val onlineError = batchError.toPoolOnlineErrorEvidence(singlePost = false)
-                for (id in requestedSet) {
-                    if (result.failed(id) && id !in fetched) {
-                        failed += id
-                        if (failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) failedEvidence[id] = onlineError
-                    }
-                }
-                refreshLocalEvidence(token, requestedSet)
-                if (generation != token) return
-                failedBatches[batchIndex] = userMessage(batchError)
-                publish(error = failedBatches.values.first())
+                recordFailure(batchError) { result.failed(it) }
                 return
             }
             // A jump may fill a later batch. Only advance over a contiguous loaded prefix.
             while (nextBatch < batches.size && batches[nextBatch].all { it in fetched || it in omitted || it in confirmedEvidence }) nextBatch++
             val clearedFailure = failedBatches.remove(batchIndex) != null
-            publish(keepFlags = targeted && !clearedFailure, error = failedBatches.values.firstOrNull())
+            publish(keepFlags = targeted && !clearedFailure)
         } catch (error: Throwable) {
             if (error is CancellationException) {
-                if (token == generation && !targeted) {
-                    _state.value = _state.value.copy(loading = false, loadingMore = false)
+                if (!targeted && isCurrent(token, request)) {
+                    restoreInterruptedBatch()
                 }
                 throw error
             }
-            if (token != generation) return
-            val onlineError = error.toPoolOnlineErrorEvidence(singlePost = false)
-            for (id in requestedSet) {
-                if (id !in fetched) {
-                    failed += id
-                    if (failedEvidence[id] !is PoolOnlineEvidence.AccessDenied) failedEvidence[id] = onlineError
-                }
-            }
-            refreshLocalEvidence(token, requestedSet)
-            if (generation != token) return
-            failedBatches[batchIndex] = userMessage(error)
-            publish(error = failedBatches.values.first())
+            recordFailure(error) { true }
         }
     }
 
-    private suspend fun refreshLocalEvidence(token: Long, ids: Set<Long>) {
+    private suspend fun refreshLocalEvidence(token: Long, ids: Set<Long>, request: Request) {
         val load = loadLocalEvidence ?: return
         val candidates = ids.filterTo(HashSet()) {
             (failedEvidence[it] as? PoolOnlineEvidence.TransientError)?.allowsFallback == true &&
                 it !in omitted && it !in confirmedEvidence
         }
         val copies = if (candidates.isEmpty()) emptyMap() else load(candidates)
-        if (generation != token) return
+        if (!isCurrent(token, request)) return
         localEvidence.keys.removeAll(ids)
         localEvidence.putAll(copies)
     }
@@ -511,7 +542,8 @@ internal class PoolDetailController(
         return evaluatePoolReading(snapshot, evidence, effectivePolicy, progress, localPositions, batchSize)
     }
 
-    private fun publish(keepFlags: Boolean = false, error: Int? = null) {
+    private fun publish(keepFlags: Boolean = false) {
+        val error = failedBatches.values.firstOrNull()
         val snapshot = orderSnapshot ?: return
         val localMode = currentLocalPosts != null
         val decision = readingDecision(snapshot)
@@ -530,7 +562,8 @@ internal class PoolDetailController(
             policy = policy,
             loading = if (keepFlags) prev.loading else false,
             loadingMore = if (keepFlags) prev.loadingMore else false,
-            error = if (keepFlags) prev.error else error,
+            error = if (keepFlags) prev.error else error?.message,
+            appending = if (keepFlags) prev.appending else error?.append == true,
             endReached = if (localMode) snapshot.orderKnown else (snapshot.orderKnown && nextBatch >= batches.size),
             decision = decision,
             startDecision = updatedStartDecision,

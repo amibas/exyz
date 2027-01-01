@@ -147,10 +147,14 @@ internal class FeedViewModel(
         refresh()
     }
 
-    fun refresh() {
+    fun requestRefresh() {
+        if (!feed.state.value.loading) refresh(keepPage = true)
+    }
+
+    fun refresh(keepPage: Boolean = false) {
         if (active && siteSession.isFilterPolicyReady()) {
             dirty = false
-            feed.refresh()
+            feed.refresh(keepPage)
         } else {
             dirty = !queryRequired || feed.state.value.hasSearch
         }

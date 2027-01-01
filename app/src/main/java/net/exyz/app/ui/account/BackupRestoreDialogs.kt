@@ -7,11 +7,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.TextFieldState
@@ -19,9 +20,9 @@ import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.SnackbarHost
@@ -39,14 +40,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import java.time.LocalDate
 import net.exyz.app.R
 import net.exyz.app.data.BackupExportOptions
-import java.time.LocalDate
+import net.exyz.app.ui.components.OperationIndicator
 
 @Composable
 internal fun BackupSettingsSection(flow: BackupRestoreViewModel) {
@@ -96,8 +102,8 @@ internal fun BackupRestoreDialogs(flow: BackupRestoreViewModel, chooseDocument: 
         )
         is BackupScreen.Working -> AlertDialog(
             onDismissRequest = {},
-            title = { Text(stringResource(current.message)) },
-            text = { CircularProgressIndicator(Modifier.size(24.dp)) },
+            title = { Text(stringResource(current.message), Modifier.semantics { liveRegion = LiveRegionMode.Polite }) },
+            text = { OperationIndicator(busy = true, size = 24.dp) },
             confirmButton = {},
         )
         else -> Unit
@@ -221,22 +227,46 @@ private fun UnlockBackupDialog(screen: BackupScreen.Unlock, dismiss: () -> Unit,
         onDismissRequest = cancel,
         title = { Text(stringResource(R.string.backup_unlock)) },
         text = {
-            OutlinedSecureTextField(
-                state = password,
-                modifier = Modifier.fillMaxWidth().testTag("backup_unlock_password"),
-                label = { Text(stringResource(R.string.backup_passphrase)) },
-                textObfuscationMode = TextObfuscationMode.Hidden,
-                enabled = !screen.checking,
-                isError = screen.incorrect,
-                supportingText = if (screen.incorrect) {
-                    @Composable { Text(stringResource(R.string.backup_unlock_failed)) }
-                } else null,
-            )
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedSecureTextField(
+                    state = password,
+                    modifier = Modifier.fillMaxWidth().testTag("backup_unlock_password"),
+                    label = { Text(stringResource(R.string.backup_passphrase)) },
+                    textObfuscationMode = TextObfuscationMode.Hidden,
+                    enabled = !screen.checking,
+                    isError = screen.incorrect,
+                )
+                if (screen.incorrect) {
+                    Text(
+                        stringResource(R.string.backup_unlock_failed),
+                        Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
         },
         confirmButton = {
-            TextButton(enabled = !screen.checking && password.text.isNotEmpty(), onClick = { unlock(password.takePassphrase()) }) {
-                if (screen.checking) CircularProgressIndicator(Modifier.size(16.dp))
-                else Text(stringResource(R.string.backup_unlock_action))
+            val checking = stringResource(R.string.backup_unlocking)
+            val canUnlock = !screen.checking && password.text.isNotEmpty()
+            // The passphrase is cleared on submission. Keep the focused button mounted for retry.
+            TextButton(
+                onClick = { if (!screen.checking && password.text.isNotEmpty()) unlock(password.takePassphrase()) },
+                modifier = Modifier.heightIn(min = 48.dp).semantics {
+                    if (!canUnlock) disabled()
+                    if (screen.checking) {
+                        stateDescription = checking
+                        liveRegion = LiveRegionMode.Polite
+                    }
+                },
+            ) {
+                OperationIndicator(screen.checking, 18.dp, LocalContentColor.current)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    stringResource(R.string.backup_unlock_action),
+                    color = if (canUnlock || screen.checking) LocalContentColor.current
+                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                )
             }
         },
         dismissButton = { TextButton(onClick = cancel, enabled = !screen.checking) { Text(stringResource(R.string.cancel)) } },

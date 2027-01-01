@@ -40,6 +40,36 @@ class PoolBrowserScreenTest {
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     @Test
+    fun poolWaitIsDelayedAndRefreshKeepsTheCardInPlace() {
+        val first = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val next = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var reads = 0
+        val controller = PoolBrowserController(CoroutineScope(Dispatchers.Unconfined), loadPools = { _, _, _ ->
+            if (++reads == 1) first.await() else next.await()
+            listOf(pool(1, "chapter_one", emptyList()))
+        })
+        val label = context.getString(R.string.pools_loading)
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.mainClock.advanceTimeBy(64)
+        composeRule.onNodeWithContentDescription(label).assertDoesNotExist()
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onAllNodesWithContentDescription(label).assertCountEquals(1)
+        composeRule.runOnIdle { first.complete(Unit) }
+        composeRule.mainClock.advanceTimeBy(300)
+        val card = composeRule.onNodeWithText("chapter one")
+        val before = card.fetchSemanticsNode().boundsInRoot
+        composeRule.runOnIdle { controller.refresh() }
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onNodeWithContentDescription(label).assertIsDisplayed()
+        assertEquals(before, card.fetchSemanticsNode().boundsInRoot)
+        composeRule.runOnIdle { next.complete(Unit) }
+        composeRule.mainClock.advanceTimeBy(300)
+        composeRule.onNodeWithContentDescription(label).assertDoesNotExist()
+        assertEquals(before, card.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test
     fun rendersFormattedPoolCardAndMetadata() {
         val controller = PoolBrowserController(
             CoroutineScope(Dispatchers.Unconfined),
@@ -167,11 +197,43 @@ class PoolBrowserScreenTest {
         )
         composeRule.setContent { PoolBrowserScreen(controller) {} }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(context.getString(R.string.network_error)).assertIsDisplayed()
+        val reason = composeRule.onNodeWithText(context.getString(R.string.append_network))
+        val detail = composeRule.onNodeWithText(context.getString(R.string.network_error))
+        detail.assertDoesNotExist()
+        reason.assertIsDisplayed().performClick()
+        detail.assertIsDisplayed()
+        reason.performClick()
+        detail.assertDoesNotExist()
+        assertEquals(1, pageTwoRequests)
         composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("chapter two").assertIsDisplayed()
         assertEquals(2, pageTwoRequests)
+    }
+
+    @Test
+    fun retainedPoolsStillRetryARefreshFromPageOne() {
+        val pages = mutableListOf<Int>()
+        val controller = PoolBrowserController(
+            CoroutineScope(Dispatchers.Unconfined),
+            loadPools = { _, page, _ ->
+                pages += page
+                when (pages.size) {
+                    1 -> listOf(pool(1, "chapter_one", emptyList()))
+                    2 -> throw IOException("limited")
+                    else -> listOf(pool(2, "chapter_two", emptyList()))
+                }
+            },
+        )
+        composeRule.setContent { PoolBrowserScreen(controller) {} }
+        composeRule.onNodeWithText("chapter one").assertIsDisplayed()
+        composeRule.runOnIdle { controller.refresh() }
+        composeRule.onNodeWithText("chapter one").assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.append_limited)).assertDoesNotExist()
+        composeRule.onNodeWithText(context.getString(R.string.limited)).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.retry)).performClick()
+        composeRule.onNodeWithText("chapter two").assertIsDisplayed()
+        composeRule.runOnIdle { assertEquals(listOf(1, 1, 1), pages) }
     }
 
     @Test

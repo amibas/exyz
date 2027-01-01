@@ -444,8 +444,8 @@ class PreferenceReadinessUiTest {
             }
         }
         text(R.string.pref_cached_filter).assertIsDisplayed()
-        val expectedWait = context.getString(R.string.vote_wait, 2)
-        val expectedWait1 = context.getString(R.string.vote_wait, 1)
+        val expectedWait = context.resources.getQuantityString(R.plurals.vote_wait, 2, 2)
+        val expectedWait1 = context.resources.getQuantityString(R.plurals.vote_wait, 1, 1)
         compose.onNode(hasText(expectedWait) or hasText(expectedWait1)).assertIsDisplayed()
         text(R.string.retry).assertIsNotEnabled()
         withTimeout(5000) { container.session.preferences.state.first { it.retryAfterMs == 0L } }

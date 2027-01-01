@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -32,6 +33,19 @@ internal val HEX_SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
 private val NATIVE_DIGEST_PATTERN = Regex("sha256:(${HEX_SHA256_PATTERN.pattern})")
 
 internal fun apkFileName(tag: String): String = "Exyz-$tag.apk"
+
+private fun deviceAbis(): List<String> {
+    // The Android stub used in local JVM tests can leave this field null.
+    val abis: Array<out String>? = Build.SUPPORTED_ABIS
+    return abis.orEmpty().toList()
+}
+
+private fun compatibleApkNames(tag: String, abis: List<String>): List<String> = buildList {
+    for (abi in abis) {
+        if (abi == "arm64-v8a" || abi == "x86_64") add("Exyz-$tag-$abi.apk")
+    }
+    add(apkFileName(tag))
+}
 
 private val releaseJsonCodec = Json {
     ignoreUnknownKeys = true
@@ -254,6 +268,7 @@ private fun parseSidecarSha256(raw: String, expectedApkName: String): String? {
 internal fun decodeCachedRelease(
     rawJson: String?,
     allowCleartextForTesting: Boolean = false,
+    supportedAbis: () -> List<String> = ::deviceAbis,
 ): AppRelease? {
     if (rawJson.isNullOrBlank()) return null
     val snapshot = try {
@@ -264,7 +279,7 @@ internal fun decodeCachedRelease(
         return null
     }
     val version = ReleaseVersion.parseStrictTag(snapshot.tag) ?: return null
-    if (snapshot.asset.name != apkFileName(snapshot.tag)) return null
+    if (snapshot.asset.name !in compatibleApkNames(snapshot.tag, supportedAbis())) return null
     if (snapshot.asset.sizeBytes <= 0L) return null
     if (releaseUrl(snapshot.asset.downloadUrl, allowCleartextForTesting) == null) return null
     if (!HEX_SHA256_PATTERN.matches(snapshot.asset.sha256)) return null
@@ -334,6 +349,7 @@ internal class ReleaseGateway(
     private val latestReleaseUrl: String = LATEST_RELEASE_URL,
     private val clock: () -> Long = System::currentTimeMillis,
     private val allowCleartextForTesting: Boolean = false,
+    private val supportedAbis: () -> List<String> = ::deviceAbis,
 ) {
     private val client = httpClient.forUpdates()
 
@@ -342,7 +358,7 @@ internal class ReleaseGateway(
         cachedReleaseJson: String? = null,
     ): ReleaseCheckResult = withContext(Dispatchers.IO) {
         val cached = if (!cachedEtag.isNullOrBlank() && cachedEtag.all { it in ' '..'~' }) {
-            decodeCachedRelease(cachedReleaseJson, allowCleartextForTesting)
+            decodeCachedRelease(cachedReleaseJson, allowCleartextForTesting, supportedAbis)
         } else null
         val url = releaseUrl(latestReleaseUrl, allowCleartextForTesting)
             ?: return@withContext ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Invalid release URL"))
@@ -435,12 +451,11 @@ internal class ReleaseGateway(
         val version = ReleaseVersion.parseStrictTag(dto.tagName)
             ?: return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Unsupported release tag"))
 
-        val expectedApkName = apkFileName(dto.tagName)
-        val apkMatches = dto.assets.filter { it.name == expectedApkName && it.state == "uploaded" }
-        if (apkMatches.size != 1) {
-            return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Expected exactly one uploaded APK asset"))
-        }
-        val apk = apkMatches.single()
+        val uploaded = dto.assets.filter { it.state == "uploaded" }.groupBy { it.name }
+        val apk = compatibleApkNames(dto.tagName, supportedAbis()).firstNotNullOfOrNull { uploaded[it] }
+            ?.singleOrNull()
+            ?: return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Missing or ambiguous compatible APK asset"))
+        val expectedApkName = apk.name
         if (apk.size <= 0L) {
             return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("APK asset size must be positive"))
         }
@@ -452,11 +467,8 @@ internal class ReleaseGateway(
             parseExpectedSha256(nativeDigest = apk.digest, sidecarContent = null, expectedApkName = expectedApkName)
         } else {
             val expectedSidecarName = "$expectedApkName.sha256"
-            val sidecarMatches = dto.assets.filter { it.name == expectedSidecarName && it.state == "uploaded" }
-            if (sidecarMatches.size != 1) {
-                return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Missing or ambiguous SHA-256 sidecar"))
-            }
-            val sidecar = sidecarMatches.single()
+            val sidecar = uploaded[expectedSidecarName]?.singleOrNull()
+                ?: return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Missing or ambiguous SHA-256 sidecar"))
             if (sidecar.size <= 0L || sidecar.size > MAX_SIDECAR_BYTES) {
                 return ReleaseCheckResult.Failed(ReleaseFailure.InvalidRelease("Invalid SHA-256 sidecar size"))
             }

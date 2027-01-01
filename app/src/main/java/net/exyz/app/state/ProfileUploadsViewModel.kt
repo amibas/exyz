@@ -25,6 +25,7 @@ internal data class ProfileUploadsState(
     val loadingMore: Boolean = false,
     val filtered: Boolean = false,
     val error: Int? = null,
+    val appendFailed: Boolean = false,
     val retryBlocked: Boolean = false,
     val retryAfterMs: Long = 0,
     val visibilityDenied: Boolean = false,
@@ -88,7 +89,8 @@ internal class ProfileUploadsViewModel(
     }
 
     fun permits(post: Post, safe: Boolean, rules: Blacklist, blockAuthors: Boolean): Boolean =
-        post.id !in session.postCache.revokedIds.value && post.passesContentFilter(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
+        accountGeneration == session.accountGeneration && post.site == session.site &&
+            post.id !in session.postCache.revokedIds.value && post.passesContentFilter(safe, rules, blockAuthors, userId.takeUnless { publicFavorites })
 
     fun listedPost(postId: Long): Post? {
         val prefs = session.preferences.state.value
@@ -119,9 +121,11 @@ internal class ProfileUploadsViewModel(
         val pageSize: Int, val paginated: Boolean,
     )
 
-    fun refresh() = load(true)
+    fun refresh() {
+        if (!current.value.loading) load(true)
+    }
     fun retry() {
-        if (epoch != session.epoch.get()) return
+        if (epoch != session.epoch.get() || current.value.loading || current.value.loadingMore) return
         if (!session.isFilterPolicyReady()) session.preferences.refresh() else load(failedRefresh, failedPage)
     }
     fun loadMore() {
@@ -153,7 +157,7 @@ internal class ProfileUploadsViewModel(
         val auth = session.credentials.get()
         val query = "user_id:$userId order:id_desc" + if (safe) " rating:s" else ""
         pager.load(reset, display.pageSize, { requestEpoch == session.epoch.get() },
-            onStart = { current.update { it.copy(loading = reset, loadingMore = !reset, error = null) } },
+            onStart = { current.update { it.copy(loading = reset, loadingMore = !reset, error = null, appendFailed = false) } },
             fetch = {
                 if (publicFavorites) session.galleryGateway.publicFavorites(userId, page, display.pageSize, auth) { requestEpoch == session.epoch.get() }
                 else Page(session.galleryGateway.search(query, page, display.pageSize, auth) { requestEpoch == session.epoch.get() })
@@ -191,6 +195,7 @@ internal class ProfileUploadsViewModel(
                 failedPage = page
                 val wait = (error as? BridgeException.Limited)?.waitMs ?: 0L
                 current.update { it.copy(loading = false, loadingMore = false,
+                    appendFailed = !reset && !display.paginated && page == it.page + 1,
                     posts = if (publicFavorites && error is BridgeException.Denied) emptyList() else it.posts,
                     filtered = if (publicFavorites && error is BridgeException.Denied) false else it.filtered,
                     endReached = if (publicFavorites && error is BridgeException.Denied) true else it.endReached,

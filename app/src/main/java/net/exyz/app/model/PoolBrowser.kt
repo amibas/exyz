@@ -50,4 +50,5 @@ data class PoolBrowserUiState(
     val loadingMore: Boolean = false,
     val endReached: Boolean = false,
     @StringRes val error: Int? = null,
+    val appendFailed: Boolean = false,
 )

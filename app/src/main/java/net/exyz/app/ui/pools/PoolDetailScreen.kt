@@ -4,6 +4,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -50,6 +51,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -70,7 +74,9 @@ import net.exyz.app.model.Site
 import net.exyz.app.model.PoolPageReason
 import net.exyz.app.model.PoolReadOutcome
 import net.exyz.app.state.PoolDetailController
+import net.exyz.app.ui.components.AppendFooter
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
+import net.exyz.app.ui.gallery.galleryColumnCount
 import net.exyz.app.ui.gallery.PostCard
 import net.exyz.app.ui.post.PoolDownloadAction
 import net.exyz.app.ui.post.RichText
@@ -174,14 +180,11 @@ internal fun PoolDetailScreen(
             )
         },
     ) { padding ->
+        BoxWithConstraints(Modifier.padding(padding).fillMaxSize()) {
         LazyVerticalGrid(
-            columns = if (display.columns == GalleryDisplaySettings.AUTO_COLUMNS) {
-                GridCells.Adaptive(152.dp)
-            } else {
-                GridCells.Fixed(display.columns.coerceAtLeast(1))
-            },
+            columns = GridCells.Fixed(galleryColumnCount(display, maxWidth)),
             state = gridState,
-            modifier = Modifier.padding(padding).fillMaxSize(),
+            modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -288,16 +291,20 @@ internal fun PoolDetailScreen(
                             }
                         }
                     }
-                    if (state.loadingMore) {
+                    if (state.appending && visiblePosts.isNotEmpty() && startRecovery == null &&
+                        (state.loadingMore || state.error != null)) {
+                        item(key = "pool_append", span = { GridItemSpan(maxLineSpan) }) {
+                            AppendFooter(state.error, controller::retry)
+                        }
+                    } else if (state.loadingMore) {
                         item(key = "pool_loading_more", span = { GridItemSpan(maxLineSpan) }) {
                             PoolDetailLoading(stringResource(R.string.pool_detail_loading_more))
                         }
-                    }
-                    if (state.error != null && startRecovery == null) {
+                    } else if (state.error != null && startRecovery == null) {
                         item(key = "pool_error", span = { GridItemSpan(maxLineSpan) }) {
                             PoolDetailError(state.error!!, controller::retry, partial = outcome == PoolReadOutcome.PARTIAL)
                         }
-                    } else if (!state.loadingMore && startRecovery == null && outcome != PoolReadOutcome.READY) {
+                    } else if (startRecovery == null && outcome != PoolReadOutcome.READY) {
                         val messageRes = when (outcome) {
                             PoolReadOutcome.EMPTY_POOL -> R.string.pool_detail_empty
                             PoolReadOutcome.OFFLINE_UNAVAILABLE -> R.string.pool_bookmarks_pages_unavailable
@@ -315,6 +322,7 @@ internal fun PoolDetailScreen(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -441,6 +449,8 @@ private fun PoolHeaderCard(
 @Composable
 private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
     var expanded by rememberSaveable(pool.id, site.id) { mutableStateOf(true) }
+    val action = stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand)
+    val status = stringResource(if (expanded) R.string.description_expanded else R.string.description_collapsed)
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -448,7 +458,8 @@ private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
     ) {
         Column(Modifier.fillMaxWidth()) {
             Row(
-                Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = action) { expanded = !expanded }
+                    .semantics { stateDescription = status }
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -458,7 +469,8 @@ private fun PoolDescriptionCard(pool: PoolSummary, site: Site) {
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    stringResource(if (expanded) R.string.tag_collapse else R.string.tag_expand),
+                    action,
+                    Modifier.clearAndSetSemantics {},
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
                 )

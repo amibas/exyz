@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import net.exyz.app.R
+import net.exyz.app.ui.account.retryWaitText
 import net.exyz.app.model.VoteDirection
 import net.exyz.app.state.VoteProblem
 import net.exyz.app.state.VoteState
@@ -62,7 +63,7 @@ internal fun PostStatistics(
             }
             Text(status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.labelMedium)
             if (vote.waiting && vote.problem != null) {
-                Text(stringResource(R.string.vote_wait, 1 + (vote.problem.retryAfterMs - 1) / 1000), style = MaterialTheme.typography.labelMedium)
+                Text(retryWaitText(vote.problem.retryAfterMs), style = MaterialTheme.typography.labelMedium)
             }
             if (vote.direction == VoteDirection.Unknown && !vote.checking) {
                 TextButton(onClick = onRetry, enabled = !vote.waiting) { Text(stringResource(R.string.vote_retry)) }
@@ -105,7 +106,7 @@ private fun PostVoteButton(
 internal fun VoteSnackbar(problem: VoteProblem?, snacks: SnackbarHostState, login: () -> Unit) {
     if (problem == null) return
     val message = if (problem.retryAfterMs > 0) {
-        stringResource(R.string.vote_wait, 1 + (problem.retryAfterMs - 1) / 1000)
+        retryWaitText(problem.retryAfterMs)
     } else stringResource(problem.message)
     val action = if (problem.signIn) stringResource(R.string.sign_in) else null
     LaunchedEffect(problem.message, problem.signIn) {

@@ -1,6 +1,8 @@
 package net.exyz.app.ui.account
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -113,14 +115,14 @@ private fun <T> Option(
                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.primary)
             }
         },
-        modifier = Modifier.clickable { open = true },
+        modifier = Modifier.clickable(role = Role.Button, onClickLabel = stringResource(R.string.open_options)) { open = true },
     )
     if (!open) return
     AlertDialog(
         onDismissRequest = { open = false },
         title = { Text(stringResource(title)) },
         text = {
-            Column(Modifier.selectableGroup()) {
+            Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
                 Text(
                     stringResource(hint),
                     Modifier.padding(bottom = 8.dp),

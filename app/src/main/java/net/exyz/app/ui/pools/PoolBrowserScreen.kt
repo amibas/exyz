@@ -28,6 +28,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -36,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,6 +55,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -69,12 +73,15 @@ import net.exyz.app.model.PoolSearchTarget
 import net.exyz.app.model.PoolSortOrder
 import net.exyz.app.model.PoolSummary
 import net.exyz.app.state.PoolBrowserController
+import net.exyz.app.ui.components.AppendFooter
 import net.exyz.app.ui.gallery.BookmarkIcon
 import net.exyz.app.ui.gallery.IconActionToggle
 import net.exyz.app.ui.gallery.SavedStarColor
+import net.exyz.app.ui.components.PageLoading
 import net.exyz.app.ui.media.rememberMediaRequest
 import net.exyz.app.ui.theme.appFullShape
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun PoolBrowserScreen(
     controller: PoolBrowserController,
@@ -103,14 +110,21 @@ internal fun PoolBrowserScreen(
         PoolBrowserControls(state.query, controller)
         PullToRefreshBox(
             isRefreshing = state.loading && state.pools.isNotEmpty(),
-            onRefresh = controller::refresh,
+            onRefresh = { if (!controller.state.value.loading) controller.refresh() },
+            indicator = {
+                if (state.loading && state.pools.isNotEmpty()) {
+                    PageLoading(R.string.pools_loading, Modifier.align(Alignment.TopCenter).padding(top = 12.dp), refreshing = true)
+                } else if (!state.loading) {
+                    Box(Modifier.align(Alignment.TopCenter).clearAndSetSemantics {}) {
+                        PullToRefreshDefaults.LoadingIndicator(state = pullState, isRefreshing = false)
+                    }
+                }
+            },
             state = pullState,
             modifier = Modifier.fillMaxWidth().weight(1f),
         ) {
             when {
-                state.loading && state.pools.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
-                }
+                state.page == 0 && state.error == null -> PageLoading(R.string.pools_loading, Modifier.fillMaxSize())
                 state.error != null && state.pools.isEmpty() -> PoolMessage(state.error!!, controller::retry)
                 state.pools.isEmpty() -> PoolMessage(R.string.pools_empty, null)
                 else -> LazyColumn(
@@ -130,8 +144,11 @@ internal fun PoolBrowserScreen(
                             },
                         )
                     }
-                    if (state.loadingMore) item(key = "loading") { LoadingFooter() }
-                    if (state.error != null) item(key = "error") { PoolMessage(state.error!!, controller::retry) }
+                    if (state.loadingMore || state.appendFailed) {
+                        item(key = "append_${state.page}") { AppendFooter(state.error, controller::retry) }
+                    } else if (state.error != null) {
+                        item(key = "error") { PoolMessage(state.error!!, controller::retry) }
+                    }
                     if (state.endReached) item(key = "end") { Text(stringResource(R.string.pools_end), Modifier.fillMaxWidth().padding(16.dp), textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                 }
             }
@@ -362,9 +379,4 @@ private fun PoolMessage(messageRes: Int, retry: (() -> Unit)?) {
             Text(stringResource(R.string.retry))
         }
     }
-}
-
-@Composable
-private fun LoadingFooter() {
-    Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }

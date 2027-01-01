@@ -205,6 +205,32 @@ class DestinationViewModelsTest {
     }
 
     @Test
+    fun manualRefreshReloadsCurrentPageAndNewQueryStartsAtFirstPage() = runBlocking {
+        val pages = CopyOnWriteArrayList<Int>()
+        val (session, settings) = newSession(object : NativeBridgeTransport {
+            override fun request(requestId: Long, siteId: String, opJson: String, username: String, apiKey: String): String {
+                val page = opJson.substringAfter("\"page\":").takeWhile(Char::isDigit).toInt()
+                pages += page
+                return """{"ok":[${postJson(page.toLong())}]}"""
+            }
+            override fun cancel(requestId: Long) = Unit
+        })
+        settings.edit { it.copy(galleryDisplay = GalleryDisplaySettings(paginated = true)) }
+        val search = FeedViewModel(session, settings, page = GalleryPage.SEARCH, coroutineScope = scope)
+        search.submit("fox")
+        withTimeout(2_000) { search.state.first { it.page == 1 } }
+        search.goToPage(3)
+        withTimeout(2_000) { search.state.first { it.page == 3 } }
+        search.requestRefresh()
+        val refreshed = withTimeout(2_000) { search.state.first { it.refreshed && !it.loading } }
+        assertEquals(3, refreshed.page)
+        assertEquals(3L, refreshed.posts.single().id)
+        search.submit("bear")
+        withTimeout(2_000) { search.state.first { it.page == 1 } }
+        assertEquals(listOf(1, 3, 3, 1), pages)
+    }
+
+    @Test
     fun restoredSearchWaitsForPolicyAndFallsBackOnlyWhenItsPageDisappears() = runBlocking {
         val pages = CopyOnWriteArrayList<Int>()
         val (session, settings) = newSession(object : NativeBridgeTransport {
@@ -576,6 +602,7 @@ class DestinationViewModelsTest {
         }
         assertFalse(browse.state.value.refreshFailed)
         assertFalse(favorites.state.value.refreshFailed)
+        assertTrue(favorites.state.value.refreshed)
         assertFalse(subscriptions.state.value.refreshFailed)
     }
 

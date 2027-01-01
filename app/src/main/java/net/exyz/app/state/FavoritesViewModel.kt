@@ -30,6 +30,7 @@ internal data class FavoritesUiState(
     val loadingMore: Boolean = false,
     val error: Int? = null,
     val refreshFailed: Boolean = false,
+    val refreshed: Boolean = false,
     val filter: FavoriteFilter = FavoriteFilter(),
 )
 
@@ -227,6 +228,7 @@ internal class FavoritesViewModel(
                         it.copy(
                             posts = if (wasReset || display.paginated) visible else paginator.merge(it.posts, visible),
                             page = page,
+                            refreshed = wasReset && it.posts.isNotEmpty(),
                             endReached = endReached,
                             loading = false,
                             loadingMore = false,

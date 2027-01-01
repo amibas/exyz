@@ -331,17 +331,34 @@ class Ticket97ViewModelsTest {
     @Test
     fun publicFavoritesApplySafeModeAndDiscardRowsOnAccessDenial(): Unit = runBlocking {
         val denied = java.util.concurrent.atomic.AtomicBoolean(false)
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
         val (session, settings) = newSession(fakeTransport {
-            if (denied.get()) """{"err":{"code":"denied","http_status":403}}"""
-            else {
-                val unsafe = samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"")
-                """{"ok":{"posts":[$unsafe,${samplePostJson(2)}],"raw_count":2}}"""
+            when {
+                denied.get() -> """{"err":{"code":"denied","http_status":403}}"""
+                attempts.incrementAndGet() == 1 -> {
+                    val unsafe = samplePostJson(1).replace("\"rating\":\"s\"", "\"rating\":\"e\"")
+                    """{"ok":{"posts":[$unsafe,${samplePostJson(2)}],"raw_count":2}}"""
+                }
+                else -> {
+                    started.complete(Unit)
+                    runBlocking { withTimeout(5000) { release.await() } }
+                    """{"ok":{"posts":[${samplePostJson(3)}],"raw_count":1}}"""
+                }
             }
         })
         val vm = ProfileUploadsViewModel(session, 17, settings, scope, publicFavorites = true)
         assertEquals(listOf(1L, 2L), withTimeout(5000) { vm.state.first { it.page == 1 } }.posts.map { it.id })
-        session.safeOnly.value = true
-        assertEquals(listOf(2L), withTimeout(5000) { vm.state.first { it.page == 1 && it.posts.size == 1 } }.posts.map { it.id })
+        try {
+            session.safeOnly.value = true
+            withTimeout(5000) { started.await() }
+            val pending = withTimeout(5000) { vm.state.first { it.loading && it.filtered } }
+            assertEquals(listOf(2L), pending.posts.map { it.id })
+        } finally {
+            release.complete(Unit)
+        }
+        withTimeout(5000) { vm.state.first { !it.loading && it.posts.singleOrNull()?.id == 3L } }
         denied.set(true)
         vm.refresh()
         val state = withTimeout(5000) { vm.state.first { it.visibilityDenied } }
@@ -875,6 +892,33 @@ class Ticket97ViewModelsTest {
         } finally {
             entry.cancel()
         }
+    }
+
+    @Test
+    fun profileReloadRetainsSameSessionHeaderOnlyUntilDenied(): Unit = runBlocking {
+        val reads = AtomicInteger()
+        val release = java.util.concurrent.CountDownLatch(1)
+        val (session, _) = newSession(fakeTransport {
+            if (reads.incrementAndGet() == 1) """{"ok":{"id":17,"name":"Reader"}}"""
+            else {
+                check(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                """{"err":{"code":"denied","http_status":403}}"""
+            }
+        })
+        val vm = UserProfileViewModel(session, 17, scope)
+        withTimeout(5000) { vm.state.first { !it.loading } }
+        try {
+            vm.reload()
+            vm.reload()
+            assertTrue(vm.state.value.loading)
+            assertEquals("Reader", vm.state.value.profile?.name)
+        } finally {
+            release.countDown()
+        }
+        val denied = withTimeout(5000) { vm.state.first { !it.loading } }
+        assertNull(denied.profile)
+        assertNotNull(denied.error)
+        assertEquals(2, reads.get())
     }
 
     @Test

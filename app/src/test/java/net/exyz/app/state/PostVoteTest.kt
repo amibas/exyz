@@ -227,7 +227,7 @@ class PostVoteTest {
         session.postCache.put(saved)
         val vm = PostDetailViewModel(session, 12, coroutineScope = scope, fromDownload = true)
         val read = next()
-        assertEquals(saved, vm.state.value.post)
+        assertEquals(saved, vm.await { it.post != null }.post)
         read.result.complete("""{"err":{"code":"network"}}""")
         val offline = vm.await { it.vote.problem != null }
         assertEquals(saved, offline.post)

@@ -28,6 +28,7 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -232,6 +233,7 @@ private fun TagChip(
 ) {
     val uri = LocalUriHandler.current
     val name = tag.replace('_', ' ')
+    val categoryName = if (!display.grouped && category in order) categoryLabel(category) else null
     val color = if (display.colors) categoryColor(category) else MaterialTheme.colorScheme.onSurface
     var menuOpen by remember { mutableStateOf(false) }
     val eligibleArtist = category == "artist" && isEligibleArtistTag(tag)
@@ -240,6 +242,11 @@ private fun TagChip(
         Box(
             Modifier.clip(MaterialTheme.shapes.small)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .semantics {
+                    if (categoryName != null) {
+                        contentDescription = listOfNotNull(name, categoryName, count?.toString()).joinToString(", ")
+                    }
+                }
                 .combinedClickable(
                     onClick = { search(tag) },
                     onLongClick = if (display.actions) ({ menuOpen = true }) else null,

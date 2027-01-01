@@ -77,7 +77,8 @@ internal fun rememberFeedResults(
     val prefs by session.preferences.state.collectAsStateWithLifecycle()
     val safeOnly by session.safeOnly.collectAsStateWithLifecycle()
     val revoked by session.postCache.revokedIds.collectAsStateWithLifecycle()
-    return remember(model, state, display, grid, search, prefs, safeOnly, revoked) {
+    val epoch by session.sessionEpoch.collectAsStateWithLifecycle()
+    return remember(model, state, display, grid, search, prefs, safeOnly, revoked, epoch) {
         FeedResults(model, state, display, search, grid)
     }
 }
@@ -101,6 +102,10 @@ internal fun GalleryListContent(
         ReaderPreferenceGate(prefs, session.preferences::refresh, login = actions.navigator::openLogin) {}
         return
     }
+    val focus = chrome.takeIf {
+        if (search != null) actions.navigator.current == search
+        else target == Destination.Browse && actions.navigator.current == AppRoute.Browse
+    }
     results.Content(
         display = controls.display,
         saved = actions.library.savedPostIds(),
@@ -114,6 +119,7 @@ internal fun GalleryListContent(
         bottomBarHeight = chrome.bottomBarHeight,
         showBottomBar = chrome.showBottomBar,
         restoringSearch = restoring,
+        focus = focus,
     )
 }
 

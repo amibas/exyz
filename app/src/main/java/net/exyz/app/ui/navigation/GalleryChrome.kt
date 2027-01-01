@@ -164,9 +164,10 @@ internal fun CompactGalleryTopBar(
                 )
                 Text(
                     stringResource(hint),
+                    modifier = if (destination == Destination.Browse) Modifier.fillMaxWidth() else Modifier,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (destination == Destination.Browse) Int.MAX_VALUE else 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

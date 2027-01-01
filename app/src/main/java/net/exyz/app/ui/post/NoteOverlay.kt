@@ -34,6 +34,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +47,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
@@ -90,8 +95,9 @@ internal fun NoteOverlay(
                 if (latestProjected.none { it.hitRect.contains(position.x, position.y) }) latestOnOutside()
             }
         })
+        val viewport = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
         projected.forEach { projectedNote ->
-            NoteHitTarget(projectedNote, projectedNote.note.id == selectedId, latestOnSelect)
+            NoteHitTarget(projectedNote, projectedNote.note.id == selectedId, viewport, latestOnSelect)
         }
     }
 }
@@ -100,6 +106,7 @@ internal fun NoteOverlay(
 private fun NoteHitTarget(
     projectedNote: ProjectedNote,
     selected: Boolean,
+    viewport: Size,
     onSelect: (Note) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -115,20 +122,54 @@ private fun NoteHitTarget(
                 .semantics {
                     contentDescription = noteDescription
                     role = Role.Button
+                    this.selected = selected
                 }
                 .clickable { onSelect(projectedNote.note) }
                 .drawBehind {
-                    val left = visual.left - hit.left
-                    val top = visual.top - hit.top
-                    val width = visual.width
-                    val height = visual.height
-                    val fill = if (selected) Color(0x66FFB300) else Color(0x5533B5E5)
-                    val stroke = if (selected) Color(0xFFFFC107) else Color(0xFFB3E5FC)
-                    drawRect(fill, Offset(left, top), androidx.compose.ui.geometry.Size(width, height))
-                    drawRect(stroke, Offset(left, top), androidx.compose.ui.geometry.Size(width, height), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+                    drawNoteFrame(
+                        Offset(visual.left - hit.left, visual.top - hit.top),
+                        Size(visual.width, visual.height),
+                        selected,
+                    )
+                    if (selected) {
+                        // Keep the badge beside small text and visible at image edges.
+                        val radius = 7.dp.toPx()
+                        val x = if (visual.right + 2 * radius <= viewport.width) visual.right + radius
+                            else (visual.left - radius).coerceAtLeast(radius)
+                        val y = if (visual.top >= 2 * radius) visual.top - radius
+                            else (visual.bottom + radius).coerceAtMost(viewport.height - radius)
+                        drawNoteCheck(Offset(x - hit.left, y - hit.top), radius)
+                    }
                 },
         )
     }
+}
+
+private val NoteGold = Color(0xFFFFC107)
+
+private fun DrawScope.drawNoteFrame(origin: Offset, rect: Size, selected: Boolean) {
+    val accent = if (selected) NoteGold else Color(0xFFB3E5FC)
+    val line = if (selected) 3.dp.toPx() else 1.5.dp.toPx()
+    drawRect(accent.copy(alpha = 0.16f), origin, rect)
+    // Keep large frames inside the image and leave the center of tiny notes clear.
+    val outer = line + 1.5.dp.toPx()
+    val inset = minOf(outer, rect.minDimension / 4)
+    fun outline(color: Color, width: Float) {
+        val offset = inset - width / 2
+        drawRect(
+            color, origin + Offset(offset, offset),
+            Size(rect.width - 2 * offset, rect.height - 2 * offset), style = Stroke(width),
+        )
+    }
+    outline(Color.Black, outer)
+    outline(accent, line)
+}
+
+private fun DrawScope.drawNoteCheck(center: Offset, radius: Float) {
+    drawCircle(Color.Black, radius, center)
+    val joint = center + Offset(-1.dp.toPx(), 2.5.dp.toPx())
+    drawLine(NoteGold, center - Offset(3.5.dp.toPx(), 0f), joint, 2.dp.toPx(), StrokeCap.Round)
+    drawLine(NoteGold, joint, center + Offset(3.5.dp.toPx(), -2.5.dp.toPx()), 2.dp.toPx(), StrokeCap.Round)
 }
 
 @Composable
@@ -181,7 +222,7 @@ internal fun NoteReadingCard(
                     OutlinedButton(onPrevious, enabled = index > 0, shape = appFullShape()) { Text(stringResource(R.string.previous_note)) }
                     OutlinedButton(onNext, enabled = index < count - 1, shape = appFullShape()) { Text(stringResource(R.string.next_note)) }
                 }
-                Button(onClick = onClose, shape = appFullShape()) { Text(stringResource(R.string.close)) }
+                Button(onClick = onClose, shape = appFullShape()) { Text(stringResource(R.string.close_note)) }
             }
         }
     }

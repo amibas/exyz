@@ -71,6 +71,7 @@ import net.exyz.app.model.Site
 import net.exyz.app.state.COMMENT_LIMIT
 import net.exyz.app.state.CommentState
 import net.exyz.app.state.CommentThread
+import net.exyz.app.ui.account.retryWaitText
 import net.exyz.app.ui.components.ExpressiveLoadingIndicator
 import net.exyz.app.ui.navigation.PageTitle
 import net.exyz.app.ui.theme.appFullShape
@@ -160,7 +161,7 @@ private fun CommentSheetContent(
                             color = MaterialTheme.colorScheme.error)
                     }
                     if (state.hideWaitMs > 0) {
-                        Text(stringResource(R.string.vote_wait, 1 + (state.hideWaitMs - 1) / 1000),
+                        Text(retryWaitText(state.hideWaitMs),
                             modifier = announcement.padding(top = 8.dp))
                     }
                 }
@@ -207,7 +208,7 @@ private fun CommentSheetContent(
         if (signedIn && state.viewerProblem != null) {
             val problem = state.viewerProblem
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (problem.retryAfterMs > 0) stringResource(R.string.vote_wait, 1 + (problem.retryAfterMs - 1) / 1000)
+                Text(if (problem.retryAfterMs > 0) retryWaitText(problem.retryAfterMs)
                     else stringResource(problem.message), Modifier.weight(1f).then(announcement))
                 TextButton(onClick = if (problem.signIn) login else thread::retryVerification,
                     enabled = problem.retryAfterMs == 0L, modifier = Modifier.sizeIn(minHeight = 48.dp)) {
@@ -337,7 +338,7 @@ private fun CommentSheetContent(
                 if (sendError != null) {
                     Text(
                         if (state.sendLimited && state.sendRetryAfterMs > 0)
-                            stringResource(R.string.vote_wait, 1 + (state.sendRetryAfterMs - 1) / 1000)
+                            retryWaitText(state.sendRetryAfterMs)
                         else stringResource(sendError),
                         modifier = announcement.padding(top = 6.dp),
                         color = MaterialTheme.colorScheme.error,
@@ -378,7 +379,7 @@ private fun ErrorState(error: Int, retry: () -> Unit, waitMs: Long, modifier: Mo
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(if (waitMs > 0) stringResource(R.string.vote_wait, 1 + (waitMs - 1) / 1000) else stringResource(error), textAlign = TextAlign.Center,
+        Text(if (waitMs > 0) retryWaitText(waitMs) else stringResource(error), textAlign = TextAlign.Center,
             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Button(onClick = retry, enabled = waitMs == 0L, shape = appFullShape()) { Text(stringResource(R.string.retry)) }
     }
@@ -396,7 +397,7 @@ private fun InlineError(error: Int, retry: () -> Unit, waitMs: Long) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                if (waitMs > 0) stringResource(R.string.vote_wait, 1 + (waitMs - 1) / 1000) else stringResource(error),
+                if (waitMs > 0) retryWaitText(waitMs) else stringResource(error),
                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 style = MaterialTheme.typography.bodyMedium,

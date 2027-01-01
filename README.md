@@ -34,7 +34,11 @@
 
 ## 📥 Download
 
-The latest APK is on the [Releases page](https://github.com/amibas/exyz/releases/latest): download the `.apk` and verify it with the `.sha256` beside it. Exyz requires Android 8.0 (API 26) or newer on ARM64 or x86_64.
+Exyz requires Android 8.0 (API 26) or newer. Choose one APK from [Releases](https://github.com/amibas/exyz/releases/latest) and verify it with its matching `.sha256` file.
+
+- For most Android phones and tablets, choose `Exyz-<tag>-arm64-v8a.apk`.
+- For x86_64 devices and emulators, choose `Exyz-<tag>-x86_64.apk`.
+- If unsure, choose `Exyz-<tag>.apk`. This universal APK supports both architectures and keeps the filename used by older in-app updaters.
 
 You can browse, search by tag and bookmark posts without signing in.
 
@@ -142,6 +146,8 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 On Windows replace `./gradlew` with `.\gradlew.bat`. Gradle builds the Rust shared libraries automatically. The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 
+Run `./gradlew :app:assembleDebug -PsplitApks=true` to generate two architecture-specific APKs and a universal APK in the same directory, all signed with the debug key.
+
 ### Verification
 
 The second command calls public Blep endpoints without modifying any account. The Rust libraries alone do not require an Android SDK.
@@ -160,7 +166,7 @@ Pull requests, `main` pushes, release tags, and manual [Android CI](.github/work
 
 On code PRs and non-tag builds, `android-smoke` runs the Pool reading tests on an API 35 emulator using the APKs from the build job.
 
-Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to build the unsigned release APK alongside verification in one Gradle pass, then sign and publish it with its SHA-256 checksum to GitHub Releases in a separate job. Missing signing credentials stop publication.
+Before publishing, set `ANDROID_KEYSTORE_BASE64` (Base64-encoded keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` and `ANDROID_KEY_PASSWORD` in **Settings → Secrets and variables → Actions**. Back up the keystore separately and never commit it. Push a version tag such as `v1.2.3` to run `:app:assembleRelease -PsplitApks=true` after verification. A separate job signs all three APKs with the same key and publishes them with individual SHA-256 checksums to GitHub Releases. All three share the same version code. Missing signing credentials stop publication.
 
 ## 🗺️ Roadmap
 

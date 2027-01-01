@@ -1,5 +1,6 @@
 package net.exyz.app.data
 
+import android.os.storage.StorageManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -58,11 +59,12 @@ internal class AppUpdateDownloader(
     cacheDir: File,
     private val inspector: ApkInspector,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val freeSpaceBytes: (File) -> Long = { it.usableSpace },
+    private val freeSpaceBytes: (File) -> Long = { Files.getFileStore(it.toPath()).usableSpace },
     private val progressThrottleMs: Long = DEFAULT_PROGRESS_THROTTLE_MS,
     private val allowCleartextForTesting: Boolean = false,
     private val deleteFile: (File) -> Boolean = File::delete,
     dispatchStateDir: File = cacheDir,
+    private val storageManager: StorageManager? = null,
 ) {
     private val updatesDir = File(cacheDir, UPDATE_CACHE_DIR_NAME)
     private val dispatchMutex = Mutex()
@@ -318,7 +320,7 @@ internal class AppUpdateDownloader(
             if (!updatesDir.isDirectory && !updatesDir.mkdirs() && !updatesDir.isDirectory) {
                 return storageFailure(requiredBytes)
             }
-            val availableBytes = freeSpaceBytes(updatesDir)
+            val availableBytes = availableBytes()
             if (availableBytes < requiredBytes) {
                 return UpdateDownloadResult.InsufficientStorage(requiredBytes, availableBytes)
             }
@@ -379,8 +381,15 @@ internal class AppUpdateDownloader(
         return true
     }
 
+    private fun availableBytes(): Long = try {
+        storageManager?.let { it.getAllocatableBytes(it.getUuidForPath(updatesDir)) }
+            ?: freeSpaceBytes(updatesDir)
+    } catch (_: IOException) {
+        0L
+    }
+
     private fun storageFailure(requiredBytes: Long) =
-        UpdateDownloadResult.InsufficientStorage(requiredBytes, freeSpaceBytes(updatesDir))
+        UpdateDownloadResult.InsufficientStorage(requiredBytes, availableBytes())
 
     /** Returns a failure, or null after the expected number of bytes has been written. */
     private fun streamApk(
@@ -402,6 +411,7 @@ internal class AppUpdateDownloader(
         val input = body.byteStream()
         try {
             FileOutputStream(part).use { output ->
+                storageManager?.allocateBytes(output.fd, expectedBytes)
                 while (true) {
                     if (call.isCanceled()) return UpdateDownloadResult.Cancelled
                     val read = try {

@@ -205,7 +205,7 @@ class ArtworkPoolReaderNoteTest {
         compose.onRoot().performTouchInput { click(Offset(350f, 350f)) }
         compose.mainClock.advanceTimeBy(500L)
         compose.waitForIdle()
-        compose.onNodeWithContentDescription(context.getString(R.string.close)).assertIsDisplayed()
+        compose.onNodeWithContentDescription(context.getString(R.string.close_image_viewer)).assertIsDisplayed()
         compose.onAllNodesWithContentDescription(note8).onLast().assertIsDisplayed()
         compose.runOnIdle {
             assertEquals(true, showNotes)

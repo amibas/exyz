@@ -13,7 +13,7 @@
     <string name="theme_dark">Dark</string>
     <string name="theme_light">Light</string>
     <string name="demo_theme">Theme palette</string>
-    <string name="demo_theme_hint">Choose a color palette</string>
+    <string name="navigation_and_gestures">Navigation and gestures</string>
     <string name="demo_theme_aurora">Aurora Iris</string>
     <string name="demo_theme_peach">Peach Bloom</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
@@ -28,13 +28,14 @@
     <string name="bottom_bar_visible_hint">Controls the bottom bar. The side navigation rail shows automatically when the window has room.</string>
     <string name="bottom_bar_labels_hint">Turn off to show icons only.</string>
     <string name="bottom_bar_blur_hint">Enable backdrop blur behind the floating bottom bar on supported devices.</string>
-    <string name="bottom_bar_blur_unsupported">Backdrop blur is not supported on this device.</string>
+    <string name="bottom_bar_blur_unsupported">Requires Android 12 or later.</string>
+    <string name="predictive_back_unsupported">Requires Android 14 or later.</string>
     <string name="predictive_back_animation">Predictive back animation</string>
     <string name="predictive_back_animation_hint">Preview the previous screen as you swipe back.</string>
     <string name="card_shortcuts">Artwork shortcuts</string>
     <string name="gallery_display_settings">Gallery and thumbnails</string>
     <string name="gallery_columns">Columns per row</string>
-    <string name="gallery_columns_hint">Auto fits the screen. A fixed count stays the same at every width.</string>
+    <string name="gallery_columns_hint">Auto fits the screen. Fixed counts may be reduced on narrow screens and restore when space returns.</string>
     <string name="gallery_auto_columns">Auto</string>
     <plurals name="gallery_columns_value">
         <item quantity="one">%1$d column</item>
@@ -219,7 +220,6 @@
     <string name="empty_favorites">No favorites match your filters.</string>
     <string name="empty_bookmarks">Tap the star on an artwork to save it here.</string>
     <string name="missing_login">Enter your username and API key.</string>
-    <string name="sign_in_first">Sign in to sync favorites.</string>
     <string name="auth_error">Check your username and API key.</string>
     <string name="denied">Access denied. Check your permissions or connection.</string>
     <string name="not_found">This item is unavailable.</string>
@@ -234,6 +234,7 @@
     <string name="back">Back</string>
     <string name="save">Bookmark on device</string>
     <string name="unsave">Remove bookmark</string>
+    <string name="post_action_pending">Processing</string>
     <string name="favorite">Add to online favorites</string>
     <string name="unfavorite">Remove from online favorites</string>
     <string name="post">Post #%1$d</string>
@@ -245,6 +246,7 @@
         <item quantity="one">%1$d favorite</item>
         <item quantity="other">%1$d favorites</item>
     </plurals>
+    <string name="card_favorite_pending">%1$s (saving…)</string>
     <string name="more_actions">More actions</string>
     <string name="collapse_actions">Collapse actions</string>
     <string name="share">Share post</string>
@@ -305,5 +307,8 @@
     <string name="vote_up">Upvoted</string>
     <string name="vote_down">Downvoted</string>
     <string name="vote_neutral">No vote</string>
-    <string name="vote_wait">Wait %1$d seconds before trying again.</string>
+    <plurals name="vote_wait">
+        <item quantity="one">Wait %1$d second before trying again.</item>
+        <item quantity="other">Wait %1$d seconds before trying again.</item>
+    </plurals>
 </resources>

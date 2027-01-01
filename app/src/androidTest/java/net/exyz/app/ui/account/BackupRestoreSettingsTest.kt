@@ -3,6 +3,7 @@ package net.exyz.app.ui.account
 import android.app.Application
 import android.icu.text.ListFormatter
 import android.net.Uri
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -12,8 +13,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -23,25 +32,26 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isEnabled
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.test.platform.app.InstrumentationRegistry
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import net.exyz.app.ExyzApp
+import net.exyz.app.R
 import net.exyz.app.SiteSessionContainer
 import net.exyz.app.SiteSessionHost
-import net.exyz.app.R
-import net.exyz.app.data.BackupPayload
 import net.exyz.app.data.BackupAccount
+import net.exyz.app.data.BackupPayload
 import net.exyz.app.data.BackupRestoreBasis
 import net.exyz.app.data.BackupRestoreCoordinator
 import net.exyz.app.data.BackupRestoreStore
@@ -59,14 +69,14 @@ import net.exyz.app.data.RestoreMode
 import net.exyz.app.data.RestoreOptions
 import net.exyz.app.data.RestoreStatus
 import net.exyz.app.data.RestoreTarget
-import net.exyz.app.data.plan
-import net.exyz.app.data.downloadKey
-import net.exyz.app.data.libraryCategories
 import net.exyz.app.data.accountScope
 import net.exyz.app.data.backupObject
+import net.exyz.app.data.downloadKey
 import net.exyz.app.data.encodeBackup
 import net.exyz.app.data.encodeSiteSnapshot
 import net.exyz.app.data.inspectBackup
+import net.exyz.app.data.libraryCategories
+import net.exyz.app.data.plan
 import net.exyz.app.data.toBackupJson
 import net.exyz.app.data.writeBackupJson
 import net.exyz.app.model.AppSettings
@@ -77,6 +87,7 @@ import net.exyz.app.model.BrowsingHistoryEntry
 import net.exyz.app.model.DownloadLocation
 import net.exyz.app.model.DownloadPreferences
 import net.exyz.app.model.GalleryDisplaySettings
+import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.model.GalleryPage
 import net.exyz.app.model.PoolBookmark
 import net.exyz.app.model.Post
@@ -85,7 +96,6 @@ import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.model.SiteContentSettings
 import net.exyz.app.model.SitePreferences
-import net.exyz.app.model.GalleryDisplayState
 import net.exyz.app.state.FeedViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -93,8 +103,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
-import java.io.IOException
-import java.util.concurrent.atomic.AtomicReference
 
 class BackupRestoreSettingsTest {
     @get:Rule
@@ -185,16 +193,43 @@ class BackupRestoreSettingsTest {
         } finally {
             passphrase.fill('\u0000')
         }
-        openGeneral(TestDocuments(backup), store, observeLibrary = true)
+        val resumePreview = CompletableDeferred<Unit>()
+        val slowStore = object : BackupRestoreStore by store {
+            override suspend fun readLibraryForRestore(site: Site, category: RestoreCategory): BackupSiteSnapshot {
+                resumePreview.await()
+                return store.readLibraryForRestore(site, category)
+            }
+        }
+        openGeneral(TestDocuments(backup), slowStore, observeLibrary = true)
         waitForLibrary("720|folder-720|folder-720|pool-720|720|720|artist_720|")
         node(R.string.backup_import).performScrollTo().performClick()
         waitForText(R.string.backup_unlock)
         compose.onNodeWithTag("backup_unlock_password").performTextInput("wrong")
-        node(R.string.backup_unlock_action).performClick()
+        val unlock = node(R.string.backup_unlock_action)
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+        unlock.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+            .performSemanticsAction(SemanticsActions.OnClick)
         waitForText(R.string.backup_unlock_failed)
+        unlock.assertIsFocused().assertIsNotEnabled()
+        val polite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+        compose.onAllNodes(polite and hasAnyAncestor(isDialog())).assertCountEquals(1)
         compose.onNodeWithTag("backup_live_library").assertTextEquals("720|folder-720|folder-720|pool-720|720|720|artist_720|")
         compose.onNodeWithTag("backup_unlock_password").performTextInput("backup password")
-        node(R.string.backup_unlock_action).performClick()
+        try {
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_TAB)
+            unlock.performSemanticsAction(SemanticsActions.RequestFocus).assertIsFocused()
+            val size = unlock.fetchSemanticsNode().size
+            unlock.performSemanticsAction(SemanticsActions.OnClick)
+            val busy = SemanticsMatcher.expectValue(
+                SemanticsProperties.StateDescription, context.getString(R.string.backup_unlocking),
+            )
+            compose.onNode(busy and polite).assertIsNotEnabled().assertIsFocused()
+            compose.onAllNodes(polite and hasAnyAncestor(isDialog())).assertCountEquals(1)
+            assertEquals(size, unlock.fetchSemanticsNode().size)
+            unlock.performSemanticsAction(SemanticsActions.OnClick)
+        } finally {
+            resumePreview.complete(Unit)
+        }
 
         waitForText(R.string.backup_restore_preview)
         node(R.string.backup_settings_included).assertExists()

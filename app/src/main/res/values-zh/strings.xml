@@ -12,7 +12,7 @@
     <string name="theme_dark">深色</string>
     <string name="theme_light">浅色</string>
     <string name="demo_theme">主题配色方案</string>
-    <string name="demo_theme_hint">选择界面配色</string>
+    <string name="navigation_and_gestures">导航与手势</string>
     <string name="demo_theme_aurora">极光紫</string>
     <string name="demo_theme_peach">暖桃珊瑚</string>
     <string name="demo_theme_e621">e621 Hexagon</string>
@@ -27,13 +27,14 @@
     <string name="bottom_bar_visible_hint">控制底部导航栏的显示。横向窗口空间充足时自动使用左侧导航栏。</string>
     <string name="bottom_bar_labels_hint">关闭后仅显示图标。</string>
     <string name="bottom_bar_blur_hint">在支持的设备上为悬浮底栏启用背景模糊。</string>
-    <string name="bottom_bar_blur_unsupported">当前设备不支持底栏背景模糊。</string>
+    <string name="bottom_bar_blur_unsupported">需要 Android 12 或更高版本</string>
+    <string name="predictive_back_unsupported">需要 Android 14 或更高版本</string>
     <string name="predictive_back_animation">预测返回动画</string>
     <string name="predictive_back_animation_hint">滑动返回时，跟随手势预览上一页。</string>
     <string name="card_shortcuts">作品快捷按钮</string>
     <string name="gallery_display_settings">画廊与缩略图</string>
     <string name="gallery_columns">每行作品数</string>
-    <string name="gallery_columns_hint">自动按屏幕宽度排列；固定列数在各种屏幕宽度下保持不变。</string>
+    <string name="gallery_columns_hint">自动按屏幕宽度排列；屏幕过窄时临时减少列数，空间恢复后自动恢复。</string>
     <string name="gallery_auto_columns">自动</string>
     <plurals name="gallery_columns_value">
         <item quantity="other">%1$d 列</item>
@@ -216,7 +217,6 @@
     <string name="empty_favorites">没有符合筛选条件的收藏。</string>
     <string name="empty_bookmarks">轻点作品上的星标，保存到本机。</string>
     <string name="missing_login">请输入用户名和 API Key。</string>
-    <string name="sign_in_first">登录后即可同步收藏。</string>
     <string name="auth_error">请检查用户名和 API Key。</string>
     <string name="denied">访问被拒绝，请检查账号权限或网络环境。</string>
     <string name="not_found">找不到这条记录。</string>
@@ -231,6 +231,7 @@
     <string name="back">返回</string>
     <string name="save">保存到本机书签</string>
     <string name="unsave">移除本机书签</string>
+    <string name="post_action_pending">处理中</string>
     <string name="favorite">添加到在线收藏</string>
     <string name="unfavorite">取消在线收藏</string>
     <string name="post">作品 #%1$d</string>
@@ -241,6 +242,7 @@
     <plurals name="fav_count">
         <item quantity="other">%1$d 次收藏</item>
     </plurals>
+    <string name="card_favorite_pending">%1$s（正在保存…）</string>
     <string name="more_actions">更多操作</string>
     <string name="collapse_actions">收起操作</string>
     <string name="share">分享作品</string>
@@ -301,5 +303,7 @@
     <string name="vote_up">已赞</string>
     <string name="vote_down">已踩</string>
     <string name="vote_neutral">未投票</string>
-    <string name="vote_wait">请等待 %1$d 秒后重试。</string>
+    <plurals name="vote_wait">
+        <item quantity="other">请等待 %1$d 秒后重试。</item>
+    </plurals>
 </resources>

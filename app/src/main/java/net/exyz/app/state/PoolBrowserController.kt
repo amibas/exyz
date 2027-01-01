@@ -32,7 +32,6 @@ internal class PoolBrowserController(
     private var coverJob: Job? = null
     private var coverPolicy = PoolReadingPolicy(false, Blacklist(""))
     private var appliedQuery = PoolBrowserQuery()
-    private var failedRequestWasLoadMore = false
 
     fun load() {
         if (_state.value.loading || _state.value.pools.isNotEmpty()) return
@@ -44,10 +43,9 @@ internal class PoolBrowserController(
         job?.cancel()
         coverJob?.cancel()
         coverGeneration++
-        failedRequestWasLoadMore = false
         val current = _state.value
         _state.value = if (keepContent) {
-            current.copy(loading = true, loadingMore = false, error = null)
+            current.copy(loading = true, loadingMore = false, error = null, appendFailed = false)
         } else {
             current.copy(
                 pools = emptyList(),
@@ -57,12 +55,15 @@ internal class PoolBrowserController(
                 loadingMore = false,
                 endReached = false,
                 error = null,
+                appendFailed = false,
             )
         }
         job = scope.launch { request(token, 1, more = false) }
     }
 
-    fun loadMore(allowRetry: Boolean = false) {
+    fun loadMore() = loadMore(allowRetry = false)
+
+    private fun loadMore(allowRetry: Boolean) {
         val current = _state.value
         if (current.loading || current.loadingMore || current.endReached) return
         if (current.error != null && !allowRetry) return
@@ -70,14 +71,16 @@ internal class PoolBrowserController(
         val nextPage = current.page + 1
         _state.value = current.copy(
             loadingMore = true,
-            error = if (allowRetry) null else current.error,
+            error = null,
+            appendFailed = false,
         )
         job = scope.launch { request(token, nextPage, more = true) }
     }
 
     fun retry() {
         val current = _state.value
-        if (current.pools.isEmpty() || !failedRequestWasLoadMore) {
+        if (current.error == null || current.loading || current.loadingMore) return
+        if (!current.appendFailed) {
             refresh(keepContent = current.pools.isNotEmpty())
         } else {
             loadMore(allowRetry = true)
@@ -151,7 +154,6 @@ internal class PoolBrowserController(
         coverPolicy = PoolReadingPolicy(false, Blacklist(""))
         coverResolver?.clear()
         appliedQuery = PoolBrowserQuery()
-        failedRequestWasLoadMore = false
         _state.value = PoolBrowserUiState()
     }
 
@@ -182,7 +184,6 @@ internal class PoolBrowserController(
             val existing = if (more) current.pools else emptyList()
             val seen = existing.asSequence().map { it.id }.toMutableSet()
             val merged = existing + result.filter { seen.add(it.id) }
-            failedRequestWasLoadMore = false
             _state.value = current.copy(
                 pools = merged,
                 covers = if (more) current.covers else emptyMap(),
@@ -191,6 +192,7 @@ internal class PoolBrowserController(
                 loadingMore = false,
                 endReached = result.size < pageLimit,
                 error = null,
+                appendFailed = false,
             )
             startCoverResolution(token, merged)
         } catch (error: Throwable) {
@@ -201,11 +203,11 @@ internal class PoolBrowserController(
                 throw error
             }
             if (token == generation) {
-                failedRequestWasLoadMore = more
                 _state.value = _state.value.copy(
                     loading = false,
                     loadingMore = false,
                     error = userMessage(error),
+                    appendFailed = more,
                 )
             }
         }

@@ -14,6 +14,6 @@
     <string name="pool_detail_download_pool">Download pool</string>
     <string name="pool_detail_downloading_pool">Downloading pool…</string>
     <string name="pool_detail_target_failed">Couldn’t load page %1$d. Your reading progress hasn’t changed.</string>
-    <string name="pool_detail_target_inconclusive">Couldn’t confirm page %1$d right now. Your reading progress hasn’t changed.</string>
+    <string name="pool_detail_target_inconclusive">Couldn’t confirm page %1$d. Your reading progress hasn’t changed.</string>
     <string name="pool_detail_open_alternative">Open page %1$d</string>
 </resources>

@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -32,8 +33,10 @@ private enum class Section(val title: Int, val hint: Int) {
 }
 
 @Composable
-internal fun retryWaitText(milliseconds: Long): String =
-    stringResource(R.string.vote_wait, 1 + (milliseconds - 1) / 1000)
+internal fun retryWaitText(milliseconds: Long): String {
+    val seconds = 1 + (milliseconds - 1) / 1000
+    return pluralStringResource(R.plurals.vote_wait, seconds.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), seconds)
+}
 
 internal fun Int?.isActionableAccountError(): Boolean =
     this == R.string.auth_error || this == R.string.denied

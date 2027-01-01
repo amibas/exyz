@@ -12,6 +12,7 @@
     <string name="backup_choose_location">选择保存位置</string>
     <string name="backup_unlock">解锁备份</string>
     <string name="backup_unlock_action">解锁</string>
+    <string name="backup_unlocking">正在解锁备份…</string>
     <string name="backup_unlock_failed">口令不正确或备份已损坏。请重新输入口令。</string>
     <string name="backup_restore_preview">恢复备份</string>
     <string name="backup_restore_action">恢复</string>

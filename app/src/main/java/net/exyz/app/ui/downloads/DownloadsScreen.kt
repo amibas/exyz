@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -71,6 +72,7 @@ import net.exyz.app.model.Note
 import net.exyz.app.model.ReadingProgress
 import net.exyz.app.model.Site
 import net.exyz.app.data.inPoolOrder
+import net.exyz.app.ui.pools.isReadablePoolPage
 import net.exyz.app.ui.pools.resolveDownloadedPoolPost
 import net.exyz.app.state.DownloadFilter
 import androidx.navigationevent.NavigationEventInfo
@@ -468,8 +470,21 @@ internal fun DownloadsScreenContent(
                     )
                 }
                 items(poolGroups, key = { "pool_${it.site.id}_${it.poolId}" }) { group ->
+                    // Ignore progress ticks on unfinished downloads. Opening still rechecks file access.
+                    val completed = group.records.filter { it.state == DownloadState.DONE }
+                    val canRead by key(completed, filter, policy, resolveDisplayUri) {
+                        produceState<Boolean?>(null) {
+                            value = withContext(Dispatchers.IO) {
+                                completed.any {
+                                    (!filter.active || filter.matches(it)) && it.isReadablePoolPage(policy) &&
+                                        resolveDisplayUri(it) != null
+                                }
+                            }
+                        }
+                    }
                     DownloadPoolRow(
                         group = group,
+                        canRead = canRead,
                         speed = group.records.sumOf { speeds[it.key] ?: 0L },
                         onOpen = { requestedPool = group.poolId },
                         onRetryFailed = { retryPoolFailed(group.site, group.poolId, group.records) },
@@ -637,6 +652,7 @@ private fun List<DownloadRecord>.canExportPool(mediaAllowed: (DownloadRecord) ->
 internal fun DownloadPoolRow(
     group: DownloadPoolGroup,
     speed: Long,
+    canRead: Boolean?,
     onOpen: () -> Unit,
     onViewDetails: () -> Unit,
     onRetryFailed: () -> Unit,
@@ -646,6 +662,11 @@ internal fun DownloadPoolRow(
     mediaAllowed: (DownloadRecord) -> Boolean,
     onRefreshNotes: () -> Unit = {},
 ) {
+    val action = stringResource(when (canRead) {
+        true -> R.string.open_reader
+        false -> R.string.download_view_details
+        null -> R.string.download_open
+    })
     val title = group.name?.replace('_', ' ') ?: stringResource(R.string.artwork_pool_id, group.poolId)
     val done = group.records.count { it.state == DownloadState.DONE }
     val failed = group.records.count { it.state == DownloadState.FAILED }
@@ -678,7 +699,7 @@ internal fun DownloadPoolRow(
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().clickable(onClick = onOpen)
+                Modifier.fillMaxWidth().clickable(onClickLabel = action, role = Role.Button, onClick = onOpen)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

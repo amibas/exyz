@@ -58,11 +58,13 @@ class ReleaseGatewayTest {
     private fun gateway(
         clock: () -> Long = { 1_800_000_000_000L },
         allowCleartextForTesting: Boolean = true,
+        abis: List<String> = listOf("arm64-v8a"),
     ) = ReleaseGateway(
         httpClient = client,
         latestReleaseUrl = "${baseUrl()}/repos/amibas/exyz/releases/latest",
         clock = clock,
         allowCleartextForTesting = allowCleartextForTesting,
+        supportedAbis = { abis },
     )
 
     private fun apkAssetJson(
@@ -101,6 +103,88 @@ class ReleaseGatewayTest {
         val bodyField = if (body == null) "null" else "\"${body.replace("\n", "\\n")}\""
         val pubField = if (publishedAt == null) "null" else "\"$publishedAt\""
         return """{"tag_name":"$tag","name":$nameField,"body":$bodyField,"published_at":$pubField,"html_url":"$htmlUrl","draft":$draft,"prerelease":$prerelease,"assets":[${assets.joinToString(",")}]}"""
+    }
+
+    private val arm = "Exyz-v0.15.0-arm64-v8a.apk"
+    private val x86 = "Exyz-v0.15.0-x86_64.apk"
+
+    @Test
+    fun selectsFirstAvailableDeviceAbiBeforeUniversal() = runBlocking {
+        val universal = apkAssetJson()
+        val both = listOf(universal, apkAssetJson(name = x86), apkAssetJson(name = arm))
+        server.handler = { _, out -> out.send(200, "OK", body = releaseJson(assets = both).toByteArray()) }
+        for ((abis, expected) in listOf(
+            listOf("arm64-v8a", "x86_64") to arm,
+            listOf("x86_64", "arm64-v8a") to x86,
+            listOf("armeabi-v7a", "x86_64") to x86,
+            listOf("armeabi-v7a") to "Exyz-v0.15.0.apk",
+        )) {
+            val result = gateway(abis = abis).fetchLatest() as ReleaseCheckResult.Fetched
+            assertEquals(expected, result.release.asset.name)
+        }
+        server.handler = { _, out ->
+            out.send(200, "OK", body = releaseJson(assets = listOf(universal, apkAssetJson(name = x86))).toByteArray())
+        }
+        val fallback = gateway().fetchLatest() as ReleaseCheckResult.Fetched
+        assertEquals("Exyz-v0.15.0.apk", fallback.release.asset.name)
+        val second = gateway(abis = listOf("arm64-v8a", "x86_64")).fetchLatest() as ReleaseCheckResult.Fetched
+        assertEquals(x86, second.release.asset.name)
+    }
+
+    @Test
+    fun rejectsIncompatibleOrInvalidPreferredSplitWithoutDowngrading() = runBlocking {
+        val preferred = apkAssetJson(name = arm)
+        for (assets in listOf(
+            listOf(apkAssetJson(name = x86)),
+            listOf(preferred, preferred, apkAssetJson()),
+            listOf(apkAssetJson(name = arm, digest = "invalid"), apkAssetJson()),
+            listOf(apkAssetJson(name = arm, url = "http://example.com/file"), apkAssetJson()),
+            listOf(apkAssetJson(name = arm, digest = null), sidecarAssetJson(), apkAssetJson()),
+        )) {
+            server.handler = { _, out -> out.send(200, "OK", body = releaseJson(assets = assets).toByteArray()) }
+            val failure = gateway().fetchLatest() as ReleaseCheckResult.Failed
+            assertTrue(failure.failure is ReleaseFailure.InvalidRelease)
+        }
+    }
+
+    @Test
+    fun requiresSidecarForExactSelectedSplit() = runBlocking {
+        val assets = listOf(apkAssetJson(name = arm, digest = null), sidecarAssetJson(), sidecarAssetJson(name = "$arm.sha256"))
+        for (basename in listOf(arm, x86)) {
+            server.handler = { req, out ->
+                when (req.path) {
+                    "/download/$arm.sha256" -> out.send(200, "OK", body = "$validSha  $basename\n".toByteArray())
+                    else -> out.send(200, "OK", body = releaseJson(assets = assets).toByteArray())
+                }
+            }
+            val result = gateway().fetchLatest()
+            if (basename == arm) {
+                assertEquals(ReleaseDigestSource.SIDECAR, (result as ReleaseCheckResult.Fetched).release.asset.digestSource)
+            } else {
+                assertTrue(result is ReleaseCheckResult.Failed)
+            }
+        }
+    }
+
+    @Test
+    fun onlyReusesSplitEtagOnCompatibleDevice() = runBlocking {
+        val assets = listOf(apkAssetJson(name = arm), apkAssetJson(name = x86))
+        server.handler = { req, out ->
+            if (req.headers["if-none-match"] != null) {
+                out.send(304, "Not Modified", body = ByteArray(0))
+            } else {
+                out.send(200, "OK", mapOf("ETag" to "v15"), releaseJson(assets = assets).toByteArray())
+            }
+        }
+        val first = gateway().fetchLatest() as ReleaseCheckResult.Fetched
+        // Offline handoff uses the default provider, which has no device ABIs on the JVM.
+        assertNull(decodeCachedRelease(first.cachedReleaseJson))
+        assertEquals(first.release, decodeCachedRelease(first.cachedReleaseJson) { listOf("arm64-v8a") })
+        assertNull(decodeCachedRelease(first.cachedReleaseJson) { listOf("x86_64") })
+        val reused = gateway().fetchLatest(first.etag, first.cachedReleaseJson) as ReleaseCheckResult.NotModified
+        assertEquals(arm, reused.release.asset.name)
+        val other = gateway(abis = listOf("x86_64")).fetchLatest(first.etag, first.cachedReleaseJson)
+        assertEquals(x86, (other as ReleaseCheckResult.Fetched).release.asset.name)
     }
 
     @Test

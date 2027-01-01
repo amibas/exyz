@@ -8,6 +8,7 @@ import kotlin.math.roundToInt
 import coil.compose.AsyncImage
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -36,6 +37,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -269,10 +272,9 @@ internal fun PlaybackActions(
         Box(Modifier.align(Alignment.CenterVertically)) {
             QualityMenu(sources, selected, onSelect)
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Switch(
-                checked = loop,
-                onCheckedChange = { enabled ->
+        Row(
+            Modifier.align(Alignment.CenterVertically).heightIn(min = 48.dp)
+                .toggleable(loop, role = Role.Switch) { enabled ->
                     loop = enabled
                     player.repeatMode = if (enabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
                     onLoopChanged(enabled)
@@ -281,8 +283,12 @@ internal fun PlaybackActions(
                         player.play()
                     }
                 },
-            )
-            Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp, end = 12.dp), maxLines = 1)
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Switch(checked = loop, onCheckedChange = null)
+            Text(stringResource(R.string.video_loop), Modifier.padding(start = 4.dp, end = 12.dp))
+        }
+        Box(Modifier.align(Alignment.CenterVertically)) {
             VolumeMenu(player, initialLastVolume, onVolumeChanged)
         }
     }
@@ -339,11 +345,14 @@ private fun VolumeMenu(
                     state = volumeState,
                     onValueChange = ::setVolume,
                     onValueChangeFinished = ::saveVolume,
-                    modifier = Modifier.weight(1f).semantics { contentDescription = label },
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = label
+                        stateDescription = percent
+                    },
                 )
                 Text(
                     percent,
-                    modifier = Modifier.widthIn(min = 52.dp),
+                    modifier = Modifier.widthIn(min = 52.dp).clearAndSetSemantics {},
                     textAlign = TextAlign.End,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.primary,
@@ -398,7 +407,7 @@ private fun QualityMenu(sources: List<VideoSource>, currentSelection: VideoSourc
             Spacer(Modifier.width(2.dp))
             Icon(
                 Icons.Default.ArrowDropDown,
-                contentDescription = stringResource(R.string.quality_video),
+                contentDescription = null,
                 modifier = Modifier.size(18.dp),
             )
         }
