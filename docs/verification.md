@@ -65,7 +65,7 @@ try {
 
 Launch chooses a free port pair unless given `--port <even-port>`. Keep the same SDK, Windows user and temporary directory for all commands. Cleanup checks process, port, AVD name and directory ownership. Preserve and report any rejected residue. Each command reserves the device while running. The Backup SAF journey holds the same reservation from creation through cleanup.
 
-If several emulators are running, pass `-Serial` with the assigned emulator ID from `adb devices`. The device modes install the debug app and test APK, then check instrumentation results. Use `-ApkDirectory` only with a matching app and test APK from the same build. CI runs its smoke groups with the same APK pair and emulator and retains separate reports.
+If several emulators are running, pass `-Serial` with the assigned emulator ID from `adb devices`. The device modes install the debug app and test APK, then check instrumentation results. Use `-ApkDirectory` only with a matching app and test APK from the same build. CI runs the smoke groups in parallel on separate emulators with the same APK pair and retains a report for each group.
 
 ## Parallel verification and reports
 
@@ -87,7 +87,7 @@ Compare visible state and stored records when a new Release arrives during a sav
 
 ## Backup recovery
 
-For changes to Backup, credentials or restore coordination, use `-BackupSmoke` and `tools/backup-restore/verify.ps1` on an isolated signed-out emulator. Both accept `-Serial`, `-ApkDirectory` and `-ResultsDirectory`. CI runs both after the Pool and session groups on the same API 35 emulator with the same APK pair. The smoke group covers partial commits, guarded retry, session recovery, Activity recreation and explicit close in one process. The separate driver installs once, runs `prepare`, force-stops the debug app, verifies the old PID is gone and runs `reopen`. Check both phase transcripts and `processIds` in `summary.json`.
+For changes to Backup, credentials or restore coordination, use `-BackupSmoke` and `tools/backup-restore/verify.ps1` on an isolated signed-out emulator. Both accept `-Serial`, `-ApkDirectory` and `-ResultsDirectory`. CI runs both on the Backup group's API 35 emulator with the same APK pair, in parallel with the other groups. The smoke group covers partial commits, guarded retry, session recovery, Activity recreation and explicit close in one process. The separate driver installs once, runs `prepare`, force-stops the debug app, verifies the old PID is gone and runs `reopen`. Check both phase transcripts and `processIds` in `summary.json`.
 
 For the full system file picker journey on Windows, use Python 3.11+, the API 35 default x86_64 SDK image and a matching debug APK.
 

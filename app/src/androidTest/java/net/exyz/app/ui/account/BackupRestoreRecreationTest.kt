@@ -94,7 +94,7 @@ class BackupRestoreRecreationTest {
             }
         }
         val activityClass = compose.activity.javaClass
-        fun attach(activity: ComponentActivity) {
+        fun attach(activity: ComponentActivity): BackupRestoreViewModel {
             val flow = ViewModelProvider(activity, factory)[BackupRestoreViewModel::class.java]
             activity.setContent {
                 MaterialTheme {
@@ -112,6 +112,7 @@ class BackupRestoreRecreationTest {
                     BackupRestoreFeedback(flow)
                 }
             }
+            return flow
         }
         callbacks = object : Application.ActivityLifecycleCallbacks {
             override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
@@ -124,12 +125,19 @@ class BackupRestoreRecreationTest {
             override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) = Unit
         }.also { (context.applicationContext as Application).registerActivityLifecycleCallbacks(it) }
-        compose.activityRule.scenario.onActivity { attach(it) }
+        val activity = compose.activity
+        val model = compose.runOnIdle { attach(activity) }
 
         compose.onNodeWithText(context.getString(R.string.backup_import)).performClick()
         waitForText(R.string.backup_unlock)
         compose.onNodeWithTag("backup_unlock_password").performTextInput("recreate-password")
+        waitForEnabled(R.string.backup_unlock_action)
         compose.onNodeWithText(context.getString(R.string.backup_unlock_action)).performClick()
+        // Decrypting the backup and planning the restore can outlast the UI timeout on a cold emulator.
+        val unlocked = runBlocking {
+            withTimeout(30_000) { model.screen.first { it !is BackupScreen.Unlock || !it.checking } }
+        }
+        assertTrue("Expected preview after unlock, got ${unlocked.javaClass.simpleName}", unlocked is BackupScreen.Preview)
         waitForText(R.string.backup_restore_preview)
 
         compose.onNodeWithText(context.getString(R.string.backup_merge)).assertIsSelected()
