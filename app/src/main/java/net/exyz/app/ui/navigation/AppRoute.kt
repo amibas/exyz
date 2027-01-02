@@ -17,7 +17,8 @@ internal enum class PostDetailSource {
     HISTORY,
     FAVORITES,
     DOWNLOADS,
-    PROFILE;
+    PROFILE,
+    RELATED;
 
     companion object {
         fun from(destination: Destination): PostDetailSource = when (destination) {

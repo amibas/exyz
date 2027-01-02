@@ -584,6 +584,38 @@ class PostNavigationCharacterizationTest {
         assertEquals(listOf(11L to 1_001L), g.history().map { it.postId to it.viewedAt })
     }
 
+    @Test fun downloadedDetailOpensUndownloadedRelatedAndSameArtistPosts(): Unit = PostNavigationFixture().use { g ->
+        g.pageMode(false)
+        g.seedDownload()
+        g.order = listOf(11, 12, 13, 14)
+        g.filter("tag_13")
+        g.start(AppRoute.Downloads)
+        compose.setContent { g.Show() }
+        waitText("11.png")
+        compose.onNodeWithContentDescription(label(R.string.more_actions)).performClick()
+        waitText(label(R.string.download_view_details)).performClick()
+        waitDetail(11)
+        waitVisit(g, 11)
+
+        related(12)
+        waitVisit(g, 12)
+        assertEquals("previous=false,next=false", neighborState())
+        back()
+        waitDetail(11)
+
+        // Only the same-artist row contains #14. Both rows must hide #13.
+        detailControl(label(R.string.artwork_same_artist))
+        val artistCard = awaitOne(hasContentDescription("#14") and hasClickAction())
+        compose.onNodeWithContentDescription("#13").assertDoesNotExist()
+        artistCard.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        waitDetail(14)
+        waitVisit(g, 14)
+        back()
+        waitDetail(11)
+        back()
+        waitText("11.png").assertIsDisplayed()
+    }
+
     @Test fun downloadDetailHasNoSourceRange() = PostNavigationFixture().use { g ->
         g.pageMode(false)
         g.seedDownload()

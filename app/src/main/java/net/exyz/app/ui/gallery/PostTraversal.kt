@@ -122,7 +122,7 @@ internal class PostLists(
                     PostTraversal { profile?.neighbors(id) ?: (null to null) }
                 }
             }
-            PostDetailSource.DOWNLOADS -> PostTraversal { null to null }
+            PostDetailSource.DOWNLOADS, PostDetailSource.RELATED -> PostTraversal { null to null }
         }
     }
 }
