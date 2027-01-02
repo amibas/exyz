@@ -108,7 +108,7 @@ internal class AppNavigator(
             backStack.any { it is AppRoute.UserProfile && it.entryId == id }
         } == true
         PostDetailSource.SEARCH, PostDetailSource.HISTORY -> true
-        PostDetailSource.DOWNLOADS -> false
+        PostDetailSource.DOWNLOADS, PostDetailSource.RELATED -> false
     }
 
     fun uploadOwner(route: AppRoute.PostDetail): Long? {
@@ -129,7 +129,9 @@ internal class AppNavigator(
                 return
             }
         }
-        val next = origin.copy(postId = postId, entryId = java.util.UUID.randomUUID().toString())
+        // Only the Post opened directly from Downloads requires a local file.
+        val source = if (origin.source == PostDetailSource.DOWNLOADS) PostDetailSource.RELATED else origin.source
+        val next = origin.copy(postId = postId, source = source, entryId = java.util.UUID.randomUUID().toString())
         visits?.open(next)
         backStack.add(next)
     }
